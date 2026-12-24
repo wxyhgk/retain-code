@@ -18,6 +18,7 @@ import * as cortexCode from './cortex-code'
 import * as corustAgent from './corust-agent'
 import * as crowCli from './crow-cli'
 import * as deepagents from './deepagents'
+import * as deveco from './deveco'
 import * as devin from './devin'
 import * as dimcode from './dimcode'
 import * as dirac from './dirac'
@@ -43,6 +44,7 @@ import * as nova from './nova'
 import * as omp from './omp'
 import * as opencode from './opencode'
 import * as pi from './pi'
+import * as plugin from './plugin'
 import * as poolside from './poolside'
 import * as qoder from './qoder'
 import * as qwen from './qwen'
@@ -115,5 +117,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   zcode,
   kiro,
   trae,
+  deveco,
+  plugin,
   'fake-agent': fakeAgent,
 }

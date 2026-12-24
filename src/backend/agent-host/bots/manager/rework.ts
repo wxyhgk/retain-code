@@ -1,56 +1,16 @@
 // Sending finished work back for rework, and rolling that back when it fails.
 
-import { BOT_TERMINAL_STATUSES, type BotRequest, type BotWorkPermissionAnswer } from '@shared/bots'
-import type { FromDevice } from '@shared/thread'
-import type { BotChatTitleRollback } from './chat-titles'
+import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-
-/** 显式返工重新武装任务后的幂等回滚句柄。 */
-export interface BotReworkRearmHandle {
-  /** 当后续返工消息投递失败时调用，若任务未被其他合法路径推进则完整恢复原状态。 */
-  rollback(): Promise<void>
-}
-
-/** Boundary recorded when rearming a non-running request so stale prior-turn updates are ignored. */
-export interface BotRequestReworkBoundary {
-  rearmedAt: number
-  priorTurnEndedAt: number | null
-  remote: boolean
-}
-
-/** 显式返工重新武装前的任务字段快照，用于失败回滚与并发防覆盖。 */
-interface BotRequestReworkSnapshot {
-  token: symbol
-  status: BotRequest['status']
-  endedAt: BotRequest['endedAt']
-  summary: BotRequest['summary']
-  error: BotRequest['error']
-  archivedAt: BotRequest['archivedAt']
-  updatedAt: BotRequest['updatedAt']
-  delivery: BotRequest['delivery']
-  cutAt: BotRequest['cutAt']
-  reconnectedAt: BotRequest['reconnectedAt']
-  releasedAt: BotRequest['releasedAt']
-  waitingUserSince: BotRequest['waitingUserSince']
-  askedAt: BotRequest['askedAt']
-  waitingTitle: BotRequest['waitingTitle']
-  escalatedEntryId: BotRequest['escalatedEntryId']
-  escalatedSessionId: BotRequest['escalatedSessionId']
-  hadFolderReported: boolean
-  hadPendingReport: boolean
-  hadSuppressedDelivery: boolean
-  previousRework: BotRequestReworkBoundary | undefined
-  heldAnswer:
-    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined
-  rearmedUpdatedAt: number
-  rearmedDelivery: BotRequest['delivery']
-}
+import type { BotChatTitleRollback, BotRequestReworkSnapshot } from '../manager-state'
+import type { BotManagerDeps, BotReworkRearmHandle } from '../manager-deps'
+import { botDeliveryWaits, botDeliveryOver } from '@shared/bot-delivery'
+import { deliveryPassed } from '../delivery'
 
 export class BotRework {
   /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
-  private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
+  readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
@@ -59,6 +19,7 @@ export class BotRework {
       BotParts,
       | 'approvals'
       | 'chatTitles'
+      | 'clocks'
       | 'deliveries'
       | 'folderReports'
       | 'handoffState'
@@ -69,6 +30,7 @@ export class BotRework {
       | 'resumes'
       | 'stops'
       | 'views'
+      | 'waits'
       | 'workState'
     >,
   ) {}
@@ -76,7 +38,7 @@ export class BotRework {
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
   applyReworkRearm(
     request: BotRequest,
-    options: { clearArchived: boolean },
+    options: { clearArchived: boolean; byUser?: boolean },
   ): BotRequestReworkSnapshot {
     const token = Symbol('bot-rework-rearm')
     const hadFolderReported = this.parts.folderReports.forget(request.id)
@@ -86,6 +48,8 @@ export class BotRework {
     const heldAnswer = this.parts.approvals.heldAnswerOf(request.id)
     this.parts.approvals.dropHeldAnswer(request.id)
     this.parts.workState.forgetTurns(request.id)
+    this.parts.waits.lastWaitingProbeFailure.delete(request.id)
+    this.parts.deliveries.cleanedUndeliveredWorktrees.delete(request.id)
     this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
@@ -107,6 +71,7 @@ export class BotRework {
       endedAt: request.endedAt,
       summary: request.summary,
       error: request.error,
+      failureSeen: request.failureSeen,
       archivedAt: request.archivedAt,
       updatedAt: request.updatedAt,
       delivery: request.delivery,
@@ -118,6 +83,7 @@ export class BotRework {
       waitingTitle: request.waitingTitle,
       escalatedEntryId: request.escalatedEntryId,
       escalatedSessionId: request.escalatedSessionId,
+      reportPolicy: request.source.reportPolicy,
       hadFolderReported,
       hadPendingReport,
       hadSuppressedDelivery,
@@ -130,6 +96,7 @@ export class BotRework {
     // 在发送前同步切换为 running，避免随后迅速到达的 session_update 被 #3681 终态保护忽略。
     request.status = 'running'
     request.endedAt = null
+    delete request.interruptions
     if (!wasRunningUnarchived) request.summary = null
     request.error = null
     if (options.clearArchived) request.archivedAt = null
@@ -141,17 +108,25 @@ export class BotRework {
     if (request.waitingTitle !== undefined) request.waitingTitle = null
     if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
     if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
-    // 重新开始运行的回合不再处于停滞交付状态，清除 delivery.stoppedAt。
-    if (request.delivery?.stoppedAt !== undefined) {
-      const delivery = { ...request.delivery }
-      delete delivery.stoppedAt
-      request.delivery = delivery
-    }
     const rearmedUpdatedAt = this.core.now()
+    // 重新开始运行的回合不再处于停滞或等待卡片选择状态，清除 stoppedAt 并标记已由后续指令接管。
+    if (request.delivery) {
+      let nextDelivery = request.delivery
+      if (botDeliveryWaits(nextDelivery)) {
+        nextDelivery = deliveryPassed(nextDelivery, rearmedUpdatedAt)
+      } else if (nextDelivery.stoppedAt !== undefined) {
+        nextDelivery = { ...nextDelivery }
+        delete nextDelivery.stoppedAt
+      }
+      request.delivery = nextDelivery
+      // The user goes on after the change was merged or thrown away: what comes is a new one.
+      if (options.byUser && botDeliveryOver(nextDelivery)) delete request.delivery
+    }
     request.updatedAt = rearmedUpdatedAt
     snapshot.rearmedUpdatedAt = rearmedUpdatedAt
     snapshot.rearmedDelivery = request.delivery
     this.reworkRearmTokens.set(request, token)
+    this.parts.clocks.clearWorkStallMonitor(request.id)
     if (!wasRunningUnarchived) {
       this.parts.workState.setRework(request.id, {
         rearmedAt: rearmedUpdatedAt,
@@ -191,6 +166,7 @@ export class BotRework {
     request.endedAt = snapshot.endedAt
     request.summary = snapshot.summary
     request.error = snapshot.error
+    if (snapshot.failureSeen !== undefined) request.failureSeen = snapshot.failureSeen
     request.archivedAt = snapshot.archivedAt
     request.updatedAt = snapshot.updatedAt
     if (snapshot.delivery === undefined) delete request.delivery
@@ -211,6 +187,13 @@ export class BotRework {
     else request.escalatedEntryId = snapshot.escalatedEntryId
     if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
     else request.escalatedSessionId = snapshot.escalatedSessionId
+    // Only the choice to report goes back: a newer message may have taken the source over.
+    if (request.source.reportPolicy !== snapshot.reportPolicy) {
+      const source = { ...request.source }
+      if (snapshot.reportPolicy === undefined) delete source.reportPolicy
+      else source.reportPolicy = snapshot.reportPolicy
+      request.source = source
+    }
     if (snapshot.hadFolderReported) this.parts.folderReports.markReported(request.id)
     if (snapshot.hadSuppressedDelivery) this.parts.stops.suppressDelivery(request.id)
     if (snapshot.previousRework === undefined) this.parts.workState.clearRework(request.id)
@@ -234,9 +217,13 @@ export class BotRework {
   async rearmForRework(
     targetHostId: string | null,
     sessionId: string,
+    options: { byUser?: boolean } = {},
   ): Promise<BotReworkRearmHandle | null> {
     await this.parts.lifecycle.load()
     if (this.core.disposed) return null
+    if (!this.parts.queries.findLatestRequestForSession(targetHostId, sessionId)) {
+      await this.core.requests.recallSession(sessionId)
+    }
     const request = this.parts.queries.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return null
     const bot = this.core.bots.get(request.botId)
@@ -250,9 +237,15 @@ export class BotRework {
       return null
     }
 
-    const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    const snapshot = this.applyReworkRearm(request, {
+      clearArchived: true,
+      ...(options.byUser ? { byUser: true } : {}),
+    })
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.parts.records.persistRequests()
+    if (request.delivery !== snapshot.delivery) {
+      await this.parts.deliveries.syncRemoteDelivery(request).catch(() => {})
+    }
     let titleRollback: BotChatTitleRollback | undefined
     if (!this.core.disposed) {
       const latestBot = this.core.bots.get(request.botId)
@@ -279,6 +272,9 @@ export class BotRework {
         this.restoreReworkRearm(request, snapshot)
         if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
         await this.parts.records.persistRequests()
+        if (snapshot.delivery !== snapshot.rearmedDelivery) {
+          await this.parts.deliveries.syncRemoteDelivery(request).catch(() => {})
+        }
         const restoredBot = await this.parts.chatTitles.restoreChatTitleFromTask(titleRollback)
         if (this.core.disposed) return
         const latestBot = this.core.bots.get(request.botId) ?? restoredBot ?? undefined

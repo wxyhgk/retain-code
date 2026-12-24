@@ -1,6 +1,7 @@
 // The usage page's arithmetic: local days, the chosen range, and the figures, trend, heatmap and
 // breakdowns summed from the host's per-day rows. Pure, so it is tested without a window.
 
+import { countedSpan } from '@shared/plan-quota'
 import type { AgentId } from '@shared/thread'
 import {
   partsTotal,
@@ -12,9 +13,27 @@ import {
 } from '@shared/usage'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
+/** One of an account's plan windows: its card, its limit's id, and exactly when it runs. */
+export interface WindowChoice {
+  kind: 'window'
+  card: string
+  window: string
+  startsAt: number
+  resetsAt: number
+}
 /** A custom range holds local day starts, both ends included. */
-export type RangeChoice = { kind: RangeKind } | { kind: 'custom'; from: number; to: number }
-export type AgentFilter = AgentId | 'all'
+export type RangeChoice =
+  { kind: RangeKind } | { kind: 'custom'; from: number; to: number } | WindowChoice
+export type AgentFilter = AgentId | 'all' | readonly AgentId[]
+
+export function isSingleAgentFilter(filter: AgentFilter): filter is AgentId {
+  return filter !== 'all' && !Array.isArray(filter)
+}
+
+export function matchesAgentFilter(agentId: AgentId, filter: AgentFilter): boolean {
+  if (filter === 'all') return true
+  return Array.isArray(filter) ? filter.includes(agentId) : filter === agentId
+}
 
 /** What the figures, the trend and the breakdowns count. */
 export type Metric = 'tokens' | 'requests' | 'cost'
@@ -109,6 +128,8 @@ export function monthStartOf(day: number): number {
 export function rangeOf(choice: RangeChoice, today: number, first: number | null): DayRange {
   const to = addDays(today, 1)
   switch (choice.kind) {
+    case 'window':
+      return countedSpan(choice)
     case 'custom':
       return { from: choice.from, to: addDays(choice.to, 1) }
     case 'all':
@@ -116,6 +137,25 @@ export function rangeOf(choice: RangeChoice, today: number, first: number | null
     default:
       return { from: addDays(today, 1 - Number(choice.kind)), to }
   }
+}
+
+const DAY_MS = 86_400_000
+
+/** The range of days nearest a plan window's length, shown once the window is over. */
+export function rangeNearWindow(window: Pick<WindowChoice, 'startsAt' | 'resetsAt'>): RangeKind {
+  const days = (window.resetsAt - window.startsAt) / DAY_MS
+  return days <= 1 ? '1' : days <= 7 ? '7' : days <= 31 ? '30' : days <= 92 ? '90' : '365'
+}
+
+/** The whole local days a range touches; a range of days as it is. */
+export function wholeDays(range: DayRange): DayRange {
+  return { from: dayOf(range.from), to: addDays(range.to - 1, 1) }
+}
+
+/** What a plan window's trend is drawn by: hours up to a day, else local days. */
+export function windowUnit(range: DayRange): 'hour' | 'day' {
+  // A day's window that starts within a quarter hour counts one quarter more.
+  return range.to - range.from <= DAY_MS + QUARTER_MS ? 'hour' : 'day'
 }
 
 /** The heatmap's days: 53 week columns, the last one this week's. */
@@ -126,7 +166,10 @@ export function heatmapRange(today: number, firstDay: number): DayRange {
   }
 }
 
-/** The day starts of [from, to), and `to` itself: n days take n + 1 values. */
+/**
+ * The day starts of [from, to), and `to` itself: n days take n + 1 values. A range that starts or
+ * ends within a day has that part of it first or last.
+ */
 export function dayStarts(range: DayRange): number[] {
   const starts: number[] = []
   for (let day = range.from; day < range.to; day = addDays(day, 1)) starts.push(day)
@@ -136,7 +179,7 @@ export function dayStarts(range: DayRange): number[] {
 
 /** Whether the range is one local day, which the trend shows by the hour. */
 export function oneDay(range: DayRange): boolean {
-  return addDays(range.from, 1) === range.to
+  return dayOf(range.from) === range.from && addDays(range.from, 1) === range.to
 }
 
 /**
@@ -182,6 +225,8 @@ export type Comparison =
   | { kind: 'sameTime'; range: DayRange }
   /** A year or all time is set against nothing, and says since when it counts. */
   | { kind: 'since'; from: number }
+  /** A plan window is set against nothing: the one before need not have ended where it starts. */
+  | { kind: 'none' }
 
 export function comparison(
   choice: RangeChoice,
@@ -189,6 +234,7 @@ export function comparison(
   today: number,
   now: number,
 ): Comparison {
+  if (choice.kind === 'window') return { kind: 'none' }
   if (choice.kind === '365' || choice.kind === 'all') return { kind: 'since', from: range.from }
   if (oneDay(range) && range.from === today) {
     const from = addDays(today, -1)
@@ -222,6 +268,16 @@ export function activeAverage(values: readonly number[]): number | null {
   return used.length > 0 ? used.reduce((sum, value) => sum + value, 0) / used.length : null
 }
 
+/**
+ * What the cost of a period can be set against in the one before: nothing was used, some or all of
+ * what was used has no price, or its whole cost is known.
+ */
+export function costBefore({ tokens, parts }: Figures): 'unused' | 'unpriced' | 'partly' | 'known' {
+  if (tokens <= 0) return 'unused'
+  if (parts.cost === null) return 'unpriced'
+  return parts.unpricedTokens > 0 ? 'partly' : 'known'
+}
+
 export interface DayTotal {
   /** The day's start, or the hour's when summed over `hourStarts`. */
   day: number
@@ -244,7 +300,7 @@ export function dayTotals(
     .slice(0, -1)
     .map((day) => ({ day, total: 0, parts: { ...ZERO }, byAgent: {}, agentParts: {} }))
   for (const row of summary.days) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const day = days[row.day]
     if (!day) continue
     const total = partsTotal(row)
@@ -277,8 +333,12 @@ export interface Figures {
   /** The range's tokens, whatever the metric. */
   tokens: number
   parts: TokenParts
+  /** The local dates counted, whatever the size of the periods. */
   days: number
   activeDays: number
+  /** The hours or days summed, as `dayTotals` was given them. */
+  periods: number
+  activePeriods: number
   /** Over the active days; null with none. */
   average: number | null
   /** The day with the most of the metric, the first of equals; null when none has any. */
@@ -298,15 +358,20 @@ export function figures(
   const parts = { ...ZERO }
   let total = 0
   let tokens = 0
-  let activeDays = 0
+  const dates = new Set<number>()
+  const activeDates = new Set<number>()
+  let activePeriods = 0
   let peak: Figures['peak'] = null
-  let count = 0
+  let periods = 0
   let priced = false
   for (const day of days) {
     if (day.day < range.from || day.day >= range.to) continue
-    count++
+    const date = dayOf(day.day)
+    periods++
+    dates.add(date)
     if (day.total <= 0) continue
-    activeDays++
+    activePeriods++
+    activeDates.add(date)
     tokens += day.total
     addInto(parts, day.parts)
     if (day.parts.cost !== null) priced = true
@@ -314,13 +379,16 @@ export function figures(
     total += value
     if (value > 0 && (!peak || value > peak.total)) peak = { day: day.day, total: value }
   }
+  const activeDays = activeDates.size
   const inputSide = parts.input + parts.cacheRead + parts.cacheWrite
   return {
     total,
     tokens,
     parts,
-    days: count,
+    days: dates.size,
     activeDays,
+    periods,
+    activePeriods,
     average: activeDays > 0 ? total / activeDays : null,
     peak,
     cacheShare: inputSide > 0 ? parts.cacheRead / inputSide : null,
@@ -504,6 +572,14 @@ export function seriesOf(bars: readonly TrendBar[], order: readonly AgentId[]): 
   return order.filter((id) => bars.some((bar) => (bar.byAgent[id] ?? 0) > 0))
 }
 
+/** The bars with only the agents in `shown` in their totals, as the chart draws them. */
+export function shownBars(bars: readonly TrendBar[], shown: readonly AgentId[]): TrendBar[] {
+  return bars.map((bar) => ({
+    ...bar,
+    total: shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0),
+  }))
+}
+
 /** The series the legend leaves shown; all of them when it would leave none. */
 export function shownSeries(series: readonly AgentId[], hidden: readonly AgentId[]): AgentId[] {
   const shown = series.filter((id) => !hidden.includes(id))
@@ -629,22 +705,25 @@ export function modelRows(
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.model, row.model || null, null, row, metric, scope)
   }
   return ranked(rows)
 }
 
-/** A row per agent, keyed by its id, from the models' usage. */
+/**
+ * A row per agent, keyed by its id, from the projects' usage: a turn is in one project, while it
+ * counts for each of its models.
+ */
 export function agentRows(
-  summary: Pick<UsageSummary, 'models'>,
+  summary: Pick<UsageSummary, 'projects'>,
   agent: AgentFilter,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
-  for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+  for (const row of summary.projects) {
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.agentId, null, null, row, metric, scope)
   }
   return ranked(rows)
@@ -689,14 +768,14 @@ export function projectRows(
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
   for (const row of summary.projects) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const named = row.project !== null && !row.scratch
     const key = named ? row.project! : ''
     addRow(
       rows,
       key,
-      named ? basename(row.project!) : null,
-      named ? row.project : null,
+      named ? (row.plugin ?? basename(row.project!)) : null,
+      named && !row.plugin ? row.project : null,
       row,
       metric,
       scope,
@@ -767,7 +846,7 @@ export function detailedModelRows(
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addDetailedRow(rows, row.model, row.model || null, null, row, metric, scope)
   }
   return rankDetailed(rows)
@@ -782,14 +861,14 @@ export function detailedProjectRows(
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
   for (const row of summary.projects) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const named = row.project !== null && !row.scratch
     const key = named ? row.project! : ''
     addDetailedRow(
       rows,
       key,
-      named ? basename(row.project!) : null,
-      named ? row.project : null,
+      named ? (row.plugin ?? basename(row.project!)) : null,
+      named && !row.plugin ? row.project : null,
       row,
       metric,
       scope,
@@ -799,14 +878,14 @@ export function detailedProjectRows(
 }
 
 export function detailedAgentRows(
-  summary: Pick<UsageSummary, 'models'>,
+  summary: Pick<UsageSummary, 'projects'>,
   agent: AgentFilter,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
-  for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+  for (const row of summary.projects) {
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addDetailedRow(rows, row.agentId, null, null, row, metric, scope)
   }
   return rankDetailed(rows)
@@ -901,7 +980,7 @@ export function hourValues(
 ): number[] {
   const values = Array.from({ length: 24 }, () => 0)
   for (const row of clock) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     values[row.hour] = values[row.hour]! + (metricValue(row, metric, scope) ?? 0)
   }
   return values
@@ -934,4 +1013,51 @@ export function quietestHour(values: readonly number[]): number | null {
     if (values[hour]! < values[best]!) best = hour
   }
   return best
+}
+
+/** What the Usage summary tile says of one day. */
+export interface UsageTileDay {
+  day: number
+  tokens: number
+  requests: number
+  cost: number | null
+}
+
+/** Today's tokens and last-30-day totals/sparkline for the Usage summary tile. */
+export interface UsageTileStats {
+  todayTokens: number
+  /** The 30 days ending at `today` (oldest first, today last). */
+  days: UsageTileDay[]
+  last30Tokens: number
+  last30Cost: number | null
+}
+
+export const TILE_SPARK_DAYS = 30
+
+export function usageTileStats(days: readonly DayTotal[], today: number): UsageTileStats {
+  const firstDay = addDays(today, 1 - TILE_SPARK_DAYS)
+  const byDay = new Map<number, DayTotal>()
+  for (const day of days) {
+    if (day.day >= firstDay && day.day <= today) byDay.set(day.day, day)
+  }
+  const tileDays: UsageTileDay[] = []
+  let last30Tokens = 0
+  let last30Cost: number | null = null
+  for (let i = 0; i < TILE_SPARK_DAYS; i++) {
+    const start = addDays(firstDay, i)
+    const entry = byDay.get(start)
+    const total = entry?.total ?? 0
+    tileDays.push({
+      day: start,
+      tokens: total,
+      requests: entry?.parts.requests ?? 0,
+      cost: entry?.parts.cost ?? null,
+    })
+    last30Tokens += total
+    if (entry?.parts.cost !== null && entry?.parts.cost !== undefined) {
+      last30Cost = (last30Cost ?? 0) + entry.parts.cost
+    }
+  }
+  const todayTokens = byDay.get(today)?.total ?? 0
+  return { todayTokens, days: tileDays, last30Tokens, last30Cost }
 }

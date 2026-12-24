@@ -4,21 +4,34 @@
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { ClockRequest, ScanProgress } from '@shared/usage'
-import type { DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
+import type { BucketQuery, DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
 import type { UsageRow } from './model'
 
 export interface ScanRequest {
   agents: AgentId[]
   // Each agent's own environment, which carries the configuration folder picked for it.
   envs: Partial<Record<AgentId, Record<string, string | undefined>>>
+  /** Optional extra user-configured local log paths per agent. */
+  extraPaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Optional sibling-claimed paths excluded from default-instance auto-discovery. */
+  excludePaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Log folders of the harness that shares an agent's log format (Pi and Oh My Pi). */
+  peerPaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Every log folder of the harnesses that share a log format, which decide who owns a file. */
+  peerFolders?: { pi: readonly string[]; omp: readonly string[] }
+  /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
+  ignoreCursors?: readonly AgentId[]
   home: string
   platform: Platform
 }
 
-/** How one agent's part of a scan went; `found` is false when its logs are not there. */
+/**
+ * How one agent's part of a scan went; `found` is false when its logs are not there, or null when
+ * scanning failed before it could tell.
+ */
 export interface ScanResult {
   agentId: AgentId
-  found: boolean
+  found: boolean | null
   error: string | null
 }
 
@@ -35,8 +48,10 @@ export type UsageRequest =
       filter?: DbSummaryFilter
     }
   | { id: number; op: 'projects' }
+  | { id: number; op: 'buckets'; query: BucketQuery }
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }
+  | { id: number; op: 'subagentTurnUsage'; agentId: AgentId; acpSessionId: string }
   | { id: number; op: 'stats' }
   | ({ id: number; op: 'scan' } & ScanRequest)
   | { id: number; op: 'cancel' }

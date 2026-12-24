@@ -267,6 +267,8 @@ export function reportSubmitResult(value: unknown): ReportSubmitResult {
   return { ok: true, id: answer.id, version: answer.version, system: answer.system }
 }
 
+const NEW_ISSUE_URL = `${PRODUCT_REPOSITORY_URL}/issues/new`
+
 /**
  * This app's bug report form on GitHub, with its version and system filled in. The user attaches the
  * saved report there, since a link cannot.
@@ -277,5 +279,31 @@ export function reportIssueUrl(system: string): string {
     version: PRODUCT_RELEASE,
     os: system,
   })
-  return `${PRODUCT_REPOSITORY_URL}/issues/new?${query}`
+  return `${NEW_ISSUE_URL}?${query}`
 }
+
+/**
+ * The bug report form with nothing but the version and system filled in, or empty until they are
+ * known. The web client has a version of its own next to its host's: `webVersion` is undefined in
+ * the desktop app and null in a web client that does not know it. The version names the client,
+ * since a link cannot pick the form's app.
+ */
+export function bugIssueUrl(
+  info: { version: string; system: string } | null,
+  webVersion?: string | null,
+): string {
+  const query = new URLSearchParams({ template: 'bug.yml' })
+  if (info) {
+    query.set(
+      'version',
+      webVersion === undefined
+        ? info.version
+        : `${webVersion ? `${webVersion} ` : ''}(web client), host ${info.version}`,
+    )
+    query.set('os', info.system)
+  }
+  return `${NEW_ISSUE_URL}?${query}`
+}
+
+/** The code repository's feature request form. */
+export const FEATURE_ISSUE_URL = `${NEW_ISSUE_URL}?template=feature.yml`

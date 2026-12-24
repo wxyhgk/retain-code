@@ -4,7 +4,7 @@
 import type { ConfigOption } from '@shared/thread'
 import { AgentRequestError } from '../../connection'
 import { t } from '../../i18n'
-import { mergePreservedConfig } from '../agy-access'
+import { mergePreservedConfig, offersFullAccess, FULL_ACCESS } from '../agy-access'
 import {
   agyModelOptionOf,
   hasEmptyAgyModelTable,
@@ -17,6 +17,8 @@ import {
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { offersSessionFlag, CODEBUDDY_NO_PERSIST_FLAG, hiddenRemoval } from '../hidden-sessions'
+import { offersSessionArg, AGY_APP_DATA_DIR_FLAG } from '../agy-store'
 
 export class AgyModels {
   /** 按会话缓存 Antigravity 最新已知配置（含隐藏会话），供模型前置校验与回退使用。 */
@@ -27,7 +29,7 @@ export class AgyModels {
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
     private readonly core: AcpCore,
-    private readonly parts: Pick<AcpParts, 'access' | 'config'>,
+    private readonly parts: Pick<AcpParts, 'access' | 'config' | 'hidden' | 'stores' | 'updates'>,
   ) {}
 
   isAgySessionPoisoned(sessionId: string): boolean {
@@ -111,7 +113,7 @@ export class AgyModels {
   }
 
   /** 在向 Antigravity 发送 `session/prompt` 前核验模型参数，避免透传空/占位 `plan model`。 */
-  async ensureAgyModelBeforePrompt(sessionId: string): Promise<void> {
+  async ensureAgyModelBeforePrompt(sessionId: string, isAborted?: () => boolean): Promise<void> {
     if (!this.core.agy) return
     const current = this.agyKnownConfig(sessionId)
     const modelOption = agyModelOptionOf(current)
@@ -120,8 +122,15 @@ export class AgyModels {
     if (fallback !== null) {
       try {
         const updated = await this.parts.config.setConfigOption(sessionId, modelOption.id, fallback)
+        if (this.core.isClosed || this.parts.updates.unregistered.has(sessionId)) return
         const merged = mergePreservedConfig(current, updated)
-        this.agySessionConfigs.set(sessionId, merged)
+        if (
+          this.agySessionConfigs.has(sessionId) ||
+          this.parts.access.agyAccess.has(sessionId) ||
+          this.core.targets.has(sessionId)
+        ) {
+          this.agySessionConfigs.set(sessionId, merged)
+        }
         const afterModel = agyModelOptionOf(merged)
         if (!afterModel || isValidAgyModelId(afterModel.value)) {
           this.agyPoisonedSessions.delete(sessionId)
@@ -131,18 +140,69 @@ export class AgyModels {
           })
           return
         }
+        if (isAborted?.()) return
       } catch (error) {
+        if (isAborted?.() || this.core.isClosed) return
         this.deps.hooks.log(
           'warn',
           `agy session ${sessionId} pre-prompt fallback model ${fallback} failed: ${(error as Error).message}`,
         )
       }
     }
+    if (isAborted?.() || this.core.isClosed) return
     this.agyPoisonedSessions.add(sessionId)
     throw new AgentRequestError(
       'agent_error',
       t('antigravity.model.notSpecified', { agent: this.deps.hooks.name ?? 'Google Antigravity' }),
     )
+  }
+
+  applyRouterCapabilities(params: unknown): void {
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) return
+    const meta = params as Record<string, unknown>
+    this.parts.access.routerCapabilitiesMeta = meta
+    if (this.parts.access.initCapabilities === null) return
+    this.applyRouterFlags(meta)
+  }
+
+  applyRouterFlags(meta: unknown): void {
+    const prevFullAccess = this.parts.access.fullAccess
+    this.parts.access.fullAccess = this.core.agy && offersFullAccess(this.core.version, meta)
+    this.parts.access.codebuddyNoPersist =
+      this.core.codebuddy && offersSessionFlag(meta, CODEBUDDY_NO_PERSIST_FLAG)
+    this.parts.stores.agyAppDataDirRouting =
+      this.core.agy && offersSessionArg(meta, AGY_APP_DATA_DIR_FLAG)
+    if (this.parts.access.initCapabilities !== null) {
+      this.parts.hidden.removal = hiddenRemoval(
+        this.deps.hooks.agentId,
+        this.parts.access.initCapabilities,
+        this.core.version,
+        meta,
+      )
+    }
+    if (this.core.agy && this.parts.access.fullAccess !== prevFullAccess) {
+      this.refreshAgyModeOffers()
+    }
+  }
+
+  private refreshAgyModeOffers(): void {
+    for (const [sessionId, access] of this.parts.access.agyAccess) {
+      if (access.switching !== null) continue
+      if (!this.parts.access.fullAccess && access.pending === FULL_ACCESS) {
+        access.pending = null
+      }
+      const next = this.parts.access.formatAgyConfig(
+        access.config,
+        access,
+        this.parts.access.pendingState(sessionId, access),
+      )
+      access.config = next
+      this.agySessionConfigs.set(sessionId, next)
+      this.core.targets.get(sessionId)?.apply({
+        patches: [{ op: 'session.update', changes: { config: next } }],
+        effects: [],
+      })
+    }
   }
 
   /** The config Kettu last saw for agy session `sessionId`. */

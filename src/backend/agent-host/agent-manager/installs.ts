@@ -24,13 +24,21 @@ import {
 import { installManifestBinary, manifestUpdateCommand } from '../install/manifest-binary-update'
 import { uvxFetchArgs, writeUvxVersion } from '../install/uvx-install'
 import type { AgentManagerDeps } from './deps'
-import { type Harness, InstallCancelled } from './harness'
+import { type Harness, InstallCancelled } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { HostNetwork } from '../network'
+import { ProgramKeeper } from '../plugin-runtime/program-keeper'
 
 export class AgentInstalls {
   /** npm's configuration for the install window, by the keys asked, until the next redetect. */
   private readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
+
+  /** The way out to the internet, also for the programs that install and update agents. */
+  readonly network: HostNetwork
+
+  /** What the agents of plugins started, each to end with its agent as a plugin's programs do. */
+  readonly pluginTrees: ProgramKeeper | null
 
   constructor(
     private readonly deps: Pick<
@@ -40,6 +48,8 @@ export class AgentInstalls {
       | 'env'
       | 'installArchive'
       | 'installManifestBinary'
+      | 'network'
+      | 'trees'
       | 'isDesktopApp'
       | 'platform'
       | 'runProgram'
@@ -50,7 +60,16 @@ export class AgentInstalls {
       AgentParts,
       'adapters' | 'autoUpdates' | 'detection' | 'processes' | 'status' | 'tasks' | 'versions'
     >,
-  ) {}
+  ) {
+    this.pluginTrees = deps.trees
+      ? new ProgramKeeper({
+          platform: deps.platform,
+          control: deps.trees.control,
+          log: (level, message) => deps.diagnostics.log(level, message),
+        })
+      : null
+    this.network = deps.network ?? new HostNetwork({ env: deps.env, platform: deps.platform })
+  }
 
   /**
    * Removes what Kettu installed for the harness, and asks the harness's own installer to remove
@@ -364,7 +383,7 @@ export class AgentInstalls {
       })
     }
     const { platform, diagnostics } = this.deps
-    const env = this.deps.env.agentEnv()
+    const env = await this.network.toolEnv(harnessId)
     const uvx = await findCommand('uvx', {
       platform,
       env,
@@ -393,7 +412,7 @@ export class AgentInstalls {
     }
     this.parts.adapters.assertNoInstall(h)
     const version = choice.wanted
-    const args = uvxFetchArgs(launch.package, version)
+    const args = uvxFetchArgs(launch.package, version, launch.with)
     const command = formatCommand({ command: 'uvx', args }, platform)
     const timeoutMs = this.core.timings.installMs
     await this.parts.tasks.runTask(
@@ -510,7 +529,7 @@ export class AgentInstalls {
       this.parts.adapters.assertNoInstall(h)
       const { platform, diagnostics } = this.deps
       const home = os.homedir()
-      const env = this.deps.env.agentEnv()
+      const env = await this.network.toolEnv(h.def.id)
       const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
       if (
         configuredBinary &&
@@ -548,7 +567,7 @@ export class AgentInstalls {
             env,
             timeoutMs,
             signal,
-            fetch: this.core.net,
+            fetch: this.network.fetchFor(h.def.id),
             onOutput,
           })
           this.parts.detection.forgetCliVersions()
@@ -593,7 +612,7 @@ export class AgentInstalls {
           program: run.program,
           args: run.args,
           cwd: home,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(h.def.id),
           platform,
           timeoutMs,
           signal,
@@ -661,7 +680,8 @@ export class AgentInstalls {
           ...(archive.args ? { args: archive.args } : {}),
           ...(archive.bare ? { bare: true as const } : {}),
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(h.def.id),
+          fetch: this.network.fetchFor(h.def.id),
           timeoutMs,
           signal,
           onOutput,
@@ -683,7 +703,7 @@ export class AgentInstalls {
   }
 
   /** `npm prefix -g`, the folder global installs go to; null when npm does not say. */
-  private async npmPrefix(npm: string | null): Promise<string | null> {
+  async npmPrefix(npm: string | null): Promise<string | null> {
     if (!npm) return null
     const run = await (this.deps.runProgram ?? runProgram)({
       program: npm,

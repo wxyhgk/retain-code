@@ -39,10 +39,21 @@ function isAgyUsagePrompt(prompt: readonly PromptBlock[]): boolean {
 }
 
 /** 单个会话取消链路的关键时间点（单调时钟毫秒），用于定位取消卡顿阶段。 */
-interface AcpCancelTrace {
+export interface AcpCancelTrace {
   startedAt: number
   notifiedAt: number | null
   responseAt: number | null
+}
+
+/** Per-prompt cancellation guard covering all async preparation before `session/prompt` is dispatched. */
+export interface PendingPrompt {
+  cancelled: boolean
+  settled: boolean
+  waitingConfig: boolean
+  cancelledWhileWaitingConfig: boolean
+  cancelTrace: AcpCancelTrace | null
+  cancel(trace?: AcpCancelTrace | null): void
+  reject(error: unknown): void
 }
 
 function elapsedMs(start: number, end: number): number {
@@ -118,7 +129,7 @@ export class AcpTurns {
   /** goose's model calls of each prompt in flight, from its own notifications, by message id. */
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
   /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
-  private readonly cancelTraces = new Map<string, AcpCancelTrace>()
+  readonly cancelTraces = new Map<string, AcpCancelTrace>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -133,6 +144,7 @@ export class AcpTurns {
       | 'metrics'
       | 'plans'
       | 'replies'
+      | 'stores'
       | 'subagents'
       | 'updates'
       | 'usage'
@@ -174,28 +186,90 @@ export class AcpTurns {
     if (this.parts.hidden.isUnprompted(sessionId)) {
       throw new Error(`${this.deps.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
+    if (this.core.isClosed) {
+      throw new AgentRequestError('closed', 'The agent connection closed')
+    }
     this.parts.hidden.markPrompted(sessionId)
-    if (!(await this.parts.config.waitForPendingConfig(sessionId))) {
-      this.logCancelTiming(sessionId, {
-        stopReason: 'cancelled',
-        failed: false,
-        pendingSwitch: false,
-        cancelledWhileWaitingConfig: true,
-      })
+    const { pending, settled, finish } = this.parts.stores.beginPendingPrompt(sessionId)
+    const cancelledBeforePrompt = (): PromptResult => {
+      finish()
+      this.logCancelTiming(
+        sessionId,
+        {
+          stopReason: 'cancelled',
+          failed: false,
+          pendingSwitch: false,
+          ...(pending.cancelledWhileWaitingConfig ? { cancelledWhileWaitingConfig: true } : {}),
+        },
+        pending.cancelTrace,
+      )
       return { stopReason: 'cancelled', tokens: null, models: [] }
     }
-    await this.parts.agyModels.ensureAgyModelBeforePrompt(sessionId)
-    if (
-      this.core.codebuddy &&
-      !(await this.parts.config.ensureCodebuddyModelBeforePrompt(sessionId))
-    ) {
-      this.logCancelTiming(sessionId, {
-        stopReason: 'cancelled',
-        failed: false,
-        pendingSwitch: false,
-        cancelledWhileWaitingConfig: true,
-      })
-      return { stopReason: 'cancelled', tokens: null, models: [] }
+    const runPrePrompt = async (): Promise<'ready' | 'cancelled'> => {
+      pending.waitingConfig = true
+      const configReady = await this.parts.config.waitForPendingConfig(sessionId, pending, settled)
+      if (!configReady || pending.cancelled) return 'cancelled'
+      pending.waitingConfig = false
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      await this.parts.agyModels.ensureAgyModelBeforePrompt(sessionId, () => pending.settled)
+      if (pending.cancelled) return 'cancelled'
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      if (this.core.codebuddy && this.parts.config.codebuddyUnsyncedModels.has(sessionId)) {
+        pending.waitingConfig = true
+        const synced = await this.parts.config.ensureCodebuddyModelBeforePrompt(
+          sessionId,
+          pending,
+          settled,
+        )
+        if (!synced || pending.cancelled) return 'cancelled'
+        pending.waitingConfig = false
+      }
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      await this.parts.metrics.preparePrompt(sessionId, () => pending.settled)
+      if (pending.cancelled) return 'cancelled'
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      if (
+        this.parts.config.configQueues.has(sessionId) ||
+        this.parts.access.agyAccess.get(sessionId)?.restarting
+      ) {
+        pending.waitingConfig = true
+        const configReadyAfterMetrics = await this.parts.config.waitForPendingConfig(
+          sessionId,
+          pending,
+          settled,
+        )
+        if (!configReadyAfterMetrics || pending.cancelled) return 'cancelled'
+        pending.waitingConfig = false
+        if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+        await this.parts.metrics.preparePrompt(sessionId, () => pending.settled)
+        if (pending.cancelled) return 'cancelled'
+        if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      }
+      return 'ready'
+    }
+    try {
+      const prep = runPrePrompt()
+      // Avoid unhandled rejections if cancellation or connection close settles before in-flight prep fails.
+      prep.catch(() => {})
+      const outcome = await Promise.race([prep, settled])
+      if (outcome !== 'ready' || pending.cancelled) {
+        return cancelledBeforePrompt()
+      }
+    } catch (error) {
+      finish()
+      if (pending.cancelled) {
+        return cancelledBeforePrompt()
+      }
+      throw error
+    }
+    // Hand off synchronously to `this.core.prompting` and `this.sendPrompt` with no await gap so
+    // `cancel()` always sees either `pendingPrompts` or `prompting`.
+    finish()
+    if (pending.cancelled) {
+      return cancelledBeforePrompt()
+    }
+    if (this.core.isClosed) {
+      throw new AgentRequestError('closed', 'The agent connection closed')
     }
     this.cancelTraces.delete(sessionId)
     const planning =
@@ -206,6 +280,7 @@ export class AcpTurns {
     if (this.core.agy) {
       this.parts.replies.dropTurnNotice(sessionId)
       const state = this.parts.replies.agySuggestionOf(sessionId)
+      state.systemMessageStripper.reset()
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
@@ -233,6 +308,7 @@ export class AcpTurns {
     this.parts.waits.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
+    this.parts.metrics.acpMetrics?.onPromptStart(sessionId)
     let answer: ChainAnswer | null = null
     let markerSuggestion: PromptResult['markerSuggestion']
     let chunked: TokenTotals | null = null
@@ -247,12 +323,12 @@ export class AcpTurns {
     const resetForAgyRetry = (): void => {
       this.parts.replies.dropTurnNotice(sessionId)
       const state = this.parts.replies.agySuggestionOf(sessionId)
+      state.systemMessageStripper.reset()
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
     }
     try {
-      await this.parts.metrics.preparePrompt(sessionId)
       this.parts.metrics.onPromptStart(sessionId)
       for (;;) {
         let attempt: ChainAnswer
@@ -440,17 +516,18 @@ export class AcpTurns {
         this.parts.replies.endNotFoundRetry(sessionId)
         this.parts.replies.clearAgyCleanResume(sessionId)
         this.core.prompting.delete(sessionId)
-        this.parts.waits.onPromptEnd(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.parts.waits.onPromptEnd(sessionId, aborted)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
         this.gooseCalls.delete(sessionId)
-        const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.parts.commands.carryCommands(sessionId, aborted)
         this.parts.subagents.onPromptEnd(sessionId)
         // 同步占位后异步执行挂起的完全访问切换，避免重启进程阻塞 prompt() 退出与 cancel 收敛。
         pendingSwitch = this.parts.access.triggerSwitchPending(sessionId, { aborted })
         if (failed) {
+          this.parts.metrics.acpMetrics?.onPromptEnd(sessionId, 'error', null)
           this.logCancelTiming(sessionId, {
             stopReason: null,
             failed: true,
@@ -482,6 +559,8 @@ export class AcpTurns {
         }
         if (parsed.usage.limits.length > 0) {
           this.deps.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
+        } else if (parsed.adminManaged) {
+          this.deps.hooks.limitsAdminManaged?.(observedAt)
         }
         const target = this.core.targets.get(sessionId)
         if (parsed.context && target) {
@@ -587,10 +666,13 @@ export class AcpTurns {
       pendingSwitch: boolean
       cancelledWhileWaitingConfig?: boolean
     },
+    traceOverride?: AcpCancelTrace | null,
   ): void {
-    const trace = this.cancelTraces.get(sessionId)
+    const trace = traceOverride !== undefined ? traceOverride : this.cancelTraces.get(sessionId)
     if (!trace) return
-    this.cancelTraces.delete(sessionId)
+    if (traceOverride === undefined) {
+      this.cancelTraces.delete(sessionId)
+    }
     const exitAt = performance.now()
     const cancelNotifyMs =
       trace.notifiedAt !== null ? elapsedMs(trace.startedAt, trace.notifiedAt) : null
@@ -612,28 +694,42 @@ export class AcpTurns {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    this.parts.plans.clearAgyPlanTimer(sessionId)
     const collector = this.parts.hidden.collectorOf(sessionId)
     if (collector) collector.cancelled = true
-    const trace: AcpCancelTrace = {
-      startedAt: performance.now(),
-      notifiedAt: null,
-      responseAt: null,
-    }
-    this.cancelTraces.set(sessionId, trace)
+    const startedAt = performance.now()
     if (this.core.agy) {
       this.parts.replies.takePendingCompact(sessionId)
       this.parts.replies.cancelNotFoundRetry(sessionId)
       this.parts.replies.finishAgySuggestion(sessionId, this.core.targets.get(sessionId), 'abort')
     }
-    // 若当前没有已发出的 prompt，仅存在入口等待配置/重启的 prompt，直接取消等待而不误向重启中的进程发 cancel。
-    if (
-      !this.core.prompting.has(sessionId) &&
-      this.parts.config.cancelPromptConfigWaiters(sessionId)
-    ) {
+    const isPrompting = this.core.prompting.has(sessionId)
+    // 若当前没有已发出的 prompt，仅存在前置准备中的待发送 prompt，直接取消等待而不向后端提前发无效 cancel。
+    if (!isPrompting && this.parts.config.pendingPrompts.has(sessionId)) {
       const doneAt = performance.now()
-      trace.notifiedAt = doneAt
-      trace.responseAt = doneAt
+      this.parts.config.cancelPendingPrompts(sessionId, {
+        startedAt,
+        notifiedAt: doneAt,
+        responseAt: doneAt,
+      })
+      this.cancelTraces.delete(sessionId)
       return
+    }
+    if (this.parts.config.pendingPrompts.has(sessionId)) {
+      const doneAt = performance.now()
+      this.parts.config.cancelPendingPrompts(sessionId, {
+        startedAt,
+        notifiedAt: doneAt,
+        responseAt: doneAt,
+      })
+    }
+    const trace: AcpCancelTrace = {
+      startedAt,
+      notifiedAt: null,
+      responseAt: null,
+    }
+    if (isPrompting) {
+      this.cancelTraces.set(sessionId, trace)
     }
     await this.core.call(() =>
       this.core.connection.agent.notify(methods.agent.session.cancel, { sessionId }),

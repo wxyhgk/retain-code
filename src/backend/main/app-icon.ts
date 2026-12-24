@@ -1,10 +1,10 @@
-// Runtime app icon management: updates the macOS Dock icon, Linux window icons, and Windows
-// window/taskbar icons (including AppUserModel relaunch metadata and existing Windows shortcuts)
-// without modifying signed application bundles on disk.
+// Runtime app icon management: updates the macOS Dock icon (and optional opt-in macOS .app bundle
+// icon), Linux window icons and user .desktop launchers, and Windows window/taskbar icons
+// (including AppUserModel relaunch metadata and existing Windows shortcuts).
 
 import { existsSync, readdirSync } from 'node:fs'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import {
   app,
   nativeImage,
@@ -16,8 +16,21 @@ import {
   type ShortcutDetails,
 } from 'electron'
 import { PRODUCT_NAME } from '@shared/product'
+import type { AppIconBundleStatus } from '@shared/ipc'
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
 import { createLogger } from '../../common/node/log'
+import { createLinuxDesktopIconSync, type LinuxDesktopIconSyncRequest } from './linux-desktop-icon'
+import {
+  createMacBundleIconSync,
+  MAC_BUNDLE_ICON_STAMP_FILE,
+  type MacBundleIconSyncRequest,
+} from './mac-bundle-icon'
+import {
+  createWindowsThemeIconStore,
+  isWindowsThemeIcon,
+  WINDOWS_THEME_ICON_DIR,
+  type WindowsThemeIcon,
+} from './windows-theme-icon'
 
 const log = createLogger('app-icon')
 
@@ -167,7 +180,7 @@ export function quoteWindowsCommand(execPath: string): string {
  * live or relaunched taskbar icon with a cached or read-only Start Menu shortcut icon.
  */
 export function windowsWindowAppId(
-  icon: AppIcon,
+  icon: string,
   baseAppId: string,
   pinnedAppId: string | null,
 ): string {
@@ -206,6 +219,23 @@ export interface WindowsShortcutSyncDeps {
 export interface WindowsShortcutSyncResult {
   pinnedAppId: string | null
   updated: string[]
+  /** Icon files Kettu's shortcuts still point to, such as one that could not be rewritten. */
+  iconsInUse: string[]
+}
+
+/**
+ * Whether Kettu may change a shortcut's icon. One with arguments or with an icon from elsewhere was
+ * made or changed by the user.
+ */
+function isOwnWindowsShortcut(details: ShortcutDetails, execPath: string): boolean {
+  if (details.args?.trim()) return false
+  if (!details.icon?.trim()) return true
+  const icon = normalizeWindowsPath(details.icon)
+  return (
+    win32.basename(icon) === win32.basename(normalizeWindowsPath(execPath)) ||
+    /\\resources\\app-icons\\[^\\]+\.ico$/.test(icon) ||
+    isWindowsThemeIcon(icon)
+  )
 }
 
 // The shortcuts an installer made before the app was renamed, which an update may leave.
@@ -286,7 +316,7 @@ export function windowsShortcutCandidates(
  * pinned taskbar shortcuts reflect the chosen `.ico` without modifying their AppUserModelID.
  */
 export function syncWindowsShortcuts(
-  icon: AppIcon,
+  icon: string,
   icoPath: string | null,
   deps: WindowsShortcutSyncDeps,
 ): WindowsShortcutSyncResult {
@@ -301,6 +331,7 @@ export function syncWindowsShortcuts(
 
   let pinnedAppId: string | null = null
   const updated: string[] = []
+  const iconsInUse: string[] = []
 
   for (const candidate of candidates) {
     let details: ShortcutDetails
@@ -316,7 +347,10 @@ export function syncWindowsShortcuts(
       pinnedAppId = details.appUserModelId?.trim() || deps.baseAppId
     }
 
-    if (!desiredIcon) continue
+    if (!desiredIcon || !isOwnWindowsShortcut(details, deps.execPath)) {
+      if (details.icon) iconsInUse.push(details.icon)
+      continue
+    }
 
     const currentIndex = details.iconIndex ?? 0
     const alreadyMatches = isDefault
@@ -324,20 +358,22 @@ export function syncWindowsShortcuts(
       : sameWindowsPath(details.icon, desiredIcon) && currentIndex === 0
     if (alreadyMatches) continue
 
+    let written = false
     try {
-      const ok = deps.writeShortcutLink(candidate.path, 'update', {
+      written = deps.writeShortcutLink(candidate.path, 'update', {
         target: details.target,
         icon: desiredIcon,
         iconIndex: 0,
       })
-      if (ok) updated.push(candidate.path)
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error)
       deps.warn(`Could not update Windows shortcut icon at ${candidate.path}: ${message}`)
     }
+    if (written) updated.push(candidate.path)
+    else if (details.icon) iconsInUse.push(details.icon)
   }
 
-  return { pinnedAppId, updated }
+  return { pinnedAppId, updated, iconsInUse }
 }
 
 export type WindowIconTarget = Pick<BrowserWindow, 'isDestroyed'> &
@@ -358,9 +394,18 @@ export interface AppIconDeps {
   onPinnedAppIdChanged?: (pinnedAppId: string | null) => void
   appName?: string
   execPath?: string
-  syncWindowsShortcuts?: (icon: AppIcon, icoPath: string | null) => WindowsShortcutSyncResult
+  syncWindowsShortcuts?: (icon: string, icoPath: string | null) => WindowsShortcutSyncResult
+  prepareWindowsThemeIcon?: (sourcePath: string) => Promise<WindowsThemeIcon | null>
+  pruneWindowsThemeIcons?: (keep: readonly string[]) => Promise<void>
+  flushWindowsThemeIcons?: () => Promise<void>
   syncMacDockPlugin?: (state: MacDockIconState) => void
   flushMacDockPlugin?: () => Promise<void>
+  initialMacSyncAppBundleIcon?: boolean
+  syncMacBundleIcon?: (request: MacBundleIconSyncRequest) => void
+  flushMacBundleIcon?: () => Promise<void>
+  macBundleIconStatus?: () => AppIconBundleStatus
+  syncLinuxDesktopIcon?: (request: LinuxDesktopIconSyncRequest) => void
+  flushLinuxDesktopIcon?: () => Promise<void>
   onWindowTaskbarChanged?: (window: WindowIconTarget) => void
   warn: (message: string) => void
 }
@@ -380,8 +425,23 @@ export class AppIconController {
   private themeIconPath: string | null = null
   private themeIconCache: { path: string; image: NativeImage } | null = null
   private appliedState: { icon: AppIcon; themeIconPath: string | null } | null = null
-  private lastSyncedShortcut: { icon: AppIcon; icoPath: string | null } | null = null
+  private requestedThemeIconPath: string | null = null
+  private windowsThemeIcon: WindowsThemeIcon | null = null
+  private windowsThemeIconPending = false
+  private lastSyncedShortcut: {
+    icon: string
+    icoPath: string | null
+    iconsInUse: readonly string[]
+  } | null = null
   private lastSyncedMacDock: MacDockIconState | null = null
+  private macBundleIconEnabled: boolean
+  private macBundleWasEverEnabled: boolean
+  private lastSyncedMacBundle: { enabled: boolean; imagePath: string | null } | null = null
+  private lastSyncedLinuxDesktop: {
+    icon: AppIcon
+    sourcePath: string | null
+    isThemeIcon: boolean
+  } | null = null
   private dockCustomized = false
   private pinnedAppId: string | null
   private readonly cache = new Map<string, NativeImage>()
@@ -390,6 +450,8 @@ export class AppIconController {
   constructor(private readonly deps: AppIconDeps) {
     const cached = deps.initialPinnedAppId?.trim()
     this.pinnedAppId = cached ? cached : null
+    this.macBundleIconEnabled = deps.initialMacSyncAppBundleIcon === true
+    this.macBundleWasEverEnabled = this.macBundleIconEnabled
   }
 
   current(): AppIcon {
@@ -398,10 +460,56 @@ export class AppIconController {
 
   /** Applies an opt-in theme-supplied app icon file path, or null to restore the built-in icon. */
   setThemeIcon(filePath: string | null): void {
-    if (filePath === this.themeIconPath) return
+    if (filePath === this.requestedThemeIconPath) return
+    this.requestedThemeIconPath = filePath
+    const prepare = this.deps.prepareWindowsThemeIcon
+    if (this.deps.platform !== 'win32' || !prepare) {
+      this.useThemeIcon(filePath)
+      return
+    }
+    if (filePath === null) {
+      this.useWindowsThemeIcon(null, null)
+      return
+    }
+    // The current icon stays until the `.ico` is ready, so windows, taskbar and shortcuts change
+    // together; without one they all show the built-in icon.
+    this.windowsThemeIconPending = true
+    void prepare(filePath).then((icon) => {
+      if (this.requestedThemeIconPath !== filePath) return
+      this.useWindowsThemeIcon(icon ? filePath : null, icon)
+    })
+  }
+
+  private useThemeIcon(filePath: string | null): void {
     this.themeIconPath = filePath
     this.themeIconCache = null
     this.apply(this.selected)
+  }
+
+  private useWindowsThemeIcon(filePath: string | null, icon: WindowsThemeIcon | null): void {
+    this.windowsThemeIconPending = false
+    this.windowsThemeIcon = icon
+    this.useThemeIcon(filePath)
+    this.pruneWindowsThemeIcons()
+  }
+
+  /** Removes the icons of earlier themes once no shortcut of Kettu's points to them. */
+  private pruneWindowsThemeIcons(): void {
+    if (this.windowsThemeIconPending || !this.deps.pruneWindowsThemeIcons) return
+    if (this.deps.isPackaged && this.lastSyncedShortcut === null) return
+    void this.deps.pruneWindowsThemeIcons([
+      ...(this.windowsThemeIcon ? [this.windowsThemeIcon.path] : []),
+      ...(this.lastSyncedShortcut?.iconsInUse ?? []),
+    ])
+  }
+
+  /** The icon for the Windows taskbar and shortcuts: the theme's, or else the built-in one. */
+  private windowsShellIcon(icon: AppIcon): { icon: string; icoPath: string | null } {
+    if (this.windowsThemeIcon && this.loadThemeIcon()) {
+      return { icon: this.windowsThemeIcon.id, icoPath: this.windowsThemeIcon.path }
+    }
+    const effectiveIcon = this.loadWithFallback(icon)?.icon ?? icon
+    return { icon: effectiveIcon, icoPath: this.resolveWindowsIcoPath(effectiveIcon) }
   }
 
   /** Icon image for a newly constructed BrowserWindow on Windows and Linux; null on macOS. */
@@ -419,28 +527,51 @@ export class AppIconController {
    */
   applyToWindow(window: WindowIconTarget, icon: AppIcon = this.selected): void {
     if (this.deps.platform !== 'win32' || window.isDestroyed()) return
-    const loaded = this.loadWithFallback(icon)
-    const effectiveIcon = loaded?.icon ?? icon
-    const icoPath = this.resolveWindowsIcoPath(effectiveIcon)
-    this.applyWindowsAppDetails(window, effectiveIcon, icoPath)
+    const shellIcon = this.windowsShellIcon(icon)
+    this.applyWindowsAppDetails(window, shellIcon.icon, shellIcon.icoPath)
   }
 
   /** Updates the Dock icon on macOS, or every open app window's icon on Windows and Linux. */
-  apply(raw: AppIcon | string, options?: { deferShortcutSync?: boolean }): void {
+  apply(
+    raw: AppIcon | string,
+    options?: { deferShortcutSync?: boolean; macSyncAppBundleIcon?: boolean },
+  ): void {
     const icon = normalizeAppIcon(raw) ?? DEFAULT_SETTINGS.appearance.appIcon
     this.selected = icon
     const deferShortcutSync = options?.deferShortcutSync === true
+    const prevBundleEnabled = this.macBundleIconEnabled
+    if (options?.macSyncAppBundleIcon !== undefined) {
+      this.macBundleIconEnabled = options.macSyncAppBundleIcon
+      if (this.macBundleIconEnabled) this.macBundleWasEverEnabled = true
+    }
+    const bundleEnabledChanged = this.macBundleIconEnabled !== prevBundleEnabled
     const shortcutSyncPending =
       !deferShortcutSync &&
       this.deps.platform === 'win32' &&
       this.deps.isPackaged &&
       Boolean(this.deps.syncWindowsShortcuts) &&
       this.lastSyncedShortcut === null
+    const macBundleSyncPending =
+      !deferShortcutSync &&
+      this.deps.platform === 'darwin' &&
+      this.deps.isPackaged &&
+      Boolean(this.deps.syncMacBundleIcon) &&
+      this.macBundleIconEnabled &&
+      this.lastSyncedMacBundle === null
+    const linuxDesktopSyncPending =
+      !deferShortcutSync &&
+      this.deps.platform === 'linux' &&
+      this.deps.isPackaged &&
+      Boolean(this.deps.syncLinuxDesktopIcon) &&
+      this.lastSyncedLinuxDesktop === null
     if (
       this.appliedState !== null &&
       this.appliedState.icon === icon &&
       this.appliedState.themeIconPath === this.themeIconPath &&
-      !shortcutSyncPending
+      !shortcutSyncPending &&
+      !bundleEnabledChanged &&
+      !macBundleSyncPending &&
+      !linuxDesktopSyncPending
     ) {
       return
     }
@@ -452,6 +583,7 @@ export class AppIconController {
         this.deps.setDockIcon(themeImage)
         this.dockCustomized = true
         this.syncMacDockPluginIfNeeded({ icon, themeIconPath: this.themeIconPath })
+        this.syncMacBundleIconIfNeeded(this.themeIconPath, deferShortcutSync)
         return
       }
       if (icon === 'kettu' && this.deps.isPackaged) {
@@ -462,6 +594,7 @@ export class AppIconController {
           this.dockCustomized = false
         }
         this.syncMacDockPluginIfNeeded({ icon: 'kettu', themeIconPath: null })
+        this.syncMacBundleIconIfNeeded(null, deferShortcutSync)
         return
       }
       const loaded = this.loadWithFallback(icon)
@@ -469,21 +602,29 @@ export class AppIconController {
       this.deps.setDockIcon(loaded.image)
       this.dockCustomized = loaded.icon !== 'kettu' || !this.deps.isPackaged
       this.syncMacDockPluginIfNeeded({ icon: loaded.icon, themeIconPath: null })
+      const bundleImagePath =
+        loaded.icon === 'kettu' ? null : this.deps.resolvePath(loaded.icon, 'darwin')
+      this.syncMacBundleIconIfNeeded(bundleImagePath, deferShortcutSync)
       return
     }
 
     const loaded = themeImage ? { icon, image: themeImage } : this.loadWithFallback(icon)
     const effectiveIcon = loaded?.icon ?? icon
-    const icoPath =
-      this.deps.platform === 'win32' ? this.resolveWindowsIcoPath(effectiveIcon) : null
+    const shellIcon = this.deps.platform === 'win32' ? this.windowsShellIcon(icon) : null
+
+    if (!deferShortcutSync && shellIcon && this.deps.isPackaged && this.deps.syncWindowsShortcuts) {
+      this.syncWindowsShortcutsIfNeeded(shellIcon.icon, shellIcon.icoPath)
+    }
 
     if (
       !deferShortcutSync &&
-      this.deps.platform === 'win32' &&
+      this.deps.platform === 'linux' &&
       this.deps.isPackaged &&
-      this.deps.syncWindowsShortcuts
+      this.deps.syncLinuxDesktopIcon
     ) {
-      this.syncWindowsShortcutsIfNeeded(effectiveIcon, icoPath)
+      this.syncLinuxDesktopIconIfNeeded(
+        this.buildLinuxDesktopSyncRequest(effectiveIcon, themeImage !== null),
+      )
     }
 
     for (const window of this.deps.getWindows()) {
@@ -498,15 +639,60 @@ export class AppIconController {
           this.deps.warn(`Could not set window icon: ${message}`)
         }
       }
-      if (this.deps.platform === 'win32') {
-        if (this.applyWindowsAppDetails(window, effectiveIcon, icoPath)) updated = true
+      if (shellIcon) {
+        if (this.applyWindowsAppDetails(window, shellIcon.icon, shellIcon.icoPath)) updated = true
         if (updated) this.deps.onWindowTaskbarChanged?.(window)
       }
     }
   }
 
-  /** Runs deferred Windows shortcut sync after first paint, refreshing AppDetails if pinned id changed. */
+  /**
+   * Runs deferred Windows shortcut sync or opt-in macOS `.app` bundle icon sync after first paint.
+   */
   syncShortcuts(): void {
+    if (this.deps.platform === 'darwin') {
+      if (
+        !this.deps.isPackaged ||
+        !this.deps.syncMacBundleIcon ||
+        !this.macBundleIconEnabled ||
+        this.lastSyncedMacBundle !== null
+      ) {
+        return
+      }
+      const themeImg = this.loadThemeIcon()
+      let bundleImagePath: string | null
+      if (themeImg && this.themeIconPath) {
+        bundleImagePath = this.themeIconPath
+      } else {
+        const loaded = this.selected === 'kettu' ? null : this.loadWithFallback(this.selected)
+        const effectiveIcon = loaded?.icon ?? this.selected
+        bundleImagePath =
+          effectiveIcon === 'kettu' ? null : this.deps.resolvePath(effectiveIcon, 'darwin')
+      }
+      this.lastSyncedMacBundle = { enabled: true, imagePath: bundleImagePath }
+      this.deps.syncMacBundleIcon({
+        enabled: true,
+        imagePath: bundleImagePath,
+        startupCheck: true,
+      })
+      return
+    }
+    if (this.deps.platform === 'linux') {
+      if (
+        !this.deps.isPackaged ||
+        !this.deps.syncLinuxDesktopIcon ||
+        this.lastSyncedLinuxDesktop !== null
+      ) {
+        return
+      }
+      const themeImg = this.loadThemeIcon()
+      const loaded = themeImg ? { icon: this.selected } : this.loadWithFallback(this.selected)
+      const effectiveIcon = loaded?.icon ?? this.selected
+      this.syncLinuxDesktopIconIfNeeded(
+        this.buildLinuxDesktopSyncRequest(effectiveIcon, themeImg !== null),
+      )
+      return
+    }
     if (
       this.deps.platform !== 'win32' ||
       !this.deps.isPackaged ||
@@ -514,25 +700,97 @@ export class AppIconController {
     ) {
       return
     }
-    const loaded = this.loadThemeIcon()
-      ? { icon: this.selected }
-      : this.loadWithFallback(this.selected)
-    const effectiveIcon = loaded?.icon ?? this.selected
-    const icoPath = this.resolveWindowsIcoPath(effectiveIcon)
+    // The theme's icon syncs them itself once it is ready.
+    if (this.windowsThemeIconPending) return
+    const shellIcon = this.windowsShellIcon(this.selected)
     const prevPinnedAppId = this.pinnedAppId
-    if (!this.syncWindowsShortcutsIfNeeded(effectiveIcon, icoPath)) return
+    this.syncWindowsShortcutsIfNeeded(shellIcon.icon, shellIcon.icoPath)
+    this.pruneWindowsThemeIcons()
     if (this.pinnedAppId === prevPinnedAppId) return
     for (const window of this.deps.getWindows()) {
       if (window.isDestroyed()) continue
-      if (this.applyWindowsAppDetails(window, effectiveIcon, icoPath)) {
+      if (this.applyWindowsAppDetails(window, shellIcon.icon, shellIcon.icoPath)) {
         this.deps.onWindowTaskbarChanged?.(window)
       }
     }
   }
 
-  /** Waits for any in-flight macOS Dock tile state write to finish before quitting. */
+  /** Latest status of the opt-in macOS `.app` bundle icon sync. */
+  bundleIconStatus(): AppIconBundleStatus {
+    if (this.deps.platform !== 'darwin') return 'unsupported'
+    if (!this.deps.isPackaged) return 'not-packaged'
+    return this.deps.macBundleIconStatus?.() ?? 'idle'
+  }
+
+  /** Waits for any in-flight macOS, Linux or Windows icon write to finish before quitting. */
   flush(): Promise<void> {
-    return this.deps.flushMacDockPlugin?.() ?? Promise.resolve()
+    return Promise.all([
+      this.deps.flushMacDockPlugin?.() ?? Promise.resolve(),
+      this.deps.flushMacBundleIcon?.() ?? Promise.resolve(),
+      this.deps.flushLinuxDesktopIcon?.() ?? Promise.resolve(),
+      this.deps.flushWindowsThemeIcons?.() ?? Promise.resolve(),
+    ]).then(() => undefined)
+  }
+
+  private buildLinuxDesktopSyncRequest(
+    effectiveIcon: AppIcon,
+    useThemeIcon: boolean,
+  ): LinuxDesktopIconSyncRequest {
+    const defaultSourcePath = this.deps.resolvePath(DEFAULT_SETTINGS.appearance.appIcon, 'linux')
+    if (useThemeIcon && this.themeIconPath) {
+      return {
+        icon: effectiveIcon,
+        sourcePath: this.themeIconPath,
+        isThemeIcon: true,
+        defaultSourcePath,
+      }
+    }
+    return {
+      icon: effectiveIcon,
+      sourcePath: this.deps.resolvePath(effectiveIcon, 'linux'),
+      isThemeIcon: false,
+      defaultSourcePath,
+    }
+  }
+
+  private syncLinuxDesktopIconIfNeeded(request: LinuxDesktopIconSyncRequest): void {
+    if (!this.deps.isPackaged || !this.deps.syncLinuxDesktopIcon) return
+    if (
+      this.lastSyncedLinuxDesktop !== null &&
+      this.lastSyncedLinuxDesktop.icon === request.icon &&
+      this.lastSyncedLinuxDesktop.sourcePath === request.sourcePath &&
+      this.lastSyncedLinuxDesktop.isThemeIcon === request.isThemeIcon
+    ) {
+      return
+    }
+    this.lastSyncedLinuxDesktop = {
+      icon: request.icon,
+      sourcePath: request.sourcePath,
+      isThemeIcon: request.isThemeIcon,
+    }
+    this.deps.syncLinuxDesktopIcon(request)
+  }
+
+  private syncMacBundleIconIfNeeded(imagePath: string | null, defer: boolean): void {
+    if (!this.deps.isPackaged || !this.deps.syncMacBundleIcon) return
+    if (defer) return
+    if (!this.macBundleIconEnabled && !this.macBundleWasEverEnabled) return
+    const nextImagePath = this.macBundleIconEnabled ? imagePath : null
+    if (
+      this.lastSyncedMacBundle !== null &&
+      this.lastSyncedMacBundle.enabled === this.macBundleIconEnabled &&
+      this.lastSyncedMacBundle.imagePath === nextImagePath
+    ) {
+      return
+    }
+    this.lastSyncedMacBundle = {
+      enabled: this.macBundleIconEnabled,
+      imagePath: nextImagePath,
+    }
+    this.deps.syncMacBundleIcon({
+      enabled: this.macBundleIconEnabled,
+      imagePath: nextImagePath,
+    })
   }
 
   private syncMacDockPluginIfNeeded(state: MacDockIconState): void {
@@ -548,28 +806,27 @@ export class AppIconController {
     this.deps.syncMacDockPlugin(state)
   }
 
-  private syncWindowsShortcutsIfNeeded(effectiveIcon: AppIcon, icoPath: string | null): boolean {
-    if (!this.deps.syncWindowsShortcuts) return false
+  private syncWindowsShortcutsIfNeeded(effectiveIcon: string, icoPath: string | null): void {
+    if (!this.deps.syncWindowsShortcuts) return
     if (
       this.lastSyncedShortcut !== null &&
       this.lastSyncedShortcut.icon === effectiveIcon &&
       this.lastSyncedShortcut.icoPath === icoPath
     ) {
-      return false
+      return
     }
     const prevPinnedAppId = this.pinnedAppId
     const result = this.deps.syncWindowsShortcuts(effectiveIcon, icoPath)
-    this.lastSyncedShortcut = { icon: effectiveIcon, icoPath }
+    this.lastSyncedShortcut = { icon: effectiveIcon, icoPath, iconsInUse: result.iconsInUse }
     this.pinnedAppId = result.pinnedAppId
     if (result.pinnedAppId !== prevPinnedAppId) {
       this.deps.onPinnedAppIdChanged?.(result.pinnedAppId)
     }
-    return true
   }
 
   private applyWindowsAppDetails(
     window: WindowIconTarget,
-    effectiveIcon: AppIcon,
+    effectiveIcon: string,
     icoPath: string | null,
   ): boolean {
     if (window.isDestroyed() || typeof window.setAppDetails !== 'function' || !icoPath) {
@@ -663,7 +920,7 @@ export class AppIconController {
   }
 }
 
-function safeAppPath(name: 'appData' | 'desktop'): string | null {
+function safeAppPath(name: 'appData' | 'desktop' | 'home'): string | null {
   try {
     return app.getPath(name)
   } catch {
@@ -693,6 +950,7 @@ let controller: AppIconController | null = null
 export interface InitAppIconOptions<T extends WindowIconTarget = WindowIconTarget> {
   appUserModelId?: string
   initialPinnedAppId?: string | null
+  initialMacSyncAppBundleIcon?: boolean
   onPinnedAppIdChanged?: (pinnedAppId: string | null) => void
   onWindowTaskbarChanged?: (window: T) => void
 }
@@ -718,6 +976,38 @@ export function initAppIcon<T extends WindowIconTarget>(
           (message) => log.warn(message),
         )
       : null
+  const macBundleSync =
+    process.platform === 'darwin'
+      ? createMacBundleIconSync({
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+          appVersion: app.getVersion(),
+          stampPath: join(app.getPath('userData'), MAC_BUNDLE_ICON_STAMP_FILE),
+          warn: (message) => log.warn(message),
+        })
+      : null
+  const linuxDesktopSync =
+    process.platform === 'linux'
+      ? createLinuxDesktopIconSync({
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+          appImage: process.env['APPIMAGE'],
+          env: process.env,
+          home: safeAppPath('home') ?? process.env['HOME'] ?? '',
+          convertToPng: (filePath) => {
+            const image = nativeImage.createFromPath(filePath)
+            return image.isEmpty() ? null : image.toPNG()
+          },
+          warn: (message) => log.warn(message),
+        })
+      : null
+  const windowsThemeIcons =
+    process.platform === 'win32'
+      ? createWindowsThemeIconStore({
+          dir: join(app.getPath('userData'), WINDOWS_THEME_ICON_DIR),
+          warn: (message) => log.warn(message),
+        })
+      : null
   controller = new AppIconController({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -730,11 +1020,19 @@ export function initAppIcon<T extends WindowIconTarget>(
     getWindows,
     appUserModelId: baseAppId,
     initialPinnedAppId: options?.initialPinnedAppId,
+    initialMacSyncAppBundleIcon: options?.initialMacSyncAppBundleIcon,
     onPinnedAppIdChanged: options?.onPinnedAppIdChanged,
     appName: PRODUCT_NAME,
     execPath: process.execPath,
     syncMacDockPlugin: macDockSync ? (state) => macDockSync.sync(state) : undefined,
     flushMacDockPlugin: macDockSync ? () => macDockSync.flush() : undefined,
+    syncMacBundleIcon: macBundleSync ? (request) => macBundleSync.sync(request) : undefined,
+    flushMacBundleIcon: macBundleSync ? () => macBundleSync.flush() : undefined,
+    macBundleIconStatus: macBundleSync ? () => macBundleSync.status() : undefined,
+    syncLinuxDesktopIcon: linuxDesktopSync
+      ? (request) => linuxDesktopSync.sync(request)
+      : undefined,
+    flushLinuxDesktopIcon: linuxDesktopSync ? () => linuxDesktopSync.flush() : undefined,
     syncWindowsShortcuts: (icon, icoPath) =>
       syncWindowsShortcuts(icon, icoPath, {
         execPath: process.execPath,
@@ -748,6 +1046,9 @@ export function initAppIcon<T extends WindowIconTarget>(
           shell.writeShortcutLink(shortcutPath, operation, details),
         warn: (message) => log.warn(message),
       }),
+    prepareWindowsThemeIcon: windowsThemeIcons?.prepare,
+    pruneWindowsThemeIcons: windowsThemeIcons?.prune,
+    flushWindowsThemeIcons: windowsThemeIcons?.flush,
     onWindowTaskbarChanged: onWindowTaskbarChanged
       ? (window) => onWindowTaskbarChanged(window as T)
       : undefined,
@@ -756,7 +1057,10 @@ export function initAppIcon<T extends WindowIconTarget>(
   return controller
 }
 
-export function applyAppIcon(icon: AppIcon, options?: { deferShortcutSync?: boolean }): void {
+export function applyAppIcon(
+  icon: AppIcon,
+  options?: { deferShortcutSync?: boolean; macSyncAppBundleIcon?: boolean },
+): void {
   controller?.apply(icon, options)
 }
 
@@ -774,6 +1078,11 @@ export function currentWindowIcon(): NativeImage | null {
 
 export function applyWindowAppIcon(window: WindowIconTarget): void {
   controller?.applyToWindow(window)
+}
+
+export function getMacBundleIconStatus(): AppIconBundleStatus {
+  if (process.platform !== 'darwin') return 'unsupported'
+  return controller?.bundleIconStatus() ?? (app.isPackaged ? 'idle' : 'not-packaged')
 }
 
 export function flushAppIconSync(): Promise<void> {

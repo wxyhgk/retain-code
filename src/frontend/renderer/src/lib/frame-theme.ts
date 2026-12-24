@@ -1,7 +1,8 @@
-import type { GenUiHostTheme } from '@shared/genui'
+// The theme as a document in a frame of its own gets it: the mode and the values of the tokens it
+// may use. A frame shares no style with the window, so it is told of every change.
 
-/** The theme tokens a sandboxed page of Kettu's gets, so it draws in the app's colors. */
-const THEME_TOKEN_NAMES = [
+/** Kettu's colors, by what they are for. */
+export const THEME_COLOR_TOKENS = [
   '--bg-app',
   '--bg-surface',
   '--bg-subtle',
@@ -31,33 +32,26 @@ const THEME_TOKEN_NAMES = [
   '--agent-teal',
 ] as const
 
-export function readHostTheme(): GenUiHostTheme {
+export interface FrameThemeValues {
+  mode: 'light' | 'dark'
+  tokens: Record<string, string>
+}
+
+/** The theme now, with the values of `names`. */
+export function readFrameTheme(names: readonly string[]): FrameThemeValues {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return { mode: 'light', vars: {} }
+    return { mode: 'light', tokens: {} }
   }
   const root = document.documentElement
   const attr = root.getAttribute('data-theme')
-  const mode: 'light' | 'dark' =
+  const dark =
     attr === 'dark' ||
     (attr !== 'light' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-      ? 'dark'
-      : 'light'
   const style = window.getComputedStyle(root)
-  const vars: Record<string, string> = {}
-  for (const name of THEME_TOKEN_NAMES) {
-    const val = style.getPropertyValue(name).trim()
-    if (val) vars[name] = val
+  const tokens: Record<string, string> = {}
+  for (const name of names) {
+    const value = style.getPropertyValue(name).trim()
+    if (value) tokens[name] = value
   }
-  return { mode, vars }
-}
-
-/** Calls back on each change of the theme in use; returns the call that stops it. */
-export function onHostThemeChange(changed: () => void): () => void {
-  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return () => {}
-  const observer = new MutationObserver(changed)
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme', 'class', 'style'],
-  })
-  return () => observer.disconnect()
+  return { mode: dark ? 'dark' : 'light', tokens }
 }

@@ -2,8 +2,7 @@
 // and queued messages are steered in. A Bot's wake-up turn whose agent has gone silent is given up
 // and tried again.
 
-import type { StopReason } from '@shared/thread'
-import { agentEntryBefore } from '../artifacts/entries'
+import type { StopReason, TurnWaitState } from '@shared/thread'
 import { changedFiles, replySummary, turnEndedSoundScenario } from '../turns/attention'
 import type { AgentConnection, PromptResult } from '../connection'
 import {
@@ -15,23 +14,24 @@ import { t } from '../i18n'
 import { isSleepToolEntry } from '../turns/interruptible-wait'
 import type { SessionManagerDeps } from './deps'
 import type { Live, SilentStallState, Turn } from './live'
-import { canSend } from './records'
-import { callsRunningOn, knownUsed } from './thread-entries'
 import { BotReportStallError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { hasBlockingThreadEntryForModelWait, sameTurnWait } from './effects'
-import type { TurnWaitState } from '@shared/thread'
-import type { MapperEffect } from '../session-updates'
-import { sanitizeModelRetryError } from '../session-updates'
-
-function turnEndText(stopReason: StopReason): string {
-  return t(`attention.turnEnd.${stopReason}`)
-}
+import { type MapperEffect, sanitizeModelRetryError } from '../session-updates'
+import { canSend, callsRunningOn } from './agent-tasks'
+import { knownUsed, modelOf } from './usage-values'
+import { hasBlockingThreadEntryForModelWait, sameTurnWait } from './thread-activity'
+import type { ResponseStep } from '@shared/turn-phase'
+import { segmentEnd } from './round-breaks'
+import { turnEndText } from './notices'
+import { backgroundTaskCount } from '@shared/agent-host'
 
 export class SessionWaits {
   constructor(
-    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'cards' | 'diagnostics' | 'events'>,
+    private readonly deps: Pick<
+      SessionManagerDeps,
+      'agents' | 'cards' | 'diagnostics' | 'events' | 'onBotWorkActivity'
+    >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
@@ -42,6 +42,7 @@ export class SessionWaits {
       | 'interSession'
       | 'queue'
       | 'recovery'
+      | 'runningTurns'
       | 'subagents'
       | 'turns'
       | 'viewers'
@@ -220,7 +221,9 @@ export class SessionWaits {
       const existing = live.thread.session.modelWait ?? null
       const next: TurnWaitState = existing
         ? { ...existing, since: existing.since || turn.lastActivityAt }
-        : { since: turn.lastActivityAt }
+        : turn.lastOutputAt !== null
+          ? { since: turn.lastOutputAt, responded: true }
+          : { since: turn.lastActivityAt }
       this.setModelWait(live, next)
     }, remaining)
     timer.unref?.()
@@ -228,14 +231,29 @@ export class SessionWaits {
   }
 
   /** Records substantive model/tool activity, clears any active `modelWait`, and re-arms silence tracking when idle-between-steps. */
-  noteModelActivity(live: Live, turn: Turn | null, options?: { deferTouch?: boolean }): boolean {
+  noteModelActivity(
+    live: Live,
+    turn: Turn | null,
+    options?: {
+      deferTouch?: boolean
+      skipBotWorkNotify?: boolean
+      /** What the activity was; without it, the next response has yet to start. */
+      step?: ResponseStep | null
+    },
+  ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
+    this.parts.runningTurns.given(turn)
     turn.lastActivityAt = this.core.now()
+    if (options?.step === 'output') turn.lastOutputAt = turn.lastActivityAt
+    else if (options?.step !== null) turn.lastOutputAt = null
     const cleared = this.setModelWait(live, null, options)
     if (this.isBlockedFromModelWait(live)) {
       this.disarmModelWait(turn)
     } else {
       this.armModelWait(live, turn)
+    }
+    if (options?.skipBotWorkNotify !== true && live.record.origin === 'bot_work') {
+      this.deps.onBotWorkActivity?.(live.id, 'activity')
     }
     return cleared
   }
@@ -457,21 +475,7 @@ export class SessionWaits {
     turn.settledByWait = true
     const id = this.core.nextId(live)
     turn.waitingTurnEndId = id
-    const currentUsage = live.thread.session.usage
-    const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
-    this.core.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'turn_end',
-          id,
-          stopReason: 'end_turn',
-          durationMs: Math.max(0, now - turn.segmentStartedAt),
-          after: agentEntryBefore(live.thread),
-          ...(used ? { used } : {}),
-        },
-      },
-    ])
+    this.core.emit(live, [segmentEnd(live, turn, id, now)])
   }
 
   /**
@@ -514,17 +518,20 @@ export class SessionWaits {
   ): void {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+    const backgroundTasks = backgroundTaskCount(this.parts.activity.stillRunning(live))
     const attentionMeta =
-      changed > 0 || soundScenario
+      changed > 0 || backgroundTasks > 0 || soundScenario
         ? {
             ...(changed > 0 ? { changedFiles: changed } : {}),
+            ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
             ...(soundScenario ? { soundScenario } : {}),
           }
         : undefined
     this.deps.events.attention(
       live.id,
       'turn-ended',
-      stopReason === 'end_turn'
+      // With work left in the background the session is not done, and every surface shows this title.
+      stopReason === 'end_turn' && backgroundTasks === 0
         ? t('attention.done', { title: this.core.titleOf(live) })
         : this.core.titleOf(live),
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
@@ -601,7 +608,7 @@ export class SessionWaits {
             live.record.updatedAt,
           )
           live.unread = false
-        } else if (live.record.origin !== 'bot_work') {
+        } else {
           live.unread = true
         }
       }
@@ -721,5 +728,33 @@ export class SessionWaits {
       live.autoSteering = false
       this.parts.interSession.maybeResumeInterSessionDelivery(live)
     }
+  }
+
+  /** Resolves the active Codex model selected on `live` (provider model wins over config/record). */
+  activeCodexModelOf(live: Live): string | null {
+    const fromProvider = live.record.provider?.model?.trim()
+    if (fromProvider) return fromProvider
+    const fromConfig = modelOf(live.thread.session.config)?.trim()
+    if (fromConfig) return fromConfig
+    const fromRecord = live.record.model?.trim()
+    return fromRecord || null
+  }
+
+  /** Scans only the current turn's compaction entries to tell incomplete from completed compaction. */
+  currentTurnCompactionState(live: Live, turn: Turn): { incomplete: boolean; completed: boolean } {
+    let incomplete = false
+    let completed = false
+    for (let i = live.thread.order.length - 1; i >= 0; i--) {
+      const id = live.thread.order[i]!
+      if (turn.entryId !== null && id === turn.entryId) break
+      const entry = live.thread.byId[id]
+      if (!entry) continue
+      if (turn.entryId === null && (entry.kind === 'turn_end' || entry.kind === 'user')) break
+      if (entry.kind === 'compaction') {
+        if (entry.status === 'completed') completed = true
+        else incomplete = true
+      }
+    }
+    return { incomplete, completed }
   }
 }

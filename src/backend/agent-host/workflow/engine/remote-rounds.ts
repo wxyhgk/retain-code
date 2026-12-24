@@ -7,6 +7,7 @@ import {
   type HostBridgeEvent,
   type RemoteAgentCatalog,
   type RemoteSessionInspect,
+  type RemoteSessionSummary,
 } from '@shared/host-dispatch'
 import { PRODUCT_NAME } from '@shared/product'
 import type { BlockedReason } from '@shared/workflow'
@@ -17,37 +18,46 @@ import {
   remoteAgainPrompt,
   remoteReminderPrompt,
   remoteStepPrompt,
+  holdsWholeReport,
 } from '../prompts'
 import { remoteSessionKey, remoteSessionOptions } from '../remote'
 import { LIVE } from '../views'
 import type { TaskEngineDeps } from './deps'
-import { isInteractiveStep } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { isInteractiveStep } from '../round-state'
+import { stillAsks, takeAnswer, questionIn } from '../ask-user'
+import { beginLaunch, launchUnanswered, startMissed } from '../remote-launch'
+import type { FromSession } from '@shared/thread'
 
 interface RemoteRoundRuntime {
   sawActive: boolean
   baseLastTurnAt: number | null
   inspecting: boolean
+  /** The host came back while the round was being inspected, so what fails then runs again. */
+  again?: boolean
+  sendToken?: number
 }
 
 export class RemoteRounds {
   /** 远端步骤轮次按 `${hostId}:${sessionId}` 索引，与本机会话彻底隔离。 */
-  private readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
+  readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
   /** 活跃远端轮次的运行时状态，用于防止复用会话时将旧回复误判为新回合完结。 */
-  private readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
-  private remoteDeferred = false
-  private pendingBootRemoteRefresh = false
-  private pendingBootReconcile: { taskId: string; roundId: string }[] = []
+  readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
+
+  private nextRemoteSendToken = 0
+  remoteDeferred = false
+  pendingBootRemoteRefresh = false
+  pendingBootReconcile: { taskId: string; roundId: string }[] = []
   /** Remote rounds marked stuck because their host was unreachable on boot; auto-recovered on reconnect. */
-  private readonly interruptedRemoteOnBoot = new Set<string>()
+  readonly interruptedRemoteOnBoot = new Set<string>()
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'documents' | 'remote'>,
     private readonly core: TaskCore,
     private readonly parts: Pick<
       TaskParts,
-      'flow' | 'hosts' | 'launch' | 'picks' | 'reads' | 'reports'
+      'flow' | 'hosts' | 'lanes' | 'launch' | 'picks' | 'reads' | 'reports' | 'steps'
     >,
   ) {}
 
@@ -82,16 +92,6 @@ export class RemoteRounds {
     if (!this.remoteDeferred) {
       this.startRemote()
     }
-  }
-
-  /** A message was sent to the round's session: only a turn after it can end the round. */
-  awaitNewTurn(roundId: string): void {
-    const rt = this.remoteRuntime.get(roundId)
-    this.remoteRuntime.set(roundId, {
-      sawActive: false,
-      baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-      inspecting: false,
-    })
   }
 
   /** The round no longer works: its session's turns are no longer followed. */
@@ -238,7 +238,8 @@ export class RemoteRounds {
         const active = ACTIVE_DISPATCH_STATUSES.has(summary.status)
         if (active) {
           rt.sawActive = true
-          if (round.awaitingUser) {
+          const answered = !stillAsks(round, summary) && takeAnswer(round)
+          if (answered || round.awaitingUser) {
             delete round.awaitingUser
             this.core.save(task)
           }
@@ -305,17 +306,32 @@ export class RemoteRounds {
           coordinatorName,
           folder: round.projectPath ?? null,
         },
-        sessionId: round.sessionId,
+        // Set when an earlier try of this start got no answer.
+        again: round.launch ?? null,
+        sessionId: round.launch ? round.launch.sessionId : round.sessionId,
       }
     })
     if (!initial || !remote) return
     const { task, round, hostId, hostName, coordinatorName, where } = initial
+    let again = initial.again
 
     try {
+      const remoteResolveAttachment = await this.parts.steps.resolveRemotePromptAttachments(
+        taskId,
+        roundId,
+        task,
+        round,
+        coordinatorName,
+      )
+      const remotePromptOptions = remoteResolveAttachment
+        ? { resolveAttachment: remoteResolveAttachment }
+        : undefined
       let sessionId = initial.sessionId
       let baseLastTurnAt: number | null = null
       let sawActive = false
       let reused = false
+      // A repeated prompt's session, whose turn may be over by now.
+      let resumed: RemoteSessionSummary | null = null
 
       if (sessionId) {
         const inspect = await this.parts.hosts.callRemote(
@@ -329,28 +345,46 @@ export class RemoteRounds {
         if (inspect.ok && inspect.data) {
           const data = inspect.data as RemoteSessionInspect
           baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
+          // Another round of the session: what changed before it is not this one's.
+          const record =
+            !round.pathsRecorded &&
+            Boolean(stepOf(task.workflow, round.stepId)?.allowedPaths?.length)
+          if (record) {
+            const recorded = await this.parts.hosts.callRemote(
+              { kind: 'record_step_paths', hostId, sessionId },
+              this.parts.hosts.remotePathsTimeoutMs(),
+            )
+            if (!recorded.ok && recorded.code === 'offline') {
+              await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+              return
+            }
+            if (!recorded.ok && recorded.code !== 'not_found') throw new Error(recorded.message)
+          }
           const sendPayload = await this.core.locked(() => {
             if (!this.core.isStartingRound(taskId, roundId, task, round)) {
               this.core.pauseStartingRoundOnBreaker(task, round)
               return null
             }
+            if (record) {
+              // Kept before the prompt goes, so a restart does not record over the step's changes.
+              round.pathsRecorded = true
+            }
+            if (again) baseLastTurnAt = again.baseLastTurnAt
+            const { asked, requestId } = beginLaunch(round, again, sessionId, baseLastTurnAt)
+            this.core.save(task)
             const own = !task.rounds.some(
               (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
             )
             return {
               text: own
-                ? remoteStepPrompt(task, round, where)
-                : remoteAgainPrompt(task, round, where),
-              from: {
-                sessionId: task.from?.sessionId ?? task.id,
-                title: task.title,
-                hostId: remote.selfHostId(),
-                hostName: coordinatorName,
-                report: false as const,
-              },
+                ? remoteStepPrompt(task, asked, where, remotePromptOptions)
+                : remoteAgainPrompt(task, asked, where, remotePromptOptions),
+              from: this.remoteStepFrom(task),
+              requestId,
             }
           })
           if (!sendPayload) return
+          await this.core.pendingSaves.get(task.id)
           const sendAns = await this.parts.hosts.callRemote(
             {
               kind: 'send_session',
@@ -358,10 +392,12 @@ export class RemoteRounds {
               sessionId,
               text: sendPayload.text,
               from: sendPayload.from,
+              requestId: sendPayload.requestId,
             },
             this.parts.hosts.remoteLaunchTimeoutMs(),
           )
           if (!sendAns.ok) {
+            if (!launchUnanswered(sendAns, again !== null)) delete round.launch
             if (sendAns.code === 'offline') {
               await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
               return
@@ -370,14 +406,18 @@ export class RemoteRounds {
               throw new Error(sendAns.message)
             }
             sessionId = null
+            again = null
           } else {
             reused = true
+            if (again) resumed = await this.remoteSummary(hostId, sessionId)
           }
         } else if (!inspect.ok && inspect.code === 'offline') {
           await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
           return
         } else {
           sessionId = null
+          again = null
+          delete round.launch
         }
       }
 
@@ -412,12 +452,22 @@ export class RemoteRounds {
           const step = stepOf(task.workflow, round.stepId)!
           const stepPermission = this.parts.picks.stepPermissionOf(task, round.stepId)
           const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+          const { asked } = beginLaunch(round, again, null, null)
+          this.core.save(task)
           return {
             agentId: round.by!.agentId,
             projectPath: round.projectPath ?? null,
             options,
             ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
-            prompt: [{ type: 'text' as const, text: remoteStepPrompt(task, round, where) }],
+            ...(step.allowedPaths && step.allowedPaths.length > 0
+              ? { allowedPaths: [...step.allowedPaths] }
+              : {}),
+            prompt: [
+              {
+                type: 'text' as const,
+                text: remoteStepPrompt(task, asked, where, remotePromptOptions),
+              },
+            ],
             title:
               this.parts.reads.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
             ...(step.role === undefined ? {} : { role: step.role }),
@@ -426,19 +476,24 @@ export class RemoteRounds {
               hostName: coordinatorName,
               sessionId: task.from?.sessionId ?? task.id,
             },
+            ...(task.outside ? { from: this.remoteStepFrom(task) } : {}),
           }
         })
         if (!createParams) return
+        await this.core.pendingSaves.get(task.id)
 
         const createAns = await this.parts.hosts.callRemote(
           {
             kind: 'create_session',
             hostId,
             params: createParams,
+            requestId: round.launch!.requestId,
           },
-          this.parts.hosts.remoteLaunchTimeoutMs(),
+          this.parts.hosts.remoteLaunchTimeoutMs() +
+            (createParams.allowedPaths ? this.parts.hosts.remotePathsTimeoutMs() : 0),
         )
         if (!createAns.ok) {
+          if (!launchUnanswered(createAns, again !== null)) delete round.launch
           if (createAns.code === 'offline') {
             await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
             return
@@ -453,6 +508,7 @@ export class RemoteRounds {
 
       let inspectImmediately = false
       await this.core.locked(() => {
+        delete round.launch
         const taskPresent = this.core.tasks.get(taskId) === task
         const active = this.core.isStartingRound(taskId, roundId, task, round)
         if (!active) {
@@ -497,7 +553,31 @@ export class RemoteRounds {
         this.parts.launch.stepEvent(task, round, 'started')
         this.parts.hosts.syncRemoteEvents()
 
-        if (createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission') {
+        const now = createdSummary ?? resumed
+        if (again && round.retryNote && round.retryNote !== again.note) {
+          // Written after the prompt that may be there already, which does not have it.
+          const sendToken = this.resetRemoteRuntimeForSend(
+            round.id,
+            now?.lastTurn?.endedAt ?? baseLastTurnAt,
+          )
+          const note = round.retryNote
+          void this.parts.hosts.deliverRemoteRoundMessage(
+            taskId,
+            roundId,
+            hostId,
+            sessionId!,
+            note,
+            {
+              sendToken,
+            },
+          )
+          return
+        }
+        // Nothing more is heard of a repeated start whose turn is over, or waits for an answer.
+        const missed = again
+          ? startMissed(now, createdSummary !== null, baseLastTurnAt)
+          : createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission'
+        if (missed) {
           rt.inspecting = true
           inspectImmediately = true
         }
@@ -519,6 +599,17 @@ export class RemoteRounds {
     }
   }
 
+  private async remoteSummary(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteSessionSummary | null> {
+    const answer = await this.parts.hosts.callRemote(
+      { kind: 'inspect_session', hostId, sessionId },
+      this.parts.hosts.remoteCallTimeoutMs(),
+    )
+    return answer.ok ? ((answer.data as RemoteSessionInspect | null)?.summary ?? null) : null
+  }
+
   /** Requeues a remote round when its target host is offline at launch time. */
   private async requeueOfflineRemoteRound(
     task: TaskRecord,
@@ -537,8 +628,11 @@ export class RemoteRounds {
       if (existing) existing.online = false
       const already = task.waiting.find((w) => w.stepId === round.stepId)
       const blocked: BlockedReason = { kind: 'host_offline', host: hostName, hostId }
+      const { launch } = round
+      delete round.launch
       if (already) {
         already.blocked = blocked
+        if (launch) already.launch = launch
       } else {
         task.waiting.push({
           stepId: round.stepId,
@@ -546,7 +640,9 @@ export class RemoteRounds {
           arrivals: [round.lane],
           sentBack: round.sentBack,
           retryNote: round.retryNote,
+          ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
           blocked,
+          ...(launch ? { launch } : {}),
           picker: null,
         })
       }
@@ -557,7 +653,7 @@ export class RemoteRounds {
   }
 
   /** Reconciles a remote round after restart or host reconnect. */
-  private async reconcileRemoteRound(
+  async reconcileRemoteRound(
     taskId: string,
     roundId: string,
     options?: { onStartup?: boolean },
@@ -581,7 +677,10 @@ export class RemoteRounds {
         baseLastTurnAt: null,
         inspecting: false,
       }
-      if (rt.inspecting) return null
+      if (rt.inspecting) {
+        rt.again = true
+        return null
+      }
       rt.inspecting = true
       this.remoteRuntime.set(roundId, rt)
       return { hostId: found.round.hostId!, sessionId: found.round.sessionId! }
@@ -615,6 +714,8 @@ export class RemoteRounds {
         sessionId: found.round.sessionId!,
         projectPath: found.task.projectPath,
         step: stepOf(found.task.workflow, found.round.stepId)!,
+        task: found.task,
+        round: found.round,
       }
     })
     if (!ref) return
@@ -649,7 +750,7 @@ export class RemoteRounds {
           this.core.save(task)
           this.parts.hosts.syncRemoteEvents()
           this.parts.flow.pump()
-        } else if (options?.onStartup && round.state === 'working') {
+        } else if (options?.onStartup && round.state === 'working' && !round.question) {
           // Stale remote step could not be verified on boot; surface as stuck for recovery while
           // keeping sessionId so a later host_online event can still reconcile it automatically.
           const hostLabel = round.hostName ?? ref.hostId
@@ -670,13 +771,16 @@ export class RemoteRounds {
     const inspect = answer.data as RemoteSessionInspect
     const summary = inspect.summary
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
-    if (ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking) {
+    const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
+    // As for a local step, the question stays open however a turn ends that the user did not write in.
+    if (active || stillAsks(ref.round, summary)) {
       await this.core.locked(() => {
         const found = this.core.roundOf(taskId, roundId)
         const rt = this.remoteRuntime.get(roundId)
         if (rt) {
           rt.inspecting = false
-          rt.sawActive = true
+          rt.sawActive = active
+          if (!active) rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
         }
         if (!found || found.task.status !== 'running') return
         let changed = false
@@ -689,6 +793,7 @@ export class RemoteRounds {
           found.round.asking = asking
           changed = true
         }
+        if (!asking && !stillAsks(found.round, summary) && takeAnswer(found.round)) changed = true
         if (changed) {
           this.core.save(found.task)
           this.parts.hosts.syncRemoteEvents()
@@ -698,6 +803,25 @@ export class RemoteRounds {
     }
 
     const parsed = parseRemoteStepReport(inspect.lastReply ?? '')
+    const question = questionIn(inspect.lastReply)
+    const outside =
+      parsed.ok && !question && summary.lastTurn?.reason !== 'cancelled'
+        ? await this.parts.lanes.remoteOutsideFiles(ref.task, ref.round)
+        : null
+    if (this.core.closed) return
+    if (outside?.offline) {
+      // The report waits for the computer to come back, as when its session cannot be read.
+      const again = await this.core.locked(() => {
+        const rt = this.remoteRuntime.get(roundId)
+        if (!rt) return false
+        const cameBack = rt.again === true
+        rt.inspecting = false
+        delete rt.again
+        return cameBack
+      })
+      if (again) void this.reconcileRemoteRound(taskId, roundId)
+      return
+    }
     let prebuiltDocument: RoundRecord['document'] = null
     let documentError: string | null = null
     if (parsed.ok && ref.step.handIn === 'document' && parsed.document) {
@@ -718,125 +842,174 @@ export class RemoteRounds {
       }
     }
 
-    let reminderToSend: string | null = null
-    await this.core.locked(async () => {
-      const found = this.core.roundOf(taskId, roundId)
-      const rt = this.remoteRuntime.get(roundId)
-      if (rt) rt.inspecting = false
-      if (!found || found.task.status !== 'running') return
-      if (found.task.circuitBreaker?.tripped || found.round.pausedByCircuitBreaker) return
-      const resumingInterrupted =
-        found.round.state === 'stuck' && this.interruptedRemoteOnBoot.has(found.round.id)
-      if (found.round.state !== 'working' && !resumingInterrupted) return
-      const { task, round } = found
-      if (resumingInterrupted) {
-        this.interruptedRemoteOnBoot.delete(round.id)
-        round.state = 'working'
-        round.stuck = null
-      }
-      const step = stepOf(task.workflow, round.stepId)!
-
-      if (round.asking) round.asking = false
-
-      if (summary.lastTurn?.reason === 'cancelled') {
-        // 远端步骤会话被手动取消时直接收敛为 stuck，不再发送 reminder 重新拉起。
-        this.parts.flow.stick(round, 'no_report', null)
-        this.core.save(task)
-        this.parts.hosts.syncRemoteEvents()
-        this.parts.flow.pump()
-        return
-      }
-
-      const remoteInteractive = isInteractiveStep(task, round.stepId)
-      if (
-        remoteInteractive &&
-        (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
-      ) {
-        // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
-        const detail = summary.lastTurn?.error ?? 'Remote step failed'
-        this.parts.flow.stick(round, 'no_report', detail)
-        this.core.save(task)
-        this.parts.hosts.syncRemoteEvents()
-        this.parts.flow.pump()
-        return
-      }
-
-      if (remoteInteractive && !parsed.ok && parsed.reason === 'missing') {
-        // 远端交互式步骤正常结束回复且未附汇报块：保持存活等待用户多轮对话，不催促也不标 stuck。
-        round.awaitingUser = true
-        round.reminded = false
-        if (rt) {
-          rt.sawActive = false
-          rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+    const reminderToSend = await this.core.locked(
+      async (): Promise<{ text: string; sendToken: number } | null> => {
+        const found = this.core.roundOf(taskId, roundId)
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) rt.inspecting = false
+        if (!found || found.task.status !== 'running') return null
+        if (found.task.circuitBreaker?.tripped || found.round.pausedByCircuitBreaker) return null
+        const resumingInterrupted =
+          found.round.state === 'stuck' && this.interruptedRemoteOnBoot.has(found.round.id)
+        if (found.round.state !== 'working' && !resumingInterrupted) return null
+        const { task, round } = found
+        if (resumingInterrupted) {
+          this.interruptedRemoteOnBoot.delete(round.id)
+          round.state = 'working'
+          round.stuck = null
         }
-        this.core.save(task)
-        this.parts.flow.pump()
-        return
-      }
+        const step = stepOf(task.workflow, round.stepId)!
 
-      if (!parsed.ok && parsed.reason === 'missing' && remoteInteractive) {
-        // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
-        round.awaitingUser = true
-        round.reminded = false
-        this.core.save(task)
-        this.parts.flow.pump()
-        return
-      }
-      if (!parsed.ok || documentError) {
-        const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
-        if (!round.reminded) {
-          round.reminded = true
+        if (round.asking) round.asking = false
+
+        if (summary.lastTurn?.reason === 'cancelled') {
+          // 远端步骤会话被手动取消时直接收敛为 stuck，不再发送 reminder 重新拉起。
+          this.parts.flow.stick(round, 'no_report', null)
+          this.core.save(task)
+          this.parts.hosts.syncRemoteEvents()
+          this.parts.flow.pump()
+          return null
+        }
+
+        const remoteInteractive = isInteractiveStep(task, round.stepId)
+        if (
+          !holdsWholeReport(inspect.lastReply, remoteInteractive) &&
+          (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
+        ) {
+          // As for a local step, a failed turn is no missing report: it waits with its error.
+          const detail = summary.lastTurn?.error ?? 'Remote step failed'
+          this.parts.flow.stick(round, 'no_report', detail)
+          this.core.save(task)
+          this.parts.hosts.syncRemoteEvents()
+          this.parts.flow.pump()
+          return null
+        }
+
+        takeAnswer(round)
+        if (question) {
+          round.question = question
+          round.askedAt = summary.lastTurn?.endedAt
           if (rt) {
             rt.sawActive = false
             rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
           }
           this.core.save(task)
-          reminderToSend = remoteReminderPrompt(step, failureText ? [failureText] : [])
-        } else {
-          this.parts.flow.stick(round, 'no_report', failureText || null)
-          this.core.save(task)
-          this.parts.hosts.syncRemoteEvents()
           this.parts.flow.pump()
+          return null
         }
-        return
-      }
 
-      const reportResult = await this.parts.reports.applyReport(
-        task,
-        round,
-        ref.sessionId,
-        {
-          outcome: parsed.outcome,
-          note: parsed.note,
-          artifactId: prebuiltDocument?.artifactId ?? null,
-          deliverables: parsed.deliverables,
-        },
-        { remote: true, prebuiltDocument },
-      )
-      if (!reportResult.accepted) {
-        const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
-        if (!round.reminded) {
-          round.reminded = true
+        if (remoteInteractive && !parsed.ok && parsed.reason === 'missing') {
+          // 远端交互式步骤正常结束回复且未附汇报块：保持存活等待用户多轮对话，不催促也不标 stuck。
+          round.awaitingUser = true
+          round.reminded = false
           if (rt) {
             rt.sawActive = false
             rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
           }
           this.core.save(task)
-          reminderToSend = remoteReminderPrompt(step, failures)
-        } else {
-          this.parts.flow.stick(round, 'no_report', failures.join('; ') || null)
-          this.core.save(task)
-          this.parts.hosts.syncRemoteEvents()
           this.parts.flow.pump()
+          return null
         }
-      } else {
-        this.remoteRuntime.delete(round.id)
-        this.parts.hosts.syncRemoteEvents()
-      }
-    })
+
+        if (!parsed.ok || documentError) {
+          const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
+          if (!round.reminded) {
+            round.reminded = true
+            const sendToken = this.resetRemoteRuntimeForSend(
+              round.id,
+              summary.lastTurn?.endedAt ?? rt?.baseLastTurnAt ?? null,
+            )
+            this.core.save(task)
+            return {
+              text: remoteReminderPrompt(step, failureText ? [failureText] : []),
+              sendToken,
+            }
+          } else {
+            this.parts.flow.stick(round, 'no_report', failureText || null)
+            this.core.save(task)
+            this.parts.hosts.syncRemoteEvents()
+            this.parts.flow.pump()
+          }
+          return null
+        }
+
+        const reportResult = await this.parts.reports.applyReport(
+          task,
+          round,
+          ref.sessionId,
+          {
+            outcome: parsed.outcome,
+            note: parsed.note,
+            artifactId: prebuiltDocument?.artifactId ?? null,
+            deliverables: parsed.deliverables,
+          },
+          { remote: true, prebuiltDocument, ...(outside ? { prechecked: { outside } } : {}) },
+        )
+        if (reportResult.next.kind === 'stuck') {
+          this.remoteRuntime.delete(round.id)
+          this.parts.hosts.syncRemoteEvents()
+        } else if (!reportResult.accepted) {
+          const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
+          if (!round.reminded) {
+            round.reminded = true
+            const sendToken = this.resetRemoteRuntimeForSend(
+              round.id,
+              summary.lastTurn?.endedAt ?? rt?.baseLastTurnAt ?? null,
+            )
+            this.core.save(task)
+            return {
+              text: remoteReminderPrompt(step, failures),
+              sendToken,
+            }
+          } else {
+            this.parts.flow.stick(round, 'no_report', failures.join('; ') || null)
+            this.core.save(task)
+            this.parts.hosts.syncRemoteEvents()
+            this.parts.flow.pump()
+          }
+        } else {
+          this.remoteRuntime.delete(round.id)
+          this.parts.hosts.syncRemoteEvents()
+        }
+        return null
+      },
+    )
 
     if (reminderToSend) {
-      await this.parts.hosts.sendRemoteMessage(ref.hostId, ref.sessionId, reminderToSend)
+      await this.parts.hosts.deliverRemoteRoundMessage(
+        taskId,
+        roundId,
+        ref.hostId,
+        ref.sessionId,
+        reminderToSend.text,
+        { sendToken: reminderToSend.sendToken },
+      )
+    }
+  }
+
+  resetRemoteRuntimeForSend(roundId: string, baseLastTurnAt?: number | null): number {
+    const prev = this.remoteRuntime.get(roundId)
+    const sendToken = ++this.nextRemoteSendToken
+    this.remoteRuntime.set(roundId, {
+      sawActive: false,
+      baseLastTurnAt:
+        baseLastTurnAt !== undefined ? baseLastTurnAt : (prev?.baseLastTurnAt ?? null),
+      inspecting: false,
+      sendToken,
+    })
+    return sendToken
+  }
+
+  /** The task as the sender of what its steps on a paired computer are sent. */
+  remoteStepFrom(task: TaskRecord): FromSession {
+    const hostId = this.deps.remote?.selfHostId() ?? ''
+    return {
+      sessionId: task.from?.sessionId ?? task.id,
+      title: task.title,
+      hostId,
+      hostName: this.deps.remote?.selfHostName() || hostId || 'Kettu',
+      report: false,
+      ...(task.outside ? { outside: true as const } : {}),
     }
   }
 }

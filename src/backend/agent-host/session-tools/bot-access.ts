@@ -2,13 +2,13 @@
 // on a session and the check of each action.
 
 import type { BotGrantLevel } from '@shared/bots'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeRef } from '@shared/host-dispatch'
 import type { Caller } from '../artifacts/tools'
-import type { SessionToolsDeps, ToolMode, ToolSession } from './deps'
 import { mapHostError, notAllowed } from './errors'
 import type { SessionToolParts } from './parts'
-import { titleOf } from './results'
-import { botReach, summaryToToolSession } from './rules'
+import type { SessionToolsDeps, ToolMode, ToolSession } from './types'
+import { titleOf, summaryToToolSession } from './text'
+import { botReach } from './status'
 
 export class BotAccess {
   constructor(
@@ -36,7 +36,7 @@ export class BotAccess {
 
   /** A remote session as a Bot's checks see it, with its mode. */
   async inspectForBot(
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     caller: Caller,
   ): Promise<{ session: ToolSession; mode: ToolMode | null }> {
@@ -63,7 +63,7 @@ export class BotAccess {
     caller: Caller,
     botId: string,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): boolean {
     const ownerDirect = this.isOwnerDirectBot(caller)
     const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
@@ -79,7 +79,7 @@ export class BotAccess {
   botLevelFor(
     caller: Caller,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): BotGrantLevel | null {
     return (
       this.deps.botUserSessionLevel?.(caller.sessionId, {
@@ -99,7 +99,7 @@ export class BotAccess {
     caller: Caller,
     botId: string,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
     action: 'read' | 'send' | 'manage',
     wanted: BotGrantLevel = 'read',
   ): Promise<BotGrantLevel | null> {

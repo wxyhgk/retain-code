@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
-import { basename, join, posix, win32 } from 'node:path'
+import { homedir, networkInterfaces } from 'node:os'
+import { basename, isAbsolute, join, posix, win32 } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -12,9 +12,9 @@ import {
   shell,
   type WebContents,
 } from 'electron'
-import { FILE_EDITOR_FRAME_BYTES } from '@shared/file-editors'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
+import { windowContent, type WindowContent } from '@shared/window-content'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -26,15 +26,19 @@ import {
 } from '@shared/remote/discovery'
 import {
   isHostRelayRoute,
+  isWslStartupMode,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
+  parseWslDistroName,
   type HostPairStart,
   type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import {
@@ -56,6 +60,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
+  BROWSER_DIALOG_LIMITS,
   BROWSER_FIND_TEXT_MAX_CHARS,
   DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
@@ -75,7 +80,7 @@ import {
   normalizeExtensionVersion,
   type BrowserExtensionDownloadTarget,
 } from '@shared/browser-extension-updates'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isRetiredHarness } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
@@ -97,6 +102,7 @@ import type {
   UnsavedFile,
 } from '@shared/ipc'
 import { PRODUCT_NAME } from '@shared/product'
+import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
   isReleaseHighlightLang,
@@ -115,7 +121,7 @@ import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
-import { FILE_EDITOR_FRAME_CSP, type GenUiFrames } from './genui/frames'
+import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
@@ -126,24 +132,30 @@ import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
 import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/signins/validate'
+import type { AreaCapture } from './area-capture'
+import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
-import { debugStatus, prepareRelaunch } from './debug-mode'
+import { readMacDockIconStatus } from './mac-dock-status'
+import { debugStatus, isDebugRun, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
 import {
   deviceIdArg,
   deviceName,
+  foundProgram,
   pairingCode,
   runnableProgram,
   type AdminStorage,
 } from './host-admin'
 import { t } from './i18n'
-import { loginItemStatus } from './login-item'
+import { loginItemStatus, applyLoginItemChange } from './login-item'
 import { createLogger } from '../../common/node/log'
+import { liveContents } from './live-contents'
 import { parseActionBatch } from './action-records'
-import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
-import { grantedPath, type MediaGrants } from './media'
-import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
+import { clearVerboseRecords } from './app-log'
+import { registerCrashIpc } from './crash-ipc'
+import type { MediaGrants } from './media'
+import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
@@ -152,22 +164,36 @@ import {
   type ConfigSyncIpcHost,
   type ConfigSyncOwnAccountHost,
 } from './sync/ipc'
+import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile } from './open-file'
+import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
-import { assertSafeScratchRootOnDisk } from './settings-schema'
+import {
+  assertSafeScratchSettingsOnDisk,
+  mergeSettings,
+  validateSettingsPatch,
+} from './settings-schema'
+import { parseScreenHandover, screenHostId } from '@shared/screen-window'
+import { registerPageClipboardIpc } from './remote-desktop/clipboard'
+import type { ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
+import { listenChoices } from '../../common/node/addresses'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
 import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
+import { readPanelComponents } from './tray-themes'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from '../../common/node/ssh-config'
-import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
+import { listWslDistros } from './wsl-distros'
+import {
+  inspectLocalSshKeyFile,
+  resolveSshKeyDialogDefaultPath,
+} from '../../common/node/ssh-key-file'
 import type { SshAuditLog } from '../../common/node/ssh-audit'
 import type { SshVault } from './ssh-vault'
 import type {
@@ -179,10 +205,19 @@ import type {
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
-import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
+import {
+  isGlobalShortcutId,
+  type GlobalShortcutId,
+  type GlobalShortcutStatus,
+} from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
+import {
+  fullDiskAccessStatus,
+  openFullDiskAccessSettings,
+  recoveryForFailedStart,
+  startKettuAppDrag,
+} from './file-access'
 import { framesSettled, isRevoked } from './subframes'
 import { systemNameForRun } from '../../common/node/system-name'
 import type { TerminalHost } from './terminal-host'
@@ -202,6 +237,8 @@ import {
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { PageOwners } from './page-cleanup'
+import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
@@ -213,9 +250,11 @@ import {
   isDevToolsContents,
   isOverlay,
   isPanel,
+  isScreenContents,
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
+import { userAtWindow } from './presence'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -237,6 +276,7 @@ export interface IpcDeps {
   terminalHost: TerminalHost
   deviceHost: DeviceHost
   connectRemoteDesktop(sender: WebContents): void
+  screenWindows: ScreenWindows
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   notesFolder: NotesFolder
@@ -280,11 +320,13 @@ export interface IpcDeps {
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
-  globalShortcut: {
-    status(): ToggleWindowShortcutStatus
-    retry(): ToggleWindowShortcutStatus
-  }
+  globalShortcuts: Record<
+    GlobalShortcutId,
+    { status(): GlobalShortcutStatus; retry(): GlobalShortcutStatus }
+  >
+  areaCapture: Pick<AreaCapture, 'start' | 'take'>
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  onWindowContent?: (contents: WebContents, content: WindowContent) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
 }
@@ -335,7 +377,7 @@ export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boole
   ) {
     return false
   }
-  return window.webContents === event.sender
+  return liveContents(window) === event.sender
 }
 
 /**
@@ -367,11 +409,15 @@ export function whenSettled<T>(
   return settling ? settling.then<T>(() => run(isTrusted(event))) : run(isTrusted(event))
 }
 
+/** The most of a failed start's error that is searched for blocked paths. */
+const START_ERROR_LIMIT = 16_384
+
 // What the menu bar panel's page may call: the reads it shares with the window, its host port and
 // its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
 const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
+  'themes:read-components',
   'remote:status',
   'island:status',
   'agent-host:connect',
@@ -386,10 +432,27 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-/**
- * Whether the sender may use `channel`: any for the window's page, the panel's few for its own.
- * The panel is told by its window, since a page can change its URL with history.pushState.
- */
+// What the page of a window that shows a computer's screen may call: the look and the language, the
+// connection to a computer, and its own window.
+const SCREEN_CHANNELS = new Set<string>([
+  'settings:get',
+  'themes:get',
+  'themes:read-css',
+  'themes:read-components',
+  'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:write-clipboard',
+  'screen-window:target',
+  'screen-window:taken',
+  'screen-window:give-back',
+  'screen-window:close-own',
+])
+
+/** The panel is told by its window, since a page can change its URL with history.pushState. */
+const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
+  isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
+
+/** Whether the sender may use `channel`: any for the window's page, the panel's few for its own. */
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
@@ -400,8 +463,8 @@ export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string
   )
     return false
   if (page === 'overlay' || page === 'computer-overlay') return false
-  const panel = isPanel(event.sender) || page === 'tray'
-  return !panel || PANEL_CHANNELS.has(channel)
+  if (isScreenContents(event.sender) || page === 'screen') return SCREEN_CHANNELS.has(channel)
+  return !fromPanel(event) || PANEL_CHANNELS.has(channel)
 }
 
 function handle<C extends IpcInvokeChannel>(
@@ -436,7 +499,8 @@ function on<C extends keyof IpcSendContract>(
 }
 
 function harnessId(value: unknown): HarnessId {
-  if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
+  if (!isHarnessId(value) || isRetiredHarness(value))
+    throw new Error(`Unknown harness "${String(value)}"`)
   return value
 }
 
@@ -734,6 +798,33 @@ function originDecision(value: unknown): BrowserOriginDecision {
   return value
 }
 
+/** Positive integer dialog id issued by main for a pending JavaScript dialog. */
+export function browserDialogId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser dialog id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Positive integer id issued by main for a pending TLS certificate error. */
+export function browserCertErrorId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser certificate error id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
+export function browserDialogPromptText(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > BROWSER_DIALOG_LIMITS.promptText) {
+    throw new Error(
+      `A browser dialog prompt must be a string of at most ${BROWSER_DIALOG_LIMITS.promptText} characters`,
+    )
+  }
+  return value
+}
+
 /** A path to reveal in the file manager: untrusted input from the renderer. */
 export function absolutePath(
   value: unknown,
@@ -809,20 +900,57 @@ export function unsavedGuardNames(value: unknown): string[] | null {
   return names
 }
 
-async function chooseProgram(window: BrowserWindow | null, title: string): Promise<string | null> {
-  const options: Electron.OpenDialogOptions = {
+export interface ChooseProgramOptions {
+  /** Allow Node.js CLI entry scripts (`.cjs`, `.js`, `.mjs`) and an "All Files" fallback filter on Windows. */
+  allowNodeScripts?: boolean
+}
+
+const WINDOWS_PROGRAM_EXTENSIONS = ['exe', 'cmd', 'bat', 'com'] as const
+const WINDOWS_AGENT_PROGRAM_EXTENSIONS = [
+  ...WINDOWS_PROGRAM_EXTENSIONS,
+  'cjs',
+  'js',
+  'mjs',
+] as const
+
+/** Builds open-dialog options for picking a runnable program or Node-based agent CLI script. */
+export function chooseProgramDialogOptions(
+  title: string,
+  platform: Platform = process.platform,
+  options: ChooseProgramOptions = {},
+): Electron.OpenDialogOptions {
+  if (platform !== 'win32') {
+    return {
+      title,
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+  }
+  const extensions = options.allowNodeScripts
+    ? [...WINDOWS_AGENT_PROGRAM_EXTENSIONS]
+    : [...WINDOWS_PROGRAM_EXTENSIONS]
+  const filters: Electron.FileFilter[] = [{ name: t('dialogs.programs'), extensions }]
+  if (options.allowNodeScripts) {
+    filters.push({ name: t('dialogs.allFiles'), extensions: ['*'] })
+  }
+  return {
     title,
     properties: ['openFile', 'dontAddToRecent'],
-    ...(process.platform === 'win32'
-      ? { filters: [{ name: t('dialogs.programs'), extensions: ['exe', 'cmd', 'bat', 'com'] }] }
-      : {}),
+    filters,
   }
+}
+
+async function chooseProgram(
+  window: BrowserWindow | null,
+  title: string,
+  options: ChooseProgramOptions = {},
+): Promise<string | null> {
+  const dialogOptions = chooseProgramDialogOptions(title, process.platform, options)
   const result = window
-    ? await dialog.showOpenDialog(window, options)
-    : await dialog.showOpenDialog(options)
+    ? await dialog.showOpenDialog(window, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions)
   const [path] = result.filePaths
   if (result.canceled || !path) return null
-  return runnableProgram(path, process.platform)
+  return runnableProgram(path, process.platform, options)
 }
 
 /** `app:get-info`, which a device's `host.info` carries too. */
@@ -934,6 +1062,7 @@ export function registerIpcHandlers({
   terminalHost,
   deviceHost,
   connectRemoteDesktop,
+  screenWindows,
   artifacts,
   genUiFrames,
   notesFolder,
@@ -969,12 +1098,20 @@ export function registerIpcHandlers({
   storage,
   island,
   nativePlugins,
-  globalShortcut,
+  globalShortcuts,
+  areaCapture,
   onPageVisibility,
+  onWindowContent,
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
+  handle('app:user-at-window', 0, ({ window }) => window !== null && userAtWindow(window))
   handle('app:default-browser', 0, () => defaultBrowser(app))
+  handle('app:dock-icon-status', 0, () => readMacDockIconStatus())
+  handle('app:bundle-icon-status', 0, async () => {
+    await flushAppIconSync()
+    return getMacBundleIconStatus()
+  })
   handle('app:capture-rect', 1, async ({ window, event }, value) => {
     const rect = pageRect(value)
     if (!window) return null
@@ -1005,20 +1142,16 @@ export function registerIpcHandlers({
 
   handle('settings:get', 0, () => settings.get())
   handle('settings:update', 1, async (_, patch) => {
-    const scratchRoot =
-      typeof patch === 'object' &&
-      patch !== null &&
-      !Array.isArray(patch) &&
-      typeof (patch as Record<string, unknown>).general === 'object' &&
-      (patch as Record<string, unknown>).general !== null &&
-      !Array.isArray((patch as Record<string, unknown>).general)
-        ? ((patch as Record<string, unknown>).general as Record<string, unknown>).scratchRoot
-        : undefined
-    if (typeof scratchRoot === 'string') {
-      await assertSafeScratchRootOnDisk(scratchRoot)
+    const validated = validateSettingsPatch(patch)
+    const merged = mergeSettings(settings.get(), validated)
+    await assertSafeScratchSettingsOnDisk(merged, validated, {
+      userDataPath: settings.dataPath,
+    })
+    if (validated.general?.openAtLogin !== undefined) {
+      await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch })
+    actionLog.info('settings.update', { patch: settingsPatchForLog(patch) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
@@ -1035,6 +1168,7 @@ export function registerIpcHandlers({
   handle('login-item:status', 0, () => loginItemStatus())
 
   handle('themes:get', 0, () => themes.refresh())
+  handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
   handle('themes:install-folder', 0, ({ window }) => installThemeFolder(themes, window))
   handle('themes:replace', 1, (_, token) => themes.replace(token))
@@ -1055,6 +1189,12 @@ export function registerIpcHandlers({
     if (typeof id !== 'string' || !THEME_ID.test(id)) return null
     if (!allowedThemeIds().has(id)) return null
     return themes.readPackageCss(id)
+  })
+  handle('themes:read-components', 1, async ({ event }, id) => {
+    if (typeof id !== 'string') return []
+    return fromPanel(event)
+      ? readPanelComponents(id, allowedThemeIds(), themes)
+      : themes.readComponents(id)
   })
   handle('themes:read-tweak-css', 1, async (_, id) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
@@ -1158,9 +1298,19 @@ export function registerIpcHandlers({
 
   handle('dialog:choose-agent-binary', 1, async ({ window }, id) => {
     const harness = harnessId(id)
-    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'))
+    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'), {
+      allowNodeScripts: true,
+    })
     if (path) settings.setAgentBinary(harness, path)
     return path
+  })
+
+  handle('agents:use-found-binary', 2, async (_context, id, path) => {
+    const harness = harnessId(id)
+    // The page names no program of its own: only the one the agent host found itself is taken.
+    const found = foundProgram(await agentHost.agentStatuses(), harness)
+    if (found === null || found !== path) throw new Error(t('dialogs.foundProgramChanged'))
+    settings.setAgentBinary(harness, await runnableProgram(found, process.platform as Platform))
   })
 
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {
@@ -1217,6 +1367,72 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-path', 2, async ({ window }, kind, current) => {
+    if (kind !== 'folder' && kind !== 'file') throw new Error('kind must be folder or file')
+    if (current !== null && typeof current !== 'string') {
+      throw new Error('current must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t(kind === 'folder' ? 'dialogs.chooseFolder' : 'dialogs.chooseFile'),
+      ...(current && isAbsolute(current) ? { defaultPath: current } : {}),
+      properties:
+        kind === 'folder'
+          ? ['openDirectory', 'createDirectory', 'dontAddToRecent']
+          : ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-migration-folder', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationFolder'),
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-migration-package', 1, async ({ window }, mode) => {
+    if (mode !== 'auto' && mode !== 'file' && mode !== 'folder') {
+      throw new Error('mode must be auto, file, or folder')
+    }
+    const properties: NonNullable<Electron.OpenDialogOptions['properties']> =
+      mode === 'folder'
+        ? ['openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+        : mode === 'file'
+          ? ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+          : process.platform === 'darwin'
+            ? ['openFile', 'openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+            : ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationPackage'),
+      ...(mode !== 'folder'
+        ? {
+            filters: [
+              {
+                name: `${PRODUCT_NAME} Migration / Bot Export (.zip, .json, .md)`,
+                extensions: ['zip', 'json', 'md'],
+              },
+            ],
+          }
+        : {}),
+      properties,
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)
@@ -1232,6 +1448,10 @@ export function registerIpcHandlers({
   )
 
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+
+  handle('dialog:export-file', 2, ({ window }, name, content) =>
+    exportPluginFile(window, name, content),
+  )
   handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
     saveBotWorkspaceFile(window, botId, relPath),
   )
@@ -1300,8 +1520,7 @@ export function registerIpcHandlers({
     reports.stopRecording()
     return null
   })
-  handle('report:crash-notice', 0, () => unexpectedExitNotice())
-  handle('report:dismiss-crash-notice', 0, () => dismissUnexpectedExit())
+  registerCrashIpc(handle, on, quit)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -1332,12 +1551,35 @@ export function registerIpcHandlers({
     if (error) throw new Error(error)
   })
 
+  const wslDistroForHost = (hostId: string): string | null => {
+    if (process.platform !== 'win32') return null
+    const found = (remoteHost.hosts ?? []).find((entry) => entry.id === hostId)
+    return found?.wsl?.distro ?? null
+  }
+  const allowedWslDistros = (): ReadonlySet<string> | undefined => {
+    if (process.platform !== 'win32') return undefined
+    const distros = new Set<string>()
+    for (const entry of remoteHost.hosts ?? []) {
+      if (entry.wsl?.distro) distros.add(entry.wsl.distro.toLowerCase())
+    }
+    return distros.size > 0 ? distros : undefined
+  }
+
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 1, (_, target) => {
+  handle('shell:show-item', 2, (_, target, withinRoot) => {
+    if (withinRoot !== undefined) {
+      return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
+    }
     shell.showItemInFolder(absolutePath(target))
   })
+  handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
-  handle('shell:open-file', 1, (_, target) => openLocalFile(target))
+  handle('shell:open-file', 2, (_, target, withinRoot) =>
+    openLocalFile(target, {
+      ...(withinRoot !== undefined ? { withinRoot } : {}),
+      allowedWslDistros: allowedWslDistros(),
+    }),
+  )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
   handle('editors:list', 0, () => editors.list())
@@ -1351,13 +1593,13 @@ export function registerIpcHandlers({
   handle('media:save-as', 1, ({ window }, source) =>
     saveMediaAs(window, source, mediaGrants, hostMedia),
   )
-  handle('media:reveal', 1, (_, url) => revealMedia(url, mediaGrants, hostMedia))
+  handle('media:reveal', 1, (_, url) =>
+    revealMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
-  handle('media:open-external', 1, async (_, url) => {
-    if (hostMedia.byUrl(url)) throw new Error(onHostText())
-    const error = await shell.openPath(await grantedPath(url, mediaGrants))
-    if (error) throw new Error(error)
-  })
+  handle('media:open-external', 1, (_, url) =>
+    openExternalMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
   handle('notifications:preview-sound', 2, (_, sound, scenario) =>
@@ -1369,6 +1611,7 @@ export function registerIpcHandlers({
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
   registerNativePluginIpc(handle, nativePlugins)
+  registerUnreadFilesIpc(handle)
 
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())
@@ -1384,6 +1627,12 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
+  handle('update:skip', 1, (_, version) => {
+    if (version !== null && typeof version !== 'string') {
+      throw new Error('"update:skip" takes a version string or null')
+    }
+    return updater.skip(version)
+  })
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
   )
@@ -1429,7 +1678,10 @@ export function registerIpcHandlers({
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
   // A plugin's file editor runs in the same isolated frame; its page may hold a library or two.
   handle('genui:open-editor-frame', 1, ({ event }, html) =>
-    genUiFrames.open(event.sender, html, FILE_EDITOR_FRAME_BYTES, FILE_EDITOR_FRAME_CSP),
+    genUiFrames.open(event.sender, html, 'editor'),
+  )
+  handle('genui:open-plugin-frame', 1, ({ event }, html) =>
+    genUiFrames.open(event.sender, html, 'plugin'),
   )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
@@ -1476,15 +1728,18 @@ export function registerIpcHandlers({
   handle('sharing:refresh', 0, () => sharing.refresh())
   handle('sharing:connect', 2, (_, token, accountId) => sharing.connect(token, accountId))
   handle('sharing:remove', 0, () => sharing.remove())
-  handle('sharing:publish', 4, (_, id, version, target, access) =>
-    sharing.publish(id, version, target, access),
+  handle('sharing:publish', 5, (_, id, version, target, access, code) =>
+    sharing.publish(id, version, target, access, code),
   )
   handle('sharing:update', 2, (_, id, version) => sharing.update(id, version))
-  handle('sharing:set-access', 2, (_, id, access) => sharing.setAccess(id, access))
+  handle('sharing:set-access', 3, (_, id, access, code) => sharing.setAccess(id, access, code))
+  handle('sharing:set-code', 2, (_, id, code) => sharing.setCode(id, code))
   handle('sharing:new-code', 1, (_, id) => sharing.newCode(id))
   handle('sharing:open-link', 1, (_, id) => sharing.openLink(id))
   handle('sharing:visitors', 1, (_, id) => sharing.visitors(id))
   handle('sharing:unpublish', 1, (_, id) => sharing.unpublish(id))
+  handle('sharing:open-page', 1, (_, ref) => sharing.openPage(ref))
+  handle('sharing:stop-page', 1, (_, ref) => sharing.stopPage(ref))
   handle('sharing:set-auto', 1, (_, enabled) => sharing.setAuto(enabled))
   // The store checks the patch against the server's spec in the settings.
   handle('marketplace:set-keys', 1, (_, patch) => marketKeys.set(patch))
@@ -1580,30 +1835,25 @@ export function registerIpcHandlers({
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
-  const codeOwners = new Map<number, WebContents>()
+  const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
   handle('remote:pair', 0, ({ event }) => {
     const page = event.sender
     const codeId = remoteHost.pair((pairing) => {
-      if (pairing.state === 'added' || pairing.state === 'void') codeOwners.delete(codeId!)
+      if (pairing.state === 'added' || pairing.state === 'void') codeOwners.release(codeId!)
       sendEvent(page, 'remote:pairing', { codeId: codeId!, pairing })
     })
     if (codeId === null) return null
-    codeOwners.set(codeId, page)
-    page.once('destroyed', () => {
-      if (codeOwners.get(codeId) !== page) return
-      codeOwners.delete(codeId)
-      remoteHost.closePairing(codeId)
-    })
+    codeOwners.add(codeId, page)
     return codeId
   })
   const ownCode = (sender: WebContents, value: unknown): number | null => {
     const codeId = pairingCode(value)
-    return codeOwners.get(codeId) === sender ? codeId : null
+    return codeOwners.owns(codeId, sender) ? codeId : null
   }
   handle('remote:pair-close', 1, ({ event }, codeId) => {
     const owned = ownCode(event.sender, codeId)
     if (owned === null) return
-    codeOwners.delete(owned)
+    codeOwners.release(owned)
     remoteHost.closePairing(owned)
   })
   handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
@@ -1665,9 +1915,13 @@ export function registerIpcHandlers({
   handle('remote:remove-device', 1, async (_, id) =>
     (await remoteHost.removeDevice(deviceIdArg(id))) ? null : 'not_removed',
   )
+  handle('remote:disconnect-device', 1, (_, id) =>
+    remoteHost.disconnectDevice(deviceIdArg(id)) ? null : 'not_disconnected',
+  )
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
+  handle('remote:listen-choices', 0, () => listenChoices(networkInterfaces()))
   handle('remote:retry-relay', 0, () => {
     onRetryRelay?.()
     remoteHost.retryRelay()
@@ -1708,6 +1962,13 @@ export function registerIpcHandlers({
   handle('remote:inbox-status', 0, () => inboxStatus())
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  handle('remote:inbox-asks-pending', 0, () => remoteHost.pendingInboxAsks())
+  handle('remote:inbox-answer', 2, (_, askId, receive) => {
+    if (typeof askId !== 'string' || typeof receive !== 'boolean') {
+      throw new Error('"remote:inbox-answer" takes a request and whether to receive it')
+    }
+    remoteHost.answerInboxAsk(askId, receive)
+  })
   handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
   const remotePathBasename = (remotePath: string): string => {
     const trimmed = remotePath.trim().replace(/[\\/]+$/, '')
@@ -1885,22 +2146,20 @@ export function registerIpcHandlers({
   handle('hosts:status', 0, () => hostsStatus())
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone
   // hears it.
-  const pairOwners = new Map<number, WebContents>()
+  const pairOwners = new PageOwners<WebContents>((id) => remoteHost.closeHostPairing(id))
   const pairFor = async (
     page: WebContents,
     start: (listener: HostPairingListener) => Promise<number | null>,
   ): Promise<HostPairStart> => {
+    // One can end before its id is back here.
+    let over = false
     const pairId = await start((id, pairing) => {
-      if (pairing.state === 'added' || pairing.state === 'failed') pairOwners.delete(id)
+      over ||= pairing.state === 'added' || pairing.state === 'failed'
+      if (over) pairOwners.release(id)
       sendEvent(page, 'hosts:pairing', { pairId: id, pairing })
     })
     if (pairId === null) return { kind: 'unavailable' }
-    pairOwners.set(pairId, page)
-    page.once('destroyed', () => {
-      if (pairOwners.get(pairId) !== page) return
-      pairOwners.delete(pairId)
-      remoteHost.closeHostPairing(pairId)
-    })
+    if (!over) pairOwners.add(pairId, page)
     return { kind: 'pairing', pairId }
   }
   handle('hosts:pair', 2, async ({ event }, value, target): Promise<HostPairStart> => {
@@ -1979,12 +2238,12 @@ export function registerIpcHandlers({
     const pairId = pairingCode(value)
     // Only a computer that serves devices itself can let the host it connects to in.
     const letIn = reverse && settings.get().remote.enabled
-    if (pairOwners.get(pairId) === event.sender) remoteHost.matchHostPairing(pairId, match, letIn)
+    if (pairOwners.owns(pairId, event.sender)) remoteHost.matchHostPairing(pairId, match, letIn)
   })
   handle('hosts:pair-close', 1, ({ event }, value) => {
     const pairId = pairingCode(value)
-    if (pairOwners.get(pairId) !== event.sender) return
-    pairOwners.delete(pairId)
+    if (!pairOwners.owns(pairId, event.sender)) return
+    pairOwners.release(pairId)
     remoteHost.closeHostPairing(pairId)
   })
   handle('hosts:rename', 2, (_, id, name) =>
@@ -2002,6 +2261,9 @@ export function registerIpcHandlers({
   handle('hosts:remove', 1, (_, id) =>
     remoteHost.removeHost(hostIdArg(id)) ? null : 'unknown_host',
   )
+  handle('hosts:disconnect', 1, (_, id) =>
+    remoteHost.disconnectHost(hostIdArg(id)) ? null : 'unknown_host',
+  )
   handle('hosts:retry', 0, () => remoteHost.resume())
   handle('hosts:measure-relays', 0, () => remoteHost.measureClientRelays())
   const manageSsh = (id: unknown, action: SshManageAction): Promise<SshManageResult> =>
@@ -2016,6 +2278,37 @@ export function registerIpcHandlers({
   handle('hosts:uninstall', 2, (_, id, data) => {
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
+  })
+  handle('hosts:wsl-distros', 0, () => listWslDistros({ known: remoteHost.hosts ?? [] }))
+  handle(
+    'hosts:add-wsl',
+    2,
+    async ({ event }, distroValue, startupValue): Promise<HostPairStart> => {
+      const distro = parseWslDistroName(distroValue)
+      if (!distro) return { kind: 'invalid' }
+      const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
+      const model = await computerModel()
+      return pairFor(event.sender, (listener) =>
+        remoteHost.addWslHost(distro, startup, model, listener),
+      )
+    },
+  )
+  const manageWsl = (id: unknown, action: WslManageAction): Promise<WslManageResult> =>
+    remoteHost.manageWslHost(hostIdArg(id), action)
+  handle('hosts:update-wsl', 1, (_, id) => manageWsl(id, { kind: 'update' }))
+  handle('hosts:wake-wsl', 1, (_, id) => manageWsl(id, { kind: 'wake' }))
+  handle('hosts:disconnect-wsl', 1, (_, id) => manageWsl(id, { kind: 'disconnect' }))
+  handle('hosts:set-wsl-startup', 2, (_, id, startup) => {
+    if (!isWslStartupMode(startup)) {
+      throw new Error('"hosts:set-wsl-startup" takes a WSL startup mode')
+    }
+    return manageWsl(id, { kind: 'startup', startup })
+  })
+  handle('hosts:uninstall-wsl', 2, (_, id, data) => {
+    if (typeof data !== 'boolean') {
+      throw new Error('"hosts:uninstall-wsl" takes whether to delete data')
+    }
+    return manageWsl(id, { kind: 'uninstall', data })
   })
 
   handle('notes:folder', 0, () => notesFolder.get())
@@ -2061,6 +2354,18 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return null
     return browserViews.newTab(page)
   })
+  handle('browser:open-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page, address)
+  })
+  handle('browser:restore-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.restoreTab(page, address)
+  })
   handle('browser:select-tab', 2, (_, id, tab) =>
     browserViews.selectTab(sessionId(id), browserTabId(tab)),
   )
@@ -2075,8 +2380,14 @@ export function registerIpcHandlers({
     browserViews.allowTab(page, browserTabId(tab), false)
   })
   handle('browser:bounds', 2, (_, id, bounds) =>
-    browserViews.setBounds(sessionId(id), browserBounds(bounds)),
+    browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
+  handle('browser:resizing', 1, (_, resizing) => {
+    if (typeof resizing !== 'boolean') {
+      throw new Error('"browser:resizing" takes whether the page is being resized')
+    }
+    browserViews.setResizing(resizing)
+  })
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.
   handle('browser:navigate', 2, (_, id, url) => {
@@ -2174,9 +2485,40 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
+  handle('browser:answer-dialog', 4, (_, id, dialogId, accept, promptText) => {
+    const page = sessionId(id)
+    if (typeof accept !== 'boolean') {
+      throw new Error('"browser:answer-dialog" takes whether the dialog was accepted')
+    }
+    const idNum = browserDialogId(dialogId)
+    const text = browserDialogPromptText(promptText)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerDialog(page, idNum, accept, text)
+  })
+  handle('browser:accept-cert-error', 2, (_, id, certErrorId) => {
+    const page = sessionId(id)
+    const errorId = browserCertErrorId(certErrorId)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.acceptCertError(page, errorId)
+  })
+  handle('browser:revoke-cert-exception', 2, (_, id, origin) => {
+    const page = sessionId(id)
+    const target = browserOrigin(origin)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.revokeCertException(page, target)
+  })
   handle('computer:status', 0, () => computerUseStatus())
-  handle('shortcuts:global-status', 0, () => globalShortcut.status())
-  handle('shortcuts:retry-global', 0, () => globalShortcut.retry())
+  const globalShortcut = (id: unknown) => {
+    if (!isGlobalShortcutId(id)) throw new Error('The shortcut must be a global one')
+    return globalShortcuts[id]
+  }
+  handle('shortcuts:global-status', 1, (_, id) => globalShortcut(id).status())
+  handle('shortcuts:retry-global', 1, (_, id) => globalShortcut(id).retry())
+  handle('area-capture:start', 0, () => {
+    // Runs as long as the user takes to choose, so the page does not wait for it.
+    void areaCapture.start()
+  })
+  handle('area-capture:take', 0, () => areaCapture.take())
   handle('computer:request-permission', 1, (_, kind) => {
     if (!isComputerPermissionKind(kind)) {
       throw new Error('The permission must be accessibility or screen-recording')
@@ -2185,6 +2527,13 @@ export function registerIpcHandlers({
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
+  handle('file-access:start-recovery', 1, (_, error) => {
+    if (typeof error !== 'string') throw new Error('The error must be a string')
+    return recoveryForFailedStart(error.slice(0, START_ERROR_LIMIT))
+  })
+  handle('file-access:restart', 0, () => {
+    quit.restart(() => prepareRelaunch(isDebugRun()))
+  })
   handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
   handle('file-access:start-app-drag', 0, (caller) => startKettuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
@@ -2306,6 +2655,31 @@ export function registerIpcHandlers({
       params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
     )
   })
+  registerPageClipboardIpc(handle, clipboard)
+  handle('screen-windows:list', 0, () => screenWindows.list())
+  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  on('screen-window:open', (_, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.open(handover)
+  })
+  on('screen-window:focus', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.focus(hostId)
+  })
+  on('screen-window:ask-back', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.askBack(hostId)
+  })
+  on('screen-window:close', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.close(hostId)
+  })
+  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:give-back', (event, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.giveBack(event.sender, handover)
+  })
+  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -2340,6 +2714,12 @@ export function registerIpcHandlers({
     }
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) syncWindowColorMode(window, mode)
+  })
+
+  on('window:content', (event, main, side) => {
+    const content = windowContent(main, side)
+    if (content) onWindowContent?.(event.sender, content)
+    else log.warn('Rejected "window:content" with an unknown kind')
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())

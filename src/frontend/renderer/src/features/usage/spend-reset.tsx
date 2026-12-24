@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,6 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
@@ -27,16 +29,19 @@ export function SpendResetDialog({
   account,
   resets,
   each,
+  onSpent,
   onClose,
 }: {
   /** What tells the account: its email, else the card's name. */
   account: string
   resets: CardResets
   each: NonNullable<CardResets['each']>
+  /** Called after a reset credit is spent so the card can re-read its limits immediately. */
+  onSpent?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['usage', 'common'])
-  const [requestId] = useState(() => crypto.randomUUID())
+  const [requestId] = useState(randomId)
   const [picked, setPicked] = useState(each[0]!.id)
   const [busy, setBusy] = useState(false)
   const expiry = (until: number | null) =>
@@ -46,6 +51,7 @@ export function SpendResetDialog({
     try {
       const { code } = await spendReset(resets.hostId, resets.agentId, picked, requestId)
       toast(t(`resets.result.${code}`, { account }))
+      if (code === 'reset') onSpent?.()
       onClose()
     } catch (error) {
       toast(errorMessage(error))
@@ -54,17 +60,18 @@ export function SpendResetDialog({
   }
   return (
     <AlertDialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('resets.confirm.title')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('resets.confirm.body', { account })}</AlertDialogDescription>
+          {each.length === 1 && (
+            <DialogSub>
+              {each[0]!.until === null
+                ? t('resets.confirm.oneNever')
+                : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) })}
+            </DialogSub>
+          )}
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {t('resets.confirm.body', { account })}{' '}
-          {each.length === 1 &&
-            (each[0]!.until === null
-              ? t('resets.confirm.oneNever')
-              : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) }))}
-        </AlertDialogDescription>
         {each.length > 1 && (
           <RadioGroup
             aria-label={t('resets.confirm.which')}
@@ -82,7 +89,7 @@ export function SpendResetDialog({
             ))}
           </RadioGroup>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={() => void spend()}>
             {busy && <Spinner data-icon="inline-start" />}

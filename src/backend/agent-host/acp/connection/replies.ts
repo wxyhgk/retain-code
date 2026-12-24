@@ -21,9 +21,12 @@ import {
   isAgyInlineMediaBudgetError,
   formatAgyInlineMediaBudgetError,
 } from '../agy-media-budget'
+import { AgySystemMessageStripper } from '../agy-system-message'
+import { isAgyPoisonedModelError } from '../agy-model'
 
-/** Per-session streaming marker stripper and turn tracking for Antigravity next-message suggestions. */
+/** Per-session streaming strippers and turn tracking for Antigravity replies. */
 interface AgySuggestionState {
+  systemMessageStripper: AgySystemMessageStripper
   stripper: AgySuggestionStripper
   messageId: string | null
   pendingMarker: MarkerOutcome | null
@@ -97,17 +100,20 @@ function matchesAgyServerRestartUpdate(update: SessionUpdate): boolean {
 
 export class AgyReplies {
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
-  private readonly agySuggestions = new Map<string, AgySuggestionState>()
+  readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
-  private readonly agyPendingCompact = new Set<string>()
+  readonly agyPendingCompact = new Set<string>()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
   private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
   /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
   private readonly agyCleanResumes = new Set<string>()
   /** Suppressed restart session_message ids per session for the active clean-resume window. */
   private readonly agySuppressedMessages = new Map<string, Set<string>>()
+
+  /** Whether a crow-cli session-open RPC has already been attempted on this connection. */
+  hasAttemptedCrowSession = false
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -119,6 +125,7 @@ export class AgyReplies {
     let state = this.agySuggestions.get(sessionId)
     if (!state) {
       state = {
+        systemMessageStripper: new AgySystemMessageStripper(),
         stripper: new AgySuggestionStripper(),
         messageId: null,
         pendingMarker: null,
@@ -205,7 +212,10 @@ export class AgyReplies {
     const state = this.agySuggestions.get(sessionId)
     if (!state) return
     const messageId = state.messageId
-    const { text, marker } = state.stripper.flushBoundary()
+    const sysFlushed = state.systemMessageStripper.flushBoundary()
+    const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
+    const { text: suggestionFlushed, marker } = state.stripper.flushBoundary()
+    const text = pushed + suggestionFlushed
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgentText(sessionId, target, text, messageId)
     else if (target) this.reconcileAgySwarmDeadHint(target, messageId)
@@ -226,10 +236,17 @@ export class AgyReplies {
     const state = this.agySuggestions.get(sessionId)
     if (!state) return undefined
     const messageId = state.messageId
+    const sysFlushed = state.systemMessageStripper.finish(mode)
+    const removed = state.systemMessageStripper.takeRemovedTurns()
+    if (removed > 0) {
+      this.deps.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
+    }
+    const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
     const result = state.stripper.finish(mode)
+    const finalText = pushed + result.text
     state.messageId = null
-    if (result.text !== '' && target) {
-      this.emitStrippedAgentText(sessionId, target, result.text, messageId)
+    if (finalText !== '' && target) {
+      this.emitStrippedAgentText(sessionId, target, finalText, messageId)
     } else if (target) {
       this.reconcileAgySwarmDeadHint(target, messageId)
     }
@@ -327,8 +344,9 @@ export class AgyReplies {
         const suppressForRetry =
           !replaying &&
           this.core.prompting.has(sessionId) &&
-          isAgyTransientNotFound(inlineWarning) &&
-          (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)
+          ((isAgyTransientNotFound(inlineWarning) &&
+            (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)) ||
+            isAgyPoisonedModelError(inlineWarning))
         if (suppressForRetry) {
           this.agyTurnNotice.set(sessionId, { id: null, message: inlineWarning })
           return
@@ -365,7 +383,8 @@ export class AgyReplies {
       }
       if (nextMessageId !== null) state.messageId = nextMessageId
       if (!replaying && update.content.text !== '') state.hadReplyText = true
-      const clean = state.stripper.push(update.content.text)
+      const withoutSystem = state.systemMessageStripper.push(update.content.text)
+      const clean = withoutSystem === '' ? '' : state.stripper.push(withoutSystem)
       if (clean === '') return
       if (!replaying && clean.trim() !== '') state.pendingMarker = null
       const filtered: SessionUpdate = {
@@ -393,6 +412,19 @@ export class AgyReplies {
     let effectiveUpdate: SessionUpdate = update
     let mediaBudgetNotice: string | null = null
     if (update.sessionUpdate === 'notice' && update.severity === 'error') {
+      const rawMessage = update.description
+        ? `${update.title}: ${update.description}`
+        : update.title
+      const suppressForRetry =
+        !replaying &&
+        this.core.prompting.has(sessionId) &&
+        ((isAgyTransientNotFound(rawMessage) &&
+          (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)) ||
+          isAgyPoisonedModelError(rawMessage))
+      if (suppressForRetry) {
+        this.agyTurnNotice.set(sessionId, { id: null, message: rawMessage })
+        return
+      }
       const rewritten = rewriteAgyMediaBudgetNotice(update, {
         agent: this.deps.hooks.name,
         version: this.core.version,

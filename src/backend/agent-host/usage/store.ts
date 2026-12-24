@@ -6,7 +6,15 @@ import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
 import { isDiskFullText } from '../system/disk-full'
 import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
-import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import type {
+  BucketPage,
+  BucketQuery,
+  DbSummary,
+  DbSummaryFilter,
+  SourceMap,
+  SourceStats,
+  UsageDbStatus,
+} from './db'
 import type { UsageRow } from './model'
 import type { ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
@@ -181,6 +189,10 @@ export class UsageStore {
     return this.request({ op: 'projects' })
   }
 
+  buckets(query: BucketQuery): Promise<BucketPage> {
+    return this.request({ op: 'buckets', query })
+  }
+
   totals(
     from: number,
     to: number,
@@ -198,6 +210,15 @@ export class UsageStore {
       op: 'sessionTurnUsage',
       sessionId,
       ...(turnEntryIds !== undefined ? { turnEntryIds: [...turnEntryIds] } : {}),
+    })
+  }
+
+  subagentTurnUsage(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null> {
+    if (!agentId || !acpSessionId.trim()) return Promise.resolve(null)
+    return this.request({
+      op: 'subagentTurnUsage',
+      agentId,
+      acpSessionId,
     })
   }
 

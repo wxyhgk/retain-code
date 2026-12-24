@@ -61,6 +61,8 @@ export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = 
   ),
   // The apps' tools are in the artifacts group, whose own skill is another one.
   'kettu-apps': 'artifacts',
+  // The Marketplace's tools have a second guide of their own, for writing plugins.
+  'kettu-plugins': 'marketplace',
 }
 
 /** 快捷预设键名：全部开启 / 精简编码 / 极简上下文。 */
@@ -128,6 +130,13 @@ export function isBuiltinToolDisabled(
   if (filter.disabledGroups?.includes(group)) return true
   if (filter.disabledTools?.includes(toolName)) return true
   return false
+}
+
+/** Whether Kettu's server still offers the tools an agent follows a terminal's output with. */
+export function offersTerminalFollow(filter: BuiltinMcpFilter | undefined): boolean {
+  return !['terminal_wait', 'terminal_read'].some((tool) =>
+    isBuiltinToolDisabled(filter, 'terminal', tool),
+  )
 }
 
 /**

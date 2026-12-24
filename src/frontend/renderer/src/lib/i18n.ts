@@ -1,26 +1,46 @@
+import { useEffect, useSyncExternalStore } from 'react'
 import i18next from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import {
   addLocaleFormats,
   i18nOptions,
+  isLocale,
   resolveLocale,
   type LanguageSetting,
   type Locale,
 } from '@shared/locale'
-import { withProductNames } from '@shared/product'
-import { loadMessages, onMessages, startLocale, startMessages } from '@renderer/lib/locale-messages'
+import { resourcesWithProductNames, withProductNames } from '@shared/product'
+import {
+  BUNDLED_CATALOGS,
+  loadCatalog,
+  startCatalog,
+  startLocale,
+} from '@renderer/lib/locale-catalogs'
+import { readJson, writeJson } from '@renderer/lib/storage'
+import { whenIdle } from '@renderer/lib/when-idle'
 
 // Tests run without the preload.
 export const systemLocale: Locale = globalThis.window?.kettu?.systemLocale ?? 'en'
 
+// The language shown last: a launch reads its strings before the settings say which to show, and
+// for a user whose language is not the system's the system's would be read for nothing.
+const LAST_LANGUAGE_KEY = 'kettu.language'
+const lastLanguage = readJson<unknown>(LAST_LANGUAGE_KEY, null)
+const startLanguage: Locale =
+  startLocale() ?? (isLocale(lastLanguage) ? lastLanguage : systemLocale)
+
+// Only the language the window shows is read at launch, and it is read before anything asks for a
+// string: a key asked for without its catalog shows as the key itself. Every catalog has the same
+// keys (locale.test.ts), so no language needs English to fall back on.
 void i18next
   .use(initReactI18next)
-  .init(i18nOptions(startLocale(systemLocale), startMessages(), 'common'))
-onMessages((locale, messages) => {
-  for (const [ns, resources] of Object.entries(messages)) {
-    i18next.addResourceBundle(locale, ns, withProductNames(ns, resources))
-  }
-})
+  .init(
+    i18nOptions(
+      startLanguage,
+      resourcesWithProductNames({ ...startCatalog(), ...BUNDLED_CATALOGS }),
+      'common',
+    ),
+  )
 addLocaleFormats(i18next)
 
 export const i18n = i18next
@@ -30,22 +50,95 @@ export function currentLocale(): Locale {
   return i18next.language as Locale
 }
 
-/** The language asked for last, so one that loads late never takes the place of a newer choice. */
+const loaded = new Set<string>(Object.keys(BUNDLED_CATALOGS))
+const loading = new Map<Locale, Promise<void>>()
+const listeners = new Set<() => void>()
+
+/** Whether a language's strings are here, so asking for one gives its text and not its key. */
+export function hasLanguage(locale: Locale): boolean {
+  return loaded.has(locale)
+}
+
+/** Reads a language's strings, once. A failed read is tried again by the next call. */
+export function loadLanguage(locale: Locale): Promise<void> {
+  if (loaded.has(locale)) return Promise.resolve()
+  let read = loading.get(locale)
+  if (!read) {
+    read = loadCatalog(locale)
+      .then((catalog) => {
+        for (const [ns, messages] of Object.entries(catalog)) {
+          i18next.addResourceBundle(locale, ns, withProductNames(ns, messages))
+        }
+        loaded.add(locale)
+        for (const listener of listeners) listener()
+      })
+      .finally(() => loading.delete(locale))
+    loading.set(locale, read)
+  }
+  return read
+}
+
+/** Reads the strings a launch starts with, ahead of the settings. */
+export function loadStartLanguage(): Promise<void> {
+  return loadLanguage(startLanguage)
+}
+
+/** Reads the English strings, by whose names search also finds things in another language. */
+function loadEnglish(): void {
+  loadLanguage('en').catch((error: unknown) =>
+    console.warn('Could not read the English strings', error),
+  )
+}
+
+/** Reads the English strings once the window is idle, for a window in another language. */
+export function loadEnglishWhenIdle(): void {
+  if (!loaded.has('en')) whenIdle(loadEnglish)
+}
+
+function onLanguageLoaded(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => void listeners.delete(listener)
+}
+
+const hasEnglish = () => hasLanguage('en')
+
+/** Whether the English strings are here, for a view that searches by them; it has them read. */
+export function useHasEnglish(): boolean {
+  useEffect(loadEnglish, [])
+  return useSyncExternalStore(onLanguageLoaded, hasEnglish, hasEnglish)
+}
+
+function show(locale: Locale): void {
+  // lang also picks the Han glyphs from the font stack.
+  if (typeof document !== 'undefined') document.documentElement.lang = locale
+  // Without its strings, i18next started without a resolved language.
+  if (i18next.language !== locale || i18next.resolvedLanguage !== locale) {
+    void i18next.changeLanguage(locale)
+  }
+  if (typeof localStorage !== 'undefined' && readJson(LAST_LANGUAGE_KEY, null) !== locale) {
+    writeJson(LAST_LANGUAGE_KEY, locale)
+  }
+}
+
 let wanted: Locale | null = null
 
-/** Switches every `useTranslation` component, the Intl formats and `<html lang>`. */
-export function applyLanguage(language: LanguageSetting): void {
+/**
+ * Switches every `useTranslation` component, the Intl formats and `<html lang>`: at once when the
+ * language's strings are here, else once they are read, with the interface as it was until then.
+ */
+export function applyLanguage(language: LanguageSetting): Promise<void> {
   const locale = resolveLocale(language, systemLocale)
   wanted = locale
-  const show = (): void => {
-    if (wanted !== locale) return
-    // lang also picks the Han glyphs from the font stack.
-    if (typeof document !== 'undefined') document.documentElement.lang = locale
-    if (i18next.language !== locale) void i18next.changeLanguage(locale)
+  // The web client's pages before the app show only what it started with.
+  if (loaded.has(locale) || (startLocale() === locale && i18next.language === locale)) {
+    show(locale)
+    return Promise.resolve()
   }
-  const loading = i18next.language === locale ? null : loadMessages(locale)
-  if (!loading) return show()
-  loading.then(show, (error: unknown) => {
-    console.error(`The messages in ${locale} failed to load:`, error)
-  })
+  return loadLanguage(locale).then(
+    () => {
+      // Another choice may have come while this one was read.
+      if (wanted === locale) show(locale)
+    },
+    (error: unknown) => console.error(`Could not read the strings of ${locale}`, error),
+  )
 }

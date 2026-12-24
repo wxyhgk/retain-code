@@ -5,7 +5,10 @@
 // The work is done by the parts in `host/`, one for each topic; this is what the rest of the
 // app sees of them.
 
-import { reconcileOpenAgentInbox } from './inbox/store'
+import type { MigrationService } from './migration/service'
+import type { PluginSystemBridge } from './plugin-runtime/system-bridge'
+import type { SyncedChanges } from './sync-changes'
+import { reconcileOpenAgentInbox, type AgentInboxStore } from './inbox/store'
 import type { DiagnosticsBundle, HostEvent } from '@shared/agent-host'
 import type { ArtifactExportFormat } from '@shared/artifact-types'
 import type { AttachmentGrant } from '@shared/attachments'
@@ -18,7 +21,7 @@ import type {
 } from '@shared/browser'
 import type { HostSyncApplyRequest } from '@shared/config-sync-bridge'
 import type { ControlOutcome } from '@shared/control'
-import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
+import type { DeviceCall, DeviceCallAnswer, DeviceLeaseHolder } from '@shared/device-agent'
 import type { FileAccessCopiedFile, FileAccessStatus } from '@shared/file-access'
 import type {
   ComputerControlAction,
@@ -55,11 +58,9 @@ import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import type { ControlTreeService } from './control-tree/service'
 import type { Diagnostics } from './agent-config/diagnostics'
 import { consumeFileAccessReopen } from './file-access/reopen'
-import { harnessesFolder } from './host/common'
 import type { HostCore } from './host/core'
-import type { HostOptions } from './host/options'
+import { type HostOptions, harnessesFolder } from './host/options'
 import { createHostParts, type HostParts } from './host/parts'
-import type { AgentInboxStore } from './inbox/store'
 import type { MemoryService } from './memory/service'
 import type { ColorMode } from './plugin-runtime/functions'
 import type { Projects } from './projects/projects'
@@ -77,6 +78,11 @@ import type { UsageManager } from './usage/manager'
 import type { TaskEngine } from './workflow/engine'
 import type { WorkflowLibrary } from './workflow/library'
 import type { WorkflowSuggestions } from './workflow/suggestions'
+import type { ProjectFolderMove, ProjectFolderChangeResult } from '@shared/project-move'
+import { beginFolderChange } from './host/folder-change'
+import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
+import { stopLeftoverGateways } from './providers/hermes-gateway'
+import { dropAddedWorkspaces } from './bots/own-workspace'
 
 export type { ComputerHostOptions, HostOptions } from './host/options'
 
@@ -118,10 +124,30 @@ export class AgentHost {
   private readonly core: HostCore
   private readonly parts: HostParts
 
-  private constructor(options: HostOptions) {
-    const { core, parts } = createHostParts(options)
+  private constructor(
+    options: HostOptions,
+    moves: readonly ProjectFolderMove[] = [],
+    lastFolderChange: ProjectFolderChangeResult | null = null,
+  ) {
+    const { core, parts } = createHostParts(options, moves, lastFolderChange)
     this.core = core
     this.parts = parts
+  }
+
+  get migration(): MigrationService {
+    return this.parts.bots.migration
+  }
+
+  get reminders(): HostParts['cards']['reminders'] {
+    return this.parts.cards.reminders
+  }
+
+  get syncedChanges(): SyncedChanges {
+    return this.parts.remote.syncedChanges
+  }
+
+  get pluginSystem(): PluginSystemBridge {
+    return this.parts.plugins.pluginSystem
   }
 
   get diagnostics(): Diagnostics {
@@ -233,7 +259,8 @@ export class AgentHost {
   }
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
-  static async start(options: HostOptions): Promise<AgentHost> {
+  static async start(given: HostOptions): Promise<AgentHost> {
+    const { options, moves, last } = await beginFolderChange(given)
     await moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
@@ -243,7 +270,27 @@ export class AgentHost {
     await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
-    const host = new AgentHost(options)
+    // Likewise the files of a session on a model provider, which hold its endpoint and headers.
+    // A daemon such a session left running reads its folder, so it is stopped first.
+    const runsFolder = privateRunsFolder(options.userDataPath)
+    await stopLeftoverGateways(runsFolder, {
+      platform: options.platform,
+      log: (level, message) => writeLog(level, 'host', message),
+    }).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not stop the daemons of sessions on model providers: ${String(error)}`,
+      ),
+    )
+    await sweepPrivateRuns(runsFolder).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not clear the files of sessions on model providers: ${String(error)}`,
+      ),
+    )
+    const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [
       ,
@@ -300,8 +347,18 @@ export class AgentHost {
       host.parts.cards.agentInbox.load(),
       host.parts.control.miniApps.load(),
     ])
+    host.parts.surfaces.sessionsLoaded = true
+    const { userDataPath, platform } = options
+    await dropAddedWorkspaces(host.core.projects, host.core.sessions, userDataPath, platform)
     host.parts.providers.agentProvidersLoaded(loadedAgentProviders)
     await host.parts.routines.agentTimers.load()
+    // Before anything starts a session, so the agents plugins added are there.
+    const startedUp = Promise.withResolvers<void>()
+    await host.parts.plugins.pluginDomains.start(startedUp.promise)
+    // Push initial archived bot_work exclusions before the deferred search indexer starts.
+    void host.core.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
+    })
     // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
     if (!piPermissionModesEnabled(host.core.settings)) {
       host.parts.agents.agentOptions.dropModeOption('pi')
@@ -334,16 +391,16 @@ export class AgentHost {
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
     // after `host:ready` so slow or unreachable paired hosts can never block host startup.
     await host.parts.workflows.tasks.load({ deferRemote: true })
-    // Reconcile persisted open inbox items against loaded sessions and workflow tasks before
-    // `host:ready` so archived/deleted sessions, missing/archived/cancelled/completed tasks, and
-    // superseded auto-generated turn failures cannot stay stuck open across restarts.
+    // Before `host:ready`, so no item whose session, task or failure is settled stays stuck open.
     reconcileOpenAgentInbox(host.parts.cards.agentInbox, {
       hasSession: (sessionId) => host.core.sessions.has(sessionId),
+      isUnreadable: (sessionId) => host.core.sessions.isUnreadable(sessionId),
       sessionSummary: (sessionId) => host.core.sessions.summary(sessionId),
       tasksById: host.parts.artifacts.threads
         ? new Map(host.parts.workflows.tasks.list().map((task) => [task.id, task]))
         : null,
     })
+    await host.parts.cards.reminders.store.load()
     await host.parts.workflows.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.parts.workflows.workflowSuggestions.sweep()
@@ -355,26 +412,28 @@ export class AgentHost {
     await host.parts.providers.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    await host.parts.providers.providerReferences.start()
     host.core.agents.refreshProviderStates()
+    const notReady = (what: string) => (error: unknown) =>
+      writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
     await host.parts.providers.agentProviders
       .refreshOpenCodeCache(false)
-      .catch((error: unknown) => {
-        writeLog(
-          'warn',
-          'providers',
-          `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
-        )
-      })
-    await host.parts.providers.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
-      )
-    })
+      .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
+    // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
+    void host.parts.providers.agentProviders
+      .refreshAddedCodexConfigs()
+      .catch(notReady('Codex configurations'))
     host.parts.routines.routines.start()
     void host.parts.market.marketSkills.sync()
+    void host.parts.market.skillUsage.syncInstalled(host.core.settings.marketplace.skills)
+    // Read before the first script or program of a plugin starts, so that what it names stays off.
+    await host.parts.plugins.pluginRecalls.read()
+    await host.parts.plugins.plugins.holdRecalled().catch((error: unknown) => {
+      writeLog('error', 'plugins', `Could not hold back plugins: ${(error as Error).message}`)
+    })
     host.parts.plugins.plugins.start()
+    host.parts.plugins.applyRecalls()
+    host.parts.plugins.pluginRecalls.start()
     host.parts.plugins.recordTools()
     await host.parts.plugins.pluginScripts.sync(host.parts.plugins.plugins.scripts())
     host.parts.plugins.recordEnabled()
@@ -383,6 +442,7 @@ export class AgentHost {
     host.parts.activity.sendFolders()
     const worktreesChecked = host.core.sessions.checkWorktrees()
     host.parts.machine.usage.start()
+    host.parts.plugins.externalQuotas.start()
     if (pendingFileAccessReopen && fileAccessReopenGranted) {
       setTimeout(() => {
         void host.core.sessions
@@ -408,10 +468,12 @@ export class AgentHost {
     }
     host.parts.artifacts.artifacts.start()
     host.parts.machine.idleRelease.start()
+    host.parts.externalMcp.syncCliAgents()
     await host.parts.externalMcp.syncExternalMcp()
     host.parts.externalMcp.sendServicePorts()
     await host.parts.externalMcp.writeConnect()
     options.send({ type: 'host:ready' })
+    host.parts.cards.reminders.start()
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.parts.bots.bots.syncChannels()
     host.parts.workflows.tasks.startRemote()
@@ -421,17 +483,24 @@ export class AgentHost {
     void host.parts.mcpLibrary.mcpTerminal.sync()
     void host.parts.market.skillTerminal.sync()
     void host.parts.agents.trees.stopLeftovers()
+    host.parts.files.attachments.sent.start()
     host.core.agents.startLimitReads()
     void host.core.agents.removeAntigravityUsageServer()
     const agentsDetected = host.core.agents.detectAll()
+    void host.core.env
+      .ready()
+      .then(() => host.core.proxyHealth.checkActiveProxies())
+      .catch(() => {})
     void agentsDetected.then(() => {
       host.core.agents.scheduleUpdateChecks()
       host.core.agents.scheduleRegistryReads()
       host.parts.providers.providerLibrary.scheduleManifestRefresh()
+      host.parts.providers.providerModelWatch.start()
       host.core.agents.startOpenCodeConfigWatch()
       host.parts.lifecycle.firstStart()
       // An agent not yet detected could not be started for a timer that is due.
       host.parts.routines.agentTimers.start()
+      startedUp.resolve()
     })
     if (interruptedIds.length > 0) {
       host.parts.lifecycle.scheduleUpdateAutoResume(
@@ -440,6 +509,7 @@ export class AgentHost {
         agentsDetected,
       )
     }
+    void worktreesChecked.catch(() => {}).then(() => host.parts.files.idleArchiver.start())
     return host
   }
 
@@ -570,6 +640,7 @@ export class AgentHost {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
+    providerKeyAddresses?: unknown,
   ): void {
     this.parts.secrets.setMarketKeys(
       values,
@@ -581,6 +652,7 @@ export class AgentHost {
       channelSecrets,
       providerKeys,
       providerKeysPlainText,
+      providerKeyAddresses,
     )
   }
 
@@ -818,5 +890,13 @@ export class AgentHost {
 
   browserBound(sessionIds: readonly string[]): void {
     this.parts.browser.browserBound(sessionIds)
+  }
+
+  reconcileDeviceLeases(requestId: number, sessionIds: readonly string[]): void {
+    this.parts.surfaces.reconcileDeviceLeases(requestId, sessionIds)
+  }
+
+  inspectDeviceLeaseHolder(sessionId: string): DeviceLeaseHolder {
+    return this.parts.surfaces.inspectDeviceLeaseHolder(sessionId)
   }
 }

@@ -3,10 +3,9 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeTarget, HostBridgeRef } from '@shared/host-dispatch'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
-import type { SessionToolsDeps, ToolSession } from './deps'
 import {
   ambiguousAcpSession,
   invalid,
@@ -16,23 +15,40 @@ import {
   SessionToolError,
 } from './errors'
 import type { SessionToolParts } from './parts'
-import { summaryToToolSession } from './rules'
+import type { SessionToolsDeps, ToolSession } from './types'
+import { summaryToToolSession } from './text'
+import { callingPlugin, pluginReaches } from './plugin-caller'
 
 export class ToolTargets {
   constructor(
     private readonly deps: Pick<
       SessionToolsDeps,
-      'botTargets' | 'dispatcher' | 'info' | 'list' | 'listAll'
+      'botTargets' | 'dispatcher' | 'info' | 'list' | 'listAll' | 'plugins'
     >,
     private readonly parts: Pick<SessionToolParts, 'bots'>,
   ) {}
 
-  /** Resolves the optional host argument: null for the local host, else a paired host. */
+  /**
+   * Resolves the optional host argument: null for the local host, else a paired host. Only with
+   * `detailed` is every computer asked for its projects and agents.
+   */
+  resolveRemoteHost(
+    host: string | null | undefined,
+    requireOnline?: boolean,
+    caller?: Caller,
+  ): Promise<HostBridgeRef | null>
+  resolveRemoteHost(
+    host: string | null | undefined,
+    requireOnline: boolean,
+    caller: Caller,
+    detailed: true,
+  ): Promise<HostBridgeTarget | null>
   async resolveRemoteHost(
     host: string | null | undefined,
     requireOnline = true,
     caller?: Caller,
-  ): Promise<HostBridgeTarget | null> {
+    detailed = false,
+  ): Promise<HostBridgeRef | null> {
     if (host === undefined || host === null) return null
     const clean = host.trim()
     const lower = clean.toLowerCase()
@@ -43,9 +59,11 @@ export class ToolTargets {
         'Cross-host dispatch is not available on this host.',
       )
     }
-    let resolved: HostBridgeTarget
+    let resolved: HostBridgeRef | HostBridgeTarget
     try {
-      resolved = await this.deps.dispatcher.resolveHost(host)
+      resolved = detailed
+        ? await this.deps.dispatcher.resolveTarget(host)
+        : await this.deps.dispatcher.resolveHost(host)
     } catch (error) {
       // If the host bridge timed out on a cold dispatcher cache for a Bot caller, fall back to
       // BotManager's target list (which preserves known paired hosts on discovery timeout).
@@ -102,9 +120,16 @@ export class ToolTargets {
     return caller.external?.starterId ?? caller.sessionId
   }
 
-  /** 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。 */
+  /**
+   * 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。
+   * A plugin's call got here by the permission to control the user's sessions, so those it may.
+   */
   ensureExternalOwnership(caller: Caller, session: ToolSession, action: string): void {
     if (!caller.external) return
+    if (callingPlugin(caller) !== null) {
+      if (!pluginReaches(this.deps.plugins?.(), session.id)) throw notFound(session.id)
+      return
+    }
     if (session.startedBy !== caller.external.starterId) {
       throw notAllowed(
         `External MCP can only ${action} sessions it started, not existing user sessions. ` +
@@ -120,7 +145,7 @@ export class ToolTargets {
     targetId: string,
     action: string,
   ): void {
-    if (!caller.external) return
+    if (!caller.external || caller.external.transport === 'plugin') return
     if (!this.deps.dispatcher?.isRemoteStartedBy(caller.external.starterId, hostId, targetId)) {
       throw notAllowed(
         `External MCP can only ${action} remote sessions it started, not existing user sessions.`,
@@ -131,7 +156,7 @@ export class ToolTargets {
   /** Finds a local target session in any project, not only the caller's. */
   localTarget(caller: Caller, sessionId: string | undefined): ToolSession {
     if (sessionId === undefined && caller.external) {
-      throw invalid('id is required when calling from external MCP.')
+      throw invalid('id is required: this caller has no session of its own.')
     }
     const targetId = sessionId ?? caller.sessionId
     const direct = this.deps.info(targetId)
@@ -178,7 +203,7 @@ export class ToolTargets {
    */
   async resolveRemoteByAcpSessionId(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     acpSessionId: string,
   ): Promise<string | null> {
     if (!remoteHost.hostId || !this.deps.dispatcher?.listRemoteSessions) return null
@@ -211,7 +236,7 @@ export class ToolTargets {
   /** Resolves an external MCP remote target (including `acpSessionId` fallback) and enforces ownership. */
   async resolveRemoteExternalTarget(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     action: string,
   ): Promise<string> {
@@ -229,6 +254,10 @@ export class ToolTargets {
       if (fallback) resolvedId = fallback
     }
     this.ensureExternalRemoteOwnership(caller, remoteHost.hostId!, resolvedId, action)
+    if (callingPlugin(caller) !== null) {
+      const { session } = await this.parts.bots.inspectForBot(remoteHost, resolvedId, caller)
+      if ((session.origin ?? 'user') !== 'user' || session.botId) throw notFound(resolvedId)
+    }
     return resolvedId
   }
 
@@ -238,7 +267,7 @@ export class ToolTargets {
    */
   async withRemoteNotFoundFallback<T>(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     fn: (resolvedId: string) => Promise<T>,
   ): Promise<{ id: string; value: T }> {
@@ -257,7 +286,7 @@ export class ToolTargets {
 
   /** 探测已配对远端目标会话的精简视图（用于权限与归档态判断）。 */
   async inspectRemoteSessionInfo(
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     ownerId: string,
   ): Promise<ToolSession> {

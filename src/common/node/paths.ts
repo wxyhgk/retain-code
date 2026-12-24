@@ -1,5 +1,6 @@
 // Project paths: canonicalization and comparison by the platform's rules.
 
+import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isWindowsUrlPathname, normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -10,7 +11,7 @@ function api(platform: Platform): path.PlatformPath {
 
 // realpath on Windows can return the extended-length forms; the rest of the app uses plain paths.
 function stripWindowsPrefix(value: string): string {
-  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`
   if (value.startsWith('\\\\?\\')) return value.slice(4)
   return value
 }
@@ -103,6 +104,17 @@ const POSIX_UNSETTLED = /\/(?:\.{0,2}(?:\/|$))/
  */
 export function isSettledPosixPath(value: string): boolean {
   return value.startsWith('/') && !POSIX_UNSETTLED.test(value)
+}
+
+/** The real path; for a folder that is gone, that of the nearest one still there and the rest. */
+export async function canonicalPath(folderPath: string): Promise<string> {
+  try {
+    return await realpath(folderPath)
+  } catch {
+    const parent = path.dirname(folderPath)
+    if (parent === folderPath) return folderPath
+    return path.join(await canonicalPath(parent), path.basename(folderPath))
+  }
 }
 
 /**

@@ -9,7 +9,13 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { MAX_STASH_MESSAGE_LENGTH, type GitStatus, type StashEntry } from '@shared/git'
+import {
+  MAX_STASH_MESSAGE_LENGTH,
+  type ChangedFile,
+  type GitStatus,
+  type StashEntry,
+} from '@shared/git'
+import { resolveStashUntracked } from '@shared/git-counts'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -30,6 +36,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
+import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
@@ -38,6 +45,12 @@ import { runStep } from '../steps'
 import { lastLine } from '../sync'
 import { useStashes } from '../use-git-data'
 
+const attachStashesGlide = glideRef({
+  // Only gaps lie between the entries, so the fill waits there.
+  resolve: (target) => target.closest('[data-stash-row]') ?? undefined,
+  ownsFill: (row) => row.matches('[data-popup-open]'),
+})
+
 /**
  * Compact collapsible Stash section inside the Git pane's Changes tab.
  * Supports listing stashes, creating a stash (optional message + include untracked),
@@ -45,9 +58,15 @@ import { useStashes } from '../use-git-data'
  */
 export function StashSection({
   status,
+  files,
+  changesError,
   saveTrigger,
 }: {
   status: GitStatus
+  /** Working-tree file list from `useChanges` for accurate individual untracked file counting. */
+  files?: readonly ChangedFile[] | null
+  /** Present when `files` failed to refresh and may be stale. */
+  changesError?: string | null
   /** Monotonic counter incremented when another button asks to open the inline Save Stash form. */
   saveTrigger: number
 }) {
@@ -68,9 +87,10 @@ export function StashSection({
   const blocked = !!operation || changes.conflicted > 0
   const unborn = head.oid === null
   const trackedCount = changes.staged + changes.unstaged
-  const untrackedCount = changes.untracked
-  const hasAnyChanges = trackedCount + untrackedCount > 0
-  const hasEligibleChanges = trackedCount > 0 || (includeUntracked && untrackedCount > 0)
+  const untracked = resolveStashUntracked(changes, files, changesError)
+  const hasUntracked = untracked.hasUntracked
+  const hasAnyChanges = trackedCount > 0 || hasUntracked
+  const hasEligibleChanges = trackedCount > 0 || (includeUntracked && hasUntracked)
   const canOpenSave = !blocked && !unborn && hasAnyChanges
   const entries = stashes.data ?? []
   const isStashing = running?.kind === 'stashPush'
@@ -80,7 +100,7 @@ export function StashSection({
     setOpen(true)
     setComposing(true)
     setSaveError(null)
-    setIncludeUntracked(trackedCount === 0 && untrackedCount > 0)
+    setIncludeUntracked(trackedCount === 0 && hasUntracked)
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
@@ -93,11 +113,11 @@ export function StashSection({
       setOpen(true)
       setComposing(true)
       setSaveError(null)
-      setIncludeUntracked(trackedCount === 0 && untrackedCount > 0)
+      setIncludeUntracked(trackedCount === 0 && hasUntracked)
       requestAnimationFrame(() => inputRef.current?.focus())
     })
     return () => cancelAnimationFrame(frame)
-  }, [saveTrigger, canOpenSave, trackedCount, untrackedCount])
+  }, [saveTrigger, canOpenSave, trackedCount, hasUntracked])
 
   const closeComposer = (): void => {
     setComposing(false)
@@ -269,8 +289,8 @@ export function StashSection({
                     onCheckedChange={(checked) => setIncludeUntracked(checked === true)}
                   />
                   <span className="truncate">
-                    {untrackedCount > 0
-                      ? t('pane.stash.includeUntrackedCount', { count: untrackedCount })
+                    {untracked.exactCount !== null && untracked.exactCount > 0
+                      ? t('pane.stash.includeUntrackedCount', { count: untracked.exactCount })
                       : t('pane.stash.includeUntracked')}
                   </span>
                 </label>
@@ -295,7 +315,7 @@ export function StashSection({
                       {t('pane.stash.saveAction')}
                     </Button>
                   </TooltipTrigger>
-                  {!hasEligibleChanges && untrackedCount > 0 && (
+                  {!hasEligibleChanges && hasUntracked && (
                     <TooltipContent>{t('pane.stash.needUntracked')}</TooltipContent>
                   )}
                 </Tooltip>
@@ -303,7 +323,10 @@ export function StashSection({
             </form>
           )}
 
-          <div className="max-h-44 overflow-y-auto overscroll-contain">
+          <div
+            ref={attachStashesGlide}
+            className="relative isolate max-h-44 overflow-y-auto overscroll-contain [--glide-fill-bg:var(--bg-hover)]"
+          >
             {stashes.data === null ? (
               stashes.error ? (
                 <div className="flex flex-col gap-1.5 px-2 py-1">
@@ -374,7 +397,10 @@ function StashRow({
       <ContextMenu>
         <ContextMenuTrigger
           render={
-            <div className="group/stash flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-(--duration-fast) focus-within:bg-hover hover:bg-hover" />
+            <div
+              data-stash-row=""
+              className="group/stash flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-(--duration-fast) has-[:focus-visible]:bg-hover data-popup-open:bg-hover"
+            />
           }
         >
           <div className="min-w-0 flex-1">

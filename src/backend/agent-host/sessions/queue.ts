@@ -13,68 +13,41 @@ import type {
 } from '@shared/thread'
 import { createHash, randomUUID } from 'node:crypto'
 import { agentError } from '../agents'
-import { quotedDataBlock } from '../bots/channel-chats'
+import { senderBlock, channelDataBlocks } from '../bots/channel-chats'
 import type { PromptBlock, RequeuedMessage } from '../connection'
 import {
   isCompactCommand,
   isContextOverflowError,
   isContextWindowFull,
 } from '../turns/context-overflow'
-import { HostError, notFound } from '../errors'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { StepSendDelivery } from '../workflow/engine'
 import type { SessionManagerDeps } from './deps'
-import type { KettuQueuedMeta, Live } from './live'
-import { canSend } from './records'
+import type { Live, HeldUnqueuedPrompt } from './live'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+import { canSend } from './agent-tasks'
+import { knownUsed } from './usage-values'
 import {
-  knownUsed,
   opensWithSlash,
   promptAttachmentIds,
   steerRequeueContent,
-} from './thread-entries'
-import { busyError } from './turn-errors'
-import type { SessionCore } from './core'
-import type { SessionParts } from './parts'
-
-/**
- * Picks where an unqueued prompt returns inside the live queue: before its former successor if
- * still queued, else right after its former predecessor, else clamped to its original index.
- */
-function restoreQueueIndex(
-  queue: readonly Pick<QueuedPrompt, 'id'>[],
-  anchor: { index: number; beforeId: string | null; afterId: string | null },
-): number {
-  if (anchor.beforeId !== null) {
-    const beforeIndex = queue.findIndex((item) => item.id === anchor.beforeId)
-    if (beforeIndex !== -1) return beforeIndex
-  }
-  if (anchor.afterId !== null) {
-    const afterIndex = queue.findIndex((item) => item.id === anchor.afterId)
-    if (afterIndex !== -1) return afterIndex + 1
-  }
-  return Math.max(0, Math.min(anchor.index, queue.length))
-}
-
-/** Safety ceiling for an unqueued prompt held for undo if the renderer closes before discarding it. */
-const HELD_UNQUEUED_TTL_MS = 5 * 60_000
-
-interface HeldUnqueuedPrompt {
-  item: QueuedPrompt
-  index: number
-  beforeId: string | null
-  afterId: string | null
-  queuedBy?: string
-  queuedLanguage?: string
-  kettuMeta?: KettuQueuedMeta
-  expiresAt: number
-  timer: ReturnType<typeof setTimeout> | null
-  restoring?: Promise<{ restored: boolean }>
-  discarded?: boolean
-}
+  notQueued,
+  HELD_UNQUEUED_TTL_MS,
+  restoreQueueIndex,
+} from './prompt-queue'
+import { busyError } from './notices'
+import { isOwnPrompt, mayUseCommands } from './prompt-sender'
+import { isAutomatic, REPLACED_ANSWER } from './question-ends'
+import { asWritten } from './plugin-messages'
 
 export class SessionQueue {
   /** The most recently removed queued prompt per session held during its undo window. */
-  private readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
+  readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
+
+  /** Queued prompts temporarily held while being restored into a session's composer draft. */
+  readonly unqueuedEdits = new Map<string, Map<string, HeldUnqueuedPrompt>>()
 
   constructor(
     private readonly deps: Pick<
@@ -85,20 +58,31 @@ export class SessionQueue {
     private readonly parts: Pick<
       SessionParts,
       | 'botContext'
+      | 'botLevels'
+      | 'botSessions'
       | 'cancel'
       | 'cards'
       | 'checkpoints'
       | 'compact'
-      | 'decisions'
+      | 'decisionsUnit'
       | 'interSession'
+      | 'limits'
+      | 'outsideTurns'
       | 'permissions'
+      | 'pluginMessages'
+      | 'pluginRouting'
       | 'prompts'
       | 'recovery'
+      | 'refresh'
       | 'release'
+      | 'removal'
       | 'reports'
+      | 'sends'
+      | 'startTool'
       | 'subagents'
       | 'suggestions'
       | 'switching'
+      | 'turns'
       | 'waits'
       | 'worktrees'
     >,
@@ -115,24 +99,57 @@ export class SessionQueue {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: { kettu?: true; from?: FromSession; language?: string; channel?: FromChannel },
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+    },
   ): Promise<{ itemId: string | null }> {
-    this.parts.prompts.assertRegistered(sessionId)
+    this.parts.limits.assertRegisteredOrPreSendRescuable(sessionId)
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
+    const itemId = await this.parts.sends.once(
+      sessionId,
+      options?.requestId,
+      async () =>
+        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
+    )
+    return { itemId }
+  }
+
+  private async queueOnce(
+    sessionId: string,
+    input: UserContent[],
+    portId?: string,
+    device?: FromDevice,
+    comments?: QueuedComments,
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+    },
+  ): Promise<{ itemId: string | null }> {
     this.parts.worktrees.refuseIfCannotSend(sessionId, {
-      allowRecoverGoneWorktree: options?.kettu !== true && options?.from === undefined,
+      allowRecoverGoneWorktree: isOwnPrompt(options),
     })
     const kettu = options?.kettu === true ? (true as const) : undefined
-    const from = options?.from
+    const from = options?.from && this.parts.botSessions.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
-    if (!kettu && !from) {
+    if (isOwnPrompt(options)) {
       this.parts.reports.resumeReports(sessionId)
       const active = this.core.live.get(sessionId)
+      if (!active?.turn || active.turn.ended) {
+        this.parts.limits.endRelayChain(sessionId)
+      }
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
     }
-    const revived = await this.parts.release.revive(sessionId)
+    this.parts.switching.refuseIfClosing(sessionId)
+    const revived = await this.parts.release.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&
       !this.parts.subagents.isLiveDirectPromptableSwarmWorker(sessionId)
@@ -149,9 +166,40 @@ export class SessionQueue {
       if (this.core.live.get(target.id) === target) this.parts.release.refreshRelease(target)
     }
     try {
-      const prepared = kettu
-        ? { live: revived, content: this.parts.prompts.hydrate(input) }
-        : await this.parts.prompts.withCommand(revived, this.parts.prompts.hydrate(input))
+      this.parts.switching.refuseIfClosing(sessionId)
+      if (revived.applyingPendingSwitch) {
+        await revived.applyingPendingSwitch.catch(() => {})
+      }
+      const isAutoReportPre = kettu === true && from?.ended !== undefined
+      const preState = revived.thread.session
+      if (
+        (canSend(preState.status) ||
+          preState.status === 'auth_required' ||
+          preState.status === 'failed') &&
+        !this.parts.refresh.restartHoldsTurns(revived) &&
+        !this.parts.switching.hasActiveTransition(revived) &&
+        this.parts.switching.teardownOver(sessionId) === null &&
+        !this.parts.worktrees.waitsForWorktree(revived) &&
+        (isAutoReportPre
+          ? revived.pendingInterSession.length === 0 &&
+            !this.parts.interSession.hasRunnableUserQueue(revived)
+          : preState.queue.length === 0 || preState.queuePaused)
+      ) {
+        await this.parts.limits.tryPreSendAutoSwitch(revived)
+      }
+      if (!this.parts.switching.isLiveCurrent(sessionId, revived)) {
+        throw busyError(revived.thread.session.status)
+      }
+      if (
+        canSend(revived.thread.session.status) ||
+        revived.thread.session.status === 'auth_required' ||
+        revived.thread.session.status === 'failed'
+      ) {
+        this.deps.agents.assertEnabled(revived.record.agentId)
+      }
+      const prepared = mayUseCommands({ kettu, from, channel })
+        ? await this.parts.prompts.withCommand(revived, this.parts.prompts.hydrate(input))
+        : { live: revived, content: this.parts.prompts.hydrate(input) }
       let live = prepared.live
       const content = prepared.content
       if (live !== heldLive) {
@@ -159,10 +207,19 @@ export class SessionQueue {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
+      if (canSend(live.thread.session.status)) await this.parts.botLevels.capChat(sessionId)
+      if (isOwnPrompt(options) && live.record.botTurnRestore)
+        await this.parts.startTool.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
-      if (this.parts.release.isLeaving(live)) {
+      if (
+        live.closing ||
+        live.removing ||
+        this.parts.release.releasing.has(sessionId) ||
+        this.parts.removal.closing.has(sessionId) ||
+        this.core.live.get(sessionId) !== live
+      ) {
         releaseSubmitHold()
         live = await this.parts.release.revive(sessionId)
         heldLive = live
@@ -170,16 +227,20 @@ export class SessionQueue {
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
+      // A prompt queued in a session being archived, closed or deleted would be lost with it.
+      this.parts.switching.refuseIfClosing(sessionId)
       if (
         canSend(status) &&
+        !this.parts.refresh.restartHoldsTurns(live) &&
         !this.parts.switching.hasActiveTransition(live) &&
-        !this.parts.switching.isTeardownPending(sessionId) &&
         !this.parts.worktrees.waitsForWorktree(live) &&
         (isAutoReport
           ? live.pendingInterSession.length === 0 &&
             !this.parts.interSession.hasRunnableUserQueue(live)
-          : queue.length === 0 || queuePaused)
+          : queue.length === 0 || queuePaused) &&
+        !this.parts.outsideTurns.waitsForHelpers(live, { from, channel, kettu })
       ) {
+        this.parts.botSessions.refuseUnheld(live, { from, channel }, true)
         // At once: another prompt waiting on the same revive must see this turn running.
         this.parts.prompts.sendPrompt(
           live,
@@ -189,14 +250,19 @@ export class SessionQueue {
           device,
           undefined,
           kettu,
-          undefined,
+          isAutoReport ? 'notification' : undefined,
           language,
           channel,
         )
         return { itemId: null }
       }
-      if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
-        throw busyError(status)
+      if (
+        !canSend(status) &&
+        status !== 'running' &&
+        status !== 'awaiting_permission' &&
+        !this.parts.refresh.restartHoldsTurns(live)
+      ) {
+        throw busyError(status, status === 'failed' ? live.thread.session.error?.message : null)
       }
       const item: QueuedPrompt = {
         id: randomUUID(),
@@ -207,6 +273,7 @@ export class SessionQueue {
         ...(comments ? { comments } : {}),
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
+        ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
       }
       // Route automatic completion reports (e.g. Bot subtask reports) into the independent
       // inter-session channel so they coalesce cleanly and never trap user prompts in FIFO order.
@@ -229,7 +296,7 @@ export class SessionQueue {
           label: 'Handled in session',
           outcome: 'Continued in session',
         })
-        this.parts.decisions.resolveBotWorkAutoInboxForContinuation(sessionId, {
+        this.parts.decisionsUnit.resolveBotWorkAutoInboxForContinuation(sessionId, {
           label: 'Handled in session',
           outcome: 'Continued in session',
         })
@@ -265,10 +332,16 @@ export class SessionQueue {
     }
   }
 
-  /** Appends the escaped, data-only quoted channel message block after the user's own blocks. */
-  appendQuotedChannelBlock(wire: PromptBlock[], channel: FromChannel | undefined): PromptBlock[] {
-    if (!channel?.quoted) return wire
-    return [...wire, { type: 'text', text: quotedDataBlock(channel.quoted) }]
+  /** A channel message as the agent gets it: who wrote it first, and what it replied to last. */
+  withChannelBlocks(wire: PromptBlock[], channel: FromChannel | undefined): PromptBlock[] {
+    if (!channel) return wire
+    return [
+      ...(channel.direct || !channel.role
+        ? []
+        : [{ type: 'text' as const, text: senderBlock(channel) }]),
+      ...wire,
+      ...channelDataBlocks(channel).map((text) => ({ type: 'text' as const, text })),
+    ]
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -286,10 +359,12 @@ export class SessionQueue {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       !this.parts.interSession.hasActiveCompaction(live) &&
       live.connection !== null &&
       this.parts.compact.blockingWaitingCount(live) === 0 &&
+      !this.parts.botLevels.isChatAboveCeiling(live) &&
       this.deps.agents.status(live.record.agentId).capabilities.steering
     )
   }
@@ -305,6 +380,11 @@ export class SessionQueue {
     language?: string,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
+      // Archived or deleted while the message was being steered: it is refused, not lost.
+      this.parts.switching.refuseIfClosing(live.id)
+      if (!this.core.has(live.id) || this.core.isArchived(live.record)) {
+        throw busyError(live.thread.session.status)
+      }
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.core.update(live, { queue: [item, ...live.thread.session.queue] })
@@ -363,6 +443,10 @@ export class SessionQueue {
         ? await this.parts.botContext.botMainContextFor(live.id, live.record)
         : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (!(await this.parts.outsideTurns.join(live, item))) return queueAtFront()
+      if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (isAutomatic(item) && this.parts.compact.blockingWaitingCount(live) > 0)
+        return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.parts.waits.emitWaitingTurnEnd(live, live.turn, this.core.now())
@@ -374,7 +458,7 @@ export class SessionQueue {
       if (botMentionGuidance) {
         steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
       }
-      steerWire = this.appendQuotedChannelBlock(steerWire, item.channel)
+      steerWire = this.withChannelBlocks(steerWire, item.channel)
       const requeueContent = steerRequeueContent(resolved.shown)
       const outcome = await live.connection.steer(
         live.record.acpSessionId,
@@ -403,7 +487,9 @@ export class SessionQueue {
       if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
       live.interruptibleWaits.clear()
       if (live.turn && !live.turn.ended) {
+        this.parts.subagents.recordTurnReportEntry(live, live.turn, live.turn.entryId)
         live.turn.entryId = entry.id
+        this.parts.subagents.recordTurnReportEntry(live, live.turn, entry.id)
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
         live.turn.segmentStartedAt = now
@@ -420,10 +506,14 @@ export class SessionQueue {
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
+      this.parts.botSessions.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
       if (live.userTurn) {
+        if (live.record.origin === 'routine' && live.routineTurnEnded) {
+          live.routineUserTakenOver = true
+        }
         delete live.record.cancelledLimit
         this.deps.onUserPrompt?.(live.id)
-        this.parts.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
+        this.parts.decisionsUnit.resolveBotWorkAutoInboxForContinuation(live.id, {
           label: 'Handled in session',
           outcome: 'Continued in session',
         })
@@ -442,10 +532,10 @@ export class SessionQueue {
         this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })
       }
       if (live.userTurn)
-        this.parts.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
+        this.parts.decisionsUnit.settleWaitingDecisionsForPrompt(live, true, { notify: false })
       this.core.persist(live)
       this.core.touch(live.id)
-      this.skipQuestions(live, live.userTurn)
+      if (!isAutomatic(item)) this.skipQuestions(live, live.userTurn)
       return { itemId: null }
     } catch (error) {
       if (isContextOverflowError(error)) {
@@ -507,13 +597,18 @@ export class SessionQueue {
     return false
   }
 
-  async unqueue(sessionId: string, itemId: string, holdForUndo = false): Promise<void> {
+  async unqueue(
+    sessionId: string,
+    itemId: string,
+    holdForUndo = false,
+    holdForEdit = false,
+  ): Promise<void> {
     const live = await this.parts.release.revive(sessionId)
     const { queue } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
-    if (index === -1) throw notFound(t('session.noQueued'))
+    if (index === -1) throw notQueued()
     const inFlight = this.steeringInFlightOf(live).get(itemId)
-    if (inFlight?.phase === 'sending') throw notFound(t('session.noQueued'))
+    if (inFlight?.phase === 'sending') throw notQueued()
     if (inFlight) {
       inFlight.cancelled = true
       this.steeringInFlightOf(live).delete(itemId)
@@ -540,11 +635,35 @@ export class SessionQueue {
         ...(queuedBy !== undefined ? { queuedBy } : {}),
         ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
         ...(meta !== undefined ? { kettuMeta: meta } : {}),
+        releaseAttachments: true,
         expiresAt: this.core.now() + HELD_UNQUEUED_TTL_MS,
         timer: null,
       }
       this.unqueuedUndo.set(sessionId, held)
       this.armHeldUnqueuedTimer(sessionId, held, HELD_UNQUEUED_TTL_MS)
+      return
+    }
+    if (holdForEdit) {
+      this.discardHeldEdit(sessionId, itemId)
+      const held: HeldUnqueuedPrompt = {
+        item,
+        index,
+        beforeId: queue[index + 1]?.id ?? null,
+        afterId: queue[index - 1]?.id ?? null,
+        ...(queuedBy !== undefined ? { queuedBy } : {}),
+        ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
+        ...(meta !== undefined ? { kettuMeta: meta } : {}),
+        releaseAttachments: false,
+        expiresAt: this.core.now() + HELD_UNQUEUED_TTL_MS,
+        timer: null,
+      }
+      let byItem = this.unqueuedEdits.get(sessionId)
+      if (!byItem) {
+        byItem = new Map()
+        this.unqueuedEdits.set(sessionId, byItem)
+      }
+      byItem.set(itemId, held)
+      this.armHeldEditTimer(sessionId, held, HELD_UNQUEUED_TTL_MS)
       return
     }
     meta?.onDropped?.()
@@ -563,27 +682,76 @@ export class SessionQueue {
     held.timer = timer
   }
 
+  private armHeldEditTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
+    if (held.timer) clearTimeout(held.timer)
+    const timer = setTimeout(
+      () => {
+        if (held.timer === timer) held.timer = null
+        this.discardHeldEdit(sessionId, held.item.id)
+      },
+      Math.max(0, delayMs),
+    )
+    timer.unref?.()
+    held.timer = timer
+  }
+
+  private isHeldStillRegistered(
+    sessionId: string,
+    held: HeldUnqueuedPrompt,
+    source: 'undo' | 'edit',
+  ): boolean {
+    if (source === 'undo') return this.unqueuedUndo.get(sessionId) === held
+    return this.unqueuedEdits.get(sessionId)?.get(held.item.id) === held
+  }
+
+  private deleteRegisteredHold(
+    sessionId: string,
+    held: HeldUnqueuedPrompt,
+    source: 'undo' | 'edit',
+  ): void {
+    if (source === 'undo') {
+      if (this.unqueuedUndo.get(sessionId) === held) this.unqueuedUndo.delete(sessionId)
+      return
+    }
+    const byItem = this.unqueuedEdits.get(sessionId)
+    if (!byItem || byItem.get(held.item.id) !== held) return
+    byItem.delete(held.item.id)
+    if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+  }
+
   /**
-   * Restores a recently removed queued prompt to its original position. If the active turn already
-   * finished during the undo window, the queue is kept paused so the message is not sent unasked.
+   * Restores a recently removed or edit-held queued prompt to its original position. If the active
+   * turn already finished while held, the queue is kept paused so the message is not sent unasked.
    */
   async restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
     this.parts.prompts.assertRegistered(sessionId)
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
-    const held = this.unqueuedUndo.get(sessionId)
-    if (!held || held.item.id !== itemId || held.discarded) return { restored: false }
+    const undoHeld = this.unqueuedUndo.get(sessionId)
+    const editHeld = this.unqueuedEdits.get(sessionId)?.get(itemId)
+    const source: 'undo' | 'edit' | null =
+      undoHeld && undoHeld.item.id === itemId && !undoHeld.discarded
+        ? 'undo'
+        : editHeld && !editHeld.discarded
+          ? 'edit'
+          : null
+    const held = source === 'undo' ? undoHeld! : source === 'edit' ? editHeld! : null
+    if (!held || !source) return { restored: false }
     if (held.restoring) return held.restoring
+    const discard = async (): Promise<void> => {
+      if (source === 'undo') await this.discardHeldUnqueued(sessionId, itemId)
+      else this.discardHeldEdit(sessionId, itemId)
+    }
     if (this.core.now() >= held.expiresAt) {
-      await this.discardHeldUnqueued(sessionId, itemId)
+      await discard()
       return { restored: false }
     }
     if (held.kettuMeta?.due && !held.kettuMeta.due()) {
-      await this.discardHeldUnqueued(sessionId, itemId)
+      await discard()
       return { restored: false }
     }
     // Pause the expiry timer while revival runs, but keep the hold registered so a transient
-    // revival failure leaves it retryable within its remaining undo window.
+    // revival failure leaves it retryable within its remaining window.
     if (held.timer) {
       clearTimeout(held.timer)
       held.timer = null
@@ -591,22 +759,22 @@ export class SessionQueue {
     const run = Promise.resolve().then(async (): Promise<{ restored: boolean }> => {
       let consumed = false
       try {
-        if (held.discarded || this.unqueuedUndo.get(sessionId) !== held) {
+        if (held.discarded || !this.isHeldStillRegistered(sessionId, held, source)) {
           return { restored: false }
         }
         const live = await this.parts.release.revive(sessionId)
-        if (held.discarded || this.unqueuedUndo.get(sessionId) !== held) {
+        if (held.discarded || !this.isHeldStillRegistered(sessionId, held, source)) {
           return { restored: false }
         }
         if (held.kettuMeta?.due && !held.kettuMeta.due()) {
           consumed = true
-          await this.discardHeldUnqueued(sessionId, itemId)
+          await discard()
           return { restored: false }
         }
         const { status, queue, queuePaused } = live.thread.session
         if (queue.some((item) => item.id === held.item.id)) {
           consumed = true
-          this.unqueuedUndo.delete(sessionId)
+          this.deleteRegisteredHold(sessionId, held, source)
           return { restored: true }
         }
         if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
@@ -627,18 +795,19 @@ export class SessionQueue {
           ...(pause ? { queuePaused: true } : {}),
         })
         consumed = true
-        this.unqueuedUndo.delete(sessionId)
+        this.deleteRegisteredHold(sessionId, held, source)
         this.core.persist(live)
         this.core.touch(live.id)
         return { restored: true }
       } finally {
         if (held.restoring === run) held.restoring = undefined
-        if (!consumed && !held.discarded && this.unqueuedUndo.get(sessionId) === held) {
+        if (!consumed && !held.discarded && this.isHeldStillRegistered(sessionId, held, source)) {
           const remaining = held.expiresAt - this.core.now()
           if (remaining > 0) {
-            this.armHeldUnqueuedTimer(sessionId, held, remaining)
+            if (source === 'undo') this.armHeldUnqueuedTimer(sessionId, held, remaining)
+            else this.armHeldEditTimer(sessionId, held, remaining)
           } else {
-            void this.discardHeldUnqueued(sessionId, held.item.id)
+            void discard()
           }
         }
       }
@@ -647,9 +816,10 @@ export class SessionQueue {
     return run
   }
 
-  /** Finalizes a held queued removal once its undo window closes or another action supersedes it. */
+  /** Finalizes a held queued removal or edit once its window closes or draft write completes. */
   async discardUnqueued(sessionId: string, itemId: string): Promise<void> {
     await this.discardHeldUnqueued(sessionId, itemId)
+    this.discardHeldEdit(sessionId, itemId)
   }
 
   async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
@@ -664,13 +834,41 @@ export class SessionQueue {
     this.unqueuedUndo.delete(sessionId)
     const ids = promptAttachmentIds(held.item)
     held.kettuMeta?.onDropped?.()
-    if (ids.length > 0) await this.deps.attachments?.release(ids)
+    if (held.releaseAttachments && ids.length > 0) await this.deps.attachments?.release(ids)
+  }
+
+  discardHeldEdit(sessionId: string, onlyItemId?: string): void {
+    const byItem = this.unqueuedEdits.get(sessionId)
+    if (!byItem) return
+    if (onlyItemId !== undefined) {
+      const held = byItem.get(onlyItemId)
+      if (!held) return
+      if (held.timer) {
+        clearTimeout(held.timer)
+        held.timer = null
+      }
+      held.discarded = true
+      byItem.delete(onlyItemId)
+      if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+      held.kettuMeta?.onDropped?.()
+      return
+    }
+    this.unqueuedEdits.delete(sessionId)
+    for (const held of byItem.values()) {
+      if (held.timer) {
+        clearTimeout(held.timer)
+        held.timer = null
+      }
+      held.discarded = true
+      held.kettuMeta?.onDropped?.()
+    }
   }
 
   shutdown(): void {
     for (const sessionId of [...this.unqueuedUndo.keys()]) {
       void this.discardHeldUnqueued(sessionId)
     }
+    for (const sessionId of [...this.unqueuedEdits.keys()]) this.discardHeldEdit(sessionId)
   }
 
   /**
@@ -700,7 +898,7 @@ export class SessionQueue {
     if (existing && !existing.cancelled) return existing.promise
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const queuedMeta = live.kettuQueued.get(itemId)
     if (queuedMeta?.due && !queuedMeta.due()) {
       this.removeQueuedItem(live, itemId, true)
@@ -714,6 +912,19 @@ export class SessionQueue {
     }
     if (!live.turn || live.turn.ended || !live.connection) {
       throw new HostError('busy', t('session.noTurn'))
+    }
+    if (
+      live.turn.promptDispatched === false ||
+      live.turn.autoCompact !== undefined ||
+      this.parts.interSession.hasActiveCompaction(live) ||
+      this.parts.compact.blocksSteer(live, item) ||
+      !this.parts.outsideTurns.mayJoin(live, item)
+    ) {
+      const { queue } = live.thread.session
+      this.core.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
+      this.core.persist(live)
+      if (canSend(live.thread.session.status)) this.drainQueue(live)
+      return 'promptRequired'
     }
 
     const attempt: Live['steeringInFlight'] extends Map<string, infer V> ? V : never = {
@@ -729,7 +940,20 @@ export class SessionQueue {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.parts.prompts.resolveAttachments(live, item.content)
+        const offered = this.parts.pluginMessages.offers(live, item)
+          ? await this.parts.pluginMessages.offer(live, item)
+          : null
+        if (!stillQueued()) return 'cancelled'
+        if (offered && 'held' in offered) {
+          this.removeQueuedItem(live, itemId, true)
+          this.parts.turns.returnToComposer(live, item.content, null)
+          this.parts.turns.noteHeld(live, offered.held)
+          return 'cancelled'
+        }
+        const resolved = await this.parts.prompts.resolveAttachments(
+          live,
+          offered?.content ?? item.content,
+        )
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -744,12 +968,34 @@ export class SessionQueue {
           : null
         if (!stillQueued()) return 'cancelled'
         const liveMeta = live.kettuQueued.get(itemId)
+        if (liveMeta?.beforeDelivery && liveMeta.due?.() !== false) {
+          await liveMeta.beforeDelivery()
+          if (!stillQueued()) return 'cancelled'
+        }
         if (liveMeta?.due && !liveMeta.due()) {
           this.removeQueuedItem(live, itemId, true)
           return 'cancelled'
         }
+        const joins = await this.parts.outsideTurns.join(live, item)
+        if (!stillQueued()) return 'cancelled'
         if (!live.turn || live.turn.ended || !live.connection) {
           throw new HostError('busy', t('session.noTurn'))
+        }
+        if (
+          !joins ||
+          live.turn.promptDispatched === false ||
+          live.turn.autoCompact !== undefined ||
+          this.parts.interSession.hasActiveCompaction(live) ||
+          this.parts.compact.blocksSteer(live, item)
+        ) {
+          if (attempts.get(itemId) === attempt) attempts.delete(itemId)
+          if (!attempt.cancelled) {
+            const { queue } = live.thread.session
+            this.core.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
+            this.core.persist(live)
+            if (canSend(live.thread.session.status)) this.drainQueue(live)
+          }
+          return 'promptRequired'
         }
         // Commit point: once sending begins, concurrent unqueue rejects with noQueued.
         attempt.phase = 'sending'
@@ -763,7 +1009,9 @@ export class SessionQueue {
         if (botMentionGuidance) {
           steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
         }
-        steerWire = this.appendQuotedChannelBlock(steerWire, item.channel)
+        const added = this.parts.pluginMessages.fitting(steerWire, offered?.attached ?? [])
+        if (added) steerWire = [...steerWire, ...added.blocks]
+        steerWire = this.withChannelBlocks(steerWire, item.channel)
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
         try {
@@ -798,6 +1046,8 @@ export class SessionQueue {
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
           ...(item.channel ? { channel: item.channel } : {}),
+          ...(offered?.rewritten ? { rewritten: offered.rewritten } : {}),
+          ...(added ? { attached: added.attached } : {}),
         }
         this.core.emit(live, [{ op: 'entry.add', entry: steered }])
         this.parts.prompts.keepOrigin(live, steered)
@@ -812,9 +1062,13 @@ export class SessionQueue {
         if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
         if (isUserMessage) delete live.record.cancelledLimit
         if (fromWaiting && live.turn && !live.turn.ended) {
+          this.parts.subagents.recordTurnReportEntry(live, live.turn, live.turn.entryId)
           live.turn.entryId = steered.id
+          this.parts.subagents.recordTurnReportEntry(live, live.turn, steered.id)
           live.turn.content = resolved.shown
-          live.turn.written = resolved.written
+          live.turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           live.turn.segmentStartedAt = now
           live.turn.settledByWait = false
           live.turn.notifiedByWait = false
@@ -822,16 +1076,27 @@ export class SessionQueue {
           live.turn.hadOutput = false
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
-          if (live.userTurn) this.deps.onUserPrompt?.(live.id)
+          this.parts.botSessions.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
+          if (live.userTurn) {
+            if (live.record.origin === 'routine' && live.routineTurnEnded) {
+              live.routineUserTakenOver = true
+            }
+            this.deps.onUserPrompt?.(live.id)
+          }
           if (this.parts.waits.isBotWakeupTurn(live, live.turn)) {
             this.parts.waits.armSilentStall(live, live.turn, undefined, { resetRetries: true })
           } else {
             this.parts.waits.disarmSilentStall(live.turn)
           }
-        } else if (!item.approval && !item.kettu && !item.from && live.turn && !live.turn.ended) {
-          if (item.channel !== undefined) live.channelTurn = true
-          // Disarm silent-stall detection when a user steers into an active turn.
-          this.parts.waits.disarmSilentStall(live.turn)
+        } else if (live.turn && !live.turn.ended) {
+          this.parts.subagents.recordTurnReportEntry(live, live.turn, steered.id)
+          const own = !item.approval && !item.kettu && !item.from
+          this.parts.botSessions.noteTurnOrigin(live, [{ ...item, own }], { joins: true })
+          if (own) {
+            if (item.channel !== undefined) live.channelTurn = true
+            // Disarm silent-stall detection when a user steers into an active turn.
+            this.parts.waits.disarmSilentStall(live.turn)
+          }
         }
         const rest = queue.filter((i) => i.id !== itemId)
         this.parts.suggestions.stopSuggesting(live.id)
@@ -865,11 +1130,13 @@ export class SessionQueue {
             this.deps.task?.current?.turnStarted(live.id, { byUser: false })
           }
         }
-        this.parts.decisions.settleWaitingDecisionsForPrompt(live, isUserMessage, { notify: false })
+        this.parts.decisionsUnit.settleWaitingDecisionsForPrompt(live, isUserMessage, {
+          notify: false,
+        })
         this.parts.cards.settleBlockingGenUi(live, { notify: false })
         this.core.persist(live)
         this.core.touch(live.id)
-        this.skipQuestions(live)
+        if (!isAutomatic(item)) this.skipQuestions(live)
         return 'steered'
       } finally {
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
@@ -892,8 +1159,16 @@ export class SessionQueue {
   skipQuestions(live: Live, includeNonBlocking = false): void {
     for (const [requestId, pending] of [...live.permissions]) {
       if (pending.questions && (includeNonBlocking || !pending.nonBlocking)) {
-        this.parts.permissions.respond(live.id, requestId, { answers: [] })
+        this.parts.permissions.settlePermission(live, requestId, 'withdrawn', 'replaced')
+        pending.answer(REPLACED_ANSWER)
+        if (pending.outsideTurn) this.parts.permissions.afterAnswer(live)
       }
+    }
+    if (
+      live.pendingInterSession.length > 0 &&
+      this.parts.compact.blockingWaitingCount(live) === 0
+    ) {
+      this.parts.interSession.scheduleInterSessionDelivery(live, true)
     }
   }
 
@@ -941,7 +1216,7 @@ export class SessionQueue {
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.core.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.core.persist(live)
@@ -964,6 +1239,7 @@ export class SessionQueue {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    if (live.record.botTurnRestore) await this.parts.startTool.restoreBotMode(live)
     this.core.update(live, { queuePaused: false })
     this.parts.interSession.drainNextAfterTurn(live)
     if (
@@ -984,8 +1260,13 @@ export class SessionQueue {
    * when it is, for the prompt Send now chose.
    */
   drainQueue(live: Live, chosen = false): void {
+    if (this.parts.refresh.restartHoldsTurns(live)) {
+      if (chosen) live.restart!.sendNext = true
+      return
+    }
     if (
       this.core.stopped ||
+      this.parts.worktrees.runsHeld() ||
       !this.parts.switching.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch ||
       this.parts.switching.hasActiveTransition(live) ||
@@ -1000,19 +1281,32 @@ export class SessionQueue {
     ) {
       return
     }
-    if (
-      !this.deps.agents.has(live.record.agentId) ||
-      this.deps.agents.isDisabled(live.record.agentId)
-    ) {
+    if (!this.deps.agents.has(live.record.agentId)) {
       return
     }
     const { status, queue, queuePaused } = live.thread.session
     if (
       queue.length === 0 ||
       (queuePaused && !chosen) ||
-      !canSend(status) ||
+      (!canSend(status) && status !== 'auth_required' && status !== 'failed') ||
       this.parts.worktrees.waitsForWorktree(live)
     ) {
+      return
+    }
+    // The answer sends what waits, once it is there.
+    if (this.parts.pluginRouting.waiting(live.id)) return
+    if (
+      this.parts.limits.evaluatePreSendSwitchForLive(live) !== null ||
+      this.parts.limits.routesNext(live)
+    ) {
+      void this.parts.limits.runPreSendSwitchAndDrainQueue(live, chosen)
+      return
+    }
+    if (this.deps.agents.isDisabled?.(live.record.agentId) === true || !canSend(status)) {
+      return
+    }
+    if (this.parts.botLevels.isChatAboveCeiling(live)) {
+      void this.parts.botLevels.capChatThenDrain(live, chosen)
       return
     }
     // Kettu's own messages that are no longer due, such as a reminder for a step that reported
@@ -1031,6 +1325,13 @@ export class SessionQueue {
     if (!next) {
       this.core.update(live, { queue: [], queuePaused: false })
       this.core.persist(live)
+      return
+    }
+    if (this.parts.outsideTurns.waitsForHelpers(live, next)) {
+      if (dropped.length > 0) {
+        this.core.update(live, { queue: [next, ...rest] })
+        this.core.persist(live)
+      }
       return
     }
     if (
@@ -1054,18 +1355,17 @@ export class SessionQueue {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
-    this.parts.prompts.sendPrompt(
-      live,
-      next.content,
-      next.from,
-      queuedBy,
-      next.device,
-      next.approval,
-      next.kettu,
-      undefined,
-      queuedLanguage,
-      next.channel,
-    )
+    if (this.parts.botSessions.refuseUnheld(live, next)) {
+      this.drainQueue(live)
+      return
+    }
+    this.parts.prompts.sendQueued(live, next, queuedBy, queuedLanguage)
+    if (meta?.beforeDelivery && live.turn) {
+      const ready = meta.beforeDelivery()
+      // A turn stopped before its prompt goes never waits for it.
+      ready.catch(() => {})
+      live.turn.ready = ready
+    }
   }
 
   pauseQueue(live: Live): void {

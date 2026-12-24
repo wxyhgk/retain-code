@@ -1,7 +1,6 @@
 // The `initialize` handshake: what the agent can do. Its answer starts the helpers that follow agy's
 // sub-agents and the agents' background work.
 
-import { CODEBUDDY_NO_PERSIST_FLAG, offersSessionFlag } from '../hidden-sessions'
 import {
   type AuthMethod,
   type InitializeResponse,
@@ -14,16 +13,13 @@ import { compareVersions, versionAtLeast } from '../../../../common/node/version
 import type { AgentInit, AuthMethodInfo } from '../../connection'
 import { t } from '../../i18n'
 import { ANTIGRAVITY_ACP_USAGE_VERSION } from '../../vendor-usage/antigravity'
-import { offersFullAccess } from '../agy-access'
 import { acpDeclaresForkAtMessage } from '../agy-fork'
 import { takesSystemPromptAppend } from '../agy-prompt'
 import { AGY_ELICITATION } from '../agy-questions'
 import { steersAgy } from '../agy-steering'
-import { AGY_APP_DATA_DIR_FLAG, offersSessionArg } from '../agy-store'
 import { CURSOR_PARAMETERIZED_MODEL_PICKER_META } from '../cursor-config'
 import { forksAtMessage } from '../fork-point'
 import { geminiOAuthAuthError, inspectGeminiSavedAuth } from '../gemini-auth'
-import { hiddenRemoval } from '../hidden-sessions'
 import { mcpNaming } from '../kettu-calls'
 import { OMP_ELICITATION } from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
@@ -31,6 +27,8 @@ import { DELEGATED_SIGN_IN } from '../sign-in'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { CODEBUDDY_CLIENT_META } from '../codebuddy-tools'
+import { DROID_ELICITATION } from '../droid-questions'
 
 const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
@@ -60,13 +58,20 @@ const CURSOR_CLIENT_CAPABILITIES = {
   },
 }
 
+const CODEBUDDY_CLIENT_CAPABILITIES = {
+  ...CLIENT_CAPABILITIES,
+  _meta: { ...CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
+}
+
 /** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
 export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
   if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
   if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
+  if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
+  if (harness === 'codebuddy') return CODEBUDDY_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
 }
 
@@ -176,7 +181,7 @@ export class AcpInitialize {
     private readonly core: AcpCore,
     private readonly parts: Pick<
       AcpParts,
-      'access' | 'hidden' | 'sessions' | 'stores' | 'subagents' | 'usage' | 'waits'
+      'access' | 'agyModels' | 'permissions' | 'sessions' | 'subagents' | 'usage' | 'waits'
     >,
   ) {}
 
@@ -265,17 +270,13 @@ export class AcpInitialize {
       appendsSystemPrompt: this.core.agy && takesSystemPromptAppend(result.version, caps),
       supportsAdditionalDirectories: result.capabilities.additionalDirectories === true,
     })
-    this.parts.access.learnFullAccess(this.core.agy && offersFullAccess(result.version, init._meta))
-    this.parts.access.learnNoPersist(
-      this.core.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG),
-    )
-    this.parts.stores.learnAppDataDirRouting(
-      this.core.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG),
-    )
+    this.parts.access.initCapabilities = {
+      closeSession: result.capabilities.closeSession,
+      deleteSession: result.capabilities.deleteSession,
+    }
     this.core.naming = mcpNaming(init.agentInfo)
-    this.parts.hidden.learnRemoval(
-      hiddenRemoval(this.deps.hooks.agentId, result.capabilities, result.version, init._meta),
-    )
+    if (this.core.agy) await this.parts.permissions.readAgyConfigServers()
+    this.parts.agyModels.applyRouterFlags(this.parts.access.routerCapabilitiesMeta ?? init._meta)
     this.parts.subagents.startSubagents(result.version)
     this.parts.subagents.startSwarm()
     this.parts.waits.startAgy(result.version)

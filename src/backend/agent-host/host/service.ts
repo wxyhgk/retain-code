@@ -14,6 +14,12 @@ import { AppTools } from '../mini-apps/tools'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
+import { samePath } from '../../../common/node/paths'
+import { saveForAgent } from '../workflow/agent-approval'
+import { authorOfCaller, pluginOfCaller } from '@shared/plugin-caller'
+import { stopSessionTree } from '../sessions/remote-cascade'
+import { agentLimitWindows } from '../plugin-runtime/usage-api'
+import { HANDOFF_TO_BOT } from '../bots/tools'
 
 /** Whether the user referenced a surface in a message to `sessionId`, or to New session's. */
 
@@ -72,6 +78,7 @@ export class HostService {
       workflow: {
         library: this.parts.workflows.workflowLibrary,
         marketplace: this.parts.market.marketCommunity,
+        platform,
         report: (sessionId, input, options) =>
           this.parts.workflows.tasks.report(sessionId, input, options),
         pick: (sessionId, picks) => this.parts.workflows.tasks.pick(sessionId, picks),
@@ -85,11 +92,60 @@ export class HostService {
             this.parts.workflows.workflowSuggestions.revoke(id, by, options),
           revokeSession: (sessionId, by, reason) =>
             this.parts.workflows.workflowSuggestions.revokeSession(sessionId, by, reason),
+          inspectDraft: (sessionId, draftId, options) =>
+            this.parts.workflows.workflowSuggestions.inspectDraft(sessionId, draftId, options),
+        },
+        tasks: {
+          list: () => this.parts.workflows.tasks.list(),
+          get: (taskId) => this.parts.workflows.tasks.get(taskId),
+          canAccess: (caller, task) => {
+            if (caller.external) return false
+            const callerBotId =
+              this.parts.bots.bots.botIdOfMainSession(caller.sessionId) ??
+              this.core.sessions.botIdOfSession(caller.sessionId)
+            if (callerBotId) {
+              if (task.from?.sessionId) {
+                const taskBotId =
+                  this.parts.bots.bots.botIdOfMainSession(task.from.sessionId) ??
+                  this.core.sessions.botIdOfSession(task.from.sessionId)
+                if (taskBotId === callerBotId) return true
+                if (taskBotId !== null) return false
+              }
+              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
+                return true
+              }
+              return (
+                this.parts.bots.bots.userSessionLevel(
+                  callerBotId,
+                  caller.sessionId,
+                  this.core.sessions.botRefOf(caller.sessionId),
+                  { hostId: null, projectPath: task.projectPath, platform },
+                ) !== null
+              )
+            }
+            if (task.from?.sessionId === caller.sessionId) return true
+            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
+          },
         },
         isStep: (sessionId) =>
           (this.parts.workflows.tasks?.refOf(sessionId) ?? null) !== null ||
           this.core.sessions.isTaskStepSession(sessionId),
-        agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
+        agentOf: (sessionId) => this.parts.externalMcp.callerAgent(sessionId),
+        approvesWorkflows: (sessionId) =>
+          this.core.sessions.gatePasses(sessionId, 'workflow.approve'),
+        saveApproved: async (sessionId, text) => {
+          const agentId = this.parts.externalMcp.callerAgent(sessionId)
+          if (!agentId) return null
+          return saveForAgent(
+            {
+              library: this.parts.workflows.workflowLibrary,
+              record: (id, approved) => this.core.sessions.workflowApproved(id, approved),
+            },
+            { sessionId: authorOfCaller(sessionId), direct: true },
+            text,
+            agentId,
+          )
+        },
         enabled: () => this.core.settings.workflow.enabled !== false,
       },
       workflowCalled: (sessionId, name, result) =>
@@ -103,6 +159,7 @@ export class HostService {
         log,
       })),
       sessionTitle: (sessionId) => this.core.sessions.title(sessionId),
+      pluginTitle: (pluginId) => this.parts.plugins.plugins.titleOf(pluginId),
       runningTurn: (sessionId) => this.core.sessions.runningTurn(sessionId),
       documentCreated: async (id) => {
         if (!this.core.settings.documentProjectFiles) return null
@@ -127,14 +184,29 @@ export class HostService {
           this.parts.bots.bots.botIdOfMainSession(caller.sessionId) ??
           this.parts.bots.bots.botIdOfChat(caller.sessionId) ??
           this.core.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) =>
-          !this.core.sessions.isSessionFullAccess(caller.sessionId) &&
-          this.core.sessions.isExternalBotSession(caller.sessionId),
-        directGlobal: (caller) =>
-          !caller.external &&
-          (this.core.sessions.isSessionFullAccess(caller.sessionId) ||
-            this.core.sessions.directConfigAccess(caller.sessionId)),
-        written: (sessionId, write) => this.core.sessions.memoryWritten(sessionId, write),
+        requiresConfirmation: ({ sessionId }) => {
+          if (this.core.sessions.isSessionFullAccess(sessionId)) return false
+          if (!this.core.sessions.isExternalBotSession(sessionId)) return false
+          // A turn the owner typed there still asks: the session holds someone else's text.
+          if (this.core.sessions.turnOrigin(sessionId) === 'owner') return true
+          return (this.parts.bots.bots.outsideLevelOf(sessionId) ?? 'read') === 'read'
+        },
+        directGlobal: (caller) => {
+          const gate = this.core.sessions.gate(caller.sessionId, 'memory.global')
+          return (
+            gate === 'allow' ||
+            (gate === 'default' && this.core.sessions.directConfigAccess(caller.sessionId))
+          )
+        },
+        written: (sessionId, write) => {
+          const { action, title, undo } = write
+          const plugin = pluginOfCaller(sessionId)
+          if (plugin === null) this.core.sessions.memoryWritten(sessionId, write)
+          else if (action === 'forget' && undo !== null) {
+            const name = this.parts.plugins.plugins.titleOf(plugin) ?? plugin
+            this.core.hub.broadcast({ type: 'memory.forgotten', plugin: name, title, undo })
+          }
+        },
         proposed: (sessionId, proposal) =>
           this.core.sessions.memoryProposed(sessionId, proposal, (entryId) => {
             if (proposal.layer !== 'bot') return
@@ -153,8 +225,9 @@ export class HostService {
             ? false
             : this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.core.sessions.relaxedSurfaceAccess(sessionId),
-        isFullAccess: (sessionId) =>
-          !isExternalStarter(sessionId) && this.core.sessions.isSessionFullAccess(sessionId),
+        uploadDirect: (sessionId) =>
+          !isExternalStarter(sessionId) &&
+          this.core.sessions.gatePasses(sessionId, 'browser.upload'),
         ask: (sessionId, tab) =>
           this.core.sessions.surfaceAccessAsked(
             sessionId,
@@ -207,19 +280,18 @@ export class HostService {
             ? false
             : this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.core.sessions.relaxedSurfaceAccess(sessionId),
-        isFullAccess: (sessionId) =>
-          !isExternalStarter(sessionId) && this.core.sessions.isSessionFullAccess(sessionId),
+        physicalDirect: (sessionId) =>
+          !isExternalStarter(sessionId) &&
+          this.core.sessions.gatePasses(sessionId, 'device.physical'),
         used: (sessionId, name) => this.core.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => this.parts.surfaces.deviceSharedWith(deviceId, sessionId),
         allowAlways: (deviceId) => this.parts.stores.deviceAccess.add(deviceId),
         found: () => this.core.devicesFound !== false,
+        inspectHolder: (sessionId) => this.parts.surfaces.inspectDeviceLeaseHolder(sessionId),
       },
       terminals: {
         call: (call) => this.parts.surfaces.terminalCall(call),
-        agentOf: (sessionId) =>
-          isExternalStarter(sessionId)
-            ? (this.core.settings.defaultAgent ?? 'claude-code')
-            : this.core.sessions.sessionAgent(sessionId),
+        agentOf: (sessionId) => this.parts.externalMcp.callerAgent(sessionId),
         accessOf: (sessionId) => {
           if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
           const access = this.core.sessions.surfaceAccessOf(sessionId)
@@ -272,6 +344,12 @@ export class HostService {
           const added = this.core.sessions.sessionCommandTools(sessionId)?.skills ?? []
           return this.parts.market.marketSkills.sessionSkills(agentId, [...step, ...added])
         },
+        onRead: (skillName) => {
+          void this.parts.market.skillUsage.recordUsedByName(
+            [skillName],
+            this.core.settings.marketplace.skills,
+          )
+        },
       },
       router: this.parts.mcpRouter.mcpRouter,
       terminal: {
@@ -286,6 +364,18 @@ export class HostService {
         this.core.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.core.settings.mcp.kettu,
       disabledBuiltinSkills: () => this.core.settings.marketplace.disabledBuiltinSkills,
+      cliAgents: {
+        permissionCount: (sessionId) => this.core.sessions.permissionCount(sessionId),
+        pendingCount: (sessionId) => this.core.sessions.pendingInterSessionOf(sessionId).length,
+        subscribeSessionEvents: (listener) => {
+          this.parts.externalMcp.cliSessionListeners.add(listener)
+          const unsubscribeRemote = this.parts.remote.dispatcher.subscribeSessionEvents(listener)
+          return () => {
+            this.parts.externalMcp.cliSessionListeners.delete(listener)
+            unsubscribeRemote()
+          }
+        },
+      },
       sessions: {
         info: (sessionId) => this.core.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.core.sessions.toolSessions(projectPath),
@@ -317,7 +407,7 @@ export class HostService {
         },
         carried: (callerId, agentId) => this.core.sessions.carriedOptions(callerId, agentId),
         agentOptions: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
-        hasRawOptions: (agentId) => this.parts.agents.agentOptions.get(agentId) !== null,
+        hasRawOptions: (agentId) => this.parts.agents.agentOptions.withConfig(agentId) !== null,
         optionsStale: (agentId) =>
           this.parts.providers.agentProviders?.isOfficialDisabled(agentId)
             ? Promise.resolve(false)
@@ -330,7 +420,16 @@ export class HostService {
         held: (sessionId) => this.core.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.core.sessions.sendFromTool(sessionId, text, from, now),
-        stop: (sessionId, cascade) => this.core.sessions.stopFromTool(sessionId, cascade),
+        switchAgent: (sessionId, params) =>
+          this.core.sessions.switchAgentFromTool(sessionId, params),
+        stop: (sessionId, cascade, refusal) =>
+          stopSessionTree(
+            this.core.sessions,
+            this.parts.remote.dispatcher,
+            sessionId,
+            cascade,
+            refusal,
+          ),
         beginStop: (params) => this.parts.bots.bots.beginSessionStop(params),
         finishStop: (params) => this.parts.bots.bots.finishSessionStop(params),
         cancelStop: (stopId) => this.parts.bots.bots.cancelSessionStop(stopId),
@@ -347,16 +446,22 @@ export class HostService {
         agentName: (sessionId) => this.core.sessions.agentName(sessionId),
         agentLabel: (agentId) => this.core.agents.name(agentId),
         agents: () => this.core.agents.statuses(),
+        planLimits: (agentId) => agentLimitWindows(this.core.agents.cachedUsageLimits(agentId)),
+        cameThroughChannel: (sessionId) => this.core.sessions.cameThroughChannel(sessionId),
         defaultAgent: () => this.core.settings.defaultAgent,
         roles: () => this.parts.plugins.roles.list(),
         role: (ref) => this.parts.plugins.roles.get(ref),
         history: (sessionId, before, limit) =>
           this.core.sessions.historyTurnPage(sessionId, before, limit),
         mode: (sessionId) => this.core.sessions.toolMode(sessionId),
+        permission: (sessionId) => this.core.sessions.toolPermission(sessionId),
+        botWorkPermission: (sessionId, hostId) =>
+          this.parts.bots.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
         starterRank: (sessionId) =>
           this.core.sessions.has(sessionId) ? this.core.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) =>
           this.core.sessions.inheritanceScope(callerId, target),
+        plugins: () => this.core.sessions.steering,
         offersFullAccess: (agentId) => this.core.agents.offersFullAccess(agentId),
         piPermissionModes: () => piPermissionModesEnabled(this.core.settings),
         startMode: (agentId) => startModeIn(this.core.settings, agentId),
@@ -367,10 +472,13 @@ export class HostService {
           this.parts.bots.bots.botIdOfMainSession(sessionId) ??
           this.core.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.core.sessions.isOwnerDirectBotMain(sessionId),
+        isDirectUserTurn: (sessionId) => this.core.sessions.isDirectUserSessionTurn(sessionId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.core.sessions.setBotWorkVisibility(sessionId, visibility)
         },
         botFolderWork: (sessionId) => this.parts.bots.bots.isFolderWorkSession(sessionId),
+        botFolderWorkLevel: (sessionId, botId) =>
+          this.parts.bots.bots.folderWorkLevel(sessionId, botId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.parts.bots.bots.botIdOfMainSession(callerId) ??
@@ -402,6 +510,11 @@ export class HostService {
           this.parts.bots.bots.rearmForRework(targetHostId, sessionId),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.parts.bots.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
+        botFollowUpReport: (targetHostId, sessionId, options) =>
+          this.parts.bots.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        canHandOff: (sessionId) =>
+          this.core.settings.bots?.allowAgentHandoff !== false &&
+          this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
         botTargets: (botId, sessionId) => this.parts.bots.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.parts.bots.bots.dispatchAsking(
@@ -419,10 +532,13 @@ export class HostService {
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
               ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
+              ...(params.currentBranch ? { currentBranch: true as const } : {}),
               ...(params.repositories ? { repositories: params.repositories } : {}),
+              ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
+              ...(params.report === false ? { report: false as const } : {}),
               ...(params.fromFolderWork
                 ? { parentSessionId: params.sourceSessionId }
                 : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -449,6 +565,7 @@ export class HostService {
               projectName: params.workspace ? '' : params.projectPath,
               branch: null,
               error: started.error,
+              ...(started.code === 'invalid_params' ? { errorCode: 'invalid' as const } : {}),
             }
           }
           const req = started.request
@@ -464,6 +581,9 @@ export class HostService {
             worktree: req.worktree,
             error: req.error,
             waitsFor: req.waitsFor ?? null,
+            ...(req.level ? { level: req.level } : {}),
+            scopeLevel: req.scope.level,
+            ...(req.requestedMode ? { requestedMode: req.requestedMode } : {}),
           }
         },
       },

@@ -2,31 +2,18 @@
 // card images, web previews and the plugins' WebSockets.
 
 import { writeLog } from '@shared/log/process-log'
-import type { SystemProxyResolver } from '../../../common/node/proxy-resolve'
 import { CardImageProxy } from '../plugin-runtime/card-images'
-import {
-  createBinaryHttpsTransport,
-  createCustomBinaryTransport,
-  createCustomHttpTransport,
-  createHttpsTransport,
-  type BinaryHttpTransport,
-  type HttpTransport,
-} from '../plugin-runtime/network'
+import { createBinaryHttpsTransport } from '../plugin-runtime/network'
 import { PluginWebSockets } from '../plugin-runtime/ws'
 import { WebPreviewService } from '../browser/web-preview'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 import { PluginProjectAddService } from '../plugin-runtime/projects-api'
+import { type PluginTransports, createPluginTransports } from '../plugin-runtime/transports'
 
 export class HostWeb {
   /** The transport behind plugin scripts' `network.fetch`, through the agents' current proxy. */
-  private _pluginTransport!: HttpTransport
-  /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
-  private _pluginCustomTransport!: HttpTransport
-  /** The same two for bodies read as bytes: link card images and `network.download`. */
-  private _pluginBinaryTransport!: BinaryHttpTransport
-  private _pluginCustomBinaryTransport!: BinaryHttpTransport
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -44,31 +31,19 @@ export class HostWeb {
   /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
   private _cardImages!: CardImageProxy
   /** Automatic Open Graph / meta preview service for ordinary public web links. */
-  private webPreviews!: WebPreviewService
+  webPreviews!: WebPreviewService
+
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private _pluginWebSockets!: PluginWebSockets
+
+  /** What plugins' scripts reach over http, through the agents' current proxy. */
+  pluginNet!: PluginTransports
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
     private readonly parts: Pick<HostParts, 'plugins' | 'settings'>,
   ) {}
-
-  get pluginTransport(): HttpTransport {
-    return this._pluginTransport
-  }
-
-  get pluginCustomTransport(): HttpTransport {
-    return this._pluginCustomTransport
-  }
-
-  get pluginBinaryTransport(): BinaryHttpTransport {
-    return this._pluginBinaryTransport
-  }
-
-  get pluginCustomBinaryTransport(): BinaryHttpTransport {
-    return this._pluginCustomBinaryTransport
-  }
 
   get cardImages(): CardImageProxy {
     return this._cardImages
@@ -78,72 +53,25 @@ export class HostWeb {
     return this._pluginWebSockets
   }
 
-  /** Builds `pluginTransport`, `pluginCustomTransport`, `pluginBinaryTransport`, `pluginCustomBinaryTransport`, `cardImages`, `webPreviews` and `pluginWebSockets`. */
+  /** Builds `pluginNet`, `cardImages`, `webPreviews` and `pluginWebSockets`. */
   build(): void {
-    const { options } = this
-    const { platform } = options
-    const resolveSystemProxy: SystemProxyResolver | undefined =
-      options.resolveSystemProxy || options.canResolveSystemProxy
-        ? (url) => this.core.resolveSystemProxy(url)
-        : undefined
-    this._pluginTransport = createHttpsTransport({
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    this._pluginCustomTransport = createCustomHttpTransport({
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    const pluginBinaryTransport = createBinaryHttpsTransport({
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    this._pluginBinaryTransport = pluginBinaryTransport
-    const pluginCustomBinaryTransport = createCustomBinaryTransport({
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    this._pluginCustomBinaryTransport = pluginCustomBinaryTransport
-    const publicWebTransport = createBinaryHttpsTransport({
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-      allowHttp: true,
-    })
+    const { viaProxy } = this.core
+    this.pluginNet = createPluginTransports(viaProxy)
     this._cardImages = new CardImageProxy({
-      transport: pluginBinaryTransport,
-      customTransport: pluginCustomBinaryTransport,
-      publicTransport: publicWebTransport,
+      transport: createBinaryHttpsTransport(viaProxy),
+      customTransport: this.pluginNet.customBinary,
+      publicTransport: this.pluginNet.binary,
     })
     this.webPreviews = new WebPreviewService({
-      transport: publicWebTransport,
+      transport: this.pluginNet.binary,
       images: this._cardImages,
       log: (level, message) => writeLog(level, 'host', message),
     })
     this._pluginWebSockets = new PluginWebSockets({
-      deliver: (pluginId, event, payload) => {
-        if (
-          this.parts.plugins.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active'
-        )
-          return
-        this.parts.plugins.pluginHost
-          .deliverEvent(pluginId, event, payload)
-          .catch((error: unknown) => {
-            writeLog(
-              'warn',
-              'plugins',
-              `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
-            )
-          })
-      },
+      deliver: (pluginId, event, payload) =>
+        this.parts.plugins.pluginEvents.to(pluginId, event, payload),
       customOrigins: (pluginId) => this.parts.plugins.pluginNetworkOrigins(pluginId),
-      env: () => this.core.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
+      ...viaProxy,
       log: (level, message) => writeLog(level, 'plugins', message),
     })
   }

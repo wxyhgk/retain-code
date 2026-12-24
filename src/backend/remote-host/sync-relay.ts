@@ -7,6 +7,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
   isConfigSyncDomain,
+  LOCAL_SYNC_ACCOUNT_ID,
   type SyncKeyHandoffEnvelope,
   type SyncPeerChangeEntry,
   type SyncPeerChangeNotification,
@@ -16,6 +17,7 @@ import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import { wholeJson } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import {
   decodeKeyHandoff,
@@ -193,7 +195,7 @@ function encodeNotificationWire(notification: SyncPeerChangeNotification): Uint8
       updatedAt: entry.updatedAt,
     })),
   }
-  return textEncoder.encode(JSON.stringify(wire))
+  return textEncoder.encode(wholeJson(JSON.stringify(wire)))
 }
 
 function parseNotificationWire(raw: unknown): SyncPeerChangeNotification | null {
@@ -360,7 +362,7 @@ async function readStreamJson(
 
 async function writeStreamJsonAndEnd(stream: MuxStream, payload: unknown): Promise<void> {
   if (stream.closed || stream.localEnded) return
-  await stream.write(textEncoder.encode(JSON.stringify(payload)))
+  await stream.write(textEncoder.encode(wholeJson(JSON.stringify(payload))))
   await stream.end()
 }
 
@@ -666,8 +668,8 @@ export class SyncRelayService {
         } satisfies WireSyncReply)
         return
       }
-      const localAccount = this.options.getAccountId?.() ?? null
-      if (localAccount !== null && notification.accountId !== localAccount) {
+      const expectedAccount = this.resolveExpectedAccountId()
+      if (!expectedAccount || notification.accountId !== expectedAccount) {
         await writeStreamJsonAndEnd(stream, {
           ok: false,
           code: 'forbidden',
@@ -773,12 +775,12 @@ export class SyncRelayService {
         } satisfies WireSyncReply)
         return
       }
-      const localAccount = this.options.getAccountId?.() ?? null
-      if (!localAccount) {
+      const expectedAccount = this.resolveExpectedAccountId()
+      if (!expectedAccount) {
         await writeStreamJsonAndEnd(stream, {
           ok: false,
           code: 'forbidden',
-          message: 'Target host is not signed in to an account',
+          message: 'Target host account state is not ready for key handoff',
         } satisfies WireSyncReply)
         return
       }
@@ -794,7 +796,7 @@ export class SyncRelayService {
 
       const localDeviceId = this.options.getLocalDeviceId?.() ?? undefined
       const decoded = decodeKeyHandoff(raw.envelope, {
-        expectedAccountId: localAccount,
+        expectedAccountId: expectedAccount,
         ...(localDeviceId ? { expectedTargetDeviceId: localDeviceId } : {}),
         now: this.now(),
         seenNonces: this.seenHandoffNonces,
@@ -825,6 +827,11 @@ export class SyncRelayService {
     }
   }
 
+  private resolveExpectedAccountId(): string {
+    const localAccount = this.options.getAccountId?.() ?? null
+    return localAccount === null ? LOCAL_SYNC_ACCOUNT_ID : localAccount
+  }
+
   /**
    * 源主机统一密钥交接鉴权流程：
    * 1. 校验账号隔离；
@@ -840,11 +847,14 @@ export class SyncRelayService {
     via?: 'direct' | 'relay'
     requestNonce?: string
   }): Promise<string> {
-    const localAccount = this.options.getAccountId?.() ?? null
-    if (localAccount === null || localAccount !== params.accountId) {
+    const expectedAccount = this.resolveExpectedAccountId()
+    if (!expectedAccount || expectedAccount !== params.accountId) {
       throw new PortRequestError({
         code: 'forbidden',
-        message: 'Key handoff account does not match signed-in host account',
+        message:
+          expectedAccount === LOCAL_SYNC_ACCOUNT_ID
+            ? 'Key handoff account does not match local host mode'
+            : 'Key handoff account does not match signed-in host account',
       })
     }
     if (!this.options.confirmKeyHandoff) {

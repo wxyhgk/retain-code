@@ -2,8 +2,8 @@
 // level, a routine's or a step's permission, or the mode of the session that started it.
 
 import { decodeProviderModelChoice } from '@shared/agent-providers'
-import { isFullAccessMode } from '@shared/agents'
-import { scopeLevelOf, scopeOfLevel } from '@shared/bot-grants'
+import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
+import { scopeLevelOf, scopeOfLevel, grantLevelOfWorkflowPermission } from '@shared/bot-grants'
 import { BOT_GATED_HARNESSES, type BotGrantLevel } from '@shared/bots'
 import { isExternalStarter } from '@shared/external-mcp'
 import {
@@ -27,6 +27,7 @@ import {
   resolveStartOption,
   startModeIn,
   startOrder,
+  mergeStartValues,
 } from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -55,14 +56,15 @@ import {
   unrankedModeAllowed,
   type ModeRank,
   type StartedScope,
+  heldCeiling,
 } from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import type { Live, StartedModeHold } from './live'
-import { isSyntheticOnlyConfig, modeOptionId } from './option-values'
+import type { Live, StartedModeHold, StartedModeAsk } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { mergeStartValues } from '../agent-config/agent-options'
+import { isSyntheticOnlyConfig, modeOptionId } from './config-values'
+import { modelOf } from './usage-values'
 
 export class SessionStartOptions {
   constructor(
@@ -99,6 +101,7 @@ export class SessionStartOptions {
       from,
       stop,
       resend,
+      refused,
     }: {
       restore?: boolean
       /** Whether the values count as the user's choice; not those an agent picked for a session. */
@@ -109,10 +112,14 @@ export class SessionStartOptions {
       stop?: () => boolean
       /** Options sent even when they look unchanged, since the agent may not have kept them. */
       resend?: ReadonlySet<string>
+      /** Takes why the agent refused a value, by the id it was asked under. */
+      refused?: Map<string, string>
     } = {},
   ): Promise<ConfigOption[]> {
     const { agentId } = live.record
-    const canRemember = (id: string): boolean => !restore && remember && !skipRemember?.has(id)
+    const own = this.parts.botSessions.isOwnRecord(live.record)
+    const canRemember = (id: string, option: ConfigOption): boolean =>
+      !restore && remember && !skipRemember?.has(id) && (own || option.category === 'mode')
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {
@@ -124,15 +131,34 @@ export class SessionStartOptions {
       const targetId = option?.id ?? id
       const value = resolved ? resolved.value : asked
       const mapped = resolved?.mapped ?? false
+      // When the session is already running on its Kettu-managed custom provider model (such as
+      // `kettu_<id>/<model>` on OpenCode or Pi), keep it active instead of mapping the bare model
+      // id onto a colliding native model choice. OpenCode and Pi list a native model of the same
+      // name without that prefix, so there the bare id itself is not the provider's model.
+      const harness = harnessOf(agentId)
+      const alreadyOnProviderModel =
+        option?.category === 'model' &&
+        typeof asked === 'string' &&
+        live.record.provider !== undefined &&
+        this.parts.providers.providerModelFromConfig(live.record, config) === asked &&
+        !((harness === 'opencode' || harness === 'pi') && modelOf(config)?.trim() === asked)
       const offerMissing =
         restore &&
         option?.category === 'model' &&
         Object.keys(options).some((wanted) => !config.some((o) => o.id === wanted))
       if (
         value === undefined ||
-        (option?.value === value && !offerMissing && !resend?.has(targetId))
+        ((option?.value === value || alreadyOnProviderModel) &&
+          !offerMissing &&
+          !resend?.has(targetId))
       ) {
-        if (!restore && option?.category === 'model' && value !== undefined && value === asked) {
+        if (
+          !restore &&
+          !alreadyOnProviderModel &&
+          option?.category === 'model' &&
+          value !== undefined &&
+          value === asked
+        ) {
           const syncedProvider = this.parts.providers.syncProviderModelFromConfig(live, config)
           if (syncedProvider) {
             this.core.update(live, { provider: syncedProvider })
@@ -147,12 +173,18 @@ export class SessionStartOptions {
         if (
           value !== undefined &&
           option &&
-          canRemember(id) &&
+          canRemember(id, option) &&
           !mapped &&
+          !alreadyOnProviderModel &&
           value === asked &&
           this.deps.options?.rememberedOf(agentId)[option.id] !== value
         ) {
-          this.deps.options?.chose(agentId, option, value, config)
+          this.deps.options?.chose(
+            agentId,
+            option,
+            value,
+            this.parts.config.configForOptionRemember(live, config),
+          )
         }
         continue
       }
@@ -232,10 +264,16 @@ export class SessionStartOptions {
             this.core.touch(live.id)
           }
         }
-        if (canRemember(id) && !mapped && value === asked) {
-          this.deps.options?.chose(agentId, option, value, next)
-        } else if (!restore) this.deps.options?.seen(agentId, next)
+        if (canRemember(id, option) && !mapped && value === asked) {
+          this.deps.options?.chose(
+            agentId,
+            option,
+            value,
+            this.parts.config.configForOptionRemember(live, next),
+          )
+        } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
+        refused?.set(id, agentError(error).message)
         this.deps.diagnostics.log(
           'warn',
           `${agentId} session ${live.id} refused ${targetId} = ${String(value)}: ${agentError(error).message}`,
@@ -302,13 +340,16 @@ export class SessionStartOptions {
   /**
    * 按 Bot 权限级别配置会话初始模式与作用域：
    * - full：启用完全访问；
-   * - 主人个人对话发起的 bot_work（write/commands）：支持原生模式分级的 Agent 直接走对应原生模式（不再把 Claude Code / Codex / Pi 锁回 default 询问模式）；
-   * - 其他场景（bot_main、外部渠道/Webhook/交接 bot_work、read 只读）下 Claude Code / Codex / Pi 保持询问模式并由 Kettu 在对应作用域内把关；
+   * - 主人个人对话或受信任交接发起的 bot_work（write/commands）：支持原生模式分级的 Agent 直接走对应原生模式（不再把 Claude Code / Codex / Pi 锁回 default 询问模式）；
+   * - 其他场景（bot_main、外部渠道/Webhook/定时任务 bot_work、read 只读）下 Claude Code / Codex / Pi 保持询问模式并由 Kettu 在对应作用域内把关；
    * - 其他具备原生模式分级的 Agent（如 Antigravity、DeepSeek）：映射到对应原生模式（read→ask、write→accept-edits、commands→auto）；
    * - 无分级 Agent：回退至默认询问模式。
    */
   configureBotLevel(
-    live: Live,
+    live: Pick<
+      Live,
+      'record' | 'routineScope' | 'routineMode' | 'startedMode' | 'sessionAlwaysAllow'
+    >,
     agentId: AgentId,
     level: BotGrantLevel,
     requestedMode: string | null,
@@ -323,9 +364,10 @@ export class SessionStartOptions {
       return
     }
     const harness = harnessOf(agentId)
-    const isOwnerMainWork =
-      live.record.origin === 'bot_work' && live.record.bot?.sourceKind === 'main'
-    if (isOwnerMainWork && level !== 'read' && isRanked(harness)) {
+    const isTrustedNativeWork =
+      live.record.origin === 'bot_work' &&
+      (live.record.bot?.sourceKind === 'main' || live.record.bot?.sourceKind === 'handoff')
+    if (isTrustedNativeWork && level !== 'read' && isRanked(harness)) {
       this.configureScopedOrTieredPermission(live, {
         agentId,
         scope: scopeOfLevel(level),
@@ -363,7 +405,10 @@ export class SessionStartOptions {
    * `permissionMode: null` so they stay locked inside `scope`.
    */
   configureScopedOrTieredPermission(
-    live: Live,
+    live: Pick<
+      Live,
+      'record' | 'routineScope' | 'routineMode' | 'startedMode' | 'sessionAlwaysAllow'
+    >,
     params: {
       agentId: AgentId
       scope: PermissionScope
@@ -376,13 +421,16 @@ export class SessionStartOptions {
     if (permissionMode === null) {
       live.routineScope = scope
       let asking = askingModeForScope(agentId, scope.level)
-      // Allow an explicit narrower mode (e.g. read-only) requested inside a scope-gated dispatch.
+      // Allow an explicit narrower mode (e.g. read-only or plan) requested inside a scope-gated dispatch.
       if (asking !== null && requestedMode !== null && isRanked(harness)) {
         const normalized = normalizeModeAlias(harness, requestedMode)
         const askingRank = modeRank(harness, asking) ?? 1
         const wantedRank = modeRank(harness, normalized)
         if (wantedRank !== null && wantedRank <= askingRank) {
-          asking = startedMode(harness, normalized, askingRank, { allowFullAccess: false })
+          asking =
+            normalized === 'plan'
+              ? 'plan'
+              : startedMode(harness, normalized, askingRank, { allowFullAccess: false })
         }
       }
       live.routineMode = asking
@@ -397,6 +445,17 @@ export class SessionStartOptions {
       allowFullAccess,
     })
     if (isRanked(harness)) {
+      if (
+        permissionMode === 'ask' &&
+        requestedMode !== null &&
+        normalizeModeAlias(harness, requestedMode) === 'plan' &&
+        modeRank(harness, 'plan') === 1
+      ) {
+        live.startedMode = null
+        live.routineScope = scopeOfLevel('read')
+        live.routineMode = 'plan'
+        return
+      }
       if (resolved.mode !== null) {
         const ceilingRank = modeRank(harness, resolved.mode.value) ?? 1
         let wanted = resolved.mode.value
@@ -413,7 +472,10 @@ export class SessionStartOptions {
           ceiling: ceilingRank,
         }
         const effectiveRank = modeRank(harness, wanted) ?? ceilingRank
-        if (live.record.origin !== 'bot_main' && effectiveRank < ceilingRank) {
+        if (
+          live.record.origin !== 'bot_main' &&
+          effectiveRank < workflowPermissionRank(permissionMode)
+        ) {
           live.record.permissionPolicy = {
             source: 'explicit',
             level: workflowPermissionForRank(effectiveRank),
@@ -431,19 +493,37 @@ export class SessionStartOptions {
       }
       return
     }
-    // Other unranked harnesses (e.g. OpenCode, Cline): lift the asking lock when explicit tier is set.
-    live.startedMode = null
+    // Unranked harnesses (e.g. OpenCode, ZCode, Cline): full-access lifts the asking lock, while
+    // narrower explicit tiers keep a matching asking/read-only mode ceiling so they cannot widen.
+    if (permissionMode === 'full-access') {
+      live.startedMode = null
+      live.routineScope = null
+      live.routineMode = null
+      return
+    }
+    const tierRank = workflowPermissionRank(permissionMode)
+    const tierScopeLevel = scopeLevelOf(
+      grantLevelOfWorkflowPermission(permissionMode) as Exclude<BotGrantLevel, 'full'>,
+    )
+    const asking = askingModeForScope(agentId, tierScopeLevel)
     live.routineScope = null
-    live.routineMode = null
+    live.routineMode = asking
+    live.startedMode =
+      permissionMode === 'ask' || asking === null
+        ? { starter: tierRank, wanted: null, scope: 'same-scope', ceiling: tierRank }
+        : null
   }
 
   /**
    * Resolves the effective inheritance scope and ceiling rank for a verified caller session:
-   * - Top-level user sessions inherit up to their current effective rank (or Full access when unranked and not planning).
+   * - Top-level user sessions, regular user sessions during a direct human user turn (including
+   *   adopted child/derived user sessions), and personal Bot main chats inherit up to their
+   *   current effective rank (or Full access when unranked and not planning).
    * - Workflow step sessions (`task`), routines with `allowSubsessions` + explicit `permissionMode`,
    *   and owner-initiated `bot_work` sessions with an explicit `permissionPolicy` inherit up to
    *   their policy ceiling (never exceeding their live effective mode).
-   * - Everything else (plugins, external Bot threads, scope-gated routines) stays `cross-scope`.
+   * - Everything else (plugins, external Bot threads, scope-gated routines, and derived user
+   *   sessions outside a direct human user turn) stays `cross-scope`.
    */
   resolveStarterGrant(starterRecord: SessionRecord | undefined): {
     scope: StartedScope
@@ -457,9 +537,12 @@ export class SessionStartOptions {
       starterRecord.origin === 'user' &&
       starterRecord.startedBy === undefined &&
       starterRecord.remoteStartedBy === undefined
+    const isDirectUserTurn =
+      starterRecord.origin === 'user' &&
+      this.parts.botSessions.isDirectUserSessionTurn(starterRecord.id)
     const isPersonalBotMain =
       starterRecord.origin === 'bot_main' && starterRecord.bot?.sourceKind !== 'channel'
-    if (isTopUser || isPersonalBotMain) {
+    if (isTopUser || isDirectUserTurn || isPersonalBotMain) {
       return {
         scope: 'same-scope',
         starter: this.parts.toolSessions.starterRank(starterRecord.id),
@@ -519,17 +602,26 @@ export class SessionStartOptions {
       agentId: AgentId
       parentId?: string
       startedBy?: string
-      startedMode: { starter: ModeRank | null; wanted: string | null }
+      modeStarterId?: string
+      startedMode: StartedModeAsk
       parentHostId?: string
       targetHostId?: string
     },
     targetProjectPath: string,
   ): StartedModeHold {
-    const starterId = params.startedBy
+    const starterId = params.startedBy ?? params.modeStarterId
     const starterRecord =
       starterId !== undefined && !isPluginStarter(starterId) && !isExternalStarter(starterId)
         ? (this.core.live.get(starterId)?.record ?? this.core.records.get(starterId))
         : undefined
+    if (
+      starterId !== undefined &&
+      isPluginStarter(starterId) &&
+      params.startedMode.toAuto !== true
+    ) {
+      const { starter, wanted } = params.startedMode
+      return { starter, wanted, scope: 'same-scope', ceiling: null, byPlugin: true }
+    }
     const parentHostId = params.parentHostId ?? (starterRecord ? this.core.hostId : null)
     const targetHostId = params.targetHostId ?? this.core.hostId
     const parentMatches =
@@ -632,14 +724,14 @@ export class SessionStartOptions {
       startModeIn(this.deps.settings(), agentId) ??
       (typeof own === 'string' ? own : defaultMode(harness))
     const agentMode =
-      hold.scope === 'same-scope' && hold.starter === null
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
         ? (startModeIn(this.deps.settings(), agentId) ??
           (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
           (typeof own === 'string' ? own : defaultMode(harness)))
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
-    hold.ceiling = startedCeiling(hold.starter, harness, agentMode, hold.scope)
-    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    hold.ceiling = heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
       : agentMode
@@ -989,18 +1081,23 @@ export class SessionStartOptions {
     live: Live,
     picks: Readonly<Record<string, string | boolean>>,
     targetConfig?: readonly ConfigOption[],
+    options?: { ignoreRememberedMode?: boolean },
   ): Promise<Record<string, string | boolean>> {
     const { agentId, parentId } = live.record
     const inherited =
       parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
     const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
-    return mergeStartValues(
-      knownOptions,
-      this.deps.options?.rememberedOf(agentId),
-      this.startModeOf(agentId),
-      inherited,
-      picks,
-    )
+    const rawRemembered = this.deps.options?.rememberedOf(agentId)
+    let remembered = rawRemembered
+    if (options?.ignoreRememberedMode && rawRemembered) {
+      const modeIds = this.modeOptionIdsOf(agentId, targetConfig)
+      const filtered: Record<string, string | boolean> = {}
+      for (const [key, value] of Object.entries(rawRemembered)) {
+        if (!modeIds.has(key)) filtered[key] = value
+      }
+      remembered = filtered
+    }
+    return mergeStartValues(knownOptions, remembered, this.startModeOf(agentId), inherited, picks)
   }
 
   /**
@@ -1009,7 +1106,10 @@ export class SessionStartOptions {
    * at once without an extra restart; routines, scoped Bot sessions, plugins, and cross-scope
    * starts never do.
    */
-  startsInFullAccess(live: Live, values: Record<string, string | boolean>): boolean {
+  startsInFullAccess(
+    live: Pick<Live, 'record' | 'routineScope' | 'routineMode' | 'startedMode'>,
+    values: Record<string, string | boolean>,
+  ): boolean {
     if (live.routineMode !== null || live.routineScope !== null) return false
     const { agentId } = live.record
     if (
@@ -1048,6 +1148,86 @@ export class SessionStartOptions {
     }
     const mode = values[optionId]
     return this.allowsAgentFullAccess(agentId) && typeof mode === 'string' && isFullAccessMode(mode)
+  }
+
+  /**
+   * Resolves an explicit Codex initial permission mode when Kettu has an explicit override or
+   * enforced permission ceiling. Returns `undefined` when Codex should follow its own local
+   * `config.toml` defaults ("Follow Codex").
+   */
+  async explicitInitialMode(
+    live: Live,
+    values: Readonly<Record<string, string | boolean>>,
+    cwd: string,
+    options?: { ignoreRememberedMode?: boolean },
+  ): Promise<string | undefined> {
+    const { agentId } = live.record
+    if (harnessOf(agentId) !== 'codex') return undefined
+    if (live.routineMode !== null) return live.routineMode
+    if (live.routineScope !== null) {
+      return askingModeForScope(agentId, live.routineScope.level) ?? 'read-only'
+    }
+    const optionId = modeOptionId(agentId)
+    const allowFullAccess = this.allowsAgentFullAccess(agentId)
+    if (live.startedMode) {
+      const hold = live.startedMode
+      if (hold.byPlugin) {
+        const remembered =
+          optionId !== null ? this.deps.options?.rememberedOf(agentId)?.[optionId] : undefined
+        const own =
+          startModeIn(this.deps.settings(), agentId) ??
+          (typeof remembered === 'string' ? remembered : null) ??
+          (await this.deps.agents.defaultMode?.(agentId, cwd)) ??
+          defaultMode('codex')
+        const ceiling = hold.ceiling ?? heldCeiling(hold, 'codex', own)
+        return startedMode('codex', hold.wanted ?? own, ceiling, { allowFullAccess })
+      }
+      if (hold.scope === 'same-scope' && hold.starter !== null) {
+        const ceiling = hold.ceiling ?? hold.starter
+        const desired = hold.wanted ?? inheritedMode('codex', ceiling, { allowFullAccess })
+        return startedMode('codex', desired, ceiling, { allowFullAccess })
+      }
+      const configured = startModeIn(this.deps.settings(), agentId)
+      if (hold.scope === 'same-scope') {
+        const ceiling = hold.ceiling ?? FULL_ACCESS_RANK
+        const rememberedRaw =
+          !options?.ignoreRememberedMode && optionId !== null
+            ? this.deps.options?.rememberedOf(agentId)?.[optionId]
+            : undefined
+        const explicit =
+          hold.wanted ?? configured ?? (typeof rememberedRaw === 'string' ? rememberedRaw : null)
+        if (explicit !== null) {
+          return startedMode('codex', explicit, ceiling, { allowFullAccess })
+        }
+        const ownDefault =
+          (await this.deps.agents.defaultMode?.(agentId, cwd)) ?? defaultMode('codex')
+        const capped = Math.min(ceiling, STARTED_MAX) as ModeRank
+        return startedMode('codex', ownDefault, capped, { allowFullAccess: false })
+      }
+      const ownDefault =
+        configured ?? (await this.deps.agents.defaultMode?.(agentId, cwd)) ?? defaultMode('codex')
+      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, 'codex', ownDefault, hold.scope)
+      const desired = hold.wanted ?? ownDefault
+      return startedMode('codex', desired, ceiling, { allowFullAccess: false })
+    }
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    if (policy?.level) {
+      const ceiling = workflowPermissionRank(policy.level)
+      const raw = optionId !== null ? values[optionId] : undefined
+      const desired =
+        typeof raw === 'string' ? raw : inheritedMode('codex', ceiling, { allowFullAccess })
+      return startedMode('codex', desired, ceiling, { allowFullAccess })
+    }
+    if (optionId === null) return undefined
+    const raw = values[optionId]
+    if (typeof raw !== 'string') return undefined
+    if (options?.ignoreRememberedMode && live.rememberedModeKeys?.has(optionId)) {
+      return undefined
+    }
+    if ((isFullAccessMode(raw) || isUnrestrictedSandboxMode(raw)) && !allowFullAccess) {
+      return startedMode('codex', raw, FULL_ACCESS_RANK, { allowFullAccess: false })
+    }
+    return raw
   }
 
   /** The role a reference names, or why the session cannot start as it. */
@@ -1137,23 +1317,52 @@ export class SessionStartOptions {
   }
 
   /**
-   * Preserves the agent's non-full-access default mode value when caching options observed from a
-   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
-   * defaults for later sessions.
+   * Preserves the agent's native default mode value when caching options observed from a session
+   * launched directly with `fullAccess: true` or an explicit `initialMode` override, so Kettu-side
+   * overrides never overwrite the agent's cached native default for later sessions.
    */
   defaultConfigForCache(
     agentId: AgentId,
     own: readonly ConfigOption[],
     cached: readonly ConfigOption[],
+    options?: { explicitMode?: boolean; explicitModel?: boolean },
   ): ConfigOption[] {
+    const explicitMode = options?.explicitMode === true
+    const explicitModel = options?.explicitModel === true
     const harness = harnessOf(agentId)
     const fallback = isRanked(harness) ? defaultMode(harness) : null
     return own.map((option) => {
+      if (explicitModel && option.category === 'model' && typeof option.value === 'string') {
+        const prev = cached.find((c) => c.id === option.id)?.value
+        if (typeof prev === 'string' && isValueOf(option, prev)) {
+          return { ...option, value: prev }
+        }
+        return option
+      }
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
-      if (!isFullAccessMode(option.value)) return option
-      const prev = cached.find((c) => c.id === option.id)?.value
-      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
-        return { ...option, value: prev }
+      if (!explicitMode && !isFullAccessMode(option.value)) return option
+      const prevOption = cached.find((c) => c.id === option.id)
+      const prev = prevOption?.value
+      if (typeof prev === 'string' && (explicitMode || !isFullAccessMode(prev))) {
+        if (isValueOf(option, prev)) {
+          return { ...option, value: prev }
+        }
+        if (
+          explicitMode &&
+          option.type === 'select' &&
+          option.choices &&
+          prevOption?.type === 'select' &&
+          prevOption.choices
+        ) {
+          const prevChoice = prevOption.choices.find((c) => c.value === prev)
+          if (prevChoice) {
+            const insertAt = option.choices.findIndex((c) => isFullAccessMode(c.value))
+            const choices = [...option.choices]
+            if (insertAt >= 0) choices.splice(insertAt, 0, prevChoice)
+            else choices.push(prevChoice)
+            return { ...option, value: prev, choices }
+          }
+        }
       }
       if (fallback !== null && isValueOf(option, fallback)) {
         return { ...option, value: fallback }

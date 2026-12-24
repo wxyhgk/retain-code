@@ -6,15 +6,19 @@ import type { AgentId } from '@shared/thread'
 import type { AgentInit, SessionOptions } from '../connection'
 import { compareVersions } from '../../../common/node/versions'
 import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
-import { SESSION_FLAG_META } from './agy-access'
+import { SESSION_FLAG_META, SESSION_FLAG_PENDING_META } from './agy-access'
 
 /** CodeBuddy CLI flag that keeps hidden probe sessions in memory without writing `.jsonl` files. */
 export const CODEBUDDY_NO_PERSIST_FLAG = '--no-session-persistence'
 
-/** Whether the session router advertised `flag` in `initialize._meta` after checking `--help`. */
+/**
+ * Whether the session router advertised `flag` in `initialize._meta` (or marked it pending after a
+ * transient `--help` probe timeout; the router still verifies `--help` before launching a child).
+ */
 export function offersSessionFlag(meta: unknown, flag: string): boolean {
   if (typeof meta !== 'object' || meta === null) return false
-  return (meta as Record<string, unknown>)[SESSION_FLAG_META] === flag
+  const record = meta as Record<string, unknown>
+  return record[SESSION_FLAG_META] === flag || record[SESSION_FLAG_PENDING_META] === flag
 }
 
 /**
@@ -33,8 +37,9 @@ export const AGY_CLEAN_MIN_VERSION = '1.5.19'
 /** agy 关闭未提问隐藏会话不留历史记录的起始版本。 */
 const AGY_CLOSE_UNPROMPTED_MIN_VERSION = '1.5.9'
 
-// Each agent's removal, as checked against its own history. An agent not listed opens no hidden
-// session, so Kettu leaves nothing in a history nobody checked.
+// Each agent's removal, as checked against its own history. One not listed is held to what ACP says
+// of `session/delete`, that it takes the session out of the agent's list: where the agent offers it,
+// a session may be opened to read its options, never to prompt. Without it no hidden session opens.
 const REMOVALS: Partial<Record<AgentId, Removal>> = {
   opencode: 'delete',
   // The session router turns the delete into ending the session's adapter process, then deleting.
@@ -78,6 +83,11 @@ export function removesHiddenSessionsForVersion(
   return promptsHidden(hiddenRemoval(harness, { closeSession: true, deleteSession: true }, version))
 }
 
+/** Whether how the harness answers in a hidden session was checked, rather than taken from ACP. */
+export function checkedHidden(harness: HarnessId): boolean {
+  return REMOVALS[harness] !== undefined
+}
+
 // The removals checked on one version alone, as the agent names it in `initialize`.
 const REMOVAL_VERSIONS: Partial<Record<AgentId, string>> = {
   junie: JUNIE_USAGE_VERSION,
@@ -101,8 +111,8 @@ export function hiddenRemoval(
   meta?: unknown,
 ): Removal | null {
   const harness = agentId ? harnessOf(agentId) : undefined
-  const removal = harness ? REMOVALS[harness] : undefined
-  if (!harness || !removal) return null
+  if (!harness) return null
+  const removal = REMOVALS[harness] ?? 'delete-unprompted'
   const checked = REMOVAL_VERSIONS[harness]
   if (checked !== undefined && version !== checked) return null
   const since = REMOVALS_SINCE[harness]

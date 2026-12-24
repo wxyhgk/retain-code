@@ -21,7 +21,9 @@ import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
@@ -49,15 +51,18 @@ import {
 import { FileHoverPreview } from './file-hover-preview'
 import { fileLinkActions, fileLinkClickTarget } from './file-link-actions'
 import { FileTypeIcon } from './file-type-icon'
-import type { AgentFileRef, FileRef } from './file-refs'
+import type { AgentFileRef, FileRef, OutsideFile } from './file-refs'
 import { isHtmlFile, openHtmlInBrowser, previewHtml, useHtmlPreview } from './html-preview'
 import {
   copyFilePathText,
   hostFilePath,
+  locateOutsideFile,
   openFileInDefaultApp,
   showFileInManager,
+  type LocalFileAccessScope,
 } from './operations'
 import { nameOf } from './paths'
+import { useLocalWslDistroForPath } from './wsl-local'
 
 /** An HTML file's page, in a tab of the session's browser or in the default one. */
 interface PagePreview {
@@ -82,6 +87,7 @@ function FileChip({
   label: customLabel,
   projectPath,
   hostFile,
+  localScope,
   previewSource,
   onOpen,
   onOpenEntry = null,
@@ -101,6 +107,8 @@ function FileChip({
   projectPath: string
   /** The file's path as its host writes it, without any line suffix. */
   hostFile: string
+  /** Optional host-verified root scope enforced when opening or revealing a local file. */
+  localScope?: LocalFileAccessScope
   previewSource: FilePreviewSource
   onOpen: (() => void) | null
   onOpenEntry?: ((path: string, folder: boolean) => void) | null
@@ -128,7 +136,8 @@ function FileChip({
   const range = folder ? null : normalizeLineRange(line, endLine)
   const lineLabel = formatLineRange(range)
   const target = formatFileTarget(path, range)
-  const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb })
+  const wslDistro = useLocalWslDistroForPath(projectPath)
+  const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb, wslDistro })
   const handleMenuOpenChange = (next: boolean) => {
     setMenuOpen(next)
     if (next) setHoverOpen(false)
@@ -138,12 +147,12 @@ function FileChip({
     if (fileLinkClickTarget({ localFile, mod: isMod(event) }) === 'default-app') {
       event.preventDefault()
       // 文件夹无法通过默认应用打开，Mod+点击改为在系统文件管理器中定位显示。
-      if (folder) showFileInManager(localFile!)
-      else openFileInDefaultApp(localFile!)
+      if (folder) showFileInManager(localFile!, localScope)
+      else openFileInDefaultApp(localFile!, localScope)
       return
     }
     if (onOpen) onOpen()
-    else if (folder && localFile) showFileInManager(localFile)
+    else if (folder && localFile) showFileInManager(localFile, localScope)
   }
   const trigger = (
     <ContextMenuTrigger
@@ -205,12 +214,12 @@ function FileChip({
         {localFile && (
           <>
             {!folder && (
-              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
+              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile, localScope)}>
                 <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
                 {t('preview.openWithDefault')}
               </ContextMenuItem>
             )}
-            <ContextMenuItem onClick={() => showFileInManager(localFile)}>
+            <ContextMenuItem onClick={() => showFileInManager(localFile, localScope)}>
               <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
               {t('preview.showIn', { name: fileManagerName() })}
             </ContextMenuItem>
@@ -297,19 +306,39 @@ export function FileLink({
   const targetKey = `${fileRoot}\0${file.path}`
   const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const range = normalizeLineRange(file.line, file.endLine)
+  const grantSessionId = file.granted && sessionId ? sessionId : undefined
   const previewSource = useMemo<FilePreviewSource>(
     () => ({
       kind: 'project',
       projectPath: fileRoot,
       path: file.path,
       ...(!file.folder && shouldReadAsText(file.path, range) && { asText: true }),
+      ...(grantSessionId && { sessionId: grantSessionId }),
     }),
-    [fileRoot, file.path, file.folder, range],
+    [fileRoot, file.path, file.folder, range, grantSessionId],
+  )
+  const localScope = useMemo<LocalFileAccessScope>(
+    () => ({
+      projectPath: fileRoot,
+      relativePath: file.path,
+      ...(grantSessionId && { sessionId: grantSessionId }),
+    }),
+    [fileRoot, file.path, grantSessionId],
   )
   const isFolder =
     file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
   const previewable = !isFolder && !file.root && htmlPreviewAllowed && isHtmlFile(file.path)
   const rootOption = file.root ? { root: file.root } : undefined
+  const folderOptions = {
+    ...rootOption,
+    ...(grantSessionId && { sessionId: grantSessionId }),
+  }
+  const openOptions = {
+    preview: true,
+    ...folderOptions,
+    ...(file.granted && { granted: true }),
+  }
+  const ownOptions = { ...openOptions, endLine: file.endLine }
   return (
     <FileChip
       path={file.path}
@@ -319,20 +348,16 @@ export function FileLink({
       label={label}
       projectPath={fileRoot}
       hostFile={hostFilePath(fileRoot, file.path)}
+      localScope={localScope}
       previewSource={previewSource}
       onOpen={
         isFolder
-          ? () => revealFolder(file.projectPath, file.path, rootOption)
-          : () =>
-              openFile(file.projectPath, file.path, file.line, {
-                preview: true,
-                endLine: file.endLine,
-                ...rootOption,
-              })
+          ? () => revealFolder(file.projectPath, file.path, folderOptions)
+          : () => openFile(file.projectPath, file.path, file.line, ownOptions)
       }
       onOpenEntry={(entryPath, entryFolder) => {
-        if (entryFolder) revealFolder(file.projectPath, entryPath, rootOption)
-        else openFile(file.projectPath, entryPath, null, { preview: true, ...rootOption })
+        if (entryFolder) revealFolder(file.projectPath, entryPath, folderOptions)
+        else openFile(file.projectPath, entryPath, null, openOptions)
       }}
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
       onDownload={
@@ -403,5 +428,73 @@ export function AgentFileLink({
       data-icon-gap-start={iconGapStart}
       data-icon-gap-end={iconGapEnd}
     />
+  )
+}
+
+/**
+ * A file or folder outside the session's folders. It has no preview and never opens: a click, with
+ * or without a modifier, selects it in the file manager, or copies its path when it is on another
+ * computer.
+ */
+export function OutsideFileLink({
+  file,
+  label,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: OutsideFile; label?: ReactNode } & IconGapProps) {
+  const { t } = useTranslation('files')
+  const { path, folder, remote } = file
+  const range = normalizeLineRange(file.line, file.endLine)
+  const lineLabel = formatLineRange(range)
+  const showIn = t('preview.showIn', { name: fileManagerName() })
+  const copy = () => copyFilePathText(path)
+  const locate = () => locateOutsideFile(path)
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        className="select-auto"
+        render={
+          <button
+            type="button"
+            data-file-ref=""
+            data-folder-ref={folder ? '' : undefined}
+            data-icon-gap-start={iconGapStart}
+            data-icon-gap-end={iconGapEnd}
+            title={`${formatFileTarget(path, range)}\n${t('link.outside')}`}
+            aria-label={`${remote ? t('tree.copyPath') : showIn}: ${path} (${t('link.outside')})`}
+            onClick={remote ? copy : locate}
+          />
+        }
+      >
+        <span data-kettu-slot="link" className="thread-link">
+          <FileTypeIcon
+            path={path}
+            folder={folder}
+            className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
+          />
+          {label ?? (
+            <>
+              {nameOf(path)}
+              {lineLabel && <span className="text-tertiary">:{lineLabel}</span>}
+            </>
+          )}
+        </span>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-56">
+        <ContextMenuGroup>
+          <ContextMenuLabel>{t('link.outside')}</ContextMenuLabel>
+          {!remote && (
+            <ContextMenuItem onClick={locate}>
+              <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
+              {showIn}
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onClick={copy}>
+            <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} aria-hidden />
+            {t('tree.copyPath')}
+          </ContextMenuItem>
+        </ContextMenuGroup>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }

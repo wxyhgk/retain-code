@@ -2,9 +2,9 @@
 // from the agent itself, a tool call or hidden marker in the turn, a sample, or a fork asked after
 // the turn ended.
 
-import { limitLevel, limitsForModel } from '@shared/plan-limits'
+import { limitLevel, limitsHoldingModel } from '@shared/plan-limits'
 import { decideForkSuggestion } from '@shared/prompt-suggestions'
-import { harnessOf, type StopReason, type TokenTotals } from '@shared/thread'
+import { harnessOf, type StopReason } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import type { AgentRuntime } from '../agents'
 import type { SideAnswer, SideAnswerEvents } from '../connection'
@@ -19,6 +19,8 @@ import {
   suggestionText,
   type AgySuggestMode,
   type SuggestionRoute,
+  type CodexSuggestMode,
+  codexSuggestMode,
 } from '../turns/next-message'
 import type { MarkerSuggestStatus } from '../turns/next-message-marker'
 import type { SessionRecord } from '../storage'
@@ -27,21 +29,12 @@ import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** Computes prompt cache hit ratio (`cacheRead / totalInput`) when cache telemetry is reported. */
-function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | null {
-  if (!tokens || (tokens.cacheRead === null && tokens.cacheWrite === null)) return null
-  const cacheRead = tokens.cacheRead ?? 0
-  const cacheWrite = tokens.cacheWrite ?? 0
-  const totalInput = tokens.input + cacheRead + cacheWrite
-  if (totalInput <= 0) return null
-  return Number((cacheRead / totalInput).toFixed(4))
-}
+import { suggestCacheHitRatio } from './usage-values'
 
 export class SessionSuggestions {
   /** The forks asked for a session's next-message suggestion, one at a time. */
   private readonly suggestRuns = new Map<string, AbortController>()
-  /** Content-free counters for Antigravity hidden-marker next-message suggestions. */
+  /** Content-free counters for hidden-marker next-message suggestions. */
   private readonly markerSuggestCounts: Record<MarkerSuggestStatus, number> = {
     hit: 0,
     miss: 0,
@@ -56,7 +49,7 @@ export class SessionSuggestions {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'botSessions' | 'sideChat' | 'turns' | 'viewers' | 'waits'
+      'botSessions' | 'sideQuestions' | 'turns' | 'viewers' | 'waits'
     >,
   ) {}
 
@@ -66,7 +59,13 @@ export class SessionSuggestions {
    * reads `KETTU_AGY_SUGGEST` for fresh sessions.
    */
   private resolvedAgySuggestMode(record: SessionRecord, freshPrefix = false): AgySuggestMode {
-    if (record.suggestRoute !== undefined) return record.suggestRoute
+    if (
+      record.suggestRoute === 'marker' ||
+      record.suggestRoute === 'tool' ||
+      record.suggestRoute === 'off'
+    ) {
+      return record.suggestRoute
+    }
     if (
       !freshPrefix &&
       record.acpSessionId !== '' &&
@@ -76,6 +75,26 @@ export class SessionSuggestions {
       return 'tool'
     }
     return agySuggestMode()
+  }
+
+  /**
+   * The Codex suggestion mode for `record`: uses the route pinned at creation, falls back to
+   * `'fork'` for legacy sessions that already started before route persistence so resuming them
+   * keeps `developerInstructions` stable for prompt caching, and reads `KETTU_CODEX_SUGGEST` for
+   * fresh sessions.
+   */
+  private resolvedCodexSuggestMode(record: SessionRecord, freshPrefix = false): CodexSuggestMode {
+    if (
+      record.suggestRoute === 'marker' ||
+      record.suggestRoute === 'fork' ||
+      record.suggestRoute === 'off'
+    ) {
+      return record.suggestRoute
+    }
+    if (!freshPrefix && record.acpSessionId !== '') {
+      return 'fork'
+    }
+    return codexSuggestMode()
   }
 
   /**
@@ -116,24 +135,61 @@ export class SessionSuggestions {
     if (harnessOf(record.agentId) !== 'antigravity' || record.origin === 'subagent') {
       return undefined
     }
-    if (record.suggestRoute !== undefined) return record.suggestRoute
+    if (
+      record.suggestRoute === 'marker' ||
+      record.suggestRoute === 'tool' ||
+      record.suggestRoute === 'off'
+    ) {
+      return record.suggestRoute
+    }
     if (this.wantsPromptSuggestions(record)) return this.resolvedAgySuggestMode(record, freshPrefix)
     return runtime?.connection.systemPromptAppend ? 'off' : undefined
   }
 
+  /** The Codex suggestion route to persist when `session/new` creates this session. */
+  pinnedCodexSuggestRoute(
+    record: SessionRecord,
+    freshPrefix = false,
+  ): CodexSuggestMode | undefined {
+    if (harnessOf(record.agentId) !== 'codex' || record.origin === 'subagent') {
+      return undefined
+    }
+    if (
+      record.suggestRoute === 'marker' ||
+      record.suggestRoute === 'fork' ||
+      record.suggestRoute === 'off'
+    ) {
+      return record.suggestRoute
+    }
+    if (this.wantsPromptSuggestions(record)) {
+      return this.resolvedCodexSuggestMode(record, freshPrefix)
+    }
+    return 'off'
+  }
+
   /** How the session's agent suggests the next message; null when it gives none. */
-  private suggestionRouteOf(
+  suggestionRouteOf(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
     freshPrefix = false,
   ): SuggestionRoute | null {
     if (!runtime || record.origin === 'subagent') return null
-    if (harnessOf(record.agentId) === 'antigravity') {
+    const harness = harnessOf(record.agentId)
+    if (harness === 'antigravity') {
       return suggestionRoute(
         record.agentId,
         runtime.init.capabilities,
         runtime.connection.allowsKettuTools === true,
         this.resolvedAgySuggestMode(record, freshPrefix),
+      )
+    }
+    if (harness === 'codex') {
+      return suggestionRoute(
+        record.agentId,
+        runtime.init.capabilities,
+        runtime.connection.allowsKettuTools === true,
+        undefined,
+        this.resolvedCodexSuggestMode(record, freshPrefix),
       )
     }
     return suggestionRoute(
@@ -149,6 +205,14 @@ export class SessionSuggestions {
     runtime: AgentRuntime | null | undefined,
     freshPrefix = false,
   ): 'none' | 'tool' | 'marker' {
+    if (
+      !freshPrefix &&
+      harnessOf(record.agentId) === 'codex' &&
+      record.acpSessionId !== '' &&
+      record.suggestRoute === 'marker'
+    ) {
+      return 'marker'
+    }
     if (!this.wantsPromptSuggestions(record)) return 'none'
     const route = this.suggestionRouteOf(record, runtime, freshPrefix)
     return route === 'tool' || route === 'marker' ? route : 'none'
@@ -169,7 +233,7 @@ export class SessionSuggestions {
     return true
   }
 
-  /** Content-free counters for Antigravity hidden-marker suggestion outcomes. */
+  /** Content-free counters for hidden-marker suggestion outcomes. */
   get markerSuggestionCounts(): Readonly<Record<MarkerSuggestStatus, number>> {
     return { ...this.markerSuggestCounts }
   }
@@ -187,15 +251,24 @@ export class SessionSuggestions {
   /**
    * Gives the next-message suggestion once a turn ended normally, for an agent without prompt
    * suggestions of its own: the one its tool or hidden marker kept, or one asked of a fork.
+   * When `localOnly` is set, only publishes already-captured local suggestions (`tool` / `marker`)
+   * without issuing any extra agent request, returning `true` when no request route remains.
    */
-  suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
+  suggestNext(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason,
+    options: { localOnly?: boolean } = {},
+  ): boolean {
     // A queued message that went on is the next one already.
-    if (this.core.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return
-    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) return
+    if (this.core.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return true
+    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) {
+      return true
+    }
     const route = this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId))
     if (route === 'tool') {
       if (turn.suggestion !== null) this.core.update(live, { suggestion: turn.suggestion })
-      return
+      return true
     }
     if (route === 'marker') {
       const outcome = turn.markerSuggestion
@@ -203,23 +276,28 @@ export class SessionSuggestions {
         this.recordMarkerSuggestMetric(live, outcome.status)
         if (outcome.text !== null) this.core.update(live, { suggestion: outcome.text })
       }
-      return
+      return true
     }
+    if (route === null || route === 'claude') return true
+    if (options.localOnly) return false
+    // Routes below issue an extra request on the session connection, so skip them while an
+    // idle-boundary proactive `/compact` is in flight.
+    if (live.proactiveCompact) return true
     const backgroundBotWakeup =
       live.record.origin === 'bot_main' &&
       (turn.byAgent || this.parts.waits.isBotWakeupTurn(live, turn)) &&
       !this.parts.viewers.inFront(live.id)
     const hidden = this.parts.viewers.isBehind(live.id) || backgroundBotWakeup
     if (route === 'codex') {
-      if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return
+      if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return true
       if (hidden) {
         // Defer native Codex `thread/sample` until a reader shows this session while idle.
         live.unreadSuggestTurnId = turn.providerTurnId ?? ''
-        return
+        return true
       }
       live.unreadSuggestTurnId = null
       void this.suggestBySample(live, turn.providerTurnId)
-      return
+      return true
     }
     // A fork is a request of its own, which a plan near its limit, a background session, or a
     // long-context session (>= 80k tokens) should skip to avoid disproportionate token spend.
@@ -238,6 +316,7 @@ export class SessionSuggestions {
         this.core.update(live, { suggestion: null, suggestionSkippedReason: 'context_limit' })
       }
     }
+    return true
   }
 
   /** Whether a window that holds back the session's model is 90% used or more. */
@@ -246,7 +325,7 @@ export class SessionSuggestions {
     if (!this.deps.agents.has(agentId)) return false
     const now = this.core.now()
     const model = this.parts.turns.modelOptionOf(live.thread.session.config, live.record.model)
-    return limitsForModel(this.deps.agents.status(agentId).limits, model).some(
+    return limitsHoldingModel(this.deps.agents.status(agentId).limits, model).some(
       (limit) =>
         !limit.extraUsage &&
         limitLevel(limit) === 'bad' &&
@@ -261,6 +340,7 @@ export class SessionSuggestions {
       this.core.stopped ||
       live.closing ||
       live.turn ||
+      live.proactiveCompact ||
       !live.connection?.sampleNextMessage ||
       this.core.live.get(live.id) !== live
     ) {
@@ -318,6 +398,7 @@ export class SessionSuggestions {
       this.core.stopped ||
       live.closing ||
       live.turn ||
+      live.proactiveCompact ||
       !live.connection ||
       this.core.live.get(live.id) !== live
     ) {
@@ -331,7 +412,7 @@ export class SessionSuggestions {
     const ask = { question: SUGGEST_QUESTION, history: [] }
     const events: SideAnswerEvents = { text: () => {}, step: () => {} }
     try {
-      const result = await this.parts.sideChat.sideFork(live, ask, events, controller.signal, {
+      const result = await this.parts.sideQuestions.sideFork(live, ask, events, controller.signal, {
         attach: false,
         runtime,
         timeoutMs: SUGGEST_TIMEOUT_MS,
@@ -396,7 +477,7 @@ export class SessionSuggestions {
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
-        acpSessionId: live.record.acpSessionId,
+        acpSessionId: result.sessionId ?? live.record.acpSessionId,
         agentId: live.record.agentId,
         project: live.record.projectPath,
         turnEntryId: `suggest-${randomUUID()}`,

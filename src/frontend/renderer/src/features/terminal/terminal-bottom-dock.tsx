@@ -57,12 +57,16 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { moveTerminalPlacement } from '@renderer/features/shell/open-surfaces'
+import { hostNoticeRoom } from '@renderer/features/shell'
 import { PaneIcon, PaneSpinner, PanelButton } from '@renderer/features/shell/panel-button'
-import { SHEET } from '@renderer/features/shell/sheet'
+import { SHEET, SHEET_BELOW } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useThemeComponent } from '@renderer/components/theme-components/hooks'
+import { ThemedControl } from '@renderer/components/theme-components/themed-control'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -165,7 +169,7 @@ export function TerminalBottomDock({
     if (!container) return
     const measure = () => {
       const gap = resizerRef.current?.offsetHeight ?? 0
-      setAvailableHeight(Math.max(0, container.clientHeight - gap))
+      setAvailableHeight(Math.max(0, container.clientHeight + hostNoticeRoom() - gap))
     }
     measure()
     const resizeDefer = createShellResizeDeferrer(container, measure)
@@ -327,8 +331,9 @@ export function TerminalBottomDock({
       <div
         ref={dockRef}
         data-kettu-region="bottom-dock"
+        data-kettu-pane="terminal"
         data-bottom-terminal={panel}
-        className={cn('kp-pane kp-bottom-dock', SHEET)}
+        className={cn('kp-pane kp-bottom-dock', SHEET, SHEET_BELOW)}
         style={{ height }}
       >
         <LinkSessionContext value={panelBrowserSession(panel)}>
@@ -661,9 +666,11 @@ function BottomTerminalTab({
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
   const [editing, setEditing] = useState(false)
+  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
+  const themed = useThemeComponent('panel.tab')
   const { ref, handleRef, isDragging } = useSortable({ id: item.id, index, disabled: editing })
   const setButton = useCallback(
     (element: HTMLButtonElement | null) => {
@@ -683,6 +690,10 @@ function BottomTerminalTab({
     button.current?.focus()
   }, [editing])
 
+  const startRename = (at: CaretPoint | null) => {
+    setCaretAt(at)
+    setEditing(true)
+  }
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null) void renameTerminal(item.id, value)
     refocus.current = restoreFocus
@@ -691,68 +702,99 @@ function BottomTerminalTab({
 
   const closeLabel = t('terminal:tab.close', { name: item.name })
 
+  const mark = (
+    <TabMark icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />} control={item.control} />
+  )
+  const tab = (
+    <button
+      ref={setButton}
+      type="button"
+      role="tab"
+      aria-selected={item.selected}
+      title={item.title}
+      onClick={onSelect}
+      onDoubleClick={(event) => !readOnly && startRename(pressPoint(event))}
+      onAuxClick={(event) => event.button === 1 && onClose()}
+      className="kp-stab__btn"
+      style={editing ? { visibility: 'hidden' } : undefined}
+    >
+      <span className="kp-stab__icon">
+        {mark}
+        {item.dot && <span aria-hidden className="kp-stab__badge" data-tone={item.dot.tone} />}
+      </span>
+      <span className="kp-stab__name">{item.name}</span>
+      {item.code !== null && (
+        <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
+          {item.code}
+        </span>
+      )}
+      {item.dot && (
+        <span
+          role="img"
+          aria-label={item.dot.label}
+          data-kettu-slot="status-dot"
+          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          className="kp-stab__dot"
+          data-tone={item.dot.tone}
+        />
+      )}
+    </button>
+  )
+
   return (
     <ContextMenu
       disabled={editing}
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        setEditing(true)
+        startRename(null)
       }}
     >
       <ContextMenuTrigger
         ref={ref}
         data-kettu-slot="tab"
-        className="kp-stab"
+        className={themed ? 'kp-stab-place' : 'kp-stab'}
         data-kind="terminal"
         data-selected={item.selected || undefined}
         data-control={item.control ?? undefined}
         data-dragging={isDragging || undefined}
         data-editing={editing || undefined}
       >
-        <button
-          ref={setButton}
-          type="button"
-          role="tab"
-          aria-selected={item.selected}
-          title={item.title}
-          onClick={onSelect}
-          onDoubleClick={() => !readOnly && setEditing(true)}
-          onAuxClick={(event) => event.button === 1 && onClose()}
-          className="kp-stab__btn"
-          style={editing ? { visibility: 'hidden' } : undefined}
-        >
-          <span className="kp-stab__icon">
-            <TabMark
-              icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />}
-              control={item.control}
-            />
-            {item.dot && <span aria-hidden className="kp-stab__badge" data-tone={item.dot.tone} />}
-          </span>
-          <span className="kp-stab__name">{item.name}</span>
-          {item.code !== null && (
-            <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
-              {item.code}
-            </span>
-          )}
-          {item.dot && (
-            <span
-              role="img"
-              aria-label={item.dot.label}
-              data-kettu-slot="status-dot"
-              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
-              className="kp-stab__dot"
-              data-tone={item.dot.tone}
-            />
-          )}
-        </button>
+        {themed ? (
+          <ThemedControl
+            of={themed}
+            control={tab}
+            holds
+            roving
+            data={{
+              kind: 'terminal',
+              name: item.name,
+              selected: item.selected,
+              preview: false,
+              dim: false,
+              dragging: isDragging,
+              control: item.control ?? undefined,
+              code: item.code === null ? undefined : String(item.code),
+              failed: item.code !== null && item.code !== 0,
+              tone: item.dot?.tone,
+              mark: item.dot?.label,
+              canClose: !readOnly && !editing,
+              closeLabel,
+            }}
+            actions={{ close: readOnly ? null : onClose }}
+            parts={{ icon: mark }}
+          />
+        ) : (
+          tab
+        )}
         {editing ? (
           <DockTabNameInput
+            caretAt={caretAt}
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : !readOnly ? (
+        ) : !readOnly && !themed ? (
           <button
             type="button"
             aria-label={closeLabel}
@@ -854,15 +896,19 @@ function BottomTerminalTab({
 }
 
 function DockTabNameInput({
+  caretAt,
   initial,
   label,
   onFinish,
 }: {
+  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   const finished = useRef(false)
+  const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
@@ -871,12 +917,12 @@ function DockTabNameInput({
   return (
     <div className="kp-stab__rename">
       <input
+        ref={field}
         autoFocus
         aria-label={label}
         defaultValue={initial}
         autoComplete="off"
         spellCheck={false}
-        onFocus={(e) => e.currentTarget.select()}
         onBlur={(e) => finish(e.currentTarget.value, false)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return

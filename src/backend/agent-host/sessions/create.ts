@@ -8,11 +8,19 @@ import {
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   scopeOfLevel,
+  requestedModeGrantLevel,
+  workflowPermissionOfGrantLevel,
+  minGrantLevel,
 } from '@shared/bot-grants'
-import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
+import {
+  type BotGrantLevel,
+  type BotSessionRef,
+  BOT_MAX_AUTHORIZED_ROOTS,
+  checkBotExtraFolderSafety,
+  BOT_GATED_HARNESSES,
+} from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
-  isReadOnlyModeValue,
   resolveWorkflowStepPermission,
   workflowPermissionForRank,
   workflowPermissionRank,
@@ -33,12 +41,17 @@ import {
 import { randomUUID } from 'node:crypto'
 import { pathKey, samePath } from '../../../common/node/paths'
 import { agyModelOptionOf, hasEmptyAgyModelTable, isAgyModelOptionId } from '../acp/agy-model'
-import { isValueOf } from '../agent-config/agent-options'
+import {
+  isValueOf,
+  wantedStartOptions,
+  preValidateStartValues,
+  mergeStartValues,
+} from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import type { CommandNeeds } from '../commands/format'
 import { lostValues, lostValuesMessage, lostValuesNotice } from '../agent-config/config-notice'
-import type { SessionOptions } from '../connection'
+import type { SessionOptions, AgentConnection } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { currentLocale, t } from '../i18n'
 import type { RoutineSessionStart } from '../routines/hooks'
@@ -49,38 +62,38 @@ import {
   modeRank,
   unrankedCeiling,
   unrankedModeAllowed,
-  type ModeRank,
 } from '../turns/started-mode'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { StepSendDelivery, StepSendOptions, TaskStepStart } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { SessionManagerDeps } from './deps'
-import type { KettuQueuedMeta, Live } from './live'
-import { chosenConfig, joinNeeds, sessionRole } from './option-values'
-import { canSend, cloneWorktreeRecord } from './records'
-import { attachmentIds } from './thread-entries'
-import { busyError, removedWhileStarting } from './turn-errors'
+import type { KettuQueuedMeta, Live, StartedModeAsk, TurnSender } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { AgentConnection } from '../connection'
-import { hasActiveWorktree } from './records'
-import {
-  wantedStartOptions,
-  preValidateStartValues,
-  mergeStartValues,
-} from '../agent-config/agent-options'
 import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
 import { peerSpeedOptionId } from '../codex/config'
-
-/** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
-function routineStartCancelled(): Error {
-  const error = new Error('Routine run cancelled before prompt dispatch')
-  error.name = 'AbortError'
-  return error
-}
+import { chosenConfig } from './config-values'
+import { joinNeeds, sessionRole } from './session-values'
+import { canSend } from './agent-tasks'
+import {
+  cloneWorktreeRecord,
+  hasActiveWorktree,
+  validateStepAllowedPaths,
+} from './worktree-records'
+import { attachmentIds } from './stored-entries'
+import { busyError } from './notices'
+import { removedWhileStarting, routineStartCancelled } from './start-cancelled'
+import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
+import type { SessionManager } from '../sessions'
+import { isExistingWorktreeRequest } from '@shared/existing-worktree'
+import { homedir } from 'node:os'
+import { isInBotWorkspace } from '../bots/own-workspace'
+import { sanitizeLegacyBotWorkContext } from '../bots/delivery'
+import { assertRunHold, assertHeldToRead } from './read-hold'
+import { readStartValues } from '@shared/bot-read-agents'
 
 export class SessionCreate {
   constructor(
@@ -92,6 +105,7 @@ export class SessionCreate {
       | 'commands'
       | 'diagnostics'
       | 'events'
+      | 'fileAccess'
       | 'mcp'
       | 'options'
       | 'platform'
@@ -100,33 +114,41 @@ export class SessionCreate {
       | 'routine'
       | 'scratch'
       | 'task'
+      | 'userDataPath'
       | 'worktrees'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'upstreamTitles'
       | 'attach'
       | 'botCopies'
+      | 'botSessions'
       | 'checkpoints'
       | 'connection'
       | 'failures'
+      | 'limits'
       | 'permissions'
       | 'plans'
+      | 'pluginRouting'
       | 'prepared'
       | 'projects'
       | 'prompts'
       | 'providers'
       | 'queue'
+      | 'recovery'
       | 'release'
       | 'removal'
+      | 'sends'
       | 'startOptions'
       | 'startTool'
       | 'summaries'
       | 'switching'
       | 'titles'
+      | 'toolSessions'
+      | 'upstreamTitles'
       | 'waits'
       | 'worktrees'
+      | 'worktreesUnit'
     >,
   ) {}
 
@@ -149,7 +171,7 @@ export class SessionCreate {
       /** The session whose agent started it through the session tools. */
       startedBy?: string
       /** What the mode of a session an agent starts is held to. */
-      startedMode?: { starter: ModeRank | null; wanted: string | null }
+      startedMode?: StartedModeAsk
       /** Server-side host identity of the parent session when started across hosts. */
       parentHostId?: string
       /** Server-side host identity where the child session will execute. */
@@ -162,8 +184,8 @@ export class SessionCreate {
       title?: string
       /** Optional BCP 47 UI language tag of the client sending the first message. */
       language?: string
-      /** A new worktree to work in, cut from `base`; omitted on a sub-session to inherit its parent's. */
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      /** A new worktree to work in (cut from `base`), or `{ path }` for an existing active worktree; omitted on a sub-session to inherit its parent's. */
+      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
       /** 已校验存在的关联 worktree（续用已有 worktree 时显式绑定，优先于父会话继承且不重新 prepare）。 */
       existingWorktree?: WorktreeRecord
       /** A role to start as, by its reference. */
@@ -172,26 +194,108 @@ export class SessionCreate {
       scope?: PermissionScope
       /** Optional permission preset for remote Bot work sessions (`main`, or `full-access` for trusted `handoff`). */
       permissionMode?: WorkflowPermissionMode | null
+      /** Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps). */
+      allowedPaths?: string[]
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
       /** What a remote Bot work session is told about delivering its change. */
       botContext?: string
+      /** The Bot asked for the current branch, followed only where the project's setting allows it. */
+      currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /** No project was named, so it works where its starter does. */
+      inStarterFolder?: boolean
+      /**
+       * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
+       * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
+       */
+      authorizedRoots?: string[]
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
+      /**
+       * Internal non-persisted starter session id used only to resolve the initial permission
+       * ceiling of a detached top-level session without persisting `startedBy`.
+       */
+      modeStarterId?: string
+      /** Internal: the desktop app its starter's browser is in, whose browser it uses too. */
+      followedBrowser?: TurnSender | null
+      /** Internal: the session that starts it came through a channel, read when it asked. */
+      startedOutside?: boolean
+      /** The client's id of this start: a retry with it gets the same session. */
+      requestId?: string
+      /** The user took the agent that was set rather than picking one, so a plugin may route it. */
+      routable?: true
     },
     portId?: string,
   ): Promise<SessionSummary> {
+    const { requestId } = params
+    if (requestId !== undefined) {
+      return this.parts.sends.onceFor(
+        SESSION_CREATE_SCOPE,
+        requestId,
+        () => this.createInner(params, portId),
+        (made) => this.parts.summaries.summary(made!),
+        ({ id }) => id,
+        (made) => this.core.records.has(made!),
+      )
+    }
+    const botCreateKey =
+      params.bot?.role === 'work' && params.bot.requestId
+        ? `${params.bot.homeHostId ?? ''}\0${params.bot.botId}\0${params.bot.requestId}`
+        : null
+    if (botCreateKey !== null) {
+      const existing = this.core.inFlightBotWorkCreates.get(botCreateKey)
+      if (existing) return existing
+      const run = this.createInner(params, portId).finally(() => {
+        if (this.core.inFlightBotWorkCreates.get(botCreateKey) === run) {
+          this.core.inFlightBotWorkCreates.delete(botCreateKey)
+        }
+      })
+      this.core.inFlightBotWorkCreates.set(botCreateKey, run)
+      return run
+    }
+    return this.createInner(params, portId)
+  }
+
+  private async createInner(
+    params: Parameters<SessionManager['create']>[0],
+    portId?: string,
+  ): Promise<SessionSummary> {
+    this.parts.worktrees.refuseWhileHeld()
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
+    // Read before anything is awaited, since the starter may be in another turn by then.
+    const starterId = params.startedBy ?? params.modeStarterId ?? params.parentId
+    const startedOutside =
+      params.startedOutside ??
+      // Another computer's session that keeps no link to its starter counts as one that does.
+      ((params.from?.hostId !== undefined && !params.bot) ||
+        (starterId !== undefined && this.parts.botSessions.cameThroughChannel(starterId)))
+    const preSendSwitch =
+      this.parts.limits.resolveCreatePreSendSwitch(params) ??
+      (params.routable && this.parts.pluginRouting.due(params.preparedId ?? '')
+        ? await this.parts.limits.routeCreate(params)
+        : null)
+    if (preSendSwitch) {
+      params = {
+        ...params,
+        agentId: preSendSwitch.backup.agentId,
+        options: { ...(params.options ?? {}), ...preSendSwitch.backup.options },
+        preparedId: undefined,
+      }
+    }
     agents.assertEnabled(params.agentId)
     if (params.bot !== undefined && params.parentId !== undefined) {
       throw invalidParams('Bot work sessions cannot specify parentId')
     }
     if (params.projectPath === null && params.parentId !== undefined) {
       throw invalidParams(t('session.subSessionProject'))
+    }
+    if (params.projectPath === null && isExistingWorktreeRequest(params.worktree)) {
+      throw invalidParams(t('session.worktreeNeedsRepo'))
     }
     if (params.parentId !== undefined) {
       this.parts.startTool.assertValidParentForChild(params.parentId, {
@@ -219,7 +323,9 @@ export class SessionCreate {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !commandTools && !role ? this.parts.prepared.preparedCandidateForCreate(params, portId) : null
+      !preSendSwitch && !commandTools && !role
+        ? this.parts.prepared.preparedCandidateForCreate(params, portId)
+        : null
     if (preparedCandidate) {
       const adopted = await this.parts.prepared.adopt({
         agentId: params.agentId,
@@ -238,21 +344,87 @@ export class SessionCreate {
       })
       if (adopted) return adopted
     }
-    let projectPath =
-      params.projectPath === null
-        ? await scratch.create()
-        : await projects.resolveDirectory(params.projectPath)
+    if (params.authorizedRoots !== undefined) {
+      if (params.projectPath === null) {
+        throw invalidParams('authorizedRoots requires a projectPath')
+      }
+      if (
+        !Array.isArray(params.authorizedRoots) ||
+        params.authorizedRoots.length === 0 ||
+        params.authorizedRoots.length > BOT_MAX_AUTHORIZED_ROOTS
+      ) {
+        throw invalidParams(
+          `authorizedRoots must be a list of 1 to ${BOT_MAX_AUTHORIZED_ROOTS} absolute directory paths`,
+        )
+      }
+      if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(params.projectPath)) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" must not contain ".." traversal segments inside an authorized root.`,
+        )
+      }
+      for (const root of params.authorizedRoots) {
+        if (typeof root !== 'string' || !root.trim() || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(root)) {
+          throw new HostError(
+            'forbidden',
+            'authorizedRoots entries must be valid absolute directory paths without ".." traversal segments.',
+          )
+        }
+      }
+    }
+    let projectPath: string
+    if (params.projectPath === null) {
+      projectPath = await scratch.create()
+    } else if (params.authorizedRoots !== undefined) {
+      try {
+        projectPath = await projects.resolveDirectory(params.projectPath)
+      } catch (error) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" cannot be verified within the authorized root: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      await this.parts.prepared.assertAuthorizedRootContainment(
+        params.projectPath,
+        projectPath,
+        params.authorizedRoots,
+      )
+    } else {
+      projectPath = await projects.resolveDirectory(params.projectPath)
+    }
+    if (
+      params.authorizedRoots === undefined &&
+      params.bot !== undefined &&
+      params.registerProject === false
+    ) {
+      const safety = checkBotExtraFolderSafety(projectPath, this.deps.platform, {
+        homeDir: this.deps.fileAccess?.homeDir ?? homedir(),
+        ...(this.deps.userDataPath ? { userDataPath: this.deps.userDataPath } : {}),
+      })
+      if (!safety.ok) {
+        throw new HostError('forbidden', safety.reason)
+      }
+    }
     let existingWorktree = params.existingWorktree
+    const requestedExistingWorktree = isExistingWorktreeRequest(params.worktree)
+      ? params.worktree
+      : null
+    const requestedNewWorktree =
+      params.worktree !== undefined && !isExistingWorktreeRequest(params.worktree)
+        ? params.worktree
+        : undefined
     if (
       existingWorktree === undefined &&
+      requestedExistingWorktree === null &&
       params.parentId === undefined &&
       params.startedBy === undefined &&
       params.bot === undefined &&
+      params.authorizedRoots === undefined &&
       params.projectPath !== null &&
       (params.remoteStartedBy !== undefined || params.from !== undefined)
     ) {
       const resolved = await this.parts.projects.resolveExistingWorktreeTarget(projectPath, {
-        requestedNewWorktree: params.worktree !== undefined,
+        requestedNewWorktree: requestedNewWorktree !== undefined,
       })
       projectPath = resolved.projectPath
       if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
@@ -270,7 +442,26 @@ export class SessionCreate {
       (params.parentId !== undefined &&
         this.parts.worktrees.isScratchRecord(this.core.recordOf(params.parentId))) ||
       scratch.contains(projectPath)
-    if (!isScratch && params.registerProject !== false) {
+    if (existingWorktree === undefined && requestedExistingWorktree !== null) {
+      if (params.bot !== undefined) {
+        throw invalidParams(
+          'Bot work sessions cannot attach to an existing worktree via worktree.path',
+        )
+      }
+      if (params.parentId !== undefined) {
+        throw invalidParams(t('session.worktreeSubSession'))
+      }
+      if (isScratch) {
+        throw invalidParams(t('session.worktreeNeedsRepo'))
+      }
+      existingWorktree = await this.parts.worktreesUnit.resolveRequestedExistingWorktree(
+        projectPath,
+        requestedExistingWorktree.path,
+      )
+    }
+    const staysOut =
+      params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
+    if (!isScratch && params.registerProject !== false && !staysOut) {
       await projects.add(projectPath)
     }
     const projectOwner =
@@ -280,52 +471,75 @@ export class SessionCreate {
           ? (this.core.recordOf(params.parentId).projectOwner ??
             this.parts.projects.projectOwnerOf(projectPath))
           : this.parts.projects.projectOwnerOf(projectPath)
+    const isTrustedBotSource =
+      params.bot?.sourceKind === 'main' || params.bot?.sourceKind === 'handoff'
     const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
-    const explicitBotReadOnly = params.bot !== undefined && isReadOnlyModeValue(rawBotMode)
-    const ownerBotTier = explicitBotReadOnly
+    const botModeLevel =
+      params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
+    const explicitBotReadOnly = botModeLevel === 'read'
+    const rawOwnerBotTier = explicitBotReadOnly
       ? null
-      : params.bot?.sourceKind === 'main'
+      : isTrustedBotSource
         ? (params.permissionMode ?? null)
-        : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
-          ? 'full-access'
-          : null
+        : null
+    const ownerBotTier =
+      rawOwnerBotTier !== null && botModeLevel !== null
+        ? workflowPermissionOfGrantLevel(
+            minGrantLevel(grantLevelOfWorkflowPermission(rawOwnerBotTier), botModeLevel),
+          )
+        : rawOwnerBotTier
     const botLevel: BotGrantLevel | undefined =
       params.bot !== undefined
-        ? explicitBotReadOnly
-          ? 'read'
-          : ownerBotTier !== null
-            ? grantLevelOfWorkflowPermission(ownerBotTier)
-            : params.scope
-              ? grantLevelOfScope(params.scope.level)
-              : 'read'
+        ? minGrantLevel(
+            explicitBotReadOnly
+              ? 'read'
+              : ownerBotTier !== null
+                ? grantLevelOfWorkflowPermission(ownerBotTier)
+                : params.scope
+                  ? grantLevelOfScope(params.scope.level)
+                  : 'read',
+            botModeLevel,
+          )
         : undefined
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
       worktree = cloneWorktreeRecord(existingWorktree)
     } else if (params.bot !== undefined) {
-      if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
+      if (
+        botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false }) &&
+        !(
+          params.currentBranch === true && this.parts.worktreesUnit.botsOnCurrentBranch(projectPath)
+        )
+      ) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
-        worktree = await this.parts.worktrees.createBotWorktree(
+        const explicitBase =
+          requestedNewWorktree?.base && requestedNewWorktree.base !== 'HEAD'
+            ? requestedNewWorktree.base
+            : undefined
+        worktree = await this.parts.worktreesUnit.createBotWorktree(
           projectPath,
           text,
-          params.worktree?.repositories,
+          requestedNewWorktree?.repositories,
+          explicitBase,
         )
         newWorktree = worktree !== undefined
       }
-    } else if (params.worktree !== undefined) {
+    } else if (requestedNewWorktree !== undefined) {
       if (isScratch) {
         throw invalidParams(t('session.worktreeNeedsRepo'))
       }
       const request: Parameters<WorktreeManager['create']>[1] = {
-        base: params.worktree.base,
-        ...(params.worktree.branch === undefined ? {} : { branch: params.worktree.branch }),
-        ...(params.worktree.repositories === undefined
+        ...(requestedNewWorktree.base === undefined ? {} : { base: requestedNewWorktree.base }),
+        ...(requestedNewWorktree.branch === undefined
           ? {}
-          : { repositories: params.worktree.repositories }),
+          : { branch: requestedNewWorktree.branch }),
+        ...(requestedNewWorktree.repositories === undefined
+          ? {}
+          : { repositories: requestedNewWorktree.repositories }),
         text: (prompt && fallbackTitle(prompt)) ?? '',
       }
-      worktree = await this.parts.worktrees.createWorktree(
+      worktree = await this.parts.worktreesUnit.createWorktree(
         projectPath,
         request,
         params,
@@ -368,16 +582,43 @@ export class SessionCreate {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
+      ...(params.bot && botLevel !== undefined
+        ? {
+            botWorkPermission: {
+              level: botLevel,
+              ...(typeof rawBotMode === 'string' && rawBotMode.trim() !== ''
+                ? { requestedMode: rawBotMode.trim() }
+                : {}),
+            },
+          }
+        : {}),
       ...(params.bot && params.botContext && hasActiveWorktree(worktree)
-        ? { botContext: params.botContext }
+        ? {
+            botContext: sanitizeLegacyBotWorkContext(params.botContext, {
+              botName: params.bot.botName,
+              botHandle: params.bot.botHandle,
+              branch: worktree?.branch ?? null,
+            }),
+          }
         : {}),
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
+    if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
+    if (stepAllowedPaths) {
+      record.stepAllowedPaths = [...stepAllowedPaths]
+      try {
+        await this.parts.toolSessions.recordStepBase(record)
+      } catch (error) {
+        if (newWorktree && worktree)
+          void this.parts.worktreesUnit.discardWorktree(projectPath, worktree)
+        throw error
+      }
+    }
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
@@ -385,6 +626,7 @@ export class SessionCreate {
     const externalConfigChanged =
       (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.parts.attach.makeLive(record, false, 'starting')
+    live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
     if (Object.keys(options).length > 0) {
       live.explicitStartKeys = new Set(Object.keys(options))
@@ -393,7 +635,7 @@ export class SessionCreate {
     live.used = true
     this.parts.titles.setLanguage(live, params.language)
     const rawRequestedMode =
-      params.bot?.sourceKind === 'main' && typeof options.mode === 'string' ? options.mode : null
+      isTrustedBotSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
       this.parts.startOptions.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
@@ -416,7 +658,11 @@ export class SessionCreate {
         requestedMode: rawRequestedMode,
       })
     }
-    if (params.remoteStartedBy !== undefined && !params.bot) {
+    if (
+      (params.remoteStartedBy !== undefined ||
+        (params.from?.hostId !== undefined && params.permissionMode != null)) &&
+      !params.bot
+    ) {
       const harness = harnessOf(params.agentId)
       if (params.permissionMode) {
         const effectiveLevel: WorkflowPermissionMode =
@@ -425,9 +671,11 @@ export class SessionCreate {
           !this.parts.startOptions.allowsAgentFullAccess(params.agentId)
             ? 'auto'
             : params.permissionMode
-        const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
-        live.taskPermission = policy
-        live.record.permissionPolicy = { ...policy }
+        if (params.remoteStartedBy !== undefined) {
+          const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
+          live.taskPermission = policy
+          live.record.permissionPolicy = { ...policy }
+        }
         if (!params.startedMode && !params.scope) {
           const ceilingRank = workflowPermissionRank(effectiveLevel)
           live.startedMode = {
@@ -462,7 +710,9 @@ export class SessionCreate {
         projectPath,
       )
       if (
+        params.startedBy !== undefined &&
         live.startedMode.scope === 'same-scope' &&
+        !live.startedMode.byPlugin &&
         !isRanked(harnessOf(params.agentId)) &&
         live.startedMode.starter !== null
       ) {
@@ -484,12 +734,24 @@ export class SessionCreate {
         live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
     }
+    if (preSendSwitch) {
+      const { fromAgentId, fromName, backup, why } = preSendSwitch
+      if ('pluginId' in why) this.parts.limits.emitRouteNotice(live, backup, why)
+      else {
+        this.parts.limits.limitRelayChain.set(
+          live.id,
+          new Set<AgentId>([fromAgentId, backup.agentId]),
+        )
+        this.parts.limits.emitAccountAutoSwitchNotice(live, fromName, backup, why)
+      }
+    }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
     if (prompt) {
-      const from =
+      const sender =
         params.from ??
         (params.bot ? this.parts.botCopies.botWorkFromSession(params.bot, botLevel) : undefined)
+      const from = sender && this.parts.botSessions.withOrigin(sender)
       live.first = {
         content: prompt,
         entryId: this.parts.prompts.addPrompt(
@@ -516,7 +778,7 @@ export class SessionCreate {
     }
     if (role) this.parts.startOptions.noteRole(live, role.title, roleTools)
     this.core.touch(live.id)
-    if (newWorktree && worktree) this.parts.worktrees.prepareWorktree(projectPath, worktree)
+    if (newWorktree && worktree) this.parts.worktreesUnit.prepareWorktree(projectPath, worktree)
     try {
       // As a prepared session starts: remembered values (including last-used permission mode),
       // then any explicit Settings > Agents start mode, then parent-inherited mode for child
@@ -561,7 +823,12 @@ export class SessionCreate {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
         }
-      } else if (params.startedBy !== undefined || params.remoteStartedBy !== undefined) {
+      } else if (
+        params.startedBy !== undefined ||
+        params.remoteStartedBy !== undefined ||
+        params.startedMode !== undefined ||
+        live.startedMode !== null
+      ) {
         live.startValues = mergeStartValues(
           this.parts.startOptions.knownOptionsOf(params.agentId),
           this.parts.startOptions.startModeOf(params.agentId),
@@ -606,13 +873,23 @@ export class SessionCreate {
         const preparedOptions = record.provider
           ? this.parts.providers.withoutRememberedModels(params.agentId, rawPreparedOptions)
           : rawPreparedOptions
+        const { options: effectiveOptions, stripped: strippedFollowModes } =
+          this.parts.prepared.withoutUntouchedFollowPreparedMode(
+            params,
+            projectPath,
+            options,
+            portId,
+          )
+        if (strippedFollowModes.length > 0 && live.explicitStartKeys) {
+          for (const id of strippedFollowModes) live.explicitStartKeys.delete(id)
+        }
         live.startValues = mergeStartValues(
           knownOptions,
           remembered,
           startMode,
           inherited,
           preparedOptions,
-          options,
+          effectiveOptions,
         )
         const modeIds = this.parts.startOptions.modeOptionIdsOf(params.agentId)
         const hasAnyModeKey = (layer: Readonly<Record<string, string | boolean>>): boolean =>
@@ -628,7 +905,7 @@ export class SessionCreate {
         const startHasMode = hasAnyModeKey(startMode)
         const inheritedHasMode = hasAnyModeKey(inherited)
         const preparedHasMode = hasAnyModeKey(preparedOptions)
-        const optionsHasMode = hasAnyModeKey(options)
+        const optionsHasMode = hasAnyModeKey(effectiveOptions)
         for (const id of Object.keys(remembered)) {
           if (
             modeIds.has(id) &&
@@ -661,6 +938,7 @@ export class SessionCreate {
         if (inheritedModes.size > 0) live.inheritedModeKeys = inheritedModes
         if (skipRemember.size > 0) live.skipRememberKeys = skipRemember
       }
+      this.parts.recovery.syncRunningSnapshot()
       await this.startNew(live)
     } catch (error) {
       if (!(error instanceof HostError && error.code === 'auth_required')) {
@@ -685,8 +963,8 @@ export class SessionCreate {
         this.parts.removal.forget(live.id)
         if (newWorktree && worktree) {
           this.deps.worktrees?.stop(worktree.path)
-          this.parts.worktrees.dropBranchName(worktree.path)
-          void this.parts.worktrees.discardWorktree(projectPath, worktree)
+          this.parts.worktreesUnit.dropBranchName(worktree.path)
+          void this.parts.worktreesUnit.discardWorktree(projectPath, worktree)
         }
         throw error
       }
@@ -706,6 +984,7 @@ export class SessionCreate {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
     const projectPath = await projects.resolveDirectory(params.projectPath)
     const role =
       params.role === undefined ? null : await this.parts.startOptions.resolveRole(params.role)
@@ -737,6 +1016,7 @@ export class SessionCreate {
       parentId: null,
       origin: 'task',
       task: { ...params.task },
+      ...(stepAllowedPaths ? { stepAllowedPaths: [...stepAllowedPaths] } : {}),
       description: null,
       branch: null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
@@ -777,6 +1057,9 @@ export class SessionCreate {
     live.taskPermission = effectivePermission ? { ...effectivePermission } : null
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
     if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
+    if (effectivePermission?.readOnly === true && BOT_GATED_HARNESSES.has(harness)) {
+      live.routineScope = scopeOfLevel('read')
+    }
     if (effectivePermission) {
       if (isRanked(harness)) {
         if (resolved.mode !== null) {
@@ -815,7 +1098,7 @@ export class SessionCreate {
     if (role) this.parts.startOptions.noteRole(live, role.title, roleTools)
     this.core.touch(live.id)
     this.deps.task?.current?.sessionCreated(live.id, params.task)
-    if (worktree && params.prepare) this.parts.worktrees.prepareWorktree(projectPath, worktree)
+    if (worktree && params.prepare) this.parts.worktreesUnit.prepareWorktree(projectPath, worktree)
     try {
       live.startValues = mergeStartValues(
         this.parts.startOptions.knownOptionsOf(params.agentId),
@@ -867,18 +1150,48 @@ export class SessionCreate {
     options?: StepSendOptions,
   ): Promise<StepSendDelivery> {
     const content: UserContent[] = [{ type: 'text', text }]
+    this.parts.switching.refuseIfClosing(sessionId)
     const live = await this.parts.release.revive(sessionId)
+    this.parts.switching.refuseIfClosing(sessionId)
     const { status, queue, queuePaused } = live.thread.session
     if (
-      canSend(status) &&
+      (canSend(status) || status === 'auth_required' || status === 'failed') &&
       !this.parts.switching.hasActiveTransition(live) &&
-      !this.parts.switching.isTeardownPending(sessionId) &&
       !this.parts.worktrees.waitsForWorktree(live) &&
       (queue.length === 0 || queuePaused)
     ) {
       if (due && !due()) return 'dropped'
-      this.parts.prompts.sendPrompt(live, content, undefined, undefined, undefined, undefined, true)
-      return 'sent'
+      await this.parts.limits.tryPreSendAutoSwitch(live)
+      this.parts.switching.refuseIfClosing(sessionId)
+      if (!this.parts.switching.isLiveCurrent(sessionId, live) || live.closing || live.removing) {
+        throw busyError(live.thread.session.status)
+      }
+      if (due && !due()) return 'dropped'
+      const nextStatus = live.thread.session.status
+      if (
+        canSend(nextStatus) &&
+        !this.parts.switching.hasActiveTransition(live) &&
+        !this.parts.worktrees.waitsForWorktree(live)
+      ) {
+        this.deps.agents.assertEnabled(live.record.agentId)
+        this.parts.prompts.sendPrompt(
+          live,
+          content,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+        )
+        return 'sent'
+      }
+      if (
+        !canSend(nextStatus) &&
+        nextStatus !== 'running' &&
+        nextStatus !== 'awaiting_permission'
+      ) {
+        throw busyError(nextStatus)
+      }
     }
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
       throw busyError(status)
@@ -888,6 +1201,7 @@ export class SessionCreate {
     const meta: KettuQueuedMeta = {
       ...(due ? { due } : {}),
       ...(options?.wakeInterruptible ? { wakeInterruptible: true } : {}),
+      ...(options?.beforeDelivery ? { beforeDelivery: options.beforeDelivery } : {}),
       ...(options?.onDelivered ? { onDelivered: options.onDelivered } : {}),
       ...(options?.onDropped ? { onDropped: options.onDropped } : {}),
     }
@@ -969,6 +1283,7 @@ export class SessionCreate {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    assertRunHold(params, agents)
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
@@ -983,7 +1298,7 @@ export class SessionCreate {
       params.worktree !== false &&
       botWorktreeForLevel(grantLevelOfScope(params.scope.level))
     if (shouldBotWorktree) {
-      worktree = await this.parts.worktrees.createBotWorktree(
+      worktree = await this.parts.worktreesUnit.createBotWorktree(
         projectPath,
         params.worktreeText ?? params.routine.routineId,
       )
@@ -991,13 +1306,14 @@ export class SessionCreate {
       if (params.signal?.aborted) {
         if (newWorktree && worktree) {
           this.deps.worktrees?.stop(worktree.path)
-          this.parts.worktrees.dropBranchName(worktree.path)
-          void this.parts.worktrees.discardWorktree(projectPath, worktree)
+          this.parts.worktreesUnit.dropBranchName(worktree.path)
+          void this.parts.worktreesUnit.discardWorktree(projectPath, worktree)
         }
         throw routineStartCancelled()
       }
     }
     const now = this.core.now()
+    const givenTitle = params.title?.trim().replace(/\s+/g, ' ') || null
     const projectOwner =
       params.registerProject === false ? undefined : this.parts.projects.projectOwnerOf(projectPath)
     const resolvedProvider = this.parts.providers.resolveInitialProvider(
@@ -1012,13 +1328,15 @@ export class SessionCreate {
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
-      title: null,
+      title: givenTitle,
+      ...(givenTitle === null ? {} : { titleSource: 'written' as const }),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
       parentId: null,
       origin: 'routine',
       routine: params.routine,
+      ...(params.startedOutside ? { startedOutside: true as const } : {}),
       ...(params.bot ? { bot: params.bot } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
@@ -1045,7 +1363,7 @@ export class SessionCreate {
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.parts.prompts.addPrompt(live, content, now) }
     this.core.touch(live.id)
-    if (newWorktree && worktree) this.parts.worktrees.prepareWorktree(projectPath, worktree)
+    if (newWorktree && worktree) this.parts.worktreesUnit.prepareWorktree(projectPath, worktree)
     // The run knows its session before anything goes out, so a permission request has somewhere
     // to go from its first moment.
     this.deps.routine?.current?.sessionCreated(live.id, params.routine)
@@ -1056,6 +1374,9 @@ export class SessionCreate {
       )
       if (record.provider) {
         live.skipRememberKeys = this.parts.providers.modelOptionIdsOf(params.agentId)
+      }
+      if (params.routine.outside === 'read') {
+        live.startValues = readStartValues(params.agentId, live.startValues)
       }
       await this.startNew(live)
     } catch (error) {
@@ -1070,8 +1391,8 @@ export class SessionCreate {
       }
       if (newWorktree && worktree) {
         this.deps.worktrees?.stop(worktree.path)
-        this.parts.worktrees.dropBranchName(worktree.path)
-        void this.parts.worktrees.discardWorktree(projectPath, worktree)
+        this.parts.worktreesUnit.dropBranchName(worktree.path)
+        void this.parts.worktreesUnit.discardWorktree(projectPath, worktree)
       }
       throw error
     }
@@ -1086,7 +1407,24 @@ export class SessionCreate {
    * start fails with `not_found`.
    */
   startNew(live: Live): Promise<void> {
-    return this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    this.core.starts.add(start)
+    const settled = (): void => void this.core.starts.delete(start)
+    start.then(settled, settled)
+    return start
+  }
+
+  /**
+   * Waits for the new sessions still starting when the host quits, whose first message is stored
+   * once their agent answers. Its caller limits the wait and calls `endStarts` after it.
+   */
+  async startsSettled(): Promise<void> {
+    await Promise.allSettled([...this.core.starts])
+  }
+
+  /** The thread store closes now: a session that starts later is dropped, not listed empty. */
+  endStarts(): void {
+    this.core.startsEnded = true
   }
 
   private async openNew(live: Live): Promise<void> {
@@ -1140,13 +1478,33 @@ export class SessionCreate {
     let attach: SessionOptions | undefined
     const openNewOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.parts.attach.attachOptions(live.id, live.record, currentRuntime)
-      if (this.parts.startOptions.startsInFullAccess(live, live.startValues)) {
-        nextAttach = { ...nextAttach, fullAccess: true }
-      }
       try {
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const cwd = await this.parts.worktrees.cwdOf(live)
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        const ignoreRememberedMode = live.externalConfigChanged === true
+        const effectiveStartValues =
+          ignoreRememberedMode && live.rememberedModeKeys?.size
+            ? Object.fromEntries(
+                Object.entries(live.startValues).filter(([k]) => !live.rememberedModeKeys?.has(k)),
+              )
+            : live.startValues
+        if (this.parts.startOptions.startsInFullAccess(live, effectiveStartValues)) {
+          nextAttach = { ...nextAttach, fullAccess: true }
+        }
+        const explicitMode = await this.parts.startOptions.explicitInitialMode(
+          live,
+          live.startValues,
+          cwd,
+          {
+            ignoreRememberedMode,
+          },
+        )
+        if (explicitMode !== undefined) {
+          nextAttach = { ...nextAttach, initialMode: explicitMode }
+        }
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
@@ -1236,6 +1594,7 @@ export class SessionCreate {
     }
     if (this.core.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
+      if (this.core.startsEnded) return
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId
@@ -1291,21 +1650,25 @@ export class SessionCreate {
     // The cache names options the agent may fail to report on start, so read it before `started`.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
-    const cacheConfig = attach.fullAccess
-      ? this.parts.startOptions.defaultConfigForCache(agentId, own, cached)
-      : own
+    const cacheConfig =
+      attach.fullAccess || attach.initialMode !== undefined
+        ? this.parts.startOptions.defaultConfigForCache(agentId, own, cached, {
+            explicitMode: attach.initialMode !== undefined,
+          })
+        : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced = poisonedAgyNew
-      ? []
-      : (this.deps.options?.started(
-          agentId,
-          cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
-          setup.modelLevels,
-          setup.modelSpeeds,
-          live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-        ) ?? [])
-    if (own.length > 0 && !poisonedAgyNew)
+    const replaced =
+      poisonedAgyNew || live.record.provider !== undefined
+        ? []
+        : (this.deps.options?.started(
+            agentId,
+            cacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
+          ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions and tool-dispatched sessions carry explicit picks rather than
@@ -1442,6 +1805,7 @@ export class SessionCreate {
       throw routineStartCancelled()
     }
     if (live.startedMode) await this.parts.startOptions.applyStartedMode(live, runtime.connection)
+    assertHeldToRead(live, this.deps.agents)
     if (gone()) {
       if (live.removing || !this.core.has(live.id)) throw removedWhileStarting()
       return
@@ -1626,6 +1990,7 @@ export class SessionCreate {
           at: this.core.now(),
           ...(from ? { from } : {}),
           ...(kettu ? { kettu } : {}),
+          unsentEntry: first.entryId,
         },
         ...queue,
       ],

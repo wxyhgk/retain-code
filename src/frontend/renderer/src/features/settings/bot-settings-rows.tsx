@@ -1,32 +1,19 @@
 // Inline controls for Settings > Agents > Bots.
 
-import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { BOT_CONCURRENT_NUMBER_FIELD } from '@shared/number-field'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { closeSettings, openBot, openBotEditor, openMarketplace } from '@renderer/stores/view'
-import { ControlError, SetButton, SetInput, SettingSwitch } from './controls'
+import { ControlError, SetButton, SettingSwitch } from './controls'
+import { NumberField } from './number-field'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
-
-const BOT_CONCURRENT_MIN = 1
-const BOT_CONCURRENT_MAX = 50
-
-const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
-  event.nativeEvent.isComposing || event.keyCode === 229
-
-function parseConcurrent(text: string): number | null {
-  const trimmed = text.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const value = Number(trimmed)
-  return Number.isInteger(value) && value >= BOT_CONCURRENT_MIN && value <= BOT_CONCURRENT_MAX
-    ? value
-    : null
-}
 
 /** Entry row inside Settings > Bots so users can create, open, or extend Bots on the selected host. */
 export function BotManageRow({ text }: { text: ReactNode }) {
@@ -38,7 +25,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   useEffect(() => {
     if (hostId === null) return
     const state = useBotsStore.getState()
-    if (hostId in state.syncedAt) return
+    if (hostId in state.loadedHosts || hostId in state.loadingHosts) return
     void state.load(hostId)
   }, [hostId])
 
@@ -94,63 +81,21 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   )
 }
 
-/** Host-wide maximum concurrent Bot work sessions numeric input (empty = unlimited). */
+/** Host-wide maximum concurrent Bot work sessions select-or-type field (empty = no limit). */
 export function BotMaxConcurrentField({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.bots.maxConcurrent)
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
-  const shown = value === null ? '' : String(value)
-  const invalid = draft !== null && draft.trim() !== '' && parseConcurrent(draft) === null
-
-  const commit = (): void => {
-    if (draft === null) return
-    const trimmed = draft.trim()
-    if (trimmed === '') {
-      setDraft(null)
-      if (value !== null) apply({ bots: { maxConcurrent: null } })
-      return
-    }
-    const next = parseConcurrent(trimmed)
-    if (next === null) return
-    setDraft(null)
-    if (next !== value) apply({ bots: { maxConcurrent: next } })
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
 
   return (
     <>
-      <ControlError
-        error={
-          invalid
-            ? t('agents.bots.invalid', { min: BOT_CONCURRENT_MIN, max: BOT_CONCURRENT_MAX })
-            : error
-        }
-      />
-      <SetInput
-        aria-label={label}
-        aria-invalid={invalid || undefined}
-        value={draft ?? shown}
-        placeholder={t('agents.bots.unlimited')}
-        inputMode="numeric"
-        maxLength={2}
-        spellCheck={false}
-        autoComplete="off"
-        className="k-input--short"
-        onFocus={() => setDraft((current) => current ?? shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+      <ControlError error={error} />
+      <NumberField
+        label={label}
+        value={value}
+        spec={BOT_CONCURRENT_NUMBER_FIELD}
+        data-number-field="bots-max-concurrent"
+        onChange={(next) => apply({ bots: { maxConcurrent: next } })}
       />
     </>
   )

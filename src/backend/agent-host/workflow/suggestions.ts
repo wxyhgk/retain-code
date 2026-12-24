@@ -71,6 +71,8 @@ export interface DraftRecord {
   agentId: AgentId
   hash: string
   createdAt: number
+  /** Written in a turn that someone else's text set off. */
+  outside?: true
 }
 
 export interface SuggestionRecord {
@@ -95,6 +97,13 @@ export interface SuggestionRecord {
   passedAt?: number
   device?: Device
   createdAt: number
+  /**
+   * Whether it, or its draft, was made in a turn that someone else's text set off, which its task
+   * keeps whoever answers the card; absent before 0.1.97.
+   */
+  outside?: boolean
+  /** Whether its session had come through a channel then, which the task's steps keep. */
+  channel?: true
 }
 
 export interface SuggestionsFile {
@@ -296,6 +305,8 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
       : {}),
     ...device,
     createdAt: raw.createdAt,
+    ...(typeof raw.outside === 'boolean' ? { outside: raw.outside } : {}),
+    ...(raw.channel === true ? { channel: true as const } : {}),
   }
 }
 
@@ -320,6 +331,7 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         agentId: raw.agentId,
         hash: raw.hash,
         createdAt: raw.createdAt,
+        ...(raw.outside === true ? { outside: true as const } : {}),
       }
     }
   }
@@ -378,7 +390,7 @@ export interface SuggestionsDeps {
   tasks: {
     start(
       params: TaskStart,
-      from: { sessionId: string },
+      from: { sessionId: string; outside: boolean; channel: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
     pastRuns(workflowId: string): { runs: number; medianMs: number | null }
@@ -388,6 +400,10 @@ export interface SuggestionsDeps {
   sessions: {
     agentOf(sessionId: string): AgentId | null
     projectOf(sessionId: string): string | null
+    /** Whether someone else's text set off the session's turn. */
+    fromOutside?(sessionId: string): boolean
+    /** Whether the session came through a channel, itself or through those that started it. */
+    cameThroughChannel?(sessionId: string): boolean
     /**
      * The model and reasoning-effort options inherited from `sessionId` for `agentId`, checked
      * for compatibility with `agentId`.
@@ -536,7 +552,13 @@ export class WorkflowSuggestions {
   ): Promise<string> {
     await this.keepText(hash, text)
     const draftId = `${DRAFT_PREFIX}${this.random()}`
-    this.data.drafts[draftId] = { sessionId, agentId, hash, createdAt: this.now() }
+    this.data.drafts[draftId] = {
+      sessionId,
+      agentId,
+      hash,
+      createdAt: this.now(),
+      ...(this.deps.sessions.fromOutside?.(sessionId) ? { outside: true as const } : {}),
+    }
     return draftId
   }
 
@@ -549,6 +571,8 @@ export class WorkflowSuggestions {
   async suggest(sessionId: string, input: SuggestInput): Promise<WorkflowSuggestion> {
     const agentId = this.deps.sessions.agentOf(sessionId)
     if (!agentId) throw notFound(t('workflow.cardNotFound'))
+    const outside = this.deps.sessions.fromOutside?.(sessionId) === true
+    const channel = this.deps.sessions.cameThroughChannel?.(sessionId) === true
     const { source, text, name, libraryId } = await this.sourceFor(sessionId, input.workflowId)
     const key = sourceKey(source)
     const declined = Object.values(this.data.suggestions).some(
@@ -600,6 +624,8 @@ export class WorkflowSuggestions {
       answer: { kind: 'waiting' },
       added: null,
       createdAt: now,
+      outside: outside || (source.kind === 'draft' && this.draftFromOutside(source.draftId)),
+      ...(channel ? { channel: true as const } : {}),
     }
     this.trim()
     this.persist()
@@ -609,6 +635,10 @@ export class WorkflowSuggestions {
       }
     }
     return this.publish(id)
+  }
+
+  private draftFromOutside(draftId: string): boolean {
+    return this.data.drafts[draftId]?.outside === true
   }
 
   private async sourceFor(
@@ -1158,6 +1188,10 @@ export class WorkflowSuggestions {
           },
           text,
         )
+        // The version waits beside a file the user may have edited: which to use is theirs to say.
+        if (entry.hash !== record.hash && entry.pending?.edited !== false) {
+          throw new HostError('conflict', t('workflow.editedChoose', { name: entry.name }))
+        }
         record.added = entry.id
         this.persist()
         return null
@@ -1206,7 +1240,13 @@ export class WorkflowSuggestions {
       ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
-    const from = { sessionId: record.sessionId }
+    const from = {
+      sessionId: record.sessionId,
+      outside: record.outside ?? this.deps.sessions.fromOutside?.(record.sessionId) === true,
+      channel:
+        record.channel === true ||
+        this.deps.sessions.cameThroughChannel?.(record.sessionId) === true,
+    }
     const source = record.source
     let view: TaskView
     if (source.kind === 'draft') {
@@ -1266,6 +1306,31 @@ export class WorkflowSuggestions {
   /** Who wrote a draft, for the task's delivery to name. */
   draftAgent(draftId: string): AgentId | null {
     return this.data.drafts[draftId]?.agentId ?? null
+  }
+
+  /**
+   * Read-only inspection of a draft workflow, strictly scoped to drafts written in `sessionId`
+   * (or when `allowAnySession` is true, e.g. for a task already authorized for the caller).
+   */
+  async inspectDraft(
+    sessionId: string,
+    draftId: string,
+    options?: { allowAnySession?: boolean },
+  ): Promise<{ id: string; workflow: Workflow; hash: string; createdAt: number } | null> {
+    if (!DRAFT_ID.test(draftId)) return null
+    const draft = this.data.drafts[draftId]
+    if (!draft) return null
+    if (!options?.allowAnySession && draft.sessionId !== sessionId) return null
+    const text = await this.text(draft.hash)
+    if (text === null) return null
+    const parsed = parseWorkflow(text)
+    if (!parsed.workflow) return null
+    return {
+      id: draftId,
+      workflow: parsed.workflow,
+      hash: draft.hash,
+      createdAt: draft.createdAt,
+    }
   }
 
   // Keeping.

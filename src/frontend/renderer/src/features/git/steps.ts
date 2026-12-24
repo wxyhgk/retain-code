@@ -1,7 +1,13 @@
 // Runs the branch popover's and the Files pane's git writes and tells how each went in a toast,
 // with the next step as its action.
 
-import type { GitOperation, GitStatus, PushTag } from '@shared/git'
+import {
+  pullRequestNumberPrefix,
+  type GitOperation,
+  type GitStatus,
+  type PullRequest,
+  type PushTag,
+} from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { focusedPane } from '@renderer/features/split/layout'
@@ -9,17 +15,19 @@ import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
+  mergePullRequest,
   openGitDialog,
   runGitOperation,
   setCheckingPush,
   useGitStore,
   type GitOperationRequest,
+  type MergeRequest,
 } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import { failureNote, successNote, type NextStep, type ResultNote } from './results'
 import { openGitPane } from './pane/open-pane'
-import { failureOf, pushesToDefault, pushTargetOf, type OperationKind } from './sync'
+import { failureOf, pushesToDefault, pushRequest, pushTargetOf, type OperationKind } from './sync'
 
 const LABEL = {
   pull: 'git:sync.pull',
@@ -66,15 +74,6 @@ export async function runStep(
     }
   }
   return result
-}
-
-/** Push, or publish to where push goes when the branch has no upstream yet. */
-export function pushRequest(status: GitStatus): GitOperationRequest | null {
-  const target = pushTargetOf(status)
-  if (!target) return null
-  return target.setUpstream
-    ? { kind: 'publishBranch', remote: target.remote }
-    : { kind: 'push', remote: target.remote, branch: target.branch }
 }
 
 /**
@@ -223,15 +222,35 @@ function runNext(projectPath: string, next: NextStep, sessionId?: string | null)
   }
 }
 
-/** Toasts a pull request that was just created, with Open. */
+/** Toasts a pull request that was just created, or that the branch already had, with Open. */
 export function showCreatedPr(
   projectPath: string,
   number: number,
   sessionId?: string | null,
+  existing = false,
 ): void {
   toast(
-    i18n.t('git:result.prCreated', { number }),
+    i18n.t(existing ? 'git:result.prExists' : 'git:result.prCreated', { number }),
     { label: i18n.t(LABEL.openPr), onClick: () => runNext(projectPath, 'openPr', sessionId) },
-    { tone: 'success' },
+    { tone: existing ? 'info' : 'success' },
+  )
+}
+
+/** Merges the pull request the user confirmed and toasts how it went; the card keeps a failure. */
+export async function runMerge(
+  projectPath: string,
+  pr: PullRequest,
+  request: MergeRequest,
+): Promise<void> {
+  const problem = await mergePullRequest(projectPath, request)
+  const number = `${pullRequestNumberPrefix(pr)}${pr.number}`
+  toast(
+    problem
+      ? i18n.t('git:merge.failed', { number, reason: problem })
+      : i18n.t('git:merge.done', { number, base: request.base }),
+    problem
+      ? { label: i18n.t(LABEL.openPr), onClick: () => runNext(projectPath, 'openPr') }
+      : undefined,
+    { tone: problem ? 'warning' : 'success' },
   )
 }

@@ -3,7 +3,9 @@
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { ModelProvider } from '@shared/agent-host'
+import type { AgentAccount, ModelProvider } from '@shared/agent-host'
+import { agentForReport } from '@shared/log/report-bundle'
+import { collectAccountPlaces, type PlanAccountHostList } from '@shared/plan-accounts'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
@@ -37,6 +39,7 @@ import type { ProcessDriver } from '../driver'
 import { parseRegistry } from '../install/registry'
 import { EnvironmentService } from '../system/shell-env'
 import { tempFolder } from '../testing/temp'
+import { readCodebuddyAccountId } from '../vendor-usage/codebuddy'
 
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
@@ -211,6 +214,7 @@ async function createTestHarness(options: {
     detect,
     drivers: {
       acp: driver,
+      'acp-providers': driver,
       'acp-folders': driver,
       'cline-sdk': driver,
       'pi-rpc': driver,
@@ -649,6 +653,199 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     expect(agents.status('codebuddy').signIn).toBe('signed-in')
     expect(agents.status('codebuddy').credentialExpired).toBeUndefined()
     expect(signedInEvents).toEqual(['codebuddy', 'codebuddy'])
+  })
+
+  it('reads Codebuddy Code plan credits and expiry date on refreshAccount and isolates key-only added profiles (#7735)', async () => {
+    let loggedInUser: Record<string, unknown> | null = {
+      userId: 'u-cb',
+      userName: 'dev@example.com',
+      userNickname: 'Dev',
+    }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === 'https://www.codebuddy.ai/billing/meter/get-user-resource-summary') {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              SubscriptionPackageName: 'Pro',
+              IsPaidUser: true,
+              Packages: [
+                {
+                  PackageCode: 'TCACA_code_002_AkiJS3ZHF5',
+                  CycleTotalCapacity: '1000',
+                  CycleRemainCapacity: '750',
+                  CycleUsedCapacity: '250',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === 'https://www.codebuddy.ai/billing/meter/get-user-resource-paid-packages') {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              Accounts: [
+                {
+                  ResourceId: 'pro-cycle',
+                  CycleCapacityRemainPrecise: '750',
+                  CycleEndTime: '2026-12-31 23:59:59',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    try {
+      const { agents, root } = await createTestHarness({
+        def: CODEBUDDY,
+        version: '2.190.0',
+        addedAgents: [
+          {
+            id: 'codebuddy~work',
+            name: 'CodeBuddy Work',
+            configDir: '/tmp/cb-work-limits',
+            created: true,
+          },
+        ],
+        createConnection: () =>
+          ({
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            initialize: async () => ({
+              name: 'CodeBuddy',
+              version: '2.190.0',
+              capabilities: BASE_CAPS,
+              authMethods: [],
+              raw: {},
+            }),
+            authenticate: async () => {},
+            logout: async () => {},
+            close: () => {},
+            request: async <T>(method: string): Promise<T> => {
+              if (method === '_codebuddy.ai/getUserInfo') {
+                return (loggedInUser ? { userInfo: loggedInUser } : {}) as T
+              }
+              throw new Error(`unexpected ${method}`)
+            },
+          }) as unknown as AgentConnection,
+      })
+
+      expect(agents.status('codebuddy').capabilities.reports).toBe(true)
+      expect(agents.status('codebuddy').limitsReason).toBeUndefined()
+      expect(agents.status('codebuddy~work').capabilities.reports).toBe(false)
+
+      const platform = process.platform === 'win32' ? 'win32' : process.platform
+      const authFile = codebuddyCredentialFile({}, root, platform)
+      await mkdir(path.dirname(authFile), { recursive: true })
+      await writeFile(
+        authFile,
+        JSON.stringify({
+          auth: {
+            accessToken: 'cb-live-token',
+            domain: 'www.codebuddy.ai',
+            expiresAt: Date.now() + 3_600_000,
+          },
+          account: { uid: 'u-cb', nickname: 'Dev' },
+        }),
+        'utf8',
+      )
+
+      await agents.refreshAccount('codebuddy', { force: true })
+
+      const expectedExpiry = Date.UTC(2026, 11, 31, 15, 59, 59)
+      const status = agents.status('codebuddy')
+      expect(status.signIn).toBe('signed-in')
+      expect(status.account).toEqual({
+        kind: 'account',
+        label: 'Codebuddy Pro',
+        email: 'dev@example.com',
+        id: expect.stringMatching(/^[0-9a-f]{64}$/),
+      })
+      expect(status.limits).toEqual([
+        expect.objectContaining({
+          window: 'monthly',
+          usedPercent: 25,
+          resetsAt: expectedExpiry,
+          state: 'ok',
+          amount: { used: 250, total: 1000, unit: 'credits' },
+        }),
+      ])
+      expect(status.balances).toEqual([
+        { label: 'Balance', amount: 750, currency: 'credits', expiresAt: expectedExpiry },
+      ])
+
+      // External logout clears cached credits and balances.
+      loggedInUser = null
+      await agents.refreshAccount('codebuddy', { force: true })
+      expect(agents.status('codebuddy').signIn).toBe('required')
+      expect(agents.status('codebuddy').limits).toEqual([])
+      expect(agents.status('codebuddy').balances).toBeUndefined()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('tells one CodeBuddy account on several computers by its id and keeps the id out of reports (#9084)', async () => {
+    const accountOf = async (
+      user: { uid: string; enterpriseId?: string },
+      email: string | null = null,
+    ): Promise<AgentAccount> => {
+      const home = await tempFolder('kettu-codebuddy-id-')
+      const place = { env: {}, home, platform: 'linux' as const, now: Date.now() }
+      const file = codebuddyCredentialFile(place.env, home, place.platform)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({
+          auth: { accessToken: 'fake-token', domain: 'www.codebuddy.ai' },
+          account: user,
+        }),
+      )
+      const id = await readCodebuddyAccountId(place)
+      expect(id).not.toContain(user.uid)
+      return { kind: 'account', label: 'Codebuddy Pro', email, id: id! }
+    }
+    const host = (hostId: string | null, account: AgentAccount): PlanAccountHostList => ({
+      hostId,
+      agents: [{ id: 'codebuddy', name: 'Codebuddy', harnessId: 'codebuddy', account }],
+    })
+    const groups = (...hosts: PlanAccountHostList[]) =>
+      [...collectAccountPlaces(hosts).values()].map((places) => places.map((p) => p.hostId))
+
+    const named = await accountOf({ uid: 'user-1' }, 'dev@example.com')
+    const unnamed = await accountOf({ uid: 'user-1' })
+    const other = await accountOf({ uid: 'user-2' })
+    const enterprise = await accountOf({ uid: 'user-1', enterpriseId: 'corp' }, 'dev@example.com')
+    const older = { ...named }
+    delete older.id
+
+    expect(groups(host(null, named), host('b', unnamed))).toEqual([[null, 'b']])
+    expect(groups(host(null, unnamed), host('b', unnamed), host('c', other))).toEqual([
+      [null, 'b'],
+      ['c'],
+    ])
+    expect(groups(host(null, named), host('b', enterprise))).toEqual([[null], ['b']])
+    // An older Kettu gives no id: matched by email as before, and never without one.
+    expect(groups(host('old', older), host(null, named), host('b', unnamed))).toEqual([
+      ['old', null, 'b'],
+    ])
+    expect(groups(host('old', { ...older, email: null }), host(null, unnamed))).toEqual([[null]])
+    // An email two accounts share goes with neither.
+    expect(groups(host('old', older), host(null, named), host('b', enterprise))).toHaveLength(3)
+
+    const report = JSON.stringify(
+      agentForReport({ status: { name: 'Codebuddy', account: named } } as never),
+    )
+    expect(report).toContain('Codebuddy Pro')
+    expect(report).not.toContain(named.id)
   })
 
   it('refreshes Grok account and plan limits immediately after browser authenticate()', async () => {

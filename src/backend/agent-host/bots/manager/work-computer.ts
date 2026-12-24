@@ -3,12 +3,12 @@
 import { BOT_TERMINAL_STATUSES, botRequestChatSession } from '@shared/bots'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
 
 export class BotWorkComputer {
   /** Tracked pending local `bot_work` Computer Use cards mirrored into Bot main chats. */
-  private readonly workComputerRequests = new Map<
+  readonly workComputerRequests = new Map<
     string,
     {
       workSessionId: string

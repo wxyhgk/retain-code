@@ -1,6 +1,6 @@
 {
-  "sequence": 11,
-  "updatedAt": "2026-12-18T00:00:00Z",
+  "sequence": 14,
+  "updatedAt": "2026-12-23T17:35:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -308,10 +308,10 @@
       "icon": "apophiscode",
       "category": "partner",
       "catalogGroup": "partner",
-      "badge": "¥3 bonus",
-      "zhBadge": "送 ¥3",
-      "description": "All major models · OSS free · Invoices",
-      "zhDescription": "多模型统一 · 开源免费 · 可开票",
+      "badge": "Free for OSS",
+      "zhBadge": "开源项目领Token",
+      "description": "Multi-protocol API · Invoices",
+      "zhDescription": "多协议统一 · 开源免费 · 可开票",
       "currency": "USD",
       "keyUrl": "https://www.kettu.sh/go/apophiscode/app-provider",
       "consoleName": "ApophisCode",
@@ -427,19 +427,21 @@
       "catalogGroup": "partner",
       "badge": "Up to ¥6 Free",
       "zhBadge": "最高送 ¥6",
-      "description": "Claude Code & Codex · Enterprise APIs",
-      "zhDescription": "Claude Code / Codex 企业级专线",
+      "description": "Full fidelity · Pro routes · 1-click",
+      "zhDescription": "满血不降智 · 企业级专线 · 一键接入",
       "currency": "CNY",
       "keyUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "consoleName": "Codecat",
       "zhConsoleName": "Codecat",
       "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "endpoints": {
-        "anthropic": "https://api.codecat.fun",
-        "chat": "https://api.codecat.fun/v1",
-        "responses": "https://api.codecat.fun/v1",
-        "gemini": "https://api.codecat.fun/v1beta"
+        "anthropic": "https://api.catgw.com",
+        "chat": "https://api.catgw.com/v1",
+        "responses": "https://api.catgw.com/v1",
+        "gemini": "https://api.catgw.com/v1beta"
       },
+      "endpointHint": "Codecat’s official API domain, separate from the main website for improved reliability.",
+      "zhEndpointHint": "这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。",
       "authKind": "bearer",
       "balance": {
         "reader": "sub2api"

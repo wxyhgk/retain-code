@@ -1,13 +1,15 @@
 // Pure parsers for the machine-readable output of git, gh, and glab.
 
-import type {
-  BranchGraphRef,
-  BranchGraphRefKind,
-  ChangedFile,
-  ChangeStatus,
-  GitLabRepository,
-  GitRemoteHost,
-  PushTarget,
+import {
+  sameGithubRepository,
+  sameGitlabProject,
+  type BranchGraphRef,
+  type BranchGraphRefKind,
+  type ChangedFile,
+  type ChangeStatus,
+  type GitLabRepository,
+  type GitRemoteHost,
+  type PushTarget,
 } from '@shared/git'
 import { LocalizedError } from '../localized-error'
 
@@ -180,56 +182,184 @@ function remoteUrls(entries: readonly [string, string][]): Map<string, string> {
 }
 
 // A single-valued setting: the last entry wins, as in git.
-function lastValue(entries: readonly [string, string][], key: string): string | undefined {
+export function lastValue(entries: readonly [string, string][], key: string): string | undefined {
   let value: string | undefined
   for (const [k, v] of entries) if (k === key) value = v
   return value
 }
 
+/** The remotes by name, those with only a `pushurl` too, since git can push to them. */
+function remoteNames(entries: readonly [string, string][]): Set<string> {
+  const names = new Set<string>()
+  for (const [key] of entries) {
+    const remote = /^remote\.(.+)\.(?:url|pushurl)$/.exec(key)
+    if (remote) names.add(remote[1]!)
+  }
+  return names
+}
+
+/** `url` after git's `url.<base>.insteadof` or `.pushinsteadof`: the longest prefix wins. */
+function rewriteUrl(
+  entries: readonly [string, string][],
+  url: string,
+  setting: 'insteadof' | 'pushinsteadof',
+): string {
+  let base = ''
+  let prefix = ''
+  for (const [key, value] of entries) {
+    if (!key.startsWith('url.') || !key.endsWith(`.${setting}`)) continue
+    if (value.length <= prefix.length || !url.startsWith(value)) continue
+    prefix = value
+    base = key.slice('url.'.length, -setting.length - 1)
+  }
+  return prefix === '' ? url : base + url.slice(prefix.length)
+}
+
+type RemoteRepository = Pick<Extract<PushTarget, { kind: 'remote' }>, 'github' | 'gitlab'>
+
 /**
- * Where Push sends `branch`, from the entries of `remote.<name>.url`, `branch.<name>.remote`,
- * `.merge` and `.pushremote`, `remote.pushdefault` and `push.default`, as `git push` would.
+ * The repositories fetches from and pushes to `remote` reach. Git pushes to each `pushurl`, else
+ * to what `pushinsteadof` makes of the `url`s, else to the `url`s. Of several push addresses the
+ * fetched repository counts when it is one of them, else the first on a known host.
+ */
+function remoteRepositories(
+  entries: readonly [string, string][],
+  remote: string,
+  gitlabOptions?: ParseGitlabRemoteOptions,
+): { fetch: RemoteRepository; push: RemoteRepository } {
+  const parse = (url: string): RemoteRepository => ({
+    github: parseGithubRemote(url),
+    gitlab: parseGitlabRemote(url, gitlabOptions),
+  })
+  // An address may be rewritten to a proxy or an SSH alias, which names no known host: then the
+  // other spelling tells the repository.
+  const firstKnown = (...urls: string[]): RemoteRepository =>
+    urls.map(parse).find(isKnown) ?? { github: null, gitlab: null }
+  const values = (key: string): string[] => {
+    let list: string[] = []
+    // An empty value clears those before it.
+    for (const [k, v] of entries) if (k === key) list = v === '' ? [] : [...list, v]
+    return list
+  }
+
+  const urls = values(`remote.${remote}.url`)
+  const fetch = firstKnown(...urls.slice(0, 1))
+  const path = fetch.github
+    ? `${fetch.github.owner}/${fetch.github.repo}`
+    : fetch.gitlab?.projectPath
+  // `git@github-work:owner/repo` is how an SSH configuration picks a key for the same repository.
+  const isAlias = (url: string): boolean => {
+    const address = url.toLowerCase().replace(/(?:\.git)?\/?$/, '')
+    return (
+      path !== undefined && ['/', ':'].some((mark) => address.endsWith(mark + path.toLowerCase()))
+    )
+  }
+
+  let pushes = values(`remote.${remote}.pushurl`).map((url) => {
+    const known = firstKnown(rewriteUrl(entries, url, 'insteadof'), url)
+    return !isKnown(known) && isAlias(url) ? fetch : known
+  })
+  if (pushes.length === 0) {
+    pushes = urls.flatMap((url) => {
+      const rewritten = rewriteUrl(entries, url, 'pushinsteadof')
+      return rewritten === url ? [] : [firstKnown(rewritten, url)]
+    })
+  }
+  if (pushes.length === 0) {
+    // The same address as for a fetch, so it is read the same way first.
+    pushes = urls.map((url) => firstKnown(url, rewriteUrl(entries, url, 'insteadof')))
+  }
+  const push = pushes.find((repository) => isSameRepository(repository, fetch)) ??
+    pushes.find(isKnown) ?? { github: null, gitlab: null }
+  return { fetch, push }
+}
+
+function isKnown({ github, gitlab }: RemoteRepository): boolean {
+  return github !== null || !!gitlab
+}
+
+function isSameRepository(a: RemoteRepository, b: RemoteRepository): boolean {
+  if (a.github && b.github) return sameGithubRepository(a.github, b.github)
+  return !!a.gitlab && !!b.gitlab && sameGitlabProject(a.gitlab, b.gitlab)
+}
+
+/**
+ * Where Push sends `branch`, from the entries of `remote.<name>.url` and `.pushurl`,
+ * `url.<base>.insteadof` and `.pushinsteadof`, `branch.<name>.remote`, `.merge` and
+ * `.pushremote`, `remote.pushdefault` and `push.default`, as `git push` would.
  * The one difference: with no upstream and no `origin`, an only remote is used.
  */
 export function resolvePushTarget(
   entries: readonly [string, string][],
   branch: string,
   gitlabOptions?: ParseGitlabRemoteOptions,
+  remoteBranchExists = false,
 ): PushTarget {
-  const urls = remoteUrls(entries)
+  const names = remoteNames(entries)
   const upstreamRemote = lastValue(entries, `branch.${branch}.remote`)
   const merge = lastValue(entries, `branch.${branch}.merge`)
   const remote =
     lastValue(entries, `branch.${branch}.pushremote`) ??
     lastValue(entries, 'remote.pushdefault') ??
     upstreamRemote ??
-    (urls.has('origin') ? 'origin' : urls.size === 1 ? [...urls.keys()][0] : undefined)
+    (names.has('origin') ? 'origin' : names.size === 1 ? [...names][0] : undefined)
   if (remote === '.') return { kind: 'localUpstream' }
-  if (urls.size === 0) return { kind: 'noRemote' }
-  const url = remote === undefined ? undefined : urls.get(remote)
-  if (remote === undefined || url === undefined) return { kind: 'unknownRemote' }
+  if (names.size === 0) return { kind: 'noRemote' }
+  if (remote === undefined || !names.has(remote)) return { kind: 'unknownRemote' }
+  const { fetch, push } = remoteRepositories(entries, remote, gitlabOptions)
   const to = (name: string, setUpstream: boolean): PushTarget => ({
     kind: 'remote',
     remote,
-    github: parseGithubRemote(url),
-    gitlab: parseGitlabRemote(url, gitlabOptions),
+    ...push,
     branch: name,
     setUpstream,
   })
   const upstreamBranch = merge?.startsWith('refs/heads/') ? merge.slice('refs/heads/'.length) : null
   if (upstreamRemote !== remote || upstreamBranch === null) {
     // A first push, or a push to another remote than the upstream's, goes to the same name.
-    return to(branch, upstreamRemote === undefined)
+    // When `refs/remotes/<remote>/<branch>` already exists locally, the branch is already on the
+    // target remote even without local `branch.<name>.remote` tracking configuration.
+    return to(branch, upstreamRemote === undefined && !remoteBranchExists)
   }
   const mode = lastValue(entries, 'push.default') ?? 'simple'
   if (mode === 'upstream' || mode === 'tracking') return to(upstreamBranch, false)
   if (upstreamBranch === branch || mode === 'current') return to(branch, false)
-  return { kind: 'otherName', upstream: `${remote}/${upstreamBranch}` }
+  const elsewhere = isKnown(push) && !isSameRepository(push, fetch)
+  return {
+    kind: 'otherName',
+    upstream: `${remote}/${upstreamBranch}`,
+    ...(elsewhere ? push : {}),
+  }
 }
 
 export interface GithubRepo {
   owner: string
   repo: string
+}
+
+/**
+ * The repository gh works with in this folder when it is not told: the one `gh repo set-default`
+ * or a fork's clone recorded, else its first remote on GitHub, `upstream` before `github` before
+ * `origin`. For a clone of a fork this is the repository it was forked from.
+ */
+export function resolveGhBaseRepository(entries: readonly [string, string][]): GithubRepo | null {
+  const rank = (name: string): number => {
+    const index = ['upstream', 'github', 'origin'].indexOf(name.toLowerCase())
+    return index === -1 ? 3 : index
+  }
+  const remotes = [...remoteUrls(entries)]
+    .flatMap(([name, url]) => {
+      const github = parseGithubRemote(url)
+      return github ? [{ name, github }] : []
+    })
+    .sort((a, b) => rank(a.name) - rank(b.name))
+  for (const { name, github } of remotes) {
+    const resolved = lastValue(entries, `remote.${name}.gh-resolved`)
+    if (resolved === 'base') return github
+    const named = /^(?:github\.com\/)?([\w.-]+)\/([\w.-]+)$/i.exec(resolved ?? '')
+    if (named) return { owner: named[1]!, repo: named[2]! }
+  }
+  return remotes[0]?.github ?? null
 }
 
 const GITHUB_PATH = /^\/?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/
@@ -637,9 +767,15 @@ export function parseNumstat(output: string): NumstatEntry[] {
 export function withLineCounts(files: ChangedFile[], numstat: NumstatEntry[]): ChangedFile[] {
   const counts = new Map(numstat.map((entry) => [entry.path, entry]))
   return files.map((file) => {
+    if (file.status === 'untracked') return file
     const count = counts.get(file.path)
     return count ? { ...file, insertions: count.insertions, deletions: count.deletions } : file
   })
+}
+
+/** Normalizes a repository-relative path for case- and Unicode-normalization alias matching. */
+export function foldGitPath(path: string): string {
+  return path.normalize('NFD').toLowerCase()
 }
 
 export interface PorcelainFiles {
@@ -647,6 +783,17 @@ export interface PorcelainFiles {
   files: ChangedFile[]
   /** The paths of `files` that are submodules, whatever their status. */
   submodules: Set<string>
+  /**
+   * Non-submodule paths that simultaneously have a staged deletion (`1 D.`) in the index and an
+   * exact same-path untracked file (`?`) in the working tree (e.g. after `git rm --cached`).
+   */
+  stagedDeletedWithUntracked: Set<string>
+  /**
+   * Non-submodule staged deletions (`1 D.`) mapped to non-directory untracked paths (`?`) sharing
+   * the same case/Unicode-folded path (exact matches and potential filesystem aliases). Callers
+   * must verify non-exact aliases against disk before treating them as the same directory entry.
+   */
+  stagedDeletedUntrackedCandidates: Map<string, string[]>
 }
 
 /** Lists the changed files of `git status --porcelain=v2 -z`. */
@@ -654,6 +801,8 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
   const records = output.split('\0')
   const files: ChangedFile[] = []
   const submodules = new Set<string>()
+  const stagedDeleted = new Set<string>()
+  const untracked = new Set<string>()
   for (let i = 0; i < records.length; i++) {
     const record = records[i]!
     // A 1, 2 or u record's <sub> field reads "S<c><m><u>" for a submodule, "N..." otherwise.
@@ -673,6 +822,7 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
         if (path) {
           files.push({ path, oldPath: null, status, insertions: null, deletions: null })
           if (submodule) submodules.add(path)
+          else if (xy === 'D.') stagedDeleted.add(path)
         }
         break
       }
@@ -704,18 +854,36 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
       }
       case '?':
         if (record.length > 2) {
+          const path = record.slice(2)
           files.push({
-            path: record.slice(2),
+            path,
             oldPath: null,
             status: 'untracked',
             insertions: null,
             deletions: null,
           })
+          if (!path.endsWith('/')) untracked.add(path)
         }
         break
     }
   }
-  return { files, submodules }
+  const stagedDeletedWithUntracked = new Set<string>()
+  const stagedDeletedUntrackedCandidates = new Map<string, string[]>()
+  if (stagedDeleted.size > 0 && untracked.size > 0) {
+    const untrackedByFolded = new Map<string, string[]>()
+    for (const path of untracked) {
+      const folded = foldGitPath(path)
+      const bucket = untrackedByFolded.get(folded)
+      if (bucket) bucket.push(path)
+      else untrackedByFolded.set(folded, [path])
+    }
+    for (const path of stagedDeleted) {
+      if (untracked.has(path)) stagedDeletedWithUntracked.add(path)
+      const candidates = untrackedByFolded.get(foldGitPath(path))
+      if (candidates) stagedDeletedUntrackedCandidates.set(path, [...candidates])
+    }
+  }
+  return { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates }
 }
 
 export interface PorcelainEntries {
@@ -824,6 +992,24 @@ export interface CommitHeader {
 }
 
 const OID_RE = /^[0-9a-f]{40,64}$/
+
+/**
+ * Extracts the commit OID for `expectedRef` from
+ * `git for-each-ref --format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)`.
+ * Requires an exact case-sensitive refname match (preventing prefix and case-folded collisions)
+ * and ignores symbolic refs and non-commit objects.
+ */
+export function parseExactCommitRefOid(output: string, expectedRef: string): string | null {
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.replace(/\r$/, '')
+    if (!line) continue
+    const [refname = '', objectType = '', oid = '', symref = ''] = line.split('\0')
+    if (refname === expectedRef && objectType === 'commit' && symref === '' && OID_RE.test(oid)) {
+      return oid
+    }
+  }
+  return null
+}
 
 function parseParentOids(raw: string): string[] {
   const trimmed = raw.trim()

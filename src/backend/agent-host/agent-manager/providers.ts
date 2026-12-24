@@ -17,28 +17,35 @@ import type { OpenCodeSessions } from '../model-requests/opencode'
 import { OpenCodeClient } from '../opencode/client'
 import { OpenCodeFolders } from '../opencode/folders'
 import { readProviderUsage } from '../opencode/provider-usage'
-import { proxyFetch } from '../system/proxy-fetch'
-import { accountIdentityChanged, accountSnapshot, sameOpenCodeAccounts } from './account-changes'
 import type { AgentManagerDeps } from './deps'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { accountIdentityChanged, accountSnapshot, sameOpenCodeAccounts } from './account-values'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
+import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 
 export class AgentProviders {
   constructor(
-    private readonly deps: Pick<AgentManagerDeps, 'env' | 'platform' | 'runProgram'>,
+    private readonly deps: Pick<
+      AgentManagerDeps,
+      'env' | 'platform' | 'proxyHealth' | 'runProgram' | 'settings'
+    >,
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
       | 'accounts'
       | 'apiKeys'
+      | 'configWatch'
       | 'detection'
       | 'harnessSettings'
+      | 'installs'
       | 'limits'
       | 'options'
       | 'roster'
       | 'signIn'
       | 'status'
+      | 'usageLimits'
     >,
   ) {}
 
@@ -72,6 +79,7 @@ export class AgentProviders {
       program: command,
       env: { ...this.deps.env.agentEnv(slot.id), ...env },
       platform: this.deps.platform,
+      fetch: this.parts.installs.network.fetchFor(slot.id),
       ...(this.deps.runProgram ? { runProgram: this.deps.runProgram } : {}),
     })
   }
@@ -81,17 +89,17 @@ export class AgentProviders {
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
     if (!force && Date.now() < slot.providersNextReadAt) {
-      if (await this.parts.options.hasStaleConfigOptions(slot.id))
+      if (await this.parts.configWatch.hasStaleConfigOptions(slot.id))
         await this.parts.options.readOptions(slot.id)
       return
     }
-    slot.providersRun = this.parts.limits
+    slot.providersRun = this.parts.usageLimits
       .limitedRead(slot, this.readProviders(slot))
       .finally(() => {
         slot.providersRun = null
       })
     await slot.providersRun
-    if (await this.parts.options.hasStaleConfigOptions(slot.id))
+    if (await this.parts.configWatch.hasStaleConfigOptions(slot.id))
       await this.parts.options.readOptions(slot.id)
   }
 
@@ -118,12 +126,8 @@ export class AgentProviders {
           return {
             ...provider,
             accounts,
-            usage: {
-              ...provider.usage,
-              limits: previous.usage.limits,
-              balances: previous.usage.balances,
-              observedAt: previous.usage.observedAt,
-            },
+            // The numbers stay with what they are of and when they were read.
+            usage: { ...previous.usage, state: 'error' as const, error: provider.usage.error },
           }
         }
         // On cold start, `slot.providers` is empty while persisted limits are already restored in
@@ -217,9 +221,11 @@ export class AgentProviders {
   async refreshBalance(slot: Slot, force: boolean): Promise<void> {
     if (slot.balanceRun) return slot.balanceRun
     if (!force && Date.now() - slot.balanceReadAt < this.core.timings.limitsMs) return
-    slot.balanceRun = this.parts.limits.limitedRead(slot, this.readBalance(slot)).finally(() => {
-      slot.balanceRun = null
-    })
+    slot.balanceRun = this.parts.usageLimits
+      .limitedRead(slot, this.readBalance(slot))
+      .finally(() => {
+        slot.balanceRun = null
+      })
     return slot.balanceRun
   }
 
@@ -232,7 +238,6 @@ export class AgentProviders {
   private async readBalance(slot: Slot): Promise<void> {
     if (this.parts.limits.isOfficialDisabled(slot.id)) return
     await this.parts.detection.detectAll()
-    // It may have been turned off while the agents were looked for.
     if (this.parts.limits.isOfficialDisabled(slot.id)) return
     const env = {
       ...this.deps.env.agentEnv(slot.id),
@@ -245,7 +250,7 @@ export class AgentProviders {
       this.parts.accounts.setAccount(slot, routeAccount(route))
     }
     const now = Date.now()
-    const agentNet = proxyFetch(() => this.deps.env.agentEnv(slot.id), this.deps.platform)
+    const agentNet = this.parts.installs.network.fetchFor(slot.id)
     let read: AccountBalance | null = null
     if (route === 'deepseek-official') {
       const key = await readDshKey(env)
@@ -297,5 +302,137 @@ export class AgentProviders {
       slot.providerActionRun = null
     })
     return slot.providerActionRun
+  }
+
+  /** Synchronous check for whether `agentId` is currently behind a known-unreachable proxy. */
+  isProxyUnreachable(agentId: AgentId): boolean {
+    return this.deps.proxyHealth?.isKnownUnreachableFor(agentId) === true
+  }
+
+  /**
+   * Triggers a coalesced lightweight proxy TCP probe when a transient/proxy network error is
+   * observed so unreachable proxy notices surface promptly even on non-auth failures.
+   */
+  noteNetworkError(agentId: AgentId, error: unknown): void {
+    const monitor = this.deps.proxyHealth
+    if (!monitor || !monitor.mightHaveActiveProxy(agentId)) return
+    if (!isTransientOrProxyNetworkError(error)) return
+    void monitor.checkForAgent(agentId).catch(() => {})
+  }
+
+  /**
+   * Async proxy/transient disconnect guard: returns true when `error` is a transient/proxy
+   * network error or a lightweight TCP probe confirms the agent's active proxy is unreachable.
+   */
+  async checkProxyUnreachable(agentId: AgentId, error?: unknown): Promise<boolean> {
+    const monitor = this.deps.proxyHealth
+    if (error !== undefined && isTransientOrProxyNetworkError(error)) {
+      if (monitor?.mightHaveActiveProxy(agentId)) {
+        await monitor.checkForAgent(agentId).catch(() => {})
+      }
+      return true
+    }
+    if (!monitor) return false
+    if (monitor.isKnownUnreachableFor(agentId)) return true
+    if (!monitor.mightHaveActiveProxy(agentId)) return false
+    const check = await monitor.checkForAgent(agentId).catch(() => null)
+    return check?.unreachable === true
+  }
+
+  /**
+   * Guards non-explicit transitions into `signIn = 'required'` against transient/proxy failures.
+   * Runs synchronously when no proxy is configured; probes via TCP before flipping otherwise.
+   */
+  guardAuthFlip(
+    slot: Slot,
+    apply: () => void,
+    options?: { error?: unknown; localOnly?: boolean },
+  ): void {
+    if (options?.localOnly) {
+      slot.proxyAuthGuardSeq++
+      apply()
+      return
+    }
+    if (options?.error !== undefined && isTransientOrProxyNetworkError(options.error)) {
+      slot.proxySuppressedAuth = true
+      this.noteNetworkError(slot.id, options.error)
+      return
+    }
+    const monitor = this.deps.proxyHealth
+    if (monitor?.isKnownUnreachableFor(slot.id)) {
+      slot.proxySuppressedAuth = true
+      return
+    }
+    if (monitor?.mightHaveActiveProxy(slot.id)) {
+      const seq = ++slot.proxyAuthGuardSeq
+      void monitor.checkForAgent(slot.id).then(
+        (check) => {
+          if (this.core.stopped || slot.proxyAuthGuardSeq !== seq) return
+          if (check.unreachable) {
+            slot.proxySuppressedAuth = true
+            return
+          }
+          apply()
+        },
+        () => {
+          if (this.core.stopped || slot.proxyAuthGuardSeq !== seq) return
+          apply()
+        },
+      )
+      return
+    }
+    slot.proxyAuthGuardSeq++
+    apply()
+  }
+
+  /**
+   * Silently refreshes affected running or previously erroring agents after a proxy outage
+   * recovers so limits and auth states converge without starting unused agents.
+   */
+  onProxyRecovered(info: { scope: 'global' | 'agent'; affectedAgents: AgentId[] }): void {
+    if (this.core.stopped) return
+    const settings = this.deps.settings()
+    const recoveredAgents = new Set(info.affectedAgents)
+    const syntheticOutage = {
+      state: 'unreachable' as const,
+      proxyUrl: null,
+      source: null,
+      scope: info.scope,
+      affectedAgents: info.affectedAgents,
+      errorCode: null,
+      checkedAt: Date.now(),
+    }
+    for (const slot of this.core.slots.values()) {
+      if (!this.core.has(slot.id) || this.core.isDisabled(slot.id)) continue
+      if (this.parts.limits.isOfficialDisabled(slot.id)) continue
+      if (this.isProxyUnreachable(slot.id)) continue
+      const agentProxyMode = settings.agentProxies?.[slot.id]?.mode ?? 'follow'
+      const affected =
+        recoveredAgents.has(slot.id) ||
+        isAgentAffectedByProxyOutage(slot.id, syntheticOutage, settings) ||
+        (info.scope === 'global' && agentProxyMode === 'follow' && settings.proxy.mode === 'off')
+      if (!affected) continue
+      const shouldRefresh =
+        slot.proxySuppressedAuth ||
+        slot.limitsError !== null ||
+        slot.runtime !== null ||
+        slot.limits.size > 0
+      slot.proxySuppressedAuth = false
+      if (!shouldRefresh) continue
+      this.parts.usageLimits.resetLimitsBackoff(slot)
+      if (
+        slot.runtime &&
+        !slot.runtime.connection.isClosed &&
+        slot.runtime.init.capabilities.authStatus &&
+        slot.runtime.connection.readAuthStatus
+      ) {
+        void slot.runtime.connection.readAuthStatus().catch(() => {})
+      } else if (slot.def.id === 'claude-code') {
+        void this.parts.accounts.readClaudeAuthStatus(slot, { force: true, reportSignedOut: false })
+      }
+      if (this.parts.usageLimits.hasLimits(slot.id) && slot.signIn !== 'required') {
+        void this.parts.usageLimits.refreshLimits(slot.id, { skipCooldown: true }).catch(() => {})
+      }
+    }
   }
 }

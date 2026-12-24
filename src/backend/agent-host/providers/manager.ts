@@ -13,18 +13,26 @@ import type {
 } from '@shared/agent-providers'
 import {
   decodeProviderModelChoice,
+  mergeProviderBindings,
+  moveProviderRefs,
   resolveProviderRoute,
+  routeModelOf,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import { portableAgentProviders, type HostSyncAgentProvidersItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import {
+  defaultProviderModelId,
+  freeProviderName,
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../agent-config/config-backup'
-import { AgentRequestError } from '../connection'
 import { getEnv, type Env } from '../../../common/node/find-command'
-import type { ModelPick } from '../small-model/outline-titles'
+import { RefusedLightModels } from '../light-refusals'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -35,16 +43,24 @@ import {
   inspectClaudeNativeEndpoint,
   inspectCodexManagedProvider,
   mergeOpenCodeConfigContent,
-  requireCompatibleProtocol,
+  readPiUserCompat,
+  resolveBindingContextWindow,
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
+  type TerminalWriteParams,
   type ClaudeNativeEndpointInfo,
+  type DiscoverContext,
+  type SessionBridgeLease,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
-import { managedProviderKey } from './backup'
+import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
+import type { ProviderUserContext } from './acp-launch'
+import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
+import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
+import { providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -75,6 +91,7 @@ export interface AgentProviderManagerDeps {
   home?: string
   port: ProviderLibraryPort
   backups: SealedConfigBackups
+  codexCatalogs?: CodexTerminalCatalogs
   /** Optional local protocol conversion supervisor; started only when a session needs conversion. */
   bridge?: ProtocolBridgeSupervisor
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
@@ -105,7 +122,50 @@ interface OpenCodeCachedEntry {
   config: Record<string, unknown>
 }
 
+interface OpenCodeSessionProviderState {
+  activeModel?: string
+  dynamicModels: Set<string>
+}
+
+function sortRecordKeys<T>(record: Readonly<Record<string, T>>): Record<string, T> {
+  const sorted: Record<string, T> = {}
+  for (const key of Object.keys(record).sort()) {
+    sorted[key] = record[key]!
+  }
+  return sorted
+}
+
+function canonicalizeOpenCodeEntry(entry: OpenCodeCachedEntry): OpenCodeCachedEntry {
+  const models =
+    typeof entry.config.models === 'object' && entry.config.models !== null
+      ? sortRecordKeys(entry.config.models as Record<string, unknown>)
+      : entry.config.models
+  return {
+    providerKey: entry.providerKey,
+    config: {
+      ...entry.config,
+      models,
+    },
+  }
+}
+
+function sortOpenCodeEntries(entries: readonly OpenCodeCachedEntry[]): OpenCodeCachedEntry[] {
+  return [...entries].sort((a, b) =>
+    a.providerKey < b.providerKey ? -1 : a.providerKey > b.providerKey ? 1 : 0,
+  )
+}
+
+function formatBridgeBaseUrl(origin: string, agentProtocol: ProviderProtocol): string {
+  return agentProtocol === 'responses' || agentProtocol === 'chat'
+    ? `${origin}/v1`
+    : agentProtocol === 'gemini'
+      ? `${origin}/v1beta`
+      : origin
+}
+
 export class AgentProviderManager {
+  /** Small models a provider refused, until it changes or its models are asked for again. */
+  private readonly refusedLightModels = new RefusedLightModels()
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
   private readonly changeListeners = new Set<
@@ -115,8 +175,19 @@ export class AgentProviderManager {
   private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
   /** 记录每个 OpenCode AgentId 上一次缓存的序列化摘要，用于检测真实变化。 */
   private readonly openCodeDigest = new Map<AgentId, string>()
+  /** Tracks session-selected models per OpenCode agent and provider so refreshes keep verified routes and dynamic models. */
+  private readonly openCodeSessionState = new Map<
+    AgentId,
+    Map<string, OpenCodeSessionProviderState>
+  >()
+  /** Serializes OpenCode cache refreshes and session upserts per agent to avoid stale overwrites. */
+  private readonly openCodeCacheSync = new Map<AgentId, Promise<void>>()
   /** Serializes managed config.toml syncs per added Codex instance. */
   private readonly codexConfigSync = new Map<AgentId, Promise<void>>()
+  /** Serializes per-agent binding/config mutations so concurrent writes read the latest state. */
+  private readonly configMutations = new Map<AgentId, Promise<void>>()
+  /** Unsubscribe handles for active lease origin-change subscriptions owned by this manager. */
+  private readonly activeBridgeUnsubs = new Set<() => void>()
 
   constructor(private readonly deps: AgentProviderManagerDeps) {
     this.port = deps.port
@@ -147,6 +218,8 @@ export class AgentProviderManager {
   dispose(): void {
     this.unsubProviders?.()
     this.unsubProviders = null
+    for (const unsub of this.activeBridgeUnsubs) unsub()
+    this.activeBridgeUnsubs.clear()
     this.changeListeners.clear()
   }
 
@@ -220,15 +293,45 @@ export class AgentProviderManager {
     }
     for (const binding of config.bindings) {
       const provider = getSync(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
       return { providerId: binding.providerId, model }
     }
     return null
+  }
+
+  /** The agent's config without the bindings and default whose provider offers no model any more. */
+  private async offeringConfig(agentId: AgentId): Promise<AgentProvidersConfig> {
+    const config = this.getConfig(agentId)
+    const cleared = new Set<string>()
+    for (const { providerId } of config.bindings) {
+      const provider = await this.port.getProvider(providerId).catch(() => null)
+      if (provider && providerModelsCleared(provider)) cleared.add(providerId)
+    }
+    if (cleared.size === 0) return config
+    const { defaultSelection, ...rest } = config
+    const keepsDefault =
+      defaultSelection?.kind !== 'provider' || !cleared.has(defaultSelection.providerId)
+    return {
+      ...rest,
+      bindings: config.bindings.filter((b) => !cleared.has(b.providerId)),
+      ...(defaultSelection && keepsDefault ? { defaultSelection } : {}),
+    }
+  }
+
+  /** What the providers list now, and when that changes. */
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+    return this.port
+  }
+
+  /** Whether the user unticked every model of the provider, so nothing may pick one by itself. */
+  isProviderClearedSync(providerId: string): boolean {
+    const provider = this.port.getProviderSync?.(providerId)
+    return provider ? providerModelsCleared(provider) : false
   }
 
   /**
@@ -255,7 +358,7 @@ export class AgentProviderManager {
       requireEnabled: boolean,
     ): { providerId: string; model: string } | null => {
       const provider = getSync(binding.providerId)
-      if (!provider) return null
+      if (!provider || providerModelsCleared(provider)) return null
       const prefix = `${managedProviderKey(binding.providerId)}/`
       const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
       if (!candidateId) return null
@@ -311,13 +414,7 @@ export class AgentProviderManager {
     provider: ModelProvider,
     binding: Pick<AgentProviderBinding, 'mainModel'>,
   ): string {
-    return (
-      binding.mainModel?.trim() ||
-      provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-      provider.models.find((m) => !m.missingUpstream)?.id ||
-      provider.models[0]?.id ||
-      ''
-    )
+    return binding.mainModel?.trim() || defaultProviderModelId(provider)
   }
 
   private async pickFirstUsableDefault(
@@ -326,9 +423,9 @@ export class AgentProviderManager {
   ): Promise<AgentDefaultProviderChoice | null> {
     for (const binding of bindings) {
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
@@ -410,8 +507,11 @@ export class AgentProviderManager {
   /** Ensures every added Codex instance with bound providers has its isolated config.toml synced. */
   async refreshAddedCodexConfigs(): Promise<void> {
     for (const agentId of this.deps.agents.listAgentIds()) {
-      if (!this.isAddedCodexAgent(agentId)) continue
-      await this.syncAddedCodexConfigForAgent(agentId)
+      if (this.isAddedCodexAgent(agentId)) await this.syncAddedCodexConfigForAgent(agentId)
+      else if (this.deps.agents.harnessOf(agentId) === 'codex') {
+        const ctx = this.terminalContext(agentId)
+        await this.deps.codexCatalogs?.refresh(ctx, this.deps.backups)
+      }
     }
   }
 
@@ -451,7 +551,7 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
           return
         }
       }
@@ -479,14 +579,14 @@ export class AgentProviderManager {
       let chosen: {
         provider: ModelProvider
         binding: AgentProviderBinding
-        protocol: ReturnType<typeof requireCompatibleProtocol>
+        protocol: ProviderProtocol
         endpoint: string
         apiKey: string | null
       } | null = null
 
       for (const candidate of candidates) {
         const provider = await this.port.getProvider(candidate.providerId).catch(() => null)
-        if (!provider) continue
+        if (!provider || (!explicitTerminal && providerModelsCleared(provider))) continue
         const defaultModel =
           config.defaultSelection?.kind === 'provider' &&
           config.defaultSelection.providerId === candidate.providerId
@@ -522,12 +622,12 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
         }
         return
       }
 
-      const { written } = await writeTerminalProviderConfig({
+      const { written } = await this.writeTerminal({
         ...ctx,
         provider: chosen.provider,
         binding: chosen.binding,
@@ -574,45 +674,220 @@ export class AgentProviderManager {
     }
   }
 
-  private async refreshOpenCodeCacheForAgent(agentId: AgentId, notify: boolean): Promise<void> {
+  private runOpenCodeCacheTask(agentId: AgentId, task: () => Promise<void>): Promise<void> {
+    const previous = this.openCodeCacheSync.get(agentId) ?? Promise.resolve()
+    const run = previous
+      .catch(() => {})
+      .then(task)
+      .finally(() => {
+        if (this.openCodeCacheSync.get(agentId) === run) {
+          this.openCodeCacheSync.delete(agentId)
+        }
+      })
+    this.openCodeCacheSync.set(agentId, run)
+    return run
+  }
+
+  private recordOpenCodeSessionModel(agentId: AgentId, providerId: string, model: string): void {
+    const trimmed = model.trim()
+    let byProvider = this.openCodeSessionState.get(agentId)
+    if (!byProvider) {
+      byProvider = new Map()
+      this.openCodeSessionState.set(agentId, byProvider)
+    }
+    let state = byProvider.get(providerId)
+    if (!state) {
+      state = { dynamicModels: new Set() }
+      byProvider.set(providerId, state)
+    }
+    if (trimmed) {
+      state.activeModel = trimmed
+      state.dynamicModels.add(trimmed)
+    }
+  }
+
+  private clearOpenCodeSessionProvider(agentId: AgentId, providerId: string): void {
+    const byProvider = this.openCodeSessionState.get(agentId)
+    if (!byProvider) return
+    byProvider.delete(providerId)
+    if (byProvider.size === 0) {
+      this.openCodeSessionState.delete(agentId)
+    }
+  }
+
+  private clearOpenCodeSessionActiveModel(agentId: AgentId, providerId: string): void {
+    const state = this.openCodeSessionState.get(agentId)?.get(providerId)
+    if (state) {
+      state.activeModel = undefined
+    }
+  }
+
+  private resolveOpenCodeDirectRoute(
+    provider: ModelProvider,
+    binding: AgentProviderBinding,
+    preferredModel?: string,
+    defaultSelectionModel?: string,
+  ): { model: string; protocol: ProviderProtocol; baseUrl: string } | null {
+    const tried = new Set<string>()
+    const attempt = (
+      modelId: string | null | undefined,
+    ): { model: string; protocol: ProviderProtocol; baseUrl: string } | null => {
+      const trimmed = modelId?.trim() ?? ''
+      if (!trimmed || tried.has(trimmed)) return null
+      tried.add(trimmed)
+      const modelMeta = routeModelOf(provider, trimmed)
+      let route: ReturnType<typeof resolveRequiredProviderRoute>
+      try {
+        route = resolveRequiredProviderRoute('opencode', provider, binding, modelMeta)
+      } catch {
+        return null
+      }
+      if (route.kind !== 'direct') return null
+      const baseUrl = provider.endpoints[route.protocol]
+      if (!baseUrl) return null
+      return { model: trimmed, protocol: route.protocol, baseUrl }
+    }
+
+    const fromPreferred = attempt(preferredModel)
+    if (fromPreferred) return fromPreferred
+
+    const fromDefaultSelection = attempt(defaultSelectionModel)
+    if (fromDefaultSelection) return fromDefaultSelection
+
+    const fromBinding = attempt(this.resolveBindingDefaultModel(provider, binding))
+    if (fromBinding) return fromBinding
+
+    const orderedModels = [
+      ...provider.models.filter((m) => m.enabled && !m.missingUpstream),
+      ...provider.models.filter((m) => !m.enabled && !m.missingUpstream),
+      ...provider.models.filter((m) => m.missingUpstream),
+    ]
+    for (const model of orderedModels) {
+      const hit = attempt(model.id)
+      if (hit) return hit
+    }
+
+    return null
+  }
+
+  private async buildRefreshedOpenCodeEntry(
+    provider: ModelProvider,
+    binding: AgentProviderBinding,
+    sessionState?: OpenCodeSessionProviderState,
+    defaultSelectionModel?: string,
+  ): Promise<OpenCodeCachedEntry | null> {
+    const resolved = this.resolveOpenCodeDirectRoute(
+      provider,
+      binding,
+      sessionState?.activeModel,
+      defaultSelectionModel,
+    )
+    if (!resolved) return null
+    const apiKey = await this.port.readProviderKey(provider.id).catch(() => null)
+    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return null
+    try {
+      const built = buildOpenCodeProviderEntry({
+        provider,
+        binding,
+        protocol: resolved.protocol,
+        baseUrl: resolved.baseUrl,
+        apiKey,
+        model: resolved.model,
+      })
+      const builtModels =
+        typeof built.config.models === 'object' && built.config.models !== null
+          ? { ...(built.config.models as Record<string, unknown>) }
+          : {}
+      const extraModels = new Set<string>()
+      const bindingMainModel = binding.mainModel?.trim()
+      if (bindingMainModel) extraModels.add(bindingMainModel)
+      if (sessionState) {
+        for (const modelId of sessionState.dynamicModels) {
+          extraModels.add(modelId)
+        }
+      }
+      for (const modelId of extraModels) {
+        let validId: string
+        try {
+          validId = validateModelId(modelId)
+        } catch {
+          continue
+        }
+        if (builtModels[validId]) continue
+        const contextWindow = resolveBindingContextWindow(provider, binding, validId)
+        builtModels[validId] = {
+          name: validId,
+          ...(contextWindow ? { limit: { context: contextWindow } } : {}),
+        }
+      }
+      return canonicalizeOpenCodeEntry({
+        providerKey: built.providerKey,
+        config: {
+          ...built.config,
+          models: builtModels,
+        },
+      })
+    } catch {
+      // Ignore individual invalid entries so other healthy providers on the agent keep working.
+      return null
+    }
+  }
+
+  private refreshOpenCodeCacheForAgent(agentId: AgentId, notify: boolean): Promise<void> {
+    return this.runOpenCodeCacheTask(agentId, () =>
+      this.runRefreshOpenCodeCacheForAgent(agentId, notify),
+    )
+  }
+
+  private async runRefreshOpenCodeCacheForAgent(agentId: AgentId, notify: boolean): Promise<void> {
     const config = this.getConfig(agentId)
+    const sessionByProvider = this.openCodeSessionState.get(agentId)
     const entries: OpenCodeCachedEntry[] = []
+    const handledProviderIds = new Set<string>()
+
     for (const binding of config.bindings) {
+      handledProviderIds.add(binding.providerId)
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
       if (!provider) continue
-      let protocol: ReturnType<typeof requireCompatibleProtocol>
-      try {
-        protocol = requireCompatibleProtocol('opencode', provider)
-      } catch {
-        continue
-      }
-      const baseUrl = provider.endpoints[protocol]
-      if (!baseUrl) continue
-      const apiKey = await this.port.readProviderKey(provider.id).catch(() => null)
-      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) continue
-      const model =
-        binding.mainModel ||
-        provider.models.find((m) => m.enabled)?.id ||
-        provider.models[0]?.id ||
-        ''
-      if (!model) continue
-      try {
-        const built = buildOpenCodeProviderEntry({
+      const defaultSelectionModel =
+        config.defaultSelection?.kind === 'provider' &&
+        config.defaultSelection.providerId === binding.providerId
+          ? config.defaultSelection.model?.trim() || undefined
+          : undefined
+      const entry = await this.buildRefreshedOpenCodeEntry(
+        provider,
+        binding,
+        sessionByProvider?.get(binding.providerId),
+        defaultSelectionModel,
+      )
+      if (entry) entries.push(entry)
+    }
+
+    if (sessionByProvider) {
+      for (const [providerId, sessionState] of [...sessionByProvider.entries()]) {
+        if (handledProviderIds.has(providerId)) continue
+        const provider = await this.port.getProvider(providerId).catch(() => null)
+        if (!provider) {
+          this.clearOpenCodeSessionProvider(agentId, providerId)
+          continue
+        }
+        const syntheticBinding: AgentProviderBinding = {
+          providerId,
+          mainModel: sessionState.activeModel ?? '',
+        }
+        const entry = await this.buildRefreshedOpenCodeEntry(
           provider,
-          binding,
-          protocol,
-          baseUrl,
-          apiKey,
-          model,
-        })
-        entries.push({ providerKey: built.providerKey, config: built.config })
-      } catch {
-        // 忽略单个非法配置项，避免影响同智能体其它可用服务商。
+          syntheticBinding,
+          sessionState,
+        )
+        if (entry) entries.push(entry)
       }
     }
-    const digest = JSON.stringify(entries)
+
+    const sortedEntries = sortOpenCodeEntries(entries)
+    const digest = JSON.stringify(sortedEntries)
     const prev = this.openCodeDigest.get(agentId)
-    this.openCodeCache.set(agentId, entries)
+    this.openCodeCache.set(agentId, sortedEntries)
     this.openCodeDigest.set(agentId, digest)
     if (notify && prev !== undefined && prev !== digest) {
       await this.deps.onOpenCodeEnvChanged?.(agentId)
@@ -624,10 +899,26 @@ export class AgentProviderManager {
    * `onOpenCodeEnvChanged` whenever the serialized config digest changes so the host restarts
    * any stale OpenCode server with the updated `OPENCODE_CONFIG_CONTENT`.
    */
-  private async upsertOpenCodeEntry(agentId: AgentId, entry: OpenCodeCachedEntry): Promise<void> {
+  private upsertOpenCodeEntry(
+    agentId: AgentId,
+    entry: OpenCodeCachedEntry,
+    session?: { providerId: string; model: string },
+  ): Promise<void> {
+    return this.runOpenCodeCacheTask(agentId, async () => {
+      if (session) {
+        this.recordOpenCodeSessionModel(agentId, session.providerId, session.model)
+      }
+      await this.applyUpsertOpenCodeEntry(agentId, entry)
+    })
+  }
+
+  private async applyUpsertOpenCodeEntry(
+    agentId: AgentId,
+    entry: OpenCodeCachedEntry,
+  ): Promise<void> {
     const currentEntries = this.openCodeCache.get(agentId) ?? []
     const existingIdx = currentEntries.findIndex((e) => e.providerKey === entry.providerKey)
-    let nextEntry = entry
+    let nextEntry = canonicalizeOpenCodeEntry(entry)
     if (existingIdx >= 0) {
       const existing = currentEntries[existingIdx]!
       const existingModels =
@@ -638,19 +929,20 @@ export class AgentProviderManager {
         typeof entry.config.models === 'object' && entry.config.models !== null
           ? (entry.config.models as Record<string, unknown>)
           : {}
-      nextEntry = {
+      nextEntry = canonicalizeOpenCodeEntry({
         providerKey: entry.providerKey,
         config: {
           ...existing.config,
           ...entry.config,
           models: { ...existingModels, ...incomingModels },
         },
-      }
+      })
     }
-    const nextEntries =
+    const nextEntries = sortOpenCodeEntries(
       existingIdx >= 0
         ? currentEntries.map((e, i) => (i === existingIdx ? nextEntry : e))
-        : [...currentEntries, nextEntry]
+        : [...currentEntries, nextEntry],
+    )
     const digest = JSON.stringify(nextEntries)
     const prev = this.openCodeDigest.get(agentId)
     this.openCodeCache.set(agentId, nextEntries)
@@ -669,50 +961,98 @@ export class AgentProviderManager {
     selected: { providerId: string; model?: string } | null | undefined,
   ): Promise<void> {
     if (!selected || this.deps.agents.harnessOf(agentId) !== 'opencode') return
-    try {
-      const provider = await this.port.getProvider(selected.providerId)
-      if (!provider) return
-      const config = this.getConfig(agentId)
-      const binding: AgentProviderBinding = config.bindings.find(
-        (b) => b.providerId === selected.providerId,
-      ) ?? {
-        providerId: selected.providerId,
-        mainModel: selected.model ?? '',
+    await this.runOpenCodeCacheTask(agentId, async () => {
+      try {
+        const provider = await this.port.getProvider(selected.providerId)
+        if (!provider) return
+        const config = this.getConfig(agentId)
+        const binding: AgentProviderBinding = config.bindings.find(
+          (b) => b.providerId === selected.providerId,
+        ) ?? {
+          providerId: selected.providerId,
+          mainModel: selected.model ?? '',
+        }
+        const explicitModel = selected.model?.trim() ?? ''
+        let resolvedModel: string
+        let protocol: ProviderProtocol
+        let endpoint: string
+        if (explicitModel) {
+          const modelMeta = routeModelOf(provider, explicitModel)
+          const route = resolveRequiredProviderRoute('opencode', provider, binding, modelMeta)
+          if (route.kind !== 'direct') return
+          const url = provider.endpoints[route.protocol]
+          if (!url) return
+          resolvedModel = explicitModel
+          protocol = route.protocol
+          endpoint = url
+        } else {
+          const defaultSelectionModel =
+            config.defaultSelection?.kind === 'provider' &&
+            config.defaultSelection.providerId === binding.providerId
+              ? config.defaultSelection.model?.trim() || undefined
+              : undefined
+          const resolved = this.resolveOpenCodeDirectRoute(
+            provider,
+            binding,
+            undefined,
+            defaultSelectionModel,
+          )
+          if (!resolved) return
+          resolvedModel = resolved.model
+          protocol = resolved.protocol
+          endpoint = resolved.baseUrl
+        }
+        const apiKey = await this.port.readProviderKey(provider.id)
+        if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return
+        const built = buildOpenCodeProviderEntry({
+          provider,
+          binding,
+          protocol,
+          baseUrl: endpoint,
+          apiKey,
+          model: resolvedModel,
+        })
+        this.recordOpenCodeSessionModel(agentId, provider.id, resolvedModel)
+        await this.applyUpsertOpenCodeEntry(agentId, {
+          providerKey: built.providerKey,
+          config: built.config,
+        })
+      } catch {
+        // Any invalid or missing provider error will be surfaced by prepareSessionLaunch.
       }
-      const resolvedModel =
-        selected.model ||
-        binding.mainModel ||
-        provider.models.find((m) => m.enabled)?.id ||
-        provider.models[0]?.id ||
-        ''
-      const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
-      const route = resolveRequiredProviderRoute('opencode', provider, binding, modelMeta)
-      if (route.kind !== 'direct') return
-      const endpoint = provider.endpoints[route.protocol]
-      if (!endpoint) return
-      const apiKey = await this.port.readProviderKey(provider.id)
-      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return
-      const built = buildOpenCodeProviderEntry({
-        provider,
-        binding,
-        protocol: route.protocol,
-        baseUrl: endpoint,
-        apiKey,
-        model: resolvedModel,
+    })
+  }
+
+  private runConfigMutation<T>(agentId: AgentId, task: () => Promise<T>): Promise<T> {
+    const previous = this.configMutations.get(agentId) ?? Promise.resolve()
+    const run = previous.then(task, task)
+    const tracked = run
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        if (this.configMutations.get(agentId) === tracked) {
+          this.configMutations.delete(agentId)
+        }
       })
-      await this.upsertOpenCodeEntry(agentId, {
-        providerKey: built.providerKey,
-        config: built.config,
-      })
-    } catch {
-      // Any invalid or missing provider error will be surfaced by prepareSessionLaunch.
-    }
+    this.configMutations.set(agentId, tracked)
+    return run
   }
 
   /**
    * 替换智能体绑定的服务商集合；既有绑定保留模型与终端配置，被移出的服务商自动清理终端配置。
    */
-  async setSelectedProviders(
+  setSelectedProviders(
+    agentId: AgentId,
+    selections: readonly AgentProviderSelectionInput[],
+  ): Promise<AgentProvidersConfig> {
+    return this.runConfigMutation(agentId, () =>
+      this.applySetSelectedProviders(agentId, selections),
+    )
+  }
+
+  private async applySetSelectedProviders(
     agentId: AgentId,
     selections: readonly AgentProviderSelectionInput[],
   ): Promise<AgentProvidersConfig> {
@@ -721,26 +1061,38 @@ export class AgentProviderManager {
     const byId = new Map(current.bindings.map((b) => [b.providerId, b]))
     const nextIds = new Set(selections.map((s) => s.providerId))
 
+    const removedProviderIds: string[] = []
     for (const removed of current.bindings) {
       if (nextIds.has(removed.providerId)) continue
+      removedProviderIds.push(removed.providerId)
       await this.disableTerminalForBinding(ctx, removed)
     }
 
     const nextBindings: AgentProviderBinding[] = []
+    const mainModelChangedIds: string[] = []
     for (const sel of selections) {
       const provider = await this.port.getProvider(sel.providerId)
-      if (!provider) continue
-      // Verify the provider is reachable directly or via protocol conversion for this harness.
-      const routeWithConvert = resolveRequiredProviderRoute(ctx.harnessId, provider, {
-        convert: true,
-      })
       const prev = byId.get(sel.providerId)
+      if (!provider) {
+        // The list may not have been read in full. Removing a provider takes its bindings away.
+        if (prev) nextBindings.push(prev)
+        continue
+      }
+      // Verify the provider is reachable directly or via protocol conversion for this harness.
+      // One that is bound already and cannot be reached any more does not block the others.
+      const routeWithConvert = (prev ? resolveProviderRoute : resolveRequiredProviderRoute)(
+        ctx.harnessId,
+        provider,
+        { convert: true },
+      )
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
-      const fallbackModel =
-        provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+      const fallbackModel = defaultProviderModelId(provider)
       const mainModel = sel.mainModel?.trim() || prev?.mainModel || fallbackModel
+      if (sel.mainModel !== undefined && mainModel !== (prev?.mainModel ?? '')) {
+        mainModelChangedIds.push(sel.providerId)
+      }
       const nextConvert = sel.convert !== undefined ? sel.convert : prev?.convert
       nextBindings.push({
         providerId: sel.providerId,
@@ -764,6 +1116,7 @@ export class AgentProviderManager {
           ? { terminal: prev.terminal }
           : {}),
         ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
+        ...(prev?.auto ? { auto: true } : {}),
       })
     }
 
@@ -797,12 +1150,35 @@ export class AgentProviderManager {
       ...(defaultSelection ? { defaultSelection } : {}),
       ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
+    if (
+      ctx.harnessId === 'opencode' &&
+      (removedProviderIds.length > 0 || mainModelChangedIds.length > 0)
+    ) {
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        for (const id of removedProviderIds) {
+          this.clearOpenCodeSessionProvider(agentId, id)
+        }
+        for (const id of mainModelChangedIds) {
+          this.clearOpenCodeSessionActiveModel(agentId, id)
+        }
+      })
+    }
     await this.saveConfig(agentId, next)
     return next
   }
 
-  /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
-  async updateBinding(
+  /**
+   * Updates the model roles, context window, terminal write and conversion toggle of a provider the
+   * agent uses. Rejects for one it does not use.
+   */
+  updateBinding(
+    agentId: AgentId,
+    input: AgentProviderBindingUpdateInput,
+  ): Promise<AgentProvidersConfig> {
+    return this.runConfigMutation(agentId, () => this.applyUpdateBinding(agentId, input))
+  }
+
+  private async applyUpdateBinding(
     agentId: AgentId,
     input: AgentProviderBindingUpdateInput,
   ): Promise<AgentProvidersConfig> {
@@ -813,12 +1189,14 @@ export class AgentProviderManager {
 
     const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
-    let nextTerminal = existing?.terminal
-    const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
+    // Changing a setting never turns a provider on: the agent's switch and an import do.
+    if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
+    let nextTerminal = existing.terminal
+    const nextConvert = input.convert !== undefined ? input.convert : existing.convert
 
-    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+    const fallbackModel = defaultProviderModelId(provider)
     const resolvedMainModel =
-      input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
+      input.mainModel !== undefined ? input.mainModel.trim() : existing.mainModel || fallbackModel
 
     const updatedBase: AgentProviderBinding = {
       providerId: input.providerId,
@@ -826,17 +1204,17 @@ export class AgentProviderManager {
       fastModel:
         input.fastModel !== undefined
           ? input.fastModel?.trim() || null
-          : (existing?.fastModel ?? null),
+          : (existing.fastModel ?? null),
       subagentModel:
         input.subagentModel !== undefined
           ? input.subagentModel?.trim() || null
-          : (existing?.subagentModel ?? null),
+          : (existing.subagentModel ?? null),
       contextWindow:
         input.contextWindow !== undefined
           ? typeof input.contextWindow === 'number' && input.contextWindow > 0
             ? input.contextWindow
             : null
-          : (existing?.contextWindow ?? null),
+          : (existing.contextWindow ?? null),
       ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
     }
 
@@ -858,9 +1236,9 @@ export class AgentProviderManager {
           provider,
           updatedBase,
           effectiveRoute.protocol,
-          existing?.terminal,
+          existing.terminal,
         )
-      } else if (existing?.terminal?.enabled) {
+      } else if (existing.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, existing)
         nextTerminal = {
           enabled: false,
@@ -869,16 +1247,16 @@ export class AgentProviderManager {
       } else {
         nextTerminal = {
           enabled: false,
-          backedUp: existing?.terminal?.backedUp,
+          backedUp: existing.terminal?.backedUp,
         }
       }
-    } else if (effectiveRoute.kind !== 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind !== 'direct' && existing.terminal?.enabled) {
       await this.disableTerminalForBinding(ctx, existing)
       nextTerminal = {
         enabled: false,
         backedUp: existing.terminal.backedUp,
       }
-    } else if (effectiveRoute.kind === 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind === 'direct' && existing.terminal?.enabled) {
       nextTerminal = await this.enableTerminalForBinding(
         ctx,
         provider,
@@ -893,7 +1271,7 @@ export class AgentProviderManager {
       ...(nextTerminal ? { terminal: nextTerminal } : {}),
     }
 
-    const others = current.bindings.map((b) => {
+    const bindings = current.bindings.map((b) => {
       if (b.providerId === input.providerId) return nextBinding
       if (input.terminal?.enabled && b.terminal?.enabled) {
         return {
@@ -903,7 +1281,6 @@ export class AgentProviderManager {
       }
       return b
     })
-    const bindings = existing ? others : [...others, nextBinding]
     let defaultSelection = current.defaultSelection
     if (
       defaultSelection?.kind === 'provider' &&
@@ -928,21 +1305,39 @@ export class AgentProviderManager {
       ...(defaultSelection ? { defaultSelection } : {}),
       ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
+    if (
+      ctx.harnessId === 'opencode' &&
+      input.mainModel !== undefined &&
+      resolvedMainModel !== (existing.mainModel ?? '')
+    ) {
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        this.clearOpenCodeSessionActiveModel(agentId, input.providerId)
+      })
+    }
     await this.saveConfig(agentId, next)
     return next
   }
 
   /** 断开智能体与某个服务商的绑定并清理 Kettu 曾写入的终端配置项。 */
-  async disconnectProvider(agentId: AgentId, providerId: string): Promise<AgentProvidersConfig> {
-    const current = this.getConfig(agentId)
-    return this.setSelectedProviders(
-      agentId,
-      current.bindings.filter((b) => b.providerId !== providerId),
-    )
+  disconnectProvider(agentId: AgentId, providerId: string): Promise<AgentProvidersConfig> {
+    return this.runConfigMutation(agentId, () => {
+      const current = this.getConfig(agentId)
+      return this.applySetSelectedProviders(
+        agentId,
+        current.bindings.filter((b) => b.providerId !== providerId),
+      )
+    })
   }
 
   /** 设置智能体新建会话的默认来源（官方账号或某个已绑定的服务商与模型）。 */
-  async setDefaultSelection(
+  setDefaultSelection(
+    agentId: AgentId,
+    choice: AgentDefaultProviderChoice | null,
+  ): Promise<AgentProvidersConfig> {
+    return this.runConfigMutation(agentId, () => this.applySetDefaultSelection(agentId, choice))
+  }
+
+  private async applySetDefaultSelection(
     agentId: AgentId,
     choice: AgentDefaultProviderChoice | null,
   ): Promise<AgentProvidersConfig> {
@@ -962,7 +1357,14 @@ export class AgentProviderManager {
   }
 
   /** Toggles whether `agentId` hides and blocks its official/native source. */
-  async setOfficialDisabled(agentId: AgentId, disabled: boolean): Promise<AgentProvidersConfig> {
+  setOfficialDisabled(agentId: AgentId, disabled: boolean): Promise<AgentProvidersConfig> {
+    return this.runConfigMutation(agentId, () => this.applySetOfficialDisabled(agentId, disabled))
+  }
+
+  private async applySetOfficialDisabled(
+    agentId: AgentId,
+    disabled: boolean,
+  ): Promise<AgentProvidersConfig> {
     const ctx = this.terminalContext(agentId)
     const current = this.getConfig(agentId)
     let defaultSelection = current.defaultSelection ?? null
@@ -978,9 +1380,45 @@ export class AgentProviderManager {
     return next
   }
 
+  /** Points bindings, default selections and terminal configs at a provider's new id. */
+  async handleProviderMoved(fromId: string, toId: string): Promise<void> {
+    for (const id of Object.keys(this.deps.persistence.readAll())) {
+      const agentId = id as AgentId
+      await this.runConfigMutation(agentId, async () => {
+        const current = this.getConfig(agentId)
+        const moved = moveProviderRefs(current, fromId, toId)
+        if (moved === current) return
+        const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
+        const terminal = current.bindings.find(
+          (b) => b.providerId === fromId && b.terminal?.enabled,
+        )
+        const harnessId = this.deps.agents.harnessOf(agentId)
+        const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
+        if (writesTerminal) {
+          await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
+        }
+        await this.saveConfig(agentId, next)
+        if (writesTerminal) {
+          await this.applyUpdateBinding(agentId, { providerId: toId, terminal: { enabled: true } })
+        }
+      }).catch((error: unknown) => {
+        this.deps.log?.(
+          'warn',
+          `Could not point ${agentId} at the new id of provider ${fromId}: ${(error as Error).message}`,
+        )
+      })
+    }
+    for (const agentId of [...this.openCodeSessionState.keys()]) {
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        this.clearOpenCodeSessionProvider(agentId, fromId)
+      })
+    }
+  }
+
   /** Cleans up bindings and defaultSelection referencing a removed provider without resetting officialDisabled. */
   async handleProviderRemoved(providerId: string): Promise<void> {
     const all = this.deps.persistence.readAll()
+    const handledOpenCodeAgents = new Set<AgentId>()
     for (const [id, cfg] of Object.entries(all)) {
       if (!cfg) continue
       const agentId = id as AgentId
@@ -990,8 +1428,34 @@ export class AgentProviderManager {
       if (!hasBinding && !isDefault) continue
       const harnessId = this.deps.agents.harnessOf(agentId)
       if (!harnessId || !supportsModelProviders(harnessId)) continue
-      const nextSelections = cfg.bindings.filter((b) => b.providerId !== providerId)
-      await this.setSelectedProviders(agentId, nextSelections).catch(() => {})
+      if (harnessId === 'opencode') handledOpenCodeAgents.add(agentId)
+      await this.runConfigMutation(agentId, async () => {
+        const latest = this.getConfig(agentId)
+        const stillBound = latest.bindings.some((b) => b.providerId === providerId)
+        const stillDefault =
+          latest.defaultSelection?.kind === 'provider' &&
+          latest.defaultSelection.providerId === providerId
+        if (!stillBound && !stillDefault) return
+        const nextSelections = latest.bindings.filter((b) => b.providerId !== providerId)
+        await this.applySetSelectedProviders(agentId, nextSelections)
+      }).catch(() => {})
+    }
+    for (const [agentId, byProvider] of [...this.openCodeSessionState.entries()]) {
+      if (handledOpenCodeAgents.has(agentId) || !byProvider.has(providerId)) continue
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        this.clearOpenCodeSessionProvider(agentId, providerId)
+      })
+      await this.refreshOpenCodeCacheForAgent(agentId, true).catch(() => {})
+    }
+  }
+
+  /** What tells providers sharing an address apart when a configuration is matched to one. */
+  private discoverMatching(
+    agentId: AgentId,
+  ): Pick<DiscoverContext, 'readProviderKey' | 'boundProviderIds'> {
+    return {
+      readProviderKey: (providerId) => this.port.readProviderKey(providerId),
+      boundProviderIds: this.getConfig(agentId).bindings.map((b) => b.providerId),
     }
   }
 
@@ -1042,12 +1506,13 @@ export class AgentProviderManager {
       ...this.terminalContext(agentId),
       presets,
       existingProviders,
+      ...this.discoverMatching(agentId),
     })
     const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
     return found.filter((item) => !item.matchedProviderId || !boundIds.has(item.matchedProviderId))
   }
 
-  /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与地址去重。 */
+  /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与条目去重。 */
   async discoverAll(): Promise<DiscoveredConfigProvider[]> {
     const [presets, existingProviders] = await Promise.all([
       this.port.listPresets().catch(() => []),
@@ -1063,10 +1528,11 @@ export class AgentProviderManager {
         ...this.terminalContext(agentId),
         presets,
         existingProviders,
+        ...this.discoverMatching(agentId),
       }).catch(() => [])
       for (const item of found) {
         if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
-        const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
+        const dedupKey = `${item.sourceFile}\0${item.id}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
         results.push(item)
@@ -1105,6 +1571,7 @@ export class AgentProviderManager {
         ...ctx,
         presets,
         existingProviders,
+        ...this.discoverMatching(params.agentId),
       })
     ).find((entry) => entry.discovered.id === params.discoveredId)
     if (!found) {
@@ -1119,7 +1586,10 @@ export class AgentProviderManager {
       provider = existing
     } else {
       provider = await this.port.importProvider({
-        name: params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+        name: freeProviderName(
+          params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+          existingProviders,
+        ),
         ...(discovered.matchedPresetId ? { presetId: discovered.matchedPresetId } : {}),
         endpoints: { [discovered.protocol]: discovered.baseUrl },
         ...(key ? { key } : {}),
@@ -1144,20 +1614,25 @@ export class AgentProviderManager {
       })
     }
 
-    const current = this.getConfig(params.agentId)
-    let config = current
-    if (params.bindAgent !== false && !current.bindings.some((b) => b.providerId === provider.id)) {
-      const mainModel = discovered.model ?? provider.models[0]?.id ?? ''
-      config = await this.setSelectedProviders(params.agentId, [
-        ...current.bindings,
-        {
-          providerId: provider.id,
-          mainModel,
-          ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
-          ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
-          ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
-        },
-      ])
+    let config = this.getConfig(params.agentId)
+    if (params.bindAgent !== false) {
+      config = await this.runConfigMutation(params.agentId, async () => {
+        const current = this.getConfig(params.agentId)
+        if (current.bindings.some((b) => b.providerId === provider.id)) {
+          return current
+        }
+        const mainModel = discovered.model ?? provider.models[0]?.id ?? ''
+        return this.applySetSelectedProviders(params.agentId, [
+          ...current.bindings,
+          {
+            providerId: provider.id,
+            mainModel,
+            ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
+            ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
+            ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
+          },
+        ])
+      })
     }
 
     return { provider, config }
@@ -1181,7 +1656,14 @@ export class AgentProviderManager {
       throw new Error(`Model providers are not supported for ${params.agentId}`)
     }
     const provider = await this.port.getProvider(params.providerId)
-    if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (!provider) throw providerGoneError(params.providerId)
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
+
+    if (!params.model && providerModelsCleared(provider)) {
+      throw new Error(
+        `No models are ticked for ${provider.name}. Choose models in Settings > Model providers.`,
+      )
+    }
 
     const config = this.getConfig(params.agentId)
     const binding: AgentProviderBinding = config.bindings.find(
@@ -1196,8 +1678,16 @@ export class AgentProviderManager {
       provider.models.find((m) => m.enabled)?.id ||
       provider.models[0]?.id ||
       ''
-    const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
+    const modelMeta = routeModelOf(provider, resolvedModel)
     const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
+
+    const piUserCompat =
+      harnessId === 'pi'
+        ? await readPiUserCompat(
+            { agentId: params.agentId, harnessId, ...this.userContext(params.agentId) },
+            provider.id,
+          )
+        : undefined
 
     if (route.kind === 'direct') {
       const protocol = route.protocol
@@ -1221,16 +1711,22 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: endpoint,
           apiKey,
+          user: this.userContext(params.agentId),
+          piUserCompat,
         }),
         params.projectTrusted,
       )
 
       // Refresh cached OpenCode provider mirror and notify host if OPENCODE_CONFIG_CONTENT changed.
       if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
-        await this.upsertOpenCodeEntry(params.agentId, {
-          providerKey: launch.opencodeProviderEntry.providerKey,
-          config: launch.opencodeProviderEntry.config,
-        })
+        await this.upsertOpenCodeEntry(
+          params.agentId,
+          {
+            providerKey: launch.opencodeProviderEntry.providerKey,
+            config: launch.opencodeProviderEntry.config,
+          },
+          { providerId: params.providerId, model: resolvedModel },
+        )
       }
 
       return {
@@ -1266,12 +1762,8 @@ export class AgentProviderManager {
       headers: provider.headers,
     })
 
-    const bridgeBaseUrl =
-      route.agentProtocol === 'responses'
-        ? `${lease.origin}/v1`
-        : route.agentProtocol === 'gemini'
-          ? `${lease.origin}/v1beta`
-          : lease.origin
+    const launchOrigin = lease.origin
+    const bridgeBaseUrl = formatBridgeBaseUrl(launchOrigin, route.agentProtocol)
     // Agent talks to the local sidecar with its per-process bearer token; the real key and
     // upstream custom headers stay inside the sidecar's memory.
     const bridgeProviderView: ModelProvider = {
@@ -1292,6 +1784,8 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
+          user: this.userContext(params.agentId),
+          piUserCompat,
         }),
         params.projectTrusted,
       )
@@ -1300,21 +1794,79 @@ export class AgentProviderManager {
       throw error
     }
 
+    let unsubOpenCodeOrigin: (() => void) | null = null
     if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
-      await this.upsertOpenCodeEntry(params.agentId, {
-        providerKey: launch.opencodeProviderEntry.providerKey,
-        config: launch.opencodeProviderEntry.config,
-      })
+      await this.upsertOpenCodeEntry(
+        params.agentId,
+        {
+          providerKey: launch.opencodeProviderEntry.providerKey,
+          config: launch.opencodeProviderEntry.config,
+        },
+        { providerId: params.providerId, model: resolvedModel },
+      )
+      const refreshOpenCodeOrigin = (nextOrigin: string): void => {
+        try {
+          const rebuilt = buildOpenCodeProviderEntry({
+            provider: bridgeProviderView,
+            binding,
+            protocol: route.agentProtocol,
+            baseUrl: formatBridgeBaseUrl(nextOrigin, route.agentProtocol),
+            apiKey: lease.token,
+            model: resolvedModel,
+          })
+          void this.upsertOpenCodeEntry(
+            params.agentId,
+            {
+              providerKey: rebuilt.providerKey,
+              config: rebuilt.config,
+            },
+            { providerId: params.providerId, model: resolvedModel },
+          ).catch((error: unknown) => {
+            this.deps.log?.(
+              'warn',
+              `Could not refresh OpenCode bridge origin for ${params.agentId}: ${(error as Error).message}`,
+            )
+          })
+        } catch (error) {
+          this.deps.log?.(
+            'warn',
+            `Could not rebuild OpenCode bridge entry for ${params.agentId}: ${(error as Error).message}`,
+          )
+        }
+      }
+      const unsub = lease.onOriginChange((nextOrigin) => refreshOpenCodeOrigin(nextOrigin))
+      this.activeBridgeUnsubs.add(unsub)
+      unsubOpenCodeOrigin = () => {
+        this.activeBridgeUnsubs.delete(unsub)
+        unsub()
+      }
+      if (lease.origin !== launchOrigin) {
+        refreshOpenCodeOrigin(lease.origin)
+      }
+    }
+
+    const bridgeLease: SessionBridgeLease = {
+      token: lease.token,
+      upstreamProtocol: route.upstreamProtocol,
+      launchOrigin,
+      get origin() {
+        return lease.origin
+      },
+      get baseUrl() {
+        return formatBridgeBaseUrl(lease.origin, route.agentProtocol)
+      },
+      onOriginChange: (listener) => lease.onOriginChange(listener),
+      release: () => {
+        unsubOpenCodeOrigin?.()
+        unsubOpenCodeOrigin = null
+        lease.release()
+      },
     }
 
     return {
       launch: {
         ...launch,
-        bridgeLease: {
-          token: lease.token,
-          upstreamProtocol: route.upstreamProtocol,
-          release: () => lease.release(),
-        },
+        bridgeLease,
       },
       providerId: params.providerId,
       protocol: route.upstreamProtocol,
@@ -1330,16 +1882,12 @@ export class AgentProviderManager {
    *
    * Returns `undefined` when the task should use the agent's native/official account.
    */
-  async prepareLightTaskLaunch(params: {
-    agentId: AgentId
-    model: ModelPick
-    preferredProvider?: { providerId: string; model?: string | null } | null
-    /** True when the agent is known to lack native/official sign-in (e.g. account.kind === 'none'). */
-    missingOfficialSignIn?: boolean
-  }): Promise<SessionProviderLaunchSpec | undefined> {
+  async prepareLightTaskLaunch(
+    params: LightLaunchParams,
+  ): Promise<SessionProviderLaunchSpec | undefined> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) return undefined
-    const cfg = this.getConfig(params.agentId)
+    const cfg = await this.offeringConfig(params.agentId)
     const officialDisabled = cfg.officialDisabled === true
     const noProviderError = (): Error =>
       new Error(
@@ -1352,13 +1900,13 @@ export class AgentProviderManager {
       model: string,
     ): Promise<SessionProviderLaunchSpec | undefined> => {
       const provider = await this.port.getProvider(providerId).catch(() => null)
-      if (!provider) return undefined
+      if (!provider || (!model && providerModelsCleared(provider))) return undefined
       const prepared = await this.prepareSessionLaunch({
         agentId: params.agentId,
         providerId,
         model,
       })
-      return prepared.launch
+      return noteLightLaunch(prepared.launch, provider, prepared.model)
     }
 
     if (params.model.pinned) {
@@ -1484,44 +2032,26 @@ export class AgentProviderManager {
     return undefined
   }
 
-  /**
-   * Runs `execute` for a hidden lightweight task with the agent's bound provider launch spec.
-   * Always releases any acquired protocol-bridge lease, and if the agent initially ran without a
-   * provider because its sign-in state was still unknown on cold start and then failed with
-   * `auth_required`, retries once using a configured provider binding.
-   */
-  async runLightTaskWithProvider<T>(
-    params: {
-      agentId: AgentId
-      model: ModelPick
-      preferredProvider?: { providerId: string; model?: string | null } | null
-      missingOfficialSignIn?: boolean
-    },
+  /** Runs a hidden lightweight task on the agent's provider; see `runLightLaunch`. */
+  runLightTaskWithProvider<T>(
+    params: LightLaunchParams,
     execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
   ): Promise<T> {
-    const firstLaunch = await this.prepareLightTaskLaunch(params)
-    try {
-      return await execute(firstLaunch)
-    } catch (error) {
-      if (
-        firstLaunch !== undefined ||
-        params.missingOfficialSignIn ||
-        !(error instanceof AgentRequestError && error.kind === 'auth_required')
-      ) {
-        throw error
-      }
-      const fallbackLaunch = await this.prepareLightTaskLaunch({
-        ...params,
-        missingOfficialSignIn: true,
-      })
-      if (!fallbackLaunch) throw error
-      try {
-        return await execute(fallbackLaunch)
-      } finally {
-        fallbackLaunch.bridgeLease?.release()
-      }
-    } finally {
-      firstLaunch?.bridgeLease?.release()
+    const host = {
+      refused: this.refusedLightModels,
+      prepare: (asked: LightLaunchParams) => this.prepareLightTaskLaunch(asked),
+      log: (message: string) => this.deps.log?.('warn', message),
+    }
+    return runLightLaunch(host, params, execute)
+  }
+
+  /** Where the agent's own folders are, for a harness that runs on a mirror of one of them. */
+  private userContext(agentId: AgentId): ProviderUserContext {
+    return {
+      home: this.deps.home ?? os.homedir(),
+      env: this.deps.agents.envOf(agentId),
+      platform: this.deps.platform,
+      configDir: this.deps.agents.configDirOf(agentId),
     }
   }
 
@@ -1582,19 +2112,20 @@ export class AgentProviderManager {
     ctx: TerminalConfigContext,
     provider: ModelProvider,
     binding: AgentProviderBinding,
-    protocol: ReturnType<typeof requireCompatibleProtocol>,
+    protocol: ProviderProtocol,
     previous?: AgentProviderBinding['terminal'],
   ): Promise<NonNullable<AgentProviderBinding['terminal']>> {
     const endpoint = provider.endpoints[protocol]
     if (!endpoint) {
       throw new Error(`${provider.name} has no ${protocol} endpoint`)
     }
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
     // 始终读取真实密钥，绝不对本机反代强行清空令牌；仅远程且需要鉴权时强制要求存在密钥。
     const directKey = await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
-    const { backupId, written } = await writeTerminalProviderConfig({
+    const { backupId, written } = await this.writeTerminal({
       ...ctx,
       provider,
       binding,
@@ -1612,6 +2143,18 @@ export class AgentProviderManager {
     }
   }
 
+  private writeTerminal(params: TerminalWriteParams) {
+    const { codexCatalogs } = this.deps
+    return codexCatalogs && params.harnessId === 'codex'
+      ? codexCatalogs.writeConfig(params)
+      : writeTerminalProviderConfig(params)
+  }
+
+  private async terminalCleared(agentId: AgentId): Promise<void> {
+    await this.deps.codexCatalogs?.remove(agentId)
+    await this.deps.onTerminalConfigChanged?.(agentId, true)
+  }
+
   private async disableTerminalForBinding(
     ctx: TerminalConfigContext,
     binding: AgentProviderBinding,
@@ -1623,7 +2166,7 @@ export class AgentProviderManager {
         backups: this.deps.backups,
       }).catch(() => false)
       if (cleared) {
-        await this.deps.onTerminalConfigChanged?.(ctx.agentId, true)
+        await this.terminalCleared(ctx.agentId)
       }
     }
   }

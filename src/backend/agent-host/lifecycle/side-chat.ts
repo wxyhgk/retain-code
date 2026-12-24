@@ -402,6 +402,19 @@ export function sideOverridesDiffer(
   return false
 }
 
+function resolveForkModelChoice(option: ConfigOption, model: string): string | null {
+  const choices = option.choices
+  if (!choices || choices.length === 0) return null
+  if (choices.some((choice) => choice.value === model)) return model
+  const byModelId = choices.filter((choice) => choice.modelId === model)
+  if (byModelId.length === 1) return byModelId[0]!.value
+  if (byModelId.length > 1) {
+    const canonical = byModelId.filter((choice) => !choice.shownAs)
+    if (canonical.length === 1) return canonical[0]!.value
+  }
+  return null
+}
+
 /** Sets the model on a session the agent opened when it offers it, so it answers as the session does. */
 async function useModel(
   connection: HiddenRuntime['connection'],
@@ -409,13 +422,10 @@ async function useModel(
   model: string | null,
 ): Promise<ConfigOption[]> {
   const option = setup.config.find((o) => o.category === 'model' && o.type === 'select')
-  if (
-    option &&
-    model !== null &&
-    model !== option.value &&
-    option.choices?.some((choice) => choice.value === model)
-  ) {
-    const updated = await connection.setConfigOption(setup.sessionId, option.id, model)
+  if (!option || model === null) return setup.config
+  const target = resolveForkModelChoice(option, model)
+  if (target !== null && target !== option.value) {
+    const updated = await connection.setConfigOption(setup.sessionId, option.id, target)
     return Array.isArray(updated) && updated.length > 0 ? updated : setup.config
   }
   return setup.config
@@ -643,10 +653,15 @@ export async function answerHidden(
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const messages = await connection.collect(
-      setup.sessionId,
-      request.images && request.images.length > 0 ? blocks : request.prompt,
-    )
+    const prompt = request.images && request.images.length > 0 ? blocks : request.prompt
+    let messages: string[]
+    if (connection.collectWithUsage) {
+      const turn = await connection.collectWithUsage(setup.sessionId, prompt)
+      runtime.used?.(turn, setup.sessionId)
+      messages = turn.texts
+    } else {
+      messages = await connection.collect(setup.sessionId, prompt)
+    }
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
@@ -708,6 +723,8 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export interface ForkAnswerResult {
+  /** The fork, whose usage is its own and not the session's it was made from. */
+  sessionId: string
   text: string
   tokens: TokenTotals | null
   model: string | null
@@ -850,6 +867,7 @@ export async function answerForkWithUsage(
       request.model ??
       null
     return {
+      sessionId: setup.sessionId,
       text: answer,
       tokens: collected.tokens ?? null,
       model: resolvedModel,

@@ -5,13 +5,21 @@ import { HostError, invalidParams } from '../../errors'
 import type { BotHandoffRecord } from '../storage'
 import type { BotCore } from './core'
 import type { BotParts } from './parts'
+import { assertReplaceable } from '../replaced-work'
 
 export class BotDependencies {
   constructor(
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'deliveries' | 'handoffState' | 'queue' | 'records' | 'views' | 'workState'
+      | 'deliveries'
+      | 'handoffState'
+      | 'queue'
+      | 'records'
+      | 'views'
+      | 'waits'
+      | 'webhooks'
+      | 'workState'
     >,
   ) {}
 
@@ -22,6 +30,19 @@ export class BotDependencies {
       throw invalidParams(`retry_of names no work of this Bot: ${requestId}.`)
     }
     return request
+  }
+
+  /** Refuses to redo a task whose latest attempt runs or is starting. */
+  assertRetryable(retried: BotRequest): void {
+    const taskId = botTaskIdOf(retried)
+    for (const request of this.core.requests.values()) {
+      if (request.supersededBy || request.botId !== retried.botId) continue
+      if (botTaskIdOf(request) !== taskId || BOT_TERMINAL_STATUSES.has(request.status)) continue
+      const starting =
+        this.parts.webhooks.launching.has(request.id) ||
+        this.parts.waits.activeRequestStarts.has(request.id)
+      assertReplaceable(request, starting)
+    }
   }
 
   /** The latest attempt of the task a request belongs to: the work that counts as its result. */

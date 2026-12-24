@@ -15,7 +15,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { evaluateBoardPrAction, type GitStatus, type PullRequest } from '@shared/git'
+import {
+  changedFileCount,
+  evaluateBoardPrAction,
+  type GitStatus,
+  type PullRequest,
+} from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -88,8 +93,8 @@ export function BoardGitSectionContent({
   const sync = planSync(status, gh)
   const inWorktree = isLinkedWorktree(status) || !!summary?.worktree
   const currentBranch = branchName(status)
-  const { staged, unstaged, untracked, conflicted, insertions, deletions } = status.changes
-  const dirtyCount = staged + unstaged + untracked + conflicted
+  const { conflicted, insertions, deletions } = status.changes
+  const dirtyCount = changedFileCount(status.changes)
   const ahead = status.upstream?.ahead ?? status.base?.ahead ?? 0
   const behind = status.upstream?.behind ?? status.base?.behind ?? 0
   const busy = running !== null || checkingPush
@@ -288,7 +293,7 @@ export function BoardGitSectionContent({
             sideOffset={10}
             onKeyDown={(event) => popoverKeys(event, currentBranch)}
             onPointerMove={followPointer}
-            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem,var(--available-height))] w-99 flex-col overflow-hidden"
+            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 flex-col overflow-hidden"
           >
             <LinkSessionContext value={sessionId}>
               <BranchPopover
@@ -477,6 +482,7 @@ export function BoardGitMultiRepoList({
               className="kb-git-repo-row"
               data-variant={variant}
               data-selected={repo.isSelected ? 'true' : undefined}
+              aria-current={repo.isSelected || undefined}
               data-failed={repo.failed ? 'true' : undefined}
               disabled={repo.failed}
               aria-label={t('git.openRepoHint', { name: repo.name })}
@@ -501,7 +507,7 @@ export function BoardGitMultiRepoList({
                             : GitBranchIcon
                   }
                   size={12}
-                  spin={runningKind ? 'kb-icon-spin' : undefined}
+                  spin={runningKind ? 'animate-spin' : undefined}
                 />
               </span>
               <span className="kb-git-repo-row__main">
@@ -601,7 +607,7 @@ export function BoardGitAllCleanRow({ count, loading }: { count: number; loading
         <PaneIcon
           icon={loading ? RefreshIcon : CheckmarkCircle02Icon}
           size={12}
-          spin={loading ? 'kb-icon-spin' : undefined}
+          spin={loading ? 'animate-spin' : undefined}
         />
       </span>
       <span className="kb-git-all-clean__text">

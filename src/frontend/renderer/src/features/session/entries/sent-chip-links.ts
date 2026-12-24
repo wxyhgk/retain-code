@@ -54,6 +54,9 @@ function unlinkAddresses(children: MdNode[]): MdNode[] {
 export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
   const context: ChipContext = {
     commands: known.flatMap(({ chip }) => (chip.kind === 'command' ? [chip.name] : [])),
+    stackable: known.flatMap(({ chip }) =>
+      chip.kind === 'command' && chip.stackable ? [chip.name] : [],
+    ),
     skills: known.flatMap(({ chip }) => (chip.kind === 'skill' ? [chip.name] : [])),
     githubRepo: githubRepo ?? null,
     resolve: (token) => {
@@ -64,6 +67,7 @@ export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
           chip.kind !== 'link' &&
           chip.kind !== 'quote' &&
           chip.kind !== 'session' &&
+          chip.kind !== 'model' &&
           splitLines(raw.slice(1)).name === token,
       )?.chip
       return found &&
@@ -71,7 +75,8 @@ export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
         found.kind !== 'skill' &&
         found.kind !== 'link' &&
         found.kind !== 'quote' &&
-        found.kind !== 'session'
+        found.kind !== 'session' &&
+        found.kind !== 'model'
         ? found
         : null
     },

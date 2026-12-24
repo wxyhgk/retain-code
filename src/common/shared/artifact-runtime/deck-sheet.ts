@@ -16,7 +16,7 @@ export const DECK_NOTES_CHARS = 5000
 export const DECK_MAX_SLIDE = 200
 
 /** The most texts a failed save carries, and how deep in the deck one may lie. */
-export const DECK_KEPT_TEXTS = 40
+export const DECK_KEPT_TEXTS = 1000
 const KEPT_PATH_DEPTH = 8
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -81,10 +81,17 @@ export type DeckReport =
        * once nothing waits. Older viewers leave it out.
        */
       kept?: DeckKept[]
+      /**
+       * Whether the viewer still holds changes to save, places moved included; false for a change
+       * that was refused outright. Older viewers leave it out.
+       */
+      held?: boolean
     }
 
 /** How the window wants the deck shown. */
 export interface DeckState {
+  /** The window, as it names itself to the host; older windows leave it out. */
+  client?: string
   /** The slide to show, from 1. */
   slide: number
   mode: 'view' | 'comment' | 'edit'
@@ -357,6 +364,7 @@ export function parseDeckReport(value: unknown): DeckReport | null {
         state,
         version: version as number | null,
         undo: value.undo,
+        ...(typeof value.held === 'boolean' && { held: value.held }),
       } as const
       return value.kept === undefined ? save : { ...save, kept: parseDeckKept(value.kept) }
     }

@@ -62,6 +62,16 @@ function clampSize(size: Size, area: Rect, min: Size): Size {
   }
 }
 
+function centerIn(area: Rect, size: Size, min: Size): Rect {
+  const { width, height } = clampSize(size, area, min)
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  }
+}
+
 function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(value, high))
 }
@@ -106,9 +116,33 @@ export function matchingWorkArea(rect: Rect, workAreas: readonly Rect[]): Rect |
 }
 
 /**
+ * The saved bounds shrunk to fit `home`, moved fully inside it. A window that still spans onto
+ * another connected display keeps its position as long as both ends of its title bar are visible.
+ */
+function fitInto(home: Rect, bounds: Rect, workAreas: readonly Rect[], min: Size): Rect {
+  const size = clampSize(bounds, home, min)
+  const kept: Rect = { x: bounds.x, y: Math.max(home.y, bounds.y), ...size }
+  const spans = workAreas.some((area) => area !== home && overlapArea(kept, area) > 0)
+  const titleBarVisible = [kept.x, kept.x + kept.width - 1].every((x) => {
+    const end: Rect = { x, y: kept.y, width: 1, height: VISIBLE_STRIP.depth }
+    return workAreas.some((area) => {
+      const visible = overlap(end, area)
+      return visible.width > 0 && visible.height >= VISIBLE_STRIP.height
+    })
+  })
+  if (spans && titleBarVisible) return kept
+  return {
+    x: clamp(bounds.x, home.x, Math.max(home.x, home.x + home.width - size.width)),
+    y: clamp(bounds.y, home.y, Math.max(home.y, home.y + home.height - size.height)),
+    ...size,
+  }
+}
+
+/**
  * Where to open the window. A saved position is kept on the display with the largest visible
  * overlap so multi-monitor setups (including negative-x side monitors and menu bar/notch offsets)
- * restore onto their previous display, while disconnected monitors fall back cleanly to `primary`.
+ * restore onto their previous display, while a window from a disconnected monitor opens in the
+ * middle of `current`, the display the user is at.
  */
 export function placeWindow(
   saved: SavedWindowState | null,
@@ -116,6 +150,7 @@ export function placeWindow(
   primary: Rect,
   defaults: Size,
   min: Size,
+  current: Rect = primary,
 ): WindowPlacement {
   if (!saved) return { bounds: clampSize(defaults, primary, min), maximized: false }
   const { bounds } = saved
@@ -138,11 +173,7 @@ export function placeWindow(
   }
 
   if (home) {
-    const size = clampSize(bounds, home, min)
-    return {
-      bounds: { x: bounds.x, y: Math.max(home.y, bounds.y), ...size },
-      maximized: saved.maximized,
-    }
+    return { bounds: fitInto(home, bounds, workAreas, min), maximized: saved.maximized }
   }
 
   // Fallback for windows whose body sits on a still-connected monitor while the top edge drifted
@@ -154,25 +185,11 @@ export function placeWindow(
       bodyVisible.width >= minVisibleWidth &&
       bodyVisible.height >= Math.min(VISIBLE_STRIP.depth, bounds.height)
     ) {
-      const size = clampSize(bounds, matched, min)
-      const x =
-        bodyVisible.width >= minVisibleWidth
-          ? clamp(
-              bounds.x,
-              matched.x - size.width + minVisibleWidth,
-              matched.x + matched.width - minVisibleWidth,
-            )
-          : clamp(bounds.x, matched.x, Math.max(matched.x, matched.x + matched.width - size.width))
-      const maxTop = Math.max(matched.y, matched.y + matched.height - VISIBLE_STRIP.depth)
-      const y = clamp(bounds.y, matched.y, maxTop)
-      return {
-        bounds: { x: Math.round(x), y: Math.round(y), ...size },
-        maximized: saved.maximized,
-      }
+      return { bounds: fitInto(matched, bounds, workAreas, min), maximized: saved.maximized }
     }
   }
 
-  return { bounds: clampSize(bounds, primary, min), maximized: saved.maximized }
+  return { bounds: centerIn(current, bounds, min), maximized: saved.maximized }
 }
 
 /**
@@ -217,13 +234,7 @@ export function captureWindowState({
 
   // The remembered normal bounds live on a different display than the maximized window: re-anchor
   // the restored size inside the active display so relaunching stays on that display.
-  const size = clampSize(candidate, currentHome, min)
-  const anchored: Rect = {
-    x: Math.round(currentHome.x + (currentHome.width - size.width) / 2),
-    y: Math.round(currentHome.y + (currentHome.height - size.height) / 2),
-    width: size.width,
-    height: size.height,
-  }
+  const anchored = centerIn(currentHome, candidate, min)
   return {
     state: { bounds: anchored, maximized: true },
     nextLastNormalBounds: anchored,

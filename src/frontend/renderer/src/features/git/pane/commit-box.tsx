@@ -14,6 +14,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -23,6 +24,7 @@ import {
   EMPTY_BOX,
   generateCommitMessage,
   ghStateOf,
+  refreshGitProject,
   setLeftOut,
   setGitPaneTab,
   updateCommitBox,
@@ -30,7 +32,7 @@ import {
 } from '@renderer/stores/git'
 import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
 import { pushNow, runStep } from '../steps'
-import { afterCommit, committable, tickedFiles } from './commit-selection'
+import { afterCommit, checkCommit, planCommit } from './commit-selection'
 
 const NO_PATHS: readonly string[] = []
 
@@ -44,6 +46,7 @@ type Then = 'commit' | 'push' | 'pullRequest'
 export function CommitBox({
   status,
   files,
+  changesError = null,
   panel,
   textarea,
   repoName,
@@ -51,6 +54,8 @@ export function CommitBox({
   status: GitStatus
   /** Every changed file, null while they load. */
   files: readonly ChangedFile[] | null
+  /** Non-null when the latest `git.changes` load failed, pausing list-dependent commit actions. */
+  changesError?: string | null
   panel: string
   textarea: RefObject<HTMLTextAreaElement | null>
   /** Active repository name shown in placeholder for multi-repository projects. */
@@ -63,7 +68,8 @@ export function CommitBox({
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(projectPath)))
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
-  const [busy, setBusy] = useState<Then | null>(null)
+  const [busyState, setBusyState] = useState<{ projectPath: string; then: Then } | null>(null)
+  const busy = busyState?.projectPath === projectPath ? busyState.then : null
   const { writing, problem } = box
   const alive = useRef(true)
   useEffect(() => {
@@ -73,14 +79,22 @@ export function CommitBox({
     }
   }, [])
 
-  const ticked = files ? tickedFiles(files, leftOut) : []
-  const total = files ? committable(files).length : 0
   const blocked = !!status.operation || status.changes.conflicted > 0
   const plan = planSync(status, gh)
   const pushable = pushTargetOf(status) !== null && plan.push.reason !== 'diverged'
   const prOffer =
     pushable && !pr && !!status.remote?.github && gh === 'ready' && status.defaultBranch !== null
   const message = box.message.trim()
+  const commitPlan = planCommit({
+    files,
+    changesError,
+    leftOut,
+    message,
+    blocked,
+    running: running !== null,
+  })
+  const { ticked, total } = commitPlan
+  const changesUnavailable = !files || changesError !== null
 
   // 打开 Git 面板或切换仓库时清理陈旧的生成/提交报错，不自动触发生成请求。
   useEffect(() => {
@@ -88,34 +102,65 @@ export function CommitBox({
   }, [projectPath])
 
   const write = async (): Promise<void> => {
-    if (busy || ticked.length === 0) return
-    await generateCommitMessage(
-      projectPath,
-      ticked.map((file) => file.path),
-      { isVisible: () => alive.current },
-    )
+    if (busy || changesUnavailable || commitPlan.paths.length === 0) return
+    await generateCommitMessage(projectPath, commitPlan.paths, {
+      isVisible: () => alive.current,
+    })
   }
 
-  const reason = blocked
-    ? t(`sync.step.${stepOf(status)}`)
-    : ticked.length === 0
-      ? t('pane.box.tickFiles')
-      : message === ''
-        ? t('pane.box.writeMessage')
-        : running
-          ? t('sync.waiting')
-          : null
+  const reason =
+    commitPlan.blockReason === 'blocked'
+      ? t(`sync.step.${stepOf(status)}`)
+      : commitPlan.blockReason === 'changesError'
+        ? (changesError ? lastLine(changesError) || changesError : '') || t('pane.stale')
+        : commitPlan.blockReason === 'noFiles'
+          ? t('pane.box.tickFiles')
+          : commitPlan.blockReason === 'emptyMessage'
+            ? t('pane.box.writeMessage')
+            : commitPlan.blockReason === 'running'
+              ? t('sync.waiting')
+              : null
   const commit = async (then: Then): Promise<void> => {
-    if (reason !== null || busy || writing || !files) return
-    setBusy(then)
+    if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
+    setBusyState({ projectPath, then })
     updateCommitBox(projectPath, { problem: null })
-    const paths = ticked.map((file) => file.path)
+    const settle = (): void => {
+      if (alive.current) {
+        setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
+      }
+    }
+    const refuse = (why: string): void => {
+      settle()
+      updateCommitBox(projectPath, { problem: why })
+    }
+    const leftOutNow = (): readonly string[] =>
+      useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
+    // Another git client or an agent may have staged, renamed or undone files since the list was
+    // read, so what the user saw ticked is checked against the changes as they are now.
+    let now: ChangedFile[]
+    try {
+      now = await host('git.changes', { projectPath })
+    } catch (failure) {
+      refuse(errorMessage(failure))
+      return
+    }
+    const check = checkCommit(ticked, now, leftOutNow())
+    if (check.kind !== 'ok') {
+      refuse(
+        check.kind === 'split'
+          ? t('pane.box.splitPath', { path: check.path })
+          : t('pane.box.filesChanged'),
+      )
+      refreshGitProject(projectPath)
+      return
+    }
+    const { paths } = check
     const done = await runStep(
       projectPath,
       { kind: 'commit', message, paths },
       { quietFailure: true, noNext: then !== 'commit' },
     )
-    if (alive.current) setBusy(null)
+    settle()
     if (!done) {
       updateCommitBox(projectPath, {
         problem: useGitStore.getState().failed[projectPath]?.log ?? '',
@@ -123,7 +168,7 @@ export function CommitBox({
       return
     }
     updateCommitBox(projectPath, { ...EMPTY_BOX })
-    setLeftOut(projectPath, afterCommit(files, leftOut, paths))
+    setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
     if (then !== 'commit') void pushNow(projectPath)
     if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
   }
@@ -163,7 +208,7 @@ export function CommitBox({
                 variant="quiet"
                 size="icon-xs"
                 aria-label={t('dialog.commit.write')}
-                disabled={ticked.length === 0 || !!busy || writing}
+                disabled={ticked.length === 0 || !!busy || writing || changesUnavailable}
                 onClick={() => void write()}
                 className="absolute top-0.5 right-0.5 text-tertiary"
               />

@@ -8,8 +8,7 @@ import type { SessionCore } from './core'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import type { SessionParts } from './parts'
-import { effectiveRecordTitle } from './titles'
-import { unknownSession } from './turn-errors'
+import { unknownSession } from './notices'
 
 export class SessionUpstreamTitles {
   /** Serialized, coalesced upstream title sync runners per session id. */
@@ -38,7 +37,7 @@ export class SessionUpstreamTitles {
       record.titleSource === 'given' ||
       (options?.includeAgent === true && record.titleSource === 'agent')
     if (!hasOwnedTitle) return null
-    return effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+    return this.core.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
   }
 
   syncInitialUpstreamTitle(live: Live, options?: { includeAgent?: boolean }): void {

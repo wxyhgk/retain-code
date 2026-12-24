@@ -1,7 +1,8 @@
-// The composer's chips: the leading command as marks the caret can enter, so Backspace turns it
-// back into text one letter at a time, and mentions and links as atomic widgets the caret steps
-// over and Backspace deletes whole. A mention or link being typed stays text until the caret
-// leaves it. A chip never spans lines, so an edit looks for chips again on the lines it touched.
+// The composer's chips: a leading command as marks the caret can enter, so Backspace turns it
+// back into text one letter at a time, and commands that stack, mentions and links as atomic
+// widgets the caret steps over and Backspace deletes whole. One being typed stays text until the
+// caret leaves it. A chip never spans lines, so an edit looks for chips again on the lines it
+// touched.
 
 import {
   Annotation,
@@ -30,6 +31,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { findSessionMentionTokens } from '@shared/bot-session-mentions'
 import { inlineCodeSpans } from '@shared/git'
+import { findModelMentionTokens, formatModelMentionInlineMarker } from '@shared/model-mentions'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
@@ -46,13 +48,13 @@ import {
   isFenceDelimiterLine,
   isInsideCodeFence,
 } from './github-picker'
-import { findSortedSkillTokens, slashAt, sortSkillNames } from './slash'
+import { findSortedSkillTokens, leadingCommands, slashAt, sortSkillNames } from './slash'
 
 export interface ChipHooks extends ChipContext {
   /** The pointer rests on a chip, or left the one it was on. */
   onHover?: (chip: Chip | null, element: HTMLElement | null) => void
-  /** A chip was clicked. */
-  onOpen?: (chip: Chip) => void
+  /** A chip was clicked; `meta` carries its DOM element and optional sub-part (`model` | `mode`). */
+  onOpen?: (chip: Chip, meta?: { element: HTMLElement; part?: string }) => void
   /** One link was pasted, now at `from` to `to`. */
   onLinkPasted?: (from: number, to: number) => void
   /** The draft attachments the text's mentions stand for, by key, whenever that changes. */
@@ -332,6 +334,21 @@ const linkBoundaryInputHandler = EditorView.inputHandler.of((view, from, to, tex
   return true
 })
 
+/**
+ * Deleting the first of the commands that stack takes the space after it too, however it is
+ * deleted: a command counts only at the very start, so the space would turn the next one to text.
+ */
+const stackedLeadFilter = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('delete')) return tr
+  const stackable = tr.startState.facet(chipHooks)?.stackable
+  if (!stackable || stackable.length === 0) return tr
+  const spaces = / +(?=\/)/y.exec(tr.newDoc.line(1).text)?.[0].length ?? 0
+  if (spaces === 0 || leadingCommands(tr.newDoc.line(1).text.slice(spaces), stackable).length === 0)
+    return tr
+  if (leadingCommands(tr.startState.doc.line(1).text, stackable).length === 0) return tr
+  return [tr, { changes: { from: 0, to: spaces }, sequential: true }]
+})
+
 const roots = new WeakMap<HTMLElement, Root>()
 
 class ChipWidget extends WidgetType {
@@ -390,7 +407,12 @@ class ChipWidget extends WidgetType {
 /** Whether two chips draw the same, wherever they are in the text. */
 function sameChip(a: Chip, b: Chip): boolean {
   if (a.kind === 'command' || b.kind === 'command') {
-    return a.kind === b.kind && 'name' in a && 'name' in b && a.name === b.name
+    return (
+      a.kind === 'command' &&
+      b.kind === 'command' &&
+      a.name === b.name &&
+      a.stackable === b.stackable
+    )
   }
   if (a.kind === 'skill' || b.kind === 'skill') {
     return a.kind === 'skill' && b.kind === 'skill' && a.name === b.name
@@ -417,6 +439,21 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.session.title === b.session.title &&
       a.session.projectName === b.session.projectName &&
       a.session.hostId === b.session.hostId
+    )
+  }
+  if (a.kind === 'model' || b.kind === 'model') {
+    return (
+      a.kind === 'model' &&
+      b.kind === 'model' &&
+      a.model.id === b.model.id &&
+      a.model.agentId === b.model.agentId &&
+      a.model.agentName === b.model.agentName &&
+      a.model.modelId === b.model.modelId &&
+      a.model.modelName === b.model.modelName &&
+      a.model.effort === b.model.effort &&
+      a.model.effortLabel === b.model.effortLabel &&
+      a.model.mode === b.model.mode &&
+      a.model.modeLabel === b.model.modeLabel
     )
   }
   if (a.kind === 'bot' || b.kind === 'bot') {
@@ -453,7 +490,7 @@ interface Drawn {
 const within = (chip: { from: number; to: number }, range: { from: number; to: number } | null) =>
   !!range && range.from <= chip.from && range.to >= chip.to && range.to > range.from
 
-/** The chips on one line; only the first line can start with an exclusive command. */
+/** The chips on one line; only the first line can start with commands. */
 function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] {
   const githubRepo = inCodeFence ? null : (hooks.githubRepo ?? null)
   const githubRepos = inCodeFence ? undefined : hooks.githubRepos
@@ -467,6 +504,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
           resolve: hooks.resolve,
           ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
           ...(hooks.resolveSession ? { resolveSession: hooks.resolveSession } : {}),
+          ...(hooks.resolveModel ? { resolveModel: hooks.resolveModel } : {}),
           githubRepo,
           githubRepos,
         }
@@ -639,18 +677,13 @@ function draw(
   const widgets = []
   const chips: Chip[] = []
   for (const chip of found) {
-    if (chip.kind === 'command') {
+    // One being typed stays text in the command's color until the caret leaves it.
+    const typed = !!typing && typing.from < chip.to && typing.to > chip.from
+    if (chip.kind === 'command' && (!chip.stackable || typed)) {
       marks.push(commandMark.range(chip.from, chip.to), slashMark.range(chip.from, chip.from + 1))
       continue
     }
-    if (
-      chip.kind !== 'quote' &&
-      chip.kind !== 'session' &&
-      typing &&
-      typing.from < chip.to &&
-      typing.to > chip.from
-    )
-      continue
+    if (typed && chip.kind !== 'quote' && chip.kind !== 'session') continue
     if (chip.kind === 'link') {
       let kept = false
       plain.between(chip.from, chip.to, (from, to) => {
@@ -872,10 +905,12 @@ const chipPlugin = ViewPlugin.fromClass(
       const rescan =
         refreshed ||
         hooks?.commands !== before?.commands ||
+        hooks?.stackable !== before?.stackable ||
         hooks?.skills !== before?.skills ||
         hooks?.resolve !== before?.resolve ||
         hooks?.resolveQuote !== before?.resolveQuote ||
         hooks?.resolveSession !== before?.resolveSession ||
+        hooks?.resolveModel !== before?.resolveModel ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
         hooks?.githubRepo?.repo !== before?.githubRepo?.repo ||
         hooks?.githubRepos !== before?.githubRepos
@@ -961,17 +996,26 @@ const chipPlugin = ViewPlugin.fromClass(
       const hooks = this.view.state.facet(chipHooks)
       const resolveQuote = hooks?.resolveQuote
       const resolveSession = hooks?.resolveSession
-      if (!resolveQuote && !resolveSession) return false
+      const resolveModel = hooks?.resolveModel
+      if (!resolveQuote && !resolveSession && !resolveModel) return false
       const raw = this.view.state.doc.sliceString(sel.from, sel.to)
       const matchedQuotes = resolveQuote ? findQuoteTokens(raw, resolveQuote) : []
       const matchedSessions = resolveSession ? findSessionMentionTokens(raw, resolveSession) : []
-      if (matchedQuotes.length === 0 && matchedSessions.length === 0) return false
+      const matchedModels = resolveModel ? findModelMentionTokens(raw, resolveModel) : []
+      if (matchedQuotes.length === 0 && matchedSessions.length === 0 && matchedModels.length === 0)
+        return false
       const quotes = matchedQuotes.map((item) => item.quote)
       let plain = matchedQuotes.length > 0 ? serializeComposerQuotes(raw, quotes) : raw
       if (matchedSessions.length > 0 && resolveSession) {
         plain = plain.replace(/\[\[session:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
           const found = resolveSession(id)
           return found ? `"${found.title}"` : full
+        })
+      }
+      if (matchedModels.length > 0 && resolveModel) {
+        plain = plain.replace(/\[\[model:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
+          const found = resolveModel(id)
+          return found ? formatModelMentionInlineMarker(found) : full
         })
       }
       event.clipboardData.setData('text/plain', plain)
@@ -1006,8 +1050,9 @@ const chipPlugin = ViewPlugin.fromClass(
         }
         const hooks = this.view.state.facet(chipHooks)
         if (!hooks?.onOpen) return false
+        const part = target?.closest<HTMLElement>('[data-chip-part]')?.dataset.chipPart
         event.preventDefault()
-        hooks.onOpen(chip)
+        hooks.onOpen(chip, { element, ...(part ? { part } : {}) })
         return true
       },
       click(event) {
@@ -1054,6 +1099,7 @@ export function chips(): Extension {
     plainLinks,
     lastPastedLink,
     linkPasteFilter,
+    stackedLeadFilter,
     linkBoundaryInputHandler,
     chipPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(chipPlugin)?.drawn.atomic ?? RangeSet.empty),

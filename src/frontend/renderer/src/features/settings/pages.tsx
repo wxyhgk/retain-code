@@ -1,9 +1,11 @@
 import { useMemo, type ReactNode } from 'react'
 import {
-  BotIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
+  Cursor01Icon,
+  Globe02Icon,
   HardDriveIcon,
+  LayoutLeftIcon,
   SquareLock02Icon,
   WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
@@ -11,45 +13,41 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
-import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
+import { useMigrationSection } from './migration-section'
 import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
 import { useProjectConfigSection } from './project-config-section'
 import { useProvidersSection } from './providers/providers-section'
 import { useRolesSection } from './roles/roles-section'
 import { PartPage } from './part-page'
 import { ItemLine, ItemRow } from './rows'
-import {
-  useAboutSection,
-  useAccountSection,
-  useAgentsSection,
-  useAppearanceSection,
-  useArchivedSection,
-  useArtifactsSection,
-  useControlTreeSection,
-  useBrowserSection,
-  useConversationSection,
-  useGeneralSection,
-  useGitSection,
-  useHarnessesSection,
-  useHostsSection,
-  useNotificationsSection,
-  useRemoteSection,
-  useSharingSection,
-  useTerminalSection,
-  useUpdatesSection,
-  useUsageSection,
-} from './section-defs'
+import { useControlTreeSection } from './control-tree-section-def'
+import { useRemoteSection } from './remote-section-def'
+import { useAboutSection, useUpdatesSection } from './updates-section-def'
+import { useAccountSection, useUsageSection } from './account-section-def'
+import { useAgentsSection, useHarnessesSection } from './agents-section-def'
+import { useAppearanceSection } from './appearance-section-def'
+import { useArchivedSection } from './archived-section-def'
+import { useArtifactsSection } from './artifacts-section-def'
+import { useBrowserSection } from './browser-section-def'
+import { useConversationSection } from './conversation-section-def'
+import { useGeneralSection } from './general-section-def'
+import { useGitSection, useTerminalSection } from './terminal-section-def'
+import { useHostsSection } from './hosts-section-def'
+import { useNotificationsSection } from './notifications-section-def'
+import { useSharingSection } from './sharing-section-def'
 import { useShortcutsSection } from './shortcuts-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 import { useSyncSection } from './sync-section-def'
+import { BotMcpToolGrants } from './bot-mcp-tools'
 import { useSystemPermissionsSection } from './system-permissions-section'
 
 /** The rows with these ids, in this order. */
@@ -152,7 +150,7 @@ function linkRow(
           name={text.name}
           onOpen={() => openSettingsItem(page, target.id)}
         >
-          {text.description && <ItemLine>{text.description}</ItemLine>}
+          {text.description && <ItemLine wrap>{text.description}</ItemLine>}
         </ItemRow>
       )
     },
@@ -277,6 +275,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const harnesses = useHarnessesSection()
   const providers = useProvidersSection()
   const memory = useMemorySection()
+  const migration = useMigrationSection()
   const usage = useUsageSection()
   const git = useGitSection()
   const terminal = useTerminalSection()
@@ -289,6 +288,9 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const controlTree = useControlTreeSection()
   const sharing = useSharingSection()
   const advanced = useAdvancedSection()
+  const rememberedSiteCount = useSettingsStore(
+    (s) => Object.keys(s.settings.thread.alwaysOpenIn).length,
+  )
 
   return useMemo(() => {
     const group = (
@@ -305,37 +307,61 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     const generalPage: SectionDef = {
       ...general,
       rows: [
+        ...take(general, ['web-lock', 'web-lock-timeout']),
         ...under(group('language', t('general.groups.language')), take(general, ['language'])),
         ...under(
-          // Keeps the note that remote access holds Kettu on in the background.
+          group('startup', t('general.groups.startup')),
+          take(general, ['open-at-login', 'restore', 'auto-resume-after-update']),
+        ),
+        ...under(
+          // Keeps the note on what remote access and the tray icon rule out.
           {
-            ...general.rows.find((r) => r.id === 'background')?.group,
-            id: 'startup',
-            label: t('general.groups.startup'),
+            ...general.rows.find((r) => r.id === (isMac ? 'background' : 'close-window'))?.group,
+            id: 'window',
+            label: t('general.groups.window'),
           },
-          take(general, [
-            'open-at-login',
-            'restore',
-            'auto-resume-after-update',
-            'background',
-            'confirm-quit',
-          ]),
+          [
+            ...take(appearance, ['always-on-top']),
+            ...take(general, ['background', 'close-window', 'confirm-quit']),
+          ],
         ),
       ],
     }
 
-    const trayRow = take(general, ['tray-icon'])
+    const isLayoutRow = (row: RowDef) => row.group?.id === 'sidebar' || row.group?.id === 'toolbar'
+
+    const trayRow = take(general, ['tray-icon']).map((row) => ({
+      ...row,
+      searchOnly: true,
+    }))
     const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
     const appearancePage: SectionDef = {
       ...appearance,
       rows: appearance.rows.flatMap((row) => {
-        if (['conversation-width', 'code-block-wrap', 'code-block-expand'].includes(row.id))
+        if (
+          isLayoutRow(row) ||
+          ['conversation-width', 'code-block-wrap', 'code-block-expand', 'always-on-top'].includes(
+            row.id,
+          )
+        ) {
           return []
+        }
         if (row.id === 'tray-icon-style' && trayStyle?.group) {
           return [...under(trayStyle.group, trayRow), row]
         }
         return [row]
       }),
+    }
+
+    const layoutPage: SectionDef = {
+      id: 'layout',
+      title: t('sections.layout'),
+      description: t('pages.layout'),
+      icon: LayoutLeftIcon,
+      rows: [
+        ...appearance.rows.filter((row) => row.group?.id === 'sidebar'),
+        ...appearance.rows.filter((row) => row.group?.id === 'toolbar'),
+      ],
     }
 
     const display = group('display', t('conversation.groups.display'))
@@ -348,11 +374,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               ...take(general, ['send-key', 'running-send']),
               ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
               ...take(general, ['new-session-list']),
+              ...take(conversation, ['indicators', 'prompt-suggestions']),
             ])
           : []),
         ...under(display, [
+          ...take(general, ['thought-expand']),
+          ...take(conversation, ['thinking-translation-model', 'auto-translate-thoughts']),
           ...take(general, [
-            'thought-expand',
             'auto-expand-tools',
             'auto-expand-depth',
             'auto-collapse-after-turn',
@@ -362,21 +390,20 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
         ]),
         ...take(conversation, [
+          'session-titles',
+          'session-title-constraints',
+          'localize-upstream-titles',
           'board-placement',
           'auto-hide-floating-board',
           'new-session-board',
           'guided-questions',
-        ]),
-        ...under(group('prompt-cache', t('conversation.groups.promptCache')), [
-          ...take(general, ['prompt-cache-drop-notice']),
-          ...take(conversation, ['prompt-cache-expiry-notice']),
+          'archive-inactive',
         ]),
       ],
     }
 
-    // Pushing sync through the relay to devices online is set with the other ways to reach them.
+    // Pushing sync through the relay is controlled inside Remote control › Relay.
     const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
-    const relayPush = sync.rows.filter(isRelayPush)
     const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
 
     const storageGroup = group('cloud-storage', t('account.groups.storage'))
@@ -391,7 +418,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(cloudOff ? [] : without(account, ['storage'])),
         ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
         ...(cloudOff ? [] : edge(account, 'footer')),
-        ...take(general, ['cloud', 'other-connections']),
+        ...take(general, ['cloud', 'marketplace-catalog', 'other-connections']),
         ...(showSync
           ? [
               linkRow(
@@ -409,9 +436,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       showSync ? [syncPage] : [],
     )
 
+    const isBrowserSiteRow = (row: RowDef) =>
+      row.id === 'allowed-sites' || row.id.startsWith('site-') || row.id === 'remembered-sites'
+
     const browserPage: SectionDef = {
       ...browser,
-      rows: without(browser, ['proxy', 'allowed-sites']),
+      rows: browser.rows.filter((row) => row.id !== 'proxy' && !isBrowserSiteRow(row)),
     }
 
     // ---- The host's
@@ -422,25 +452,17 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         description: remote.description,
         icon: ComputerPhoneSyncIcon,
       },
-      [
-        ...part(remote),
-        // What this client connects to: another host's page leaves it out.
-        ...here(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
-        ...here(part(hosts)),
-      ],
-      [remote, hosts],
+      part(remote),
+      [remote],
     )
 
+    const defaultGroup = group('sessions', t('agents.groups.default'))
     const limits = group('limits', t('agents.groups.limits'))
     const started = agents.rows.find((r) => r.id === 'started-working')?.group
-    const agentRows = agents.rows.filter(
-      (r) =>
-        !r.id.startsWith('workflow-') &&
-        !r.id.startsWith('bots-') &&
-        r.id !== 'strict-permissions' &&
-        r.id !== 'agent-passwords' &&
-        r.id !== 'continue-after-limit',
-    )
+    const agentListRows = agents.rows.filter((r) => r.group?.id === 'agents')
+    const startedRows = agents.rows.filter((r) => r.id.startsWith('started-'))
+    const idleRows = agents.rows.filter((r) => r.group?.id === 'idle-sessions')
+    const userCommandsRows = agents.rows.filter((r) => r.id === 'user-commands')
     const agentsPage = joined(
       {
         id: 'agents',
@@ -450,38 +472,31 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(agents.footer ? { footer: agents.footer } : {}),
       },
       [
-        ...agentRows.flatMap((row) =>
-          row.id === 'started-unarchived' && started
-            ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
-            : [row],
-        ),
+        ...agentListRows,
+        ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
+        ...startedRows,
+        ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
         ...under(limits, [
           ...take(agents, ['continue-after-limit']),
           ...take(conversation, ['auto-switch-account-on-limit']),
         ]),
+        ...idleRows,
+        ...userCommandsRows,
       ],
       [agents],
     )
 
+    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
+    const botsGroup = botsRows[0]?.group ?? group('bots', t('agents.bots.group'))
     const workflowsPage: SectionDef = {
       id: 'workflows',
       title: t('sections.workflows'),
       description: t('pages.workflows', onHost),
       icon: WorkflowSquare03Icon,
-      rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
-    }
-
-    const botsPage: SectionDef = {
-      id: 'bots',
-      title: t('sections.bots'),
-      description: t('pages.bots', onHost),
-      icon: BotIcon,
       rows: [
-        ...agents.rows.filter((r) => r.id.startsWith('bots-')),
-        ...under(
-          group('work', t('bots.groups.work')),
-          take(conversation, ['auto-archive-finished-bot-work']),
-        ),
+        ...agents.rows.filter((r) => r.id.startsWith('workflow-')),
+        ...botsRows,
+        ...under(botsGroup, take(conversation, ['auto-archive-finished-bot-work'])),
       ],
     }
 
@@ -495,17 +510,123 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       },
       [
         ...under(
-          group('git', git.title, { description: git.description }),
-          take(git, ['git', 'gh', 'fetch']),
+          group('git', t('git.groups.gitAndGithub'), { description: git.description }),
+          take(git, ['git', 'gh', 'fetch', 'autofix-max-failures']),
         ),
-        ...under(
-          worktrees,
-          take(git, ['new-session-workspace', 'worktree-root', 'autofix-max-failures']),
-        ),
+        ...under(worktrees, take(git, ['new-session-workspace', 'worktree-root'])),
         ...headed(terminal.rows, 'terminal', terminal.title),
-        ...part(sshServers, headed(sshServers.rows, 'ssh-servers', sshServers.title)),
       ],
-      [git, terminal, sshServers],
+      [git, terminal],
+    )
+
+    const allowedAppsRows = computerUse.rows.filter((row) => row.group?.id === 'allowed-apps')
+    const allowedAppsCount = allowedAppsRows.filter((row) => row.id.startsWith('app-')).length
+    const allowedAppsPage: SectionDef = {
+      id: 'always-allow-apps' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.apps.name'),
+      description: t('permissions.alwaysAllow.apps.description'),
+      icon: Cursor01Icon,
+      rows: allowedAppsRows,
+    }
+
+    const browserAllowedSiteRows = browser.rows.filter(
+      (row) => row.id === 'allowed-sites' || row.id.startsWith('site-'),
+    )
+    const browserRememberedRows = take(browser, ['remembered-sites'])
+    const allowedSitesCount =
+      (isWeb ? 0 : browserAllowedSiteRows.filter((row) => row.id.startsWith('site-')).length) +
+      rememberedSiteCount
+    const allowedSitesPage: SectionDef = {
+      id: 'always-allow-sites' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.sites.name'),
+      description: t('permissions.alwaysAllow.sites.description'),
+      icon: Globe02Icon,
+      rows: [
+        ...(isWeb ? [] : browserAllowedSiteRows),
+        ...(browserRememberedRows.length > 0
+          ? browserRememberedRows
+          : isWeb
+            ? [
+                {
+                  id: 'remembered-sites',
+                  setting: 'browser.remembered-sites',
+                  group: group('remembered-sites', t('browser.rememberedSites.name')),
+                  layout: 'custom' as const,
+                  render: () => <p className="ui-ss-empty">{t('permissions.alwaysAllow.none')}</p>,
+                } satisfies RowDef,
+              ]
+            : []),
+      ],
+    }
+
+    const allowedDevicesCount = devices.rows.filter((row) => row.id.startsWith('device-')).length
+    const allowedDevicesPage: SectionDef = {
+      ...devices,
+      id: 'always-allow-devices' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.devices.name'),
+      description: t('permissions.alwaysAllow.devices.description'),
+    }
+
+    const artifactConsentRows = without(artifacts, ['document-project-files'])
+    const artifactConsentsCount = artifactConsentRows.filter((row) =>
+      row.id.startsWith('consent-'),
+    ).length
+    const artifactConsentsPage: SectionDef = {
+      ...artifacts,
+      id: 'always-allow-artifacts' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.artifacts.name'),
+      description: t('permissions.alwaysAllow.artifacts.description'),
+      rows: artifactConsentRows,
+    }
+
+    const projectConfigCount = projectConfig.rows.filter((row) => !row.searchOnly).length
+    const projectConfigPage: SectionDef = {
+      ...projectConfig,
+      id: 'always-allow-project-config' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.projectConfig.name'),
+      description: t('permissions.alwaysAllow.projectConfig.description'),
+    }
+
+    const alwaysAllowGroup = group('always-allow', t('permissions.groups.alwaysAllow'))
+    const alwaysAllowRow = (
+      id: string,
+      setting: SettingId,
+      target: SectionDef,
+      count: number,
+      localOnly?: boolean,
+    ): RowDef => ({
+      id,
+      setting,
+      group: alwaysAllowGroup,
+      ...(localOnly ? { here: true } : {}),
+      layout: 'custom',
+      item: {
+        name: target.title,
+        description: target.description,
+      },
+      open: () => openSettingsItem('permissions', target.id),
+      render: () => (
+        <ItemRow
+          item={id}
+          label={target.title}
+          tile={<Icon icon={target.icon} size={18} />}
+          name={target.title}
+          right={
+            <span className="k-always-allow-count k-num">
+              {count > 0 ? count : t('permissions.alwaysAllow.none')}
+            </span>
+          }
+          onOpen={() => openSettingsItem('permissions', target.id)}
+        >
+          {target.description && <ItemLine wrap>{target.description}</ItemLine>}
+        </ItemRow>
+      ),
+    })
+
+    const computerUseMainRows = computerUse.rows.filter(
+      (row) =>
+        row.group?.id !== 'allowed-apps' &&
+        !(systemPermissions && (row.id === 'accessibility' || row.id === 'screen-recording')),
     )
 
     const permissionsPage = joined(
@@ -526,25 +647,65 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               headed(systemPermissions.rows, 'system', systemPermissions.title),
             )
           : []),
-        ...part(
-          computerUse,
-          headed(
-            // A Mac lists its permissions once, above.
-            without(computerUse, systemPermissions ? ['accessibility', 'screen-recording'] : []),
-            'computer-use',
-            computerUse.title,
-          ),
-        ),
+        ...part(computerUse, headed(computerUseMainRows, 'computer-use', computerUse.title)),
         ...under(
           group('agents', t('permissions.groups.agents')),
           take(agents, ['agent-passwords']),
         ),
-        ...part(projectConfig),
-        ...here(take(browser, ['allowed-sites'])),
-        ...here(part(devices)),
-        ...part(artifacts, without(artifacts, ['document-project-files'])),
+        ...under(group('bot-mcp-tools', t('botMcpTools.group')), [
+          {
+            id: 'bot-mcp-tools',
+            setting: 'bots.mcp-tools',
+            layout: 'custom',
+            render: () => <BotMcpToolGrants />,
+          },
+        ]),
+        alwaysAllowRow(
+          'always-allow-sites',
+          'browser.allowed-sites',
+          allowedSitesPage,
+          allowedSitesCount,
+          true,
+        ),
+        alwaysAllowRow(
+          'always-allow-devices',
+          'devices.allowed-devices',
+          allowedDevicesPage,
+          allowedDevicesCount,
+          true,
+        ),
+        alwaysAllowRow(
+          'always-allow-apps',
+          'computer-use.allowed-apps',
+          allowedAppsPage,
+          allowedAppsCount,
+        ),
+        alwaysAllowRow(
+          'always-allow-artifacts',
+          'artifacts.page-permissions',
+          artifactConsentsPage,
+          artifactConsentsCount,
+        ),
+        alwaysAllowRow(
+          'always-allow-project-config',
+          'project-config.permissions',
+          projectConfigPage,
+          projectConfigCount,
+        ),
+        ...here(pageRows('permissions', allowedSitesPage)),
+        ...here(pageRows('permissions', allowedDevicesPage)),
+        ...pageRows('permissions', allowedAppsPage),
+        ...pageRows('permissions', artifactConsentsPage),
+        ...pageRows('permissions', projectConfigPage),
       ],
       [systemPermissions, computerUse, projectConfig, devices, artifacts],
+      [
+        allowedSitesPage,
+        allowedDevicesPage,
+        allowedAppsPage,
+        artifactConsentsPage,
+        projectConfigPage,
+      ],
     )
 
     const artifactsPage = joined(
@@ -554,20 +715,17 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         description: t('pages.artifactsSection'),
         icon: artifacts.icon,
       },
-      [
-        {
-          id: 'builtin-mcp',
-          setting: 'artifacts.builtin-mcp',
-          group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
-          render: () => <ArtifactsBuiltinMcpControl />,
-        },
-        ...take(artifacts, ['document-project-files']),
-        ...part(sharing),
-      ],
+      [...take(artifacts, ['document-project-files']), ...part(sharing)],
       [artifacts, sharing],
     )
 
     const sessionsGroup = group('sessions', t('storage.groups.sessions'))
+    const importGroup = group('import', t('storage.groups.import'), {
+      // The part says so itself while the host cannot migrate from other tools.
+      description: migration.rows[0]?.group?.description ?? t('storage.import.description'),
+    })
+    const usageGroup = group('usage', t('storage.groups.usage'))
+    const dangerGroup = group('danger', t('advanced.groups.danger'))
     const storagePage = joined(
       {
         id: 'storage',
@@ -578,14 +736,20 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
         ...pageRows('storage', archived),
-        ...under(sessionsGroup, take(advanced, ['scratch-root'])),
-        // The space Kettu takes heads itself; the data folder sits under it.
+        ...under(sessionsGroup, take(advanced, ['scratch-root', 'scratch-session-subdirs'])),
+        ...under(importGroup, without(migration, ['migration-cache'])),
+        ...under(usageGroup, take(usage, ['from-computer', 'token-unit', 'sidebar'])),
+        ...usage.rows.filter((r) => r.id.startsWith('logs-')),
+        // The space Kettu takes heads itself; the data folder and migrator cache sit under it.
         ...take(advanced, ['storage']),
-        ...under(
-          group('space', t('storage.groups.space'), { unlabeled: true }),
-          take(advanced, ['data-folder']),
-        ),
-        ...take(advanced, ['remove-sessions']),
+        ...under(group('space', t('storage.groups.space'), { unlabeled: true }), [
+          ...take(advanced, ['data-folder']),
+          ...take(migration, ['migration-cache']),
+        ]),
+        ...under(dangerGroup, [
+          ...take(usage, ['clear-record']),
+          ...take(advanced, ['remove-sessions']),
+        ]),
       ],
       [archived],
       [archived],
@@ -605,6 +769,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...without(advanced, [
           'proxy',
           'scratch-root',
+          'scratch-session-subdirs',
           'data-folder',
           'storage',
           'remove-sessions',
@@ -616,26 +781,27 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         generalPage,
         appearancePage,
+        layoutPage,
         conversationPage,
         notifications,
         shortcuts,
-        accountPage,
         browserPage,
+        accountPage,
+        hosts,
       ],
       [
-        remotePage,
         agentsPage,
         roles,
         harnesses,
         providers,
         memory,
         workflowsPage,
-        botsPage,
         devtoolsPage,
-        permissionsPage,
         controlTree,
         artifactsPage,
-        usage,
+        remotePage,
+        sshServers,
+        permissionsPage,
         storagePage,
         advancedPage,
       ],
@@ -664,6 +830,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     harnesses,
     providers,
     memory,
+    migration,
     usage,
     git,
     terminal,
@@ -676,5 +843,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     controlTree,
     sharing,
     advanced,
+    rememberedSiteCount,
   ])
 }

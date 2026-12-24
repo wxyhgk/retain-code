@@ -1,42 +1,25 @@
 // The devices and terminals the sessions' agents use through main, and the ones a user shares with
 // a session.
 
-import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
-import { writeLog } from '@shared/log/process-log'
-import type { PortErrorCode } from '@shared/port-rpc'
+import type { DeviceCall, DeviceCallAnswer, DeviceLeaseHolder } from '@shared/device-agent'
 import { PRODUCT_NAME } from '@shared/product'
-import { projectScriptCommandProblem } from '@shared/project-scripts'
-import type { PortDevice } from '@shared/remote/device'
-import {
-  replyRunNotice,
-  type TerminalCall,
-  type TerminalCallAnswer,
-  type TerminalCallErrorCode,
-} from '@shared/terminal-agent'
+import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import type { UserContent } from '@shared/thread'
 import { HostError } from '../errors'
-import { t } from '../i18n'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
-
-const REPLY_RUN_ERRORS: Record<TerminalCallErrorCode, PortErrorCode> = {
-  not_found: 'not_found',
-  restricted: 'restricted',
-  not_allowed: 'terminal_not_allowed',
-  stopped: 'busy',
-  unavailable: 'unavailable',
-  failed: 'conflict',
-}
-
-function sharedWith(shared: Map<string, string | null>, id: string, sessionId: string): boolean {
-  const to = shared.get(id)
-  return to !== undefined && (to === null || to === sessionId)
-}
+import { fromDevice, sharedWith } from './helpers'
+import { pluginOfCaller } from '@shared/plugin-caller'
+import { isExternalStarter } from '@shared/external-mcp'
+import { isWorkingSessionStatus } from '@shared/bots'
+import { hasActiveBackgroundWork } from '@shared/agent-host'
 
 export class HostSurfaces {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
+
+  /** Set once the stored sessions are read; until then none counts as ended. */
+  sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
@@ -72,98 +55,68 @@ export class HostSurfaces {
     this.core.sessions.controlHandedBack(sessionId, 'device', durationMs)
   }
 
-  /**
-   * The user's Run on a shell code block of a session's reply: a new terminal of the session's
-   * agent runs it, the way the agent's own terminal tool does, and unless `notify` is false the
-   * session is told which, queued while a turn runs. A subagent's reply runs for the session it
-   * runs under, which has the terminals and takes prompts.
-   */
-  async runReplyCommand(
-    params: { sessionId: string; command: string; notify: boolean },
-    portId: string,
-    device: PortDevice | null,
-  ): Promise<{ terminalId: string; notified: boolean }> {
-    const sessionId = this.core.sessions.browserSession(params.sessionId)
-    const agentId = sessionId ? this.core.sessions.sessionAgent(sessionId) : null
-    if (!sessionId || !agentId) throw new HostError('not_found', t('session.notFound'))
-    const folder =
-      this.core.sessions.sessionFolder(sessionId) ?? this.core.sessions.sessionProject(sessionId)
-    if (!folder) throw new HostError('restricted', t('hostError.noFolder'))
-    const answer = await this.terminalCall({
-      kind: 'reply',
-      sessionId,
-      agentId,
-      folder,
-      command: params.command,
-      fromDevice: device !== null,
-    })
-    if ('error' in answer) {
-      throw new HostError(REPLY_RUN_ERRORS[answer.error.code], answer.error.message)
-    }
-    if (answer.result.kind !== 'terminal') throw new HostError('internal', 'No terminal opened')
-    const terminalId = answer.result.terminal.id
-    if (!params.notify) return { terminalId, notified: false }
-    try {
-      const text = replyRunNotice(terminalId, params.command)
-      await this.core.sessions.queue(
+  /** Inspects a session holding a device lease for diagnostics, takeover gating, and reconciliation. */
+  inspectDeviceLeaseHolder(sessionId: string): DeviceLeaseHolder {
+    const plugin = pluginOfCaller(sessionId) !== null
+    if (plugin || isExternalStarter(sessionId)) {
+      const connected = this.parts.service.artifactService.hasExternalSession(sessionId)
+      return {
         sessionId,
-        [{ type: 'text', text }],
-        portId,
-        fromDevice(device),
-      )
-      return { terminalId, notified: true }
-    } catch (error) {
-      writeLog('warn', 'host', `A reply's run could not be told: ${(error as Error).message}`)
-      return { terminalId, notified: false }
+        title: plugin ? this.core.sessions.sessionTitle(sessionId) : 'External MCP',
+        status: connected ? 'external' : 'missing',
+        running: connected,
+        showing: false,
+        ended: !connected,
+      }
+    }
+    if (!this.core.sessions.has(sessionId)) {
+      return {
+        sessionId,
+        title: null,
+        status: 'missing',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const summary = this.core.sessions.summary(sessionId)
+    if (this.core.sessions.isSessionArchived(sessionId)) {
+      return {
+        sessionId,
+        title: summary.title,
+        status: 'archived',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const running =
+      this.core.sessions.hasOpenSessionWork(sessionId) ||
+      isWorkingSessionStatus(summary.status) ||
+      hasActiveBackgroundWork(summary) ||
+      summary.workPending === true
+    const showing = this.core.sessions.showing(sessionId).length > 0
+    return {
+      sessionId,
+      title: summary.title,
+      status: summary.status,
+      running,
+      showing,
+      ended: false,
     }
   }
 
-  /**
-   * 在当前会话目录（含 worktree）的内置终端中一键执行项目已持久化的自定义脚本。
-   * 仅从后端持久化记录读取命令并再次校验安全边界，拒绝未持久化或越界目录执行。
-   */
-  async runProjectScript(
-    params: { sessionId: string; scriptId: string },
-    device: PortDevice | null,
-  ): Promise<{ terminalId: string }> {
-    const sessionId = this.core.sessions.browserSession(params.sessionId)
-    if (!sessionId) throw new HostError('not_found', t('session.notFound'))
-    const folder =
-      this.core.sessions.sessionFolder(sessionId) ?? this.core.sessions.sessionProject(sessionId)
-    if (!folder) throw new HostError('restricted', t('hostError.noFolder'))
-    const ownerPath = this.core.sessions.sessionProjectOwner(sessionId)
-    const projectPath = this.core.sessions.sessionProject(sessionId)
-    const project =
-      (ownerPath ? this.core.projects.find(ownerPath) : undefined) ??
-      (projectPath ? this.core.projects.find(projectPath) : undefined) ??
-      (projectPath ? await this.core.projects.matchRepository(projectPath) : undefined)
-    if (!project) {
-      throw new HostError(
-        'not_found',
-        t('project.noProject', { path: ownerPath ?? projectPath ?? folder }),
-      )
+  /** Answers `host:reconcile-device-leases` with the subset of session IDs that are ended/orphaned. */
+  reconcileDeviceLeases(requestId: number, sessionIds: readonly string[]): void {
+    const endedSessionIds: string[] = []
+    if (this.sessionsLoaded) {
+      for (const sessionId of sessionIds) {
+        if (this.inspectDeviceLeaseHolder(sessionId).ended) {
+          endedSessionIds.push(sessionId)
+        }
+      }
     }
-    const script = project.scripts?.find((item) => item.id === params.scriptId)
-    if (!script) {
-      throw new HostError('not_found', `Project script "${params.scriptId}" was not found`)
-    }
-    const problem = projectScriptCommandProblem(script.command)
-    if (problem !== null) {
-      throw new HostError('invalid_params', `Project script cannot run (${problem})`)
-    }
-    const answer = await this.terminalCall({
-      kind: 'script',
-      sessionId,
-      folder,
-      command: script.command,
-      name: script.name,
-      fromDevice: device !== null,
-    })
-    if ('error' in answer) {
-      throw new HostError(REPLY_RUN_ERRORS[answer.error.code], answer.error.message)
-    }
-    if (answer.result.kind !== 'terminal') throw new HostError('internal', 'No terminal opened')
-    return { terminalId: answer.result.terminal.id }
+    this.options.send({ type: 'host:device-leases-reconciled', requestId, endedSessionIds })
   }
 
   /**
@@ -187,7 +140,7 @@ export class HostSurfaces {
   }
 
   /** Takes back the session's agent the use of a terminal the user opened, from the tab's menu. */
-  private async revokeTerminal(sessionId: string, terminalId: string): Promise<void> {
+  async revokeTerminal(sessionId: string, terminalId: string): Promise<void> {
     this.sharedTerminals.delete(terminalId)
     const answer = await this.terminalCall({ kind: 'allow', sessionId, terminalId, allowed: false })
     if ('error' in answer) throw new HostError('not_found', answer.error.message)
@@ -205,6 +158,20 @@ export class HostSurfaces {
       this.terminalCalls.set(callId, resolve)
       this.options.send({ type: 'host:terminal-call', callId, call })
     })
+  }
+
+  /**
+   * Whether ending the session's terminals would take something: one that runs a command, waits for
+   * a password, or that the user opened. A host that cannot tell counts as holding one.
+   */
+  async terminalsOpen(sessionId: string): Promise<boolean> {
+    const answer = await this.terminalCall({ kind: 'list', sessionId })
+    // Without a terminal host no terminal is open.
+    if ('error' in answer) return answer.error.code !== 'unavailable'
+    if (answer.result.kind !== 'list') return true
+    return answer.result.terminals.some(
+      (item) => item.exitCode === null && (item.busy || item.password || item.opener === 'user'),
+    )
   }
 
   /** `terminal-result`: the terminal host's answer to a call this host forwarded. */

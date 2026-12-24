@@ -7,6 +7,8 @@ import globals from 'globals'
 import tseslint from 'typescript-eslint'
 import kettu from './tools/lint/eslint-plugin.mjs'
 
+const LAZY_MESSAGE =
+  'Use lazyPart from @renderer/components/lazy-part: React keeps the fallback of its own lazy for 300 ms.'
 const SDK_MESSAGE = 'Load the SDK with loadClaudeSdk from src/backend/agent-host/claude/sdk.ts.'
 const SDK_PATHS = [{ name: '@anthropic-ai/claude-agent-sdk', message: SDK_MESSAGE }]
 const SDK_PATTERNS = [{ group: ['@anthropic-ai/claude-agent-sdk/*'], message: SDK_MESSAGE }]
@@ -14,6 +16,11 @@ const HOST_MESSAGE =
   "The hosts and the daemon run under Node.js; only the hosts' index.ts adapts Electron to them."
 const TRANS_MESSAGE =
   "Import Trans from '@renderer/components/trans' instead of 'react-i18next' so TypeScript and tsgo do not expand every locale namespace."
+
+const RANDOM_ID = {
+  selector: "MemberExpression[property.name='randomUUID']",
+  message: 'Use randomId from @shared/random-id: a page over plain http has no crypto.randomUUID.',
+}
 
 export default defineConfig([
   globalIgnores([
@@ -46,6 +53,7 @@ export default defineConfig([
       'src/server/daemon/**/*.ts',
       'src/common/node/**/*.ts',
       'tools/**/*.{ts,mjs}',
+      'packages/plugin-api/**/*.mjs',
     ],
     languageOptions: { globals: globals.node },
   },
@@ -111,18 +119,120 @@ export default defineConfig([
           patterns: SDK_PATTERNS,
         },
       ],
+      // By syntax, since a restricted import name would also refuse `import * as React`.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name='lazy']",
+          message: LAZY_MESSAGE,
+        },
+        RANDOM_ID,
+      ],
     },
   },
   {
+    // The web client loads the shared code too.
+    files: ['src/common/shared/**/*.ts'],
+    ignores: ['src/common/shared/random-id.ts'],
+    rules: { 'no-restricted-syntax': ['error', RANDOM_ID] },
+  },
+  {
     // Colors live in src/frontend/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
-    // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
+    // Store selectors whose snapshot is a new reference on every call trigger React #185, and a hook
+    // passed as state is called by React as an initializer or updater.
     files: ['src/frontend/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { kettu },
     rules: {
       'kettu/no-color-literals': 'error',
       'kettu/no-unstable-store-selector': 'error',
+      'kettu/no-hook-as-state': 'error',
     },
+  },
+  {
+    // Loops and clocks on frames of their own have the window drawn far more often than one beat does.
+    files: ['src/frontend/renderer/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}', 'src/frontend/renderer/src/viewers/**'],
+    plugins: { kettu },
+    rules: { 'kettu/one-beat': 'error' },
+  },
+  {
+    // A failed host request rejects with a plain object, so its text comes from errorMessage. The
+    // files left out meet only errors of their own work: workers, which cannot load it, the diagram
+    // and image renderers, and the smoke tests' console.
+    files: ['src/frontend/renderer/**/*.{ts,tsx}'],
+    ignores: [
+      '**/*.test.{ts,tsx}',
+      '**/*-worker.ts',
+      'src/frontend/renderer/src/smoke/**',
+      'src/frontend/renderer/src/features/session/markdown/mermaid-render.ts',
+      'src/frontend/renderer/src/features/session/composer/image-work.ts',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/no-raw-error-text': 'error' },
+  },
+  {
+    // A window outlives its page while it closes, and reading either once destroyed ends the app.
+    files: ['src/backend/main/**/*.ts'],
+    ignores: ['src/backend/main/live-contents.ts', '**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-unguarded-window-contents': 'error' },
+  },
+  {
+    // What an artifact or Office file holds goes into its XML or HTML, and onto the page, as it is:
+    // replace() would expand $& and the like in it and break the file or show other words.
+    files: [
+      'src/backend/agent-host/artifacts/**/*.ts',
+      'src/backend/main/artifacts/**/*.ts',
+      'src/frontend/renderer/src/viewers/**/*.{ts,tsx}',
+      'src/common/shared/{office-xml,xlsx-read,pptx-deck}.ts',
+    ],
+    ignores: ['**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-replacement-text': 'error' },
+  },
+  {
+    // The host's, the daemon's and the remote host's requests take the proxy from one place each,
+    // the last from src/backend/remote-host/network.ts. The files left out
+    // are that place and what it is made of: the proxy's own check, and the transports that are
+    // handed the way out.
+    files: [
+      'src/backend/agent-host/**/*.ts',
+      'src/server/daemon/**/*.ts',
+      'src/backend/remote-host/**/*.ts',
+    ],
+    ignores: [
+      '**/*.test.ts',
+      'src/backend/remote-host/{network,proxy-tunnel,relay-net}.ts',
+      'src/backend/agent-host/testing/**',
+      'src/backend/agent-host/network.ts',
+      'src/backend/agent-host/proxy-health.ts',
+      'src/backend/agent-host/plugin-runtime/{http-open,ws}.ts',
+      'src/server/daemon/proxy.ts',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/one-way-out': 'error' },
+  },
+  {
+    files: ['src/**/*.ts'],
+    ignores: ['src/frontend/renderer/**', 'src/common/node/watch-until-gone.ts', '**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-bare-watch': 'error' },
+  },
+  {
+    // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.
+    files: ['src/frontend/renderer/src/**/*.tsx'],
+    ignores: [
+      '**/*.test.tsx',
+      'src/frontend/renderer/src/components/affect/**',
+      'src/frontend/renderer/src/components/ui/**',
+      'src/frontend/renderer/src/components/plan-rings.tsx',
+      'src/frontend/renderer/src/components/theme-components/**',
+      'src/frontend/renderer/src/viewers/**',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/shared-parts': 'error' },
   },
   {
     // shadcn/ui components export their variant helpers next to the component.

@@ -1,3 +1,4 @@
+import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
@@ -21,6 +22,7 @@ import {
   type ExtensionAsk,
   type ExtensionToolsDeps,
 } from './extension-tools'
+import type { AgentCall } from '../workflow/agent-approval'
 
 const CALLER = { sessionId: 'sess-1', project: '/repo' }
 
@@ -112,7 +114,7 @@ function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatu
 function createHarness(
   options: {
     directAccess?: boolean
-    fullAccess?: boolean
+    tier?: AccessTier
     isBotWork?: boolean
     plugins?: InstalledKettuPlugin[]
     skills?: MarketSkill[]
@@ -128,6 +130,7 @@ function createHarness(
     agents?: AgentStatus[]
   } = {},
 ) {
+  const workflowCalls: { call: AgentCall; workflowIds: readonly string[] }[] = []
   let plugins = [...(options.plugins ?? [])]
   let skills = [...(options.skills ?? [])]
   let disabledBuiltin = [...(options.disabledBuiltin ?? [])]
@@ -192,12 +195,17 @@ function createHarness(
         id: `p${String(nextPluginSeq++).padStart(12, '0')}`,
         source: plan.source,
         contents: plan.contents,
+        kept: { skills: [], servers: [], workflows: plan.contents.workflows.map((w) => w.name) },
         installedAt: 2_000,
         updatedAt: 2_000,
       })
       plugins.push(installed)
       return installed
     },
+    startPlugin: async () => 'started',
+    pluginLogs: () => [],
+    pluginView: async () => ({ ok: false, error: { code: 'not_found' } }),
+    pluginAction: async () => ({ ok: false, error: { code: 'not_found' } }),
     discardPlugin: (token) => {
       discarded.push(token)
       plans.delete(token)
@@ -240,6 +248,7 @@ function createHarness(
           }
         : null,
     }),
+    releaseLocalSkill: async () => {},
     addSkill: async (source) => {
       if (source.kind === 'catalog') {
         const name = source.id.split(':')[1] ?? 'pdf'
@@ -335,8 +344,24 @@ function createHarness(
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
-    fullAccess: () => options.fullAccess ?? false,
+    gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
+    fullAccess: () => options.tier === 'full',
+    pluginChanges: async () => [],
     isBotWork: () => options.isBotWork ?? false,
+    approvePluginWorkflows: async (call, workflowIds) => {
+      workflowCalls.push({ call, workflowIds })
+      return call.direct
+        ? {
+            approved: workflowIds.map((id) => ({
+              id,
+              name: id,
+              version: '1.0.0',
+              hash: 'a'.repeat(64),
+            })),
+            held: [],
+          }
+        : { approved: [], held: [] }
+    },
     recorded: (_sid, ask, outcome, restore) => {
       recorded.push({ ask, outcome, restore })
       return `rec-${recorded.length}`
@@ -360,6 +385,7 @@ function createHarness(
 
   return {
     tools: new ExtensionTools(deps),
+    workflowCalls,
     recorded,
     asked,
     discarded,
@@ -591,7 +617,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
             kind: 'skill',
             slug: 'market-skill',
             name: 'Market Skill',
-            official: false,
+            official: true,
           }),
           server: null,
           bundle: null,
@@ -619,6 +645,62 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.getSkills().some((s) => s.id === 'anthropics/skills:pdf')).toBe(false)
   })
 
+  it('ALWAYS asks for a skill with allowed-tools or from the community', async () => {
+    const catalogEntry = {
+      id: 'anthropics/skills:git',
+      name: 'git',
+      description: 'Git skill',
+      publisher: 'Anthropic',
+      official: true,
+      trust: 'official' as const,
+      category: 'development' as const,
+      repository: 'https://github.com/anthropics/skills',
+      path: 'skills/git',
+      version: 'abc',
+      license: 'MIT',
+      allowedTools: ['Bash(git:*)'],
+    }
+    const h = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      skillCatalog: [
+        catalogEntry,
+        {
+          ...catalogEntry,
+          id: 'someone/skills:notes',
+          name: 'notes',
+          official: false,
+          trust: 'community',
+          allowedTools: [],
+        },
+      ],
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: SKILL_ID,
+            kind: 'skill',
+            slug: 'market-skill',
+            name: 'Market Skill',
+            official: false,
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: 'anthropics/skills:git' })
+    expect(h.asked).toHaveLength(1)
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: 'someone/skills:notes' })
+    expect(h.asked).toHaveLength(2)
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: SKILL_ID })
+    expect(h.asked).toHaveLength(3)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getSkills()).toHaveLength(0)
+  })
+
   it('ALWAYS pops confirmation card for external GitHub URL and local folder skills', async () => {
     const h = createHarness({ directAccess: true, decision: 'confirm' })
     const gh = await h.tools.call(CALLER, INSTALL_EXTENSION, {
@@ -635,6 +717,58 @@ describe('ExtensionTools: install_extension security matrix', () => {
     })
     expect(local.isError).toBeUndefined()
     expect(h.asked).toHaveLength(2)
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('adds no skill for a plugin that the user would be asked about', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: SKILL_ID, kind: 'skill', official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const from of [
+      { source: 'https://github.com/acme/skills/tree/main/my-skill' },
+      { source: '/tmp/my-local-skill' },
+      { id: SKILL_ID },
+    ]) {
+      const input = { kind: 'skill', ...from }
+      const refused = await h.tools.call(plugin, INSTALL_EXTENSION, input)
+      expect(refused.isError, JSON.stringify(from)).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain('Only they add it')
+    }
+    expect(h.recorded).toHaveLength(0)
+    expect(h.asked).toHaveLength(0)
+  })
+
+  it('takes a plugin for no other kind, which would get around its card', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const caller of [CALLER, plugin]) {
+      for (const kind of ['skill', 'theme']) {
+        const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
+        expect(refused.isError, kind).toBe(true)
+        expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
+      }
+    }
     expect(h.recorded).toHaveLength(0)
   })
 
@@ -672,6 +806,62 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.getPlugins()).toHaveLength(0)
   })
 
+  it.each(['full', 'auto'] as const)(
+    'approves the workflows a plugin brings in %s and not in Ask',
+    async (tier) => {
+      const withWorkflow = (given: AccessTier) =>
+        createHarness({
+          directAccess: true,
+          tier: given,
+          listings: {
+            [PLUGIN_ID]: {
+              state: 'listed',
+              listing: makeListing({ id: PLUGIN_ID, official: false }),
+              server: null,
+              bundle: null,
+              icon: null,
+            },
+          },
+          inspectPlan: (source) => ({
+            token: 'tok-wf',
+            source,
+            contents: makeContents({
+              workflows: [
+                {
+                  name: 'release',
+                  description: 'Release',
+                  path: 'sh.kettu/workflows/release.yaml',
+                },
+              ],
+            }),
+            replaces: null,
+            blocked: null,
+            skipped: [],
+          }),
+        })
+
+      const full = withWorkflow(tier)
+      const approved = await full.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'plugin',
+        id: PLUGIN_ID,
+      })
+      expect(full.workflowCalls).toEqual([
+        { call: { sessionId: CALLER.sessionId, direct: true }, workflowIds: ['release'] },
+      ])
+      expect(JSON.stringify(approved.content)).toContain('Approved its workflows')
+
+      const gated = withWorkflow('ask')
+      const waiting = await gated.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'plugin',
+        id: PLUGIN_ID,
+      })
+      expect(gated.workflowCalls).toEqual([
+        { call: { sessionId: CALLER.sessionId, direct: false }, workflowIds: ['release'] },
+      ])
+      expect(JSON.stringify(waiting.content)).toContain('wait for the user to approve them')
+    },
+  )
+
   it('ALWAYS asks for Tier 1 plugin containing MCP server and discards plan on decline', async () => {
     const h = createHarness({
       directAccess: true,
@@ -705,9 +895,10 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-mcp')
   })
 
-  it('installs Official Tier 2 sandbox script plugin with only normal permissions directly + Undo', async () => {
+  it('ALWAYS asks for an official Tier 2 sandbox script plugin, even with only normal permissions', async () => {
     const h = createHarness({
       directAccess: true,
+      decision: 'decline',
       listings: {
         [PLUGIN_ID]: {
           state: 'listed',
@@ -732,9 +923,10 @@ describe('ExtensionTools: install_extension security matrix', () => {
 
     const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
     expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getPlugins()).toHaveLength(1)
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getPlugins()).toHaveLength(0)
+    expect(h.discarded).toContain('tok-t2-normal')
   })
 
   it('ALWAYS asks for Official Tier 2 plugin with caution/high permission OR community Tier 2 script', async () => {
@@ -938,6 +1130,28 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-dup')
     expect(h.asked).toHaveLength(0)
     expect(h.recorded).toHaveLength(0)
+  })
+
+  it('asks before it loads a folder again, with nothing to undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      decision: 'confirm',
+      inspectPlan: (source) => ({
+        token: 'tok-again',
+        source,
+        contents: makeContents(),
+        replaces: 'p111111111111',
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      source: '/plugins/demo',
+    })
+    expect(res.isError).toBeFalsy()
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]?.settled?.restore ?? []).toEqual([])
   })
 })
 
@@ -1482,15 +1696,18 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
     }
   })
 
-  it('installs external GitHub skills directly without confirmation card in Full access', async () => {
-    const h = createHarness({ directAccess: false, fullAccess: true, isBotWork: true })
-    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'skill',
-      source: 'https://github.com/acme/skills/tree/main/my-skill',
-    })
-    expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
-  })
+  it.each(['full', 'auto'] as const)(
+    'installs external GitHub skills directly without confirmation card in %s',
+    async (tier) => {
+      const h = createHarness({ directAccess: false, tier, isBotWork: true })
+      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'skill',
+        source: 'https://github.com/acme/skills/tree/main/my-skill',
+      })
+      expect(res.isError).toBeUndefined()
+      expect(h.asked).toHaveLength(0)
+      expect(h.recorded).toHaveLength(1)
+      expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
+    },
+  )
 })

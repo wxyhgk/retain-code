@@ -8,8 +8,8 @@ import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Notice, SettingsStyles } from '@renderer/features/routines/kit'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
-import { useCornered } from '@renderer/features/shell/corner'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { shortAgo } from '@renderer/lib/format'
 import { loadApps, useWindowApps } from '@renderer/stores/apps'
 import { openApp } from '@renderer/stores/view'
@@ -29,7 +29,6 @@ export default function AppsPage() {
   const away = useWindowHostAway() !== null
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
-  const cornered = useCornered()
   const [query, setQuery] = useState('')
   const words = query.trim().toLocaleLowerCase()
   const shown = useMemo(
@@ -46,84 +45,86 @@ export default function AppsPage() {
   const first = loaded && !away && apps.length === 0 && failed.length === 0 && makeOn.length > 0
 
   return (
-    <div className="k-scroll k-apps-scroll" data-cornered={cornered || undefined}>
+    <div className="k-apps-shell">
       <SettingsStyles />
-      <div aria-hidden className="k-apps-drag app-region-drag" />
-      <div className="ui-as-page k-apps">
-        <h1 className="ui-as-page-title">{t('page.title')}</h1>
-        <p className="ui-as-page-sub">{t('page.description')}</p>
-        <div className="k-apps__notices">
-          <WindowHostAway read={apps.length > 0} />
-          {!away &&
-            failed.map(({ hostId, error }) => (
-              <Notice
-                key={hostId ?? ''}
-                tone="red"
-                mark={<Glyph icon={Alert02Icon} />}
-                title={
-                  namesHosts ? t('page.failedOn', { host: hostName(hostId) }) : t('page.failed')
-                }
-                action={
-                  <Button variant="secondary" onClick={() => void loadApps(hostId)}>
-                    {t('page.retry')}
-                  </Button>
-                }
-              >
-                {error}
+      <PageHead page="apps" title={t('page.title')} />
+      <div className="k-scroll">
+        <div className="ui-as-page k-apps">
+          <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
+          <p className="ui-as-page-sub">{t('page.description')}</p>
+          <div className="k-apps__notices">
+            <WindowHostAway read={apps.length > 0} />
+            {!away &&
+              failed.map(({ hostId, error }) => (
+                <Notice
+                  key={hostId ?? ''}
+                  tone="red"
+                  mark={<Glyph icon={Alert02Icon} />}
+                  title={
+                    namesHosts ? t('page.failedOn', { host: hostName(hostId) }) : t('page.failed')
+                  }
+                  action={
+                    <Button variant="secondary" onClick={() => void loadApps(hostId)}>
+                      {t('page.retry')}
+                    </Button>
+                  }
+                >
+                  {error}
+                </Notice>
+              ))}
+            {old.map((hostId) => (
+              <Notice key={hostId ?? ''} tone="amber" mark={<Glyph icon={Alert02Icon} />}>
+                {hostId === null ? t('page.oldHere') : t('page.old', { host: hostName(hostId) })}
               </Notice>
             ))}
-          {old.map((hostId) => (
-            <Notice key={hostId ?? ''} tone="amber" mark={<Glyph icon={Alert02Icon} />}>
-              {hostId === null ? t('page.oldHere') : t('page.old', { host: hostName(hostId) })}
-            </Notice>
-          ))}
-        </div>
-        <AwayContent away={away}>
-          {makeOn.length > 0 && <Maker hosts={makeOn} first={first} />}
-          {!loaded && !away && (
-            <div className="k-apps__grid" role="status" aria-label={t('page.loading')}>
-              {[0, 1, 2].map((n) => (
-                <Skeleton key={n} className="k-app-card-pending" />
-              ))}
-            </div>
-          )}
-          {apps.length > 0 && (
-            <>
-              <SectionHead
-                title={t('page.count')}
-                count={shown.length}
-                right={
-                  <SearchField
-                    placeholder={t('page.search')}
-                    width={200}
-                    value={query}
-                    onChange={setQuery}
-                  />
-                }
-              />
-              {shown.length > 0 ? (
-                <ul className="k-apps__grid">
-                  {shown.map(({ hostId, app }) => (
-                    <AppCard
-                      key={`${hostId ?? ''}/${app.id}`}
-                      hostId={hostId}
-                      app={app}
-                      host={namesHosts ? hostName(hostId) : null}
+          </div>
+          <AwayContent away={away}>
+            {makeOn.length > 0 && <Maker hosts={makeOn} first={first} />}
+            {!loaded && !away && (
+              <div className="k-apps__grid" role="status" aria-label={t('page.loading')}>
+                {[0, 1, 2].map((n) => (
+                  <Skeleton key={n} className="k-app-card-pending" />
+                ))}
+              </div>
+            )}
+            {apps.length > 0 && (
+              <>
+                <SectionHead
+                  title={t('page.count')}
+                  count={shown.length}
+                  right={
+                    <SearchField
+                      placeholder={t('page.search')}
+                      width={200}
+                      value={query}
+                      onChange={setQuery}
                     />
-                  ))}
-                </ul>
-              ) : (
-                <div className="k-apps__none">
-                  <b>{t('page.none', { query: query.trim() })}</b>
-                  <p>{t('page.noneHint')}</p>
-                  <Button variant="secondary" onClick={() => setQuery('')}>
-                    {t('page.clear')}
-                  </Button>
-                </div>
-              )}
-            </>
-          )}
-        </AwayContent>
+                  }
+                />
+                {shown.length > 0 ? (
+                  <ul className="k-apps__grid">
+                    {shown.map(({ hostId, app }) => (
+                      <AppCard
+                        key={`${hostId ?? ''}/${app.id}`}
+                        hostId={hostId}
+                        app={app}
+                        host={namesHosts ? hostName(hostId) : null}
+                      />
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="k-apps__none">
+                    <b>{t('page.none', { query: query.trim() })}</b>
+                    <p>{t('page.noneHint')}</p>
+                    <Button variant="secondary" onClick={() => setQuery('')}>
+                      {t('page.clear')}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </AwayContent>
+        </div>
       </div>
     </div>
   )

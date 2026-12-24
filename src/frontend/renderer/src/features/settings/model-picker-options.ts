@@ -3,11 +3,13 @@ import { harnessOf } from '@shared/agents'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
+  protocolsForModel,
   resolveProviderRoute,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import { offeredProviderModels, providerModelsCleared, type ModelProvider } from '@shared/providers'
 import {
   resolveModelDisambiguators,
   type ModelDisambiguationItem,
@@ -17,6 +19,7 @@ import {
   modelLists,
   rawChoiceModelId,
   resolveProviderModelName,
+  shownValue,
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
 import { hostOfEndpoints } from './providers/helpers'
@@ -76,26 +79,29 @@ export function modelGroups(
 
   const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
   const rawOfficialChoices = (option?.choices ?? []).filter(
-    (choice) => choice.shownAs === undefined && !choice.value.startsWith('kettu_'),
+    (choice) => choice.shownAs === undefined && !isKettuManagedModelChoice(choice),
   )
   const officialReads =
     rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
 
   if (!officialDisabled) {
+    const byGroup = new Map<string | null, RawSettingsGroup>()
     for (const choice of rawOfficialChoices) {
       const group = choice.group ?? null
-      const last = rawGroups.at(-1)
+      const existing = byGroup.get(group)
       const entry = { choice, rawModelId: rawChoiceModelId(choice) }
-      if (last && last.group === group) {
-        last.models.push(entry)
+      if (existing) {
+        existing.models.push(entry)
       } else {
-        rawGroups.push({
+        const created: RawSettingsGroup = {
           key: `official:${rawGroups.length}:${group ?? ''}`,
           group,
           sourceId: group ? `official:${group}` : '',
           sourceName: group ?? officialLabel,
           models: [entry],
-        })
+        }
+        byGroup.set(group, created)
+        rawGroups.push(created)
       }
     }
   }
@@ -104,17 +110,16 @@ export function modelGroups(
     const byId = new Map(providerCtx.providers.map((p) => [p.id, p]))
     for (const binding of providerCtx.config.bindings) {
       const provider = byId.get(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       if (resolveProviderRoute(harnessId, provider, binding).kind === 'unavailable') continue
-      const available = provider.models.filter((m) => !m.missingUpstream)
-      const enabled = available.filter((m) => m.enabled)
-      const candidates = enabled.length > 0 ? enabled : available
-      const list =
+      const candidates = offeredProviderModels(provider)
+      const list = (
         candidates.length > 0
           ? candidates
           : binding.mainModel?.trim()
             ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
             : []
+      ).filter((m) => protocolsForModel(harnessId, m.id).length > 0)
       if (list.length === 0) continue
       const host = hostOfEndpoints(provider.endpoints)
       rawGroups.push({
@@ -192,6 +197,12 @@ function appendDisambiguator(
   return `${providerName} · ${display} · ${disambiguator}`
 }
 
+/** The value whose row stands for a saved model now, which the lists hold in its place. */
+export function rowValue(options: AgentOptions | undefined, model: string): string {
+  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
+  return shownValue(option?.choices ?? [], model) ?? model
+}
+
 /** The display name of an agent's official model or encoded Model API model choice. */
 export function modelName(
   options: AgentOptions | undefined,
@@ -199,7 +210,7 @@ export function modelName(
   providerCtx?: AgentModelProviderContext,
 ): string | null {
   const groups = modelGroups(options, providerCtx)
-  const listed = groups.flatMap((g) => g.models).find((m) => m.value === model)
+  const listed = groups.flatMap((g) => g.models).find((m) => m.value === rowValue(options, model))
   const decoded = decodeProviderModelChoice(model)
   if (decoded) {
     const provider = providerCtx?.providers.find((p) => p.id === decoded.providerId)

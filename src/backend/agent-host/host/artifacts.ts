@@ -14,7 +14,7 @@ import type {
 } from '@shared/host-control'
 import path from 'node:path'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from '../artifacts/import'
-import { officeSummary } from '../artifacts/office-summary'
+import { officeSummary, officeFileLost } from '../artifacts/office-summary'
 import { LOCAL_DEVICE } from '../artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from '../artifacts/project-files'
 import type { DeclaredArtifact } from '../artifacts/runtime/calls'
@@ -30,7 +30,7 @@ import { filesCapability } from '../artifacts/runtime/files-capability'
 import { sampleCapability } from '../artifacts/runtime/sample-capability'
 import { ArtifactError, ArtifactStore, versionSummary } from '../artifacts/store'
 import { registerContentCapability } from '../artifacts/types/capability'
-import { ExportError, exportVersion } from '../artifacts/types/export'
+import { ExportError, exportVersion, savedVersion } from '../artifacts/types/export'
 import { ArtifactTypes } from '../artifacts/types/registry'
 import { upgradeContent } from '../artifacts/types/writes'
 import { ArtifactWriters } from '../artifacts/writers'
@@ -42,6 +42,8 @@ import type { WrittenDocument } from '../workflow/engine'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { forCaller, changesFor } from '../artifacts/known-types'
+import { unsavedHandlers } from '../artifacts/unsaved-handlers'
 
 export class HostArtifacts {
   /** Every session's thread, read a page at a time, in a worker of its own. */
@@ -107,6 +109,7 @@ export class HostArtifacts {
           file: path.join(options.userDataPath, 'state', 'threads.db'),
           contentDir,
           createWorker: options.threadWorker,
+          deferSearchIndex: true,
           log,
           readerOnDemand: true,
         })
@@ -153,6 +156,8 @@ export class HostArtifacts {
       writing: (id, writing) => this.core.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) =>
         this.core.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
+      saveEdits: (portId, request) =>
+        this.core.hub.send([portId], { type: 'artifacts.saveEdits', ...request }),
       unwatched: (id) => this._consents.unwatched(id),
     })
     this._artifactData = new ArtifactData({ store: this._artifacts })
@@ -161,8 +166,7 @@ export class HostArtifacts {
       log,
       read: (id, version) => this._artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this._artifacts, found, 'md'),
-      office: async (found, format) =>
-        (await exportVersion(this._artifacts, found, format))[0]!.bytes,
+      office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
       write: (project, relative, bytes, replace, expectedStamp) =>
         this.parts.files.filesCall(project, (root) =>
           this.parts.files.files.save(root, relative, bytes, replace, expectedStamp),
@@ -176,8 +180,13 @@ export class HostArtifacts {
         this.core.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      syncStopped: (id, file) =>
-        this.core.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
+      bytes: (project, relative) =>
+        this.parts.files.filesCall(project, (root) =>
+          this.parts.files.files.fileBytes(root, relative, DISK_FILE_BYTES),
+        ),
+      lost: officeFileLost,
+      syncStopped: (id, file, reason) =>
+        this.core.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })
     this._artifactWriters = new ArtifactWriters({
       store: this._artifacts,
@@ -365,8 +374,9 @@ export class HostArtifacts {
         result = read
       } else {
         // Made only now, so a file that cannot be read leaves no empty folder behind.
-        folder ??= await this.core.scratch.create()
-        const { id } = await this._artifacts.create({
+        // Imported no-project artifacts always keep an isolated scratch-* subfolder.
+        folder ??= await this.core.scratch.create({ isolated: true })
+        const { id } = await this.artifacts.create({
           project: folder,
           sessionId: NO_SESSION,
           title: read.title,
@@ -374,7 +384,7 @@ export class HostArtifacts {
           pages: read.pages,
           note: read.note ?? null,
           ...(read.type && {
-            type: { name: read.type, format: this._artifactTypes.current(read.type) },
+            type: { name: read.type, format: this.artifactTypes.current(read.type) },
           }),
         })
         result = { id }
@@ -390,11 +400,7 @@ export class HostArtifacts {
    * Makes a typed artifact of an Office file of a project, in that project, linked to the file so
    * it can be saved back. The file is read here, on the host that has it, with its path checked.
    */
-  private async openOfficeFile(
-    projectPath: string,
-    file: string,
-    sync: boolean,
-  ): Promise<{ id: string }> {
+  async openOfficeFile(projectPath: string, file: string, sync: boolean): Promise<{ id: string }> {
     const { root, bytes, stamp } = await this.parts.files.filesCall(projectPath, async (root) => ({
       root,
       // Taken before the read, so a write that lands during it still counts as a change.
@@ -413,7 +419,7 @@ export class HostArtifacts {
           : t('artifacts.officeUnreadable', { path: file }),
       )
     }
-    const { id } = await this._artifacts.create({
+    const { id } = await this.artifacts.create({
       project: root,
       sessionId: NO_SESSION,
       title: read.title,
@@ -421,27 +427,29 @@ export class HostArtifacts {
       pages: read.pages,
       note: read.note ?? t('artifacts.importedFrom', { file: path.posix.basename(file) }),
       ...(read.type && {
-        type: { name: read.type, format: this._artifactTypes.current(read.type) },
+        type: { name: read.type, format: this.artifactTypes.current(read.type) },
       }),
     })
-    await this._artifactProjectFiles.link(
+    await this.artifactProjectFiles.link(
       id,
       file,
       sync,
       stamp,
       officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+      read.lost,
     )
     return { id }
   }
 
   /** What an Office file of a project holds, read on the host that has it, its path checked. */
-  private async officeFileSummary(projectPath: string, file: string): Promise<OfficeSummary> {
+  async officeFileSummary(projectPath: string, file: string): Promise<OfficeSummary> {
     const bytes = await this.parts.files.filesCall(projectPath, (root) =>
       this.parts.files.files.fileBytes(root, file, DISK_FILE_BYTES),
     )
     try {
       return await officeSummary(file, bytes)
-    } catch {
+    } catch (error) {
+      if (error instanceof HostError) throw error
       throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
     }
   }
@@ -449,24 +457,24 @@ export class HostArtifacts {
   handlers(): HandlersOf<`artifacts.${string}`> {
     const { artifacts } = this
     return {
-      'artifacts.list': async ({ deleted }) => {
+      'artifacts.list': async ({ deleted, types }, { device }) => {
         const [list, synced, office] = await Promise.all([
-          artifacts.list({ deleted: deleted ?? false }),
-          this._artifactProjectFiles.all(),
-          this._artifactProjectFiles.allOffice(),
+          this.artifacts.list({ deleted: deleted ?? false }),
+          this.artifactProjectFiles.all(),
+          this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
-          ...artifact,
+          ...forCaller(artifact, device, types),
           scratch: this.core.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
           officeFile: office.get(artifact.id) ?? null,
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
-      'artifacts.read': async ({ id, version }) => {
+      'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
-          artifacts.read(id, version === undefined ? {} : { version }),
-          artifacts.isStrict(id),
+          this.artifacts.read(id, version === undefined ? {} : { version }),
+          this.artifacts.isStrict(id),
         ])
         return {
           title: read.artifact.title,
@@ -476,8 +484,8 @@ export class HostArtifacts {
           html:
             read.type || !read.files.some((f) => f.path === ARTIFACT_ENTRY)
               ? ''
-              : await artifacts.entryText(read),
-          type: read.type,
+              : await this.artifacts.entryText(read),
+          type: forCaller(read, device, types).type,
           strict,
           seen: read.artifact.seen,
           files: read.files.map((file) => ({
@@ -505,8 +513,8 @@ export class HostArtifacts {
         return artifacts.content(id, version)
       },
       'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
-      'artifacts.changes': async ({ id, from, to }) => ({
-        changes: await artifacts.changes(id, from, to),
+      'artifacts.changes': async ({ id, from, to, types }, { device }) => ({
+        changes: changesFor(await this.artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
@@ -571,10 +579,10 @@ export class HostArtifacts {
       'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
         artifacts.deleteComment(id, threadId, commentN),
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
-      'artifacts.markSent': ({ id, threadIds, sessionId }) =>
-        artifacts.markSent(id, threadIds, sessionId),
-      'artifacts.editElement': ({ id, baseVersion, path, offset, style, text }) =>
-        artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
+      'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
+        this.artifacts.markSent(id, threadIds, sessionId, sentComments),
+      'artifacts.editElement': ({ style, text, ...edit }) =>
+        this.artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
       'artifacts.seen': async ({ id, version }) => ({ seen: await artifacts.see(id, version) }),
       'artifacts.position': async ({ id }, { portId }) => {
@@ -592,12 +600,7 @@ export class HostArtifacts {
           position,
         )
       },
-      'artifacts.setParams': ({ id, baseVersion, path, values }) =>
-        artifacts.setParams({ id, baseVersion, path, values }),
-      'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
-      'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
-        artifacts.canvases.apply(id, ops, client, clientSeq),
-      'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
+      'artifacts.setParams': (params) => this.artifacts.setParams(params),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.
         if (!device) {
@@ -613,6 +616,7 @@ export class HostArtifacts {
         this._consents.answer(requestId, allow, portId),
       'artifacts.consents': () => this._consents.list(),
       'artifacts.revokeConsent': ({ id }) => this._consents.revoke(id),
+      ...unsavedHandlers(this.artifacts),
     }
   }
 }

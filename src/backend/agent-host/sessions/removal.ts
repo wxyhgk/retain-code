@@ -5,7 +5,7 @@
 import type { SessionPinScope } from '@shared/agent-host'
 import { githubReferenceOf } from '@shared/git'
 import type { RemoteToolMarkReadResult } from '@shared/host-dispatch'
-import { harnessOf, type AgentId, type SessionStatus } from '@shared/thread'
+import { harnessOf, type AgentId, type SessionStatus, type HarnessId } from '@shared/thread'
 import { pathKey, samePath } from '../../../common/node/paths'
 import { agentError, type AgentRuntime } from '../agents'
 import { AgentRequestError } from '../connection'
@@ -14,20 +14,34 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { MAX_DISMISSED_REFERENCES, type SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import { dismissedReferenceKeys, githubReferenceKey } from './records'
-import { promptAttachmentIds } from './thread-entries'
-import { unknownSession } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** The attachments that sessions' queued prompts hold, which go with the sessions. */
-function queuedAttachments(records: readonly SessionRecord[]): string[] {
-  return records.flatMap((record) => (record.queue ?? []).flatMap(promptAttachmentIds))
-}
+import { dismissedReferenceKeys, githubReferenceKey } from './pull-request-values'
+import { queuedAttachments } from './prompt-queue'
+import { unknownSession } from './notices'
+import {
+  LOCAL_DRAFTS,
+  INACTIVE_CHECKS,
+  type IdleArchiveHold,
+  idleArchiveHold,
+} from './idle-archive'
+import { isFolder } from './worktree-records'
+import { worktreeUnsettled } from '../worktrees/held-work'
+import { refuseMovedChat } from './moved-bot-chats'
+import { isInBotWorkspace } from '../bots/own-workspace'
+import type { ImportedLookupMatch } from '../session-import/discovery-service'
+import type {
+  DiscoverImportableParams,
+  DiscoverImportableResult,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
+  PreviewImportableParams,
+  SessionImportPreview,
+} from '@shared/session-import'
 
 export class SessionRemoval {
   /** Sessions currently running `closeAll`, by id, so revives wait until teardown finishes. */
-  private readonly closing = new Map<string, Promise<void>>()
+  readonly closing = new Map<string, Promise<void>>()
   private emptyRemoval: Promise<void> | null = null
 
   constructor(
@@ -41,47 +55,64 @@ export class SessionRemoval {
       | 'events'
       | 'file'
       | 'fileAccess'
+      | 'onBotChatArchived'
       | 'onThreadHistoryChanged'
       | 'outside'
       | 'platform'
       | 'projects'
       | 'restoreBotChat'
       | 'routine'
+      | 'sessionInUse'
       | 'task'
+      | 'terminalsOpen'
       | 'threads'
       | 'usage'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'upstreamTitles'
       | 'activity'
       | 'attach'
       | 'botAccess'
       | 'botSessions'
+      | 'botTargets'
       | 'cancel'
       | 'checkpoints'
+      | 'compact'
       | 'config'
       | 'create'
-      | 'decisions'
+      | 'decisionsUnit'
+      | 'folderQuestions'
+      | 'idleCompacts'
+      | 'importsUnit'
       | 'limits'
       | 'permissions'
+      | 'pluginRouting'
+      | 'pluginSessions'
       | 'prepared'
+      | 'projectGate'
       | 'promptPrefixes'
       | 'pullRequests'
       | 'queue'
       | 'recovery'
+      | 'refresh'
       | 'release'
+      | 'replays'
       | 'reports'
       | 'rewind'
-      | 'sideChat'
+      | 'sends'
+      | 'sideQuestions'
       | 'summaries'
       | 'switching'
+      | 'threadPages'
       | 'titles'
       | 'toolSessions'
       | 'turns'
+      | 'upstreamTitles'
       | 'viewers'
+      | 'workViews'
       | 'worktrees'
+      | 'worktreesUnit'
     >,
   ) {}
 
@@ -160,6 +191,7 @@ export class SessionRemoval {
     }
     if (record.archivedAt !== undefined) return
     const leaveTeardown = this.parts.switching.enterTeardown(sessionId)
+    if (!subSessions) this.parts.switching.leavingSubSessions.add(sessionId)
     try {
       await this.settled(sessionId)
       if (!this.core.has(sessionId) || record.archivedAt !== undefined) return
@@ -178,12 +210,13 @@ export class SessionRemoval {
         all.map((item) => item.id),
         { label: 'Archived', outcome: 'Session archived' },
       )
-      this.parts.decisions.resolveBotWorkAutoInboxForContinuation(record.id, {
+      this.parts.decisionsUnit.resolveBotWorkAutoInboxForContinuation(record.id, {
         label: 'Archived',
         outcome: 'Session archived',
       })
       for (const item of all) {
-        await this.parts.decisions.withdrawSessionDecisions(item.id)
+        await this.parts.decisionsUnit.withdrawSessionDecisions(item.id)
+        this.parts.projectGate.withdraw(item.id)
       }
       await this.closeAll(all, true)
       await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
@@ -219,6 +252,7 @@ export class SessionRemoval {
       else delete record.leftSubSessions
       delete record.pinnedAt
       delete record.pinScope
+      this.parts.pluginSessions.keep(record.id, this.parts.summaries.lastSummaries.has(record.id))
       record.archivedAt = this.core.now()
       this.core.syncRecordWaitingDecision(record)
       this.core.syncSessionBusy(record.id)
@@ -229,17 +263,175 @@ export class SessionRemoval {
       this.deps.projects.refreshActivity?.()
       this.core.saveRecord(sessionId)
       if (clearedAnyInterrupted) this.core.writeIndexNow()
+      const excludedIds = all
+        .filter((item) => this.parts.threadPages.isSearchIndexExcluded(item))
+        .map((item) => item.id)
+      if (excludedIds.length > 0) {
+        this.deps.threads?.excludeSearchSessions?.(excludedIds)?.catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not exclude archived bot_work session(s) from search index: ${(error as Error).message}`,
+          )
+        })
+      }
       this.deps.events.ended(all.map((item) => item.id))
     } finally {
+      if (!subSessions) this.parts.switching.leavingSubSessions.delete(sessionId)
       leaveTeardown()
     }
+    if (record.origin === 'bot_main' && this.deps.onBotChatArchived) {
+      await this.deps.onBotChatArchived(record.id).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync archived Bot chat ${record.id}: ${(error as Error).message}`,
+        )
+      })
+    }
+  }
+
+  /** Keeps which sessions a client holds an unsent draft for, whatever it said before. */
+  noteDrafts(sessionIds: readonly string[], deviceId: string | null): void {
+    const drafted = new Set(sessionIds)
+    const by = deviceId ?? LOCAL_DRAFTS
+    const changed: string[] = []
+    for (const [id, record] of this.core.records) {
+      const before = record.draftedOn ?? []
+      if (before.includes(by) === drafted.has(id)) continue
+      const next = drafted.has(id) ? [...before, by] : before.filter((item) => item !== by)
+      for (const item of new Set([record, this.core.live.get(id)?.record ?? record])) {
+        if (next.length > 0) item.draftedOn = next
+        else delete item.draftedOn
+      }
+      changed.push(id)
+    }
+    if (changed.length > 0) this.core.saveIndex(changed)
+    for (const id of changed) this.parts.compact.rescheduleIdleCompact(id)
+  }
+
+  /** Top-level sessions without activity for `idleMs` that nothing known right now holds back. */
+  inactiveSessions(idleMs: number): string[] {
+    return [...this.core.records.keys()].filter((id) => this.inactiveHold(id, idleMs) === null)
+  }
+
+  /** How many top-level sessions archiving after `idleMs` would take now. */
+  async countInactive(idleMs: number): Promise<number> {
+    const waiting = this.inactiveSessions(idleMs)
+    let count = 0
+    const next = async (): Promise<void> => {
+      for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+        if ((await this.inactiveWorkHold(id)) === null) count++
+      }
+    }
+    await Promise.all(Array.from({ length: INACTIVE_CHECKS }, next))
+    return count
+  }
+
+  /**
+   * Archives a session without activity for `idleMs`, with its sub-sessions, unless something came
+   * up since it was found; resolves to what holds it, null once archived. Its worktree stays.
+   */
+  async archiveInactive(
+    sessionId: string,
+    idleMs: number,
+    wanted: () => boolean = () => true,
+  ): Promise<IdleArchiveHold | null> {
+    const held =
+      this.inactiveHold(sessionId, idleMs) ??
+      (await this.inactiveWorkHold(sessionId)) ??
+      // The look at its terminals and worktree took a while; nothing is awaited from here on.
+      this.inactiveHold(sessionId, idleMs)
+    if (held !== null) return held
+    if (this.core.stopped || !wanted()) return 'gone'
+    await this.archive(sessionId)
+    return null
+  }
+
+  /** The sub-sessions and subagents that would go with a session, not those archived already. */
+  private inactiveFamily(sessionId: string): SessionRecord[] {
+    return this.core.descendants(sessionId).filter((item) => !this.core.isArchived(item))
+  }
+
+  private inactiveHold(sessionId: string, idleMs: number): IdleArchiveHold | null {
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (
+      !record ||
+      !this.core.records.has(sessionId) ||
+      this.parts.worktrees.isProjectArchived(record)
+    )
+      return 'gone'
+    const now = this.core.now()
+    // Most sessions are too recent, so their families are not looked up.
+    if (now - record.updatedAt < idleMs) return 'active'
+    return idleArchiveHold(record, this.inactiveFamily(sessionId), {
+      now,
+      idleMs,
+      inUse: (item) => this.heldInUse(item),
+      needsAttention: (item) => {
+        const { attention, permissionCount } = this.parts.summaries.summary(item.id)
+        return attention !== 'none' || permissionCount > 0
+      },
+    })
+  }
+
+  heldInUse(record: SessionRecord): boolean {
+    const { id } = record
+    if (this.parts.viewers.inFront(id) || (this.parts.viewers.watchers.get(id)?.size ?? 0) > 0)
+      return true
+    if (
+      this.parts.release.reviving.has(id) ||
+      this.parts.release.releasing.has(id) ||
+      this.parts.switching.isTeardownPending(id)
+    )
+      return true
+    if (
+      this.parts.activity.familyBusy(id, true) ||
+      this.parts.prepared.returned.some((item) => item.sessionId === id)
+    ) {
+      return true
+    }
+    if (this.deps.sessionInUse?.(id) === true) return true
+    const live = this.core.live.get(id)
+    if (!live) return false
+    const { queue } = live.thread.session
+    return (
+      live.prepared !== null ||
+      queue.length > 0 ||
+      live.pendingInterSession.length > 0 ||
+      this.parts.botSessions.activeSessionHoldReason(live) !== null
+    )
+  }
+
+  /** What only asking elsewhere tells: open terminals, which archiving ends, and unmerged work. */
+  private async inactiveWorkHold(sessionId: string): Promise<IdleArchiveHold | null> {
+    const root = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (!root) return 'gone'
+    return this.familyWorkHold([root, ...this.inactiveFamily(sessionId)])
+  }
+
+  async familyWorkHold(family: readonly SessionRecord[]): Promise<IdleArchiveHold | null> {
+    const seen = new Set<string>()
+    for (const { id, worktree, agentWorktree } of family) {
+      if (agentWorktree && (await isFolder(agentWorktree.path))) return 'worktree'
+      // One whose record could not be read says nothing of what is on disk.
+      if (worktree?.path === '') return 'worktree'
+      if (!worktree || worktree.removed !== undefined || seen.has(worktree.path)) continue
+      seen.add(worktree.path)
+      const state = await this.parts.worktreesUnit.inspectWorktree(id).catch(() => null)
+      if (!state || worktreeUnsettled(state) !== null) return 'worktree'
+    }
+    for (const { id, origin } of family) {
+      if (origin === 'subagent') continue
+      const open = await this.deps.terminalsOpen?.(id).catch(() => true)
+      if (open) return 'terminal'
+    }
+    return null
   }
 
   /**
    * The sub-sessions right under a session that the list shows, reached through its subagents,
    * which belong to it: not one archived on its own, nor one a window prepared and never sent.
    */
-  private listedSubSessions(sessionId: string): SessionRecord[] {
+  listedSubSessions(sessionId: string): SessionRecord[] {
     return this.core.children(sessionId).flatMap((child) => {
       if (child.origin === 'subagent') return this.listedSubSessions(child.id)
       const listed = child.archivedAt === undefined && !this.core.live.get(child.id)?.prepared
@@ -284,9 +476,13 @@ export class SessionRemoval {
       if (!archived) return
       record = archived
     }
+    if (this.parts.switching.isTeardownPending(record.id)) {
+      throw new HostError('conflict', 'Session is currently being removed')
+    }
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
+      refuseMovedChat(record)
       if (await this.deps.restoreBotChat?.(record.id)) {
         if (record.archivedAt !== undefined) await this.parts.botSessions.restoreBotChat(record.id)
         return
@@ -299,13 +495,24 @@ export class SessionRemoval {
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
+    // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+    const isBotNonProject =
+      record.origin === 'bot_work' ||
+      (record.origin === 'routine' && record.bot !== undefined) ||
+      (await isInBotWorkspace(projectPath, this.deps))
     if (typeof projects.find === 'function') {
+      const hasFindPrimary = typeof projects.findPrimary === 'function'
+      const explicitOwner =
+        hasFindPrimary && record.projectOwner !== undefined
+          ? projects.findPrimary(record.projectOwner)
+          : undefined
       const owner =
+        (hasFindPrimary ? projects.findPrimary(projectPath) : undefined) ??
+        (explicitOwner?.folders?.some((folder) => samePath(folder, projectPath, platform))
+          ? explicitOwner
+          : undefined) ??
         projects.find(projectPath) ??
-        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      const isBotNonProject =
-        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
+        explicitOwner
       if (!owner && !this.parts.worktrees.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
@@ -316,36 +523,49 @@ export class SessionRemoval {
         projects.unarchive(owner)
       }
     } else {
-      const listed = projects
-        .list()
-        .some(
-          (project) =>
-            samePath(project.path, projectPath, platform) ||
-            (project.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false) ||
-            (record.projectOwner !== undefined &&
-              samePath(project.path, record.projectOwner, platform)),
-        )
-      if (
-        !listed &&
-        !this.parts.worktrees.isScratchRecord(record) &&
-        record.origin !== 'bot_work' &&
-        !(record.origin === 'routine' && record.bot !== undefined)
-      ) {
+      const listed = this.parts.summaries.owningProjectOf(record) !== undefined
+      if (!listed && !this.parts.worktrees.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       }
     }
+    this.parts.pluginSessions.keep(record.id, this.parts.summaries.lastSummaries.has(record.id))
     delete record.archivedAt
+    record.unarchivedAt = this.core.now()
     this.core.syncRecordWaitingDecision(record)
     this.core.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)
     this.core.saveRecord(record.id)
     this.parts.summaries.emitRestoredDescendants(record.id)
+    const reIncludedIds = [record, ...this.core.descendants(record.id)]
+      .filter(
+        (item) =>
+          (item.origin === 'bot_work' || item.origin === 'subagent') &&
+          !this.parts.threadPages.isSearchIndexExcluded(item),
+      )
+      .map((item) => item.id)
+    if (reIncludedIds.length > 0) {
+      this.deps.threads?.includeSearchSessions?.(reIncludedIds)?.catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not re-include unarchived session(s) in search index: ${(error as Error).message}`,
+        )
+      })
+    }
   }
 
-  markUnread(sessionId: string, unread: boolean): void {
+  /** Marks a session unread or read; `byUser`, the unread mark stays until they open it again. */
+  markUnread(sessionId: string, unread: boolean, byUser = false): void {
     const record = this.core.recordOf(sessionId)
-    if (!unread) return this.parts.viewers.markViewed(sessionId, record)
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return
+    if (!unread) {
+      // Taking back a mark that a wait or a failure hides does not count that as seen.
+      const hidden =
+        record.manualUnread && this.parts.summaries.summary(sessionId).attention !== 'unread'
+      this.parts.viewers.dropUnreadMark(sessionId)
+      if (!hidden) this.parts.viewers.markViewed(sessionId, record)
+      return
+    }
+    if (!this.parts.summaries.showsUnread(record)) return
+    if (byUser) record.manualUnread = true
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.core.live.get(sessionId)
@@ -384,21 +604,20 @@ export class SessionRemoval {
         `"${this.parts.toolSessions.toolName(sessionId)}" is waiting for user input or permission and cannot be marked as read.`,
       )
     }
-    const hasAttentionError =
-      status === 'failed' ||
-      (Boolean(live?.thread.session.error) && status !== 'running' && !live?.errorSeen)
-    if (hasAttentionError) {
+    if (this.parts.summaries.failureShown(record, live)) {
       throw new HostError(
         'restricted',
         `"${this.parts.toolSessions.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
       )
     }
-    const tracksUnread = record.origin !== 'bot_work'
-    // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
-    const isUnread =
-      tracksUnread && (live ? live.unread : this.parts.summaries.persistedUnread(record))
+    if (this.parts.summaries.markedUnread(record)) {
+      throw new HostError(
+        'restricted',
+        `The user marked "${this.parts.toolSessions.toolName(sessionId)}" as unread, which stays until they open it.`,
+      )
+    }
     let cleared = false
-    if (isUnread) {
+    if (this.parts.summaries.isUnread(record, live)) {
       if (live) live.unread = false
       record.lastViewedAt = Math.max(now, record.updatedAt, live?.thread.session.updatedAt ?? 0)
       if (this.core.records.has(sessionId)) this.core.saveIndex(sessionId, { delayMs: 8_000 })
@@ -477,8 +696,12 @@ export class SessionRemoval {
    * Closes sessions in order; none of them takes updates once this starts. Those `kept` store
    * their threads first; the others are on their way out of the index.
    */
-  async closeAll(records: readonly SessionRecord[], kept: boolean): Promise<void> {
-    this.parts.sideChat.endSide(
+  async closeAll(
+    records: readonly SessionRecord[],
+    kept: boolean,
+    options?: { preserveOutsideTail?: boolean },
+  ): Promise<void> {
+    this.parts.sideQuestions.endSide(
       records.map((record) => record.id),
       false,
     )
@@ -502,10 +725,12 @@ export class SessionRemoval {
       }
     }
     try {
+      const replays = this.parts.replays.stop(records.map((record) => record.id))
+      if (replays) await replays
       for (const record of records) {
         const prior = prev.get(record.id)
         if (prior) await prior
-        await this.closeOne(record.id, kept)
+        await this.closeOne(record.id, kept, options)
       }
     } finally {
       for (const id of tracked) {
@@ -515,13 +740,20 @@ export class SessionRemoval {
     }
   }
 
-  private async closeOne(sessionId: string, kept: boolean): Promise<void> {
+  private async closeOne(
+    sessionId: string,
+    kept: boolean,
+    options?: { preserveOutsideTail?: boolean },
+  ): Promise<void> {
     const live = this.core.live.get(sessionId)
     if (!live) return
     live.handoffGeneration = (live.handoffGeneration ?? 0) + 1
     const attachAbort = live.attachAbort
     live.attachAbort = null
     if (attachAbort && !attachAbort.signal.aborted) attachAbort.abort(new Error('Session closed'))
+    if (live.proactiveCompact) {
+      await this.parts.compact.abortProactiveCompact(live)
+    }
     const connection = live.connection
     const stopped = live.turn && !live.turn.ended ? live.turn : null
     if (stopped) {
@@ -558,12 +790,17 @@ export class SessionRemoval {
     }
     this.parts.cancel.endCallsRunningOn(live)
     if (kept) {
-      // Pi 会话关闭释放后刷新 JSONL 尾部基线，避免将 Kettu 自身写入误判为外部追加。
-      if (harnessOf(live.record.agentId) === 'pi') {
+      // Refresh the JSONL tail baseline after closing a connected Codex/Pi session so Kettu's own
+      // writes are never mistaken for external appends, unless closing to resync outside writes.
+      if (
+        !options?.preserveOutsideTail &&
+        connection !== null &&
+        this.parts.release.usesTailBaseline(harnessOf(live.record.agentId))
+      ) {
         await this.parts.release.noteOutsideTail(live.record)
       }
       // 落盘前兜底结算任何残留的 bot_target_access 卡片，确保关闭后的持久化状态不含 outcome=null。
-      this.parts.botAccess.reconcileBotTargetAccess(live, {
+      this.parts.botTargets.reconcileBotTargetAccess(live, {
         force: 'ended',
         notify: false,
         persistNow: false,
@@ -574,6 +811,7 @@ export class SessionRemoval {
       if (live.thread.session.status !== 'closed') {
         this.core.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
       }
+      this.parts.refresh.clearRestartHint(live)
       if (live.saved) this.core.persist(live)
       for (let attempt = 0; attempt < 2; attempt++) {
         this.parts.checkpoints.checkpoint(live, { final: true })
@@ -689,8 +927,9 @@ export class SessionRemoval {
       if (!this.core.has(sessionId)) return
       const all = [...this.core.descendants(sessionId), record]
       for (const item of all) {
-        await this.parts.decisions.withdrawSessionDecisions(item.id)
+        await this.parts.decisionsUnit.withdrawSessionDecisions(item.id)
         this.parts.limits.forget(item.id)
+        this.parts.pluginRouting.turnStarted(item.id)
       }
       await this.closeAll(all, false)
       const deletingByItem = new Map<
@@ -762,7 +1001,7 @@ export class SessionRemoval {
             void this.deps.attachments?.release(queuedAttachments(removable))
             for (const done of removable) {
               void this.deps.fileAccess?.removeSessionCopies(done.id)
-              this.forget(done.id)
+              this.forgetDeleted(done.id)
             }
             this.core.saveIndex([])
             this.deps.agentInbox?.removeForSessions(removedIds)
@@ -777,7 +1016,7 @@ export class SessionRemoval {
       void this.deps.attachments?.release(queuedAttachments(all))
       for (const item of all) {
         void this.deps.fileAccess?.removeSessionCopies(item.id)
-        this.forget(item.id)
+        this.forgetDeleted(item.id)
       }
       this.core.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
@@ -797,17 +1036,29 @@ export class SessionRemoval {
   removeThreads(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? []))
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
+  }
+
+  /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
+  private forgetDeleted(sessionId: string): void {
+    const live = this.core.live.get(sessionId)
+    if (live) this.parts.attach.dropLive(live)
+    this.forget(sessionId)
   }
 
   forget(sessionId: string, portIds?: readonly string[]): void {
-    this.parts.sideChat.endSide([sessionId], true)
+    this.parts.folderQuestions.delete(sessionId)
+    this.parts.sideQuestions.endSide([sessionId], true)
     void this.parts.queue.discardHeldUnqueued(sessionId)
+    this.parts.queue.discardHeldEdit(sessionId)
     const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
     const hadPrefix =
       record?.promptPrefixRef !== undefined || record?.promptPrefixSnapshot !== undefined
@@ -823,6 +1074,10 @@ export class SessionRemoval {
     this.parts.pullRequests.forget(sessionId)
     this.parts.titles.forget(sessionId)
     this.parts.upstreamTitles.forget(sessionId)
+    this.parts.pluginSessions.removed(sessionId)
+    this.parts.workViews.forget(sessionId)
+    this.parts.idleCompacts.disarm(sessionId)
+    this.parts.sends.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.parts.reports.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
@@ -853,6 +1108,37 @@ export class SessionRemoval {
     this.removeThreads([...ids])
   }
 
+  /** Whether a session belongs to the project rooted at `projectPath` under primary-path precedence. */
+  private sessionBelongsToProjectRoot(
+    item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    },
+    primaryKey: string,
+    fallbackKeys: ReadonlySet<string>,
+  ): boolean {
+    if (
+      item.scratch === true ||
+      this.parts.worktrees.isScratchRecord({ projectPath: item.projectPath })
+    ) {
+      return false
+    }
+    const owner = this.parts.summaries.owningProjectOf({
+      projectPath: item.projectPath,
+      ...(item.projectOwner ? { projectOwner: item.projectOwner } : {}),
+    })
+    if (owner) {
+      return pathKey(owner.path, this.deps.platform) === primaryKey
+    }
+    return (
+      fallbackKeys.has(pathKey(item.projectPath, this.deps.platform)) ||
+      (item.projectOwner !== undefined &&
+        item.projectOwner !== null &&
+        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    )
+  }
+
   /**
    * Stops live and prepared sessions belonging to a project while keeping its session index,
    * thread history, and per-session archive state intact.
@@ -863,10 +1149,11 @@ export class SessionRemoval {
       primaryKey,
       ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
     ])
-    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
-      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-      (item.projectOwner !== undefined &&
-        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const belongs = (item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    }): boolean => this.sessionBelongsToProjectRoot(item, primaryKey, keys)
     await Promise.all(
       [...this.core.live.values()]
         .filter((l) => l.prepared && belongs(l.record))
@@ -895,10 +1182,11 @@ export class SessionRemoval {
       primaryKey,
       ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
     ])
-    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
-      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-      (item.projectOwner !== undefined &&
-        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const belongs = (item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    }): boolean => this.sessionBelongsToProjectRoot(item, primaryKey, keys)
     const resolveRoot = (record: SessionRecord): SessionRecord => {
       let current = record
       const visited = new Set<string>([current.id])
@@ -947,27 +1235,27 @@ export class SessionRemoval {
     const liveRetained = orderedRetained.filter((record) => this.core.live.has(record.id))
     if (liveRetained.length > 0) {
       for (const record of liveRetained) {
-        await this.parts.decisions.withdrawSessionDecisions(record.id)
+        await this.parts.decisionsUnit.withdrawSessionDecisions(record.id)
       }
       await this.closeAll(liveRetained, true)
       for (const record of liveRetained) this.parts.limits.dropContinue(record.id)
       this.deps.events.ended(liveRetained.map((record) => record.id))
     }
     for (const record of orderedRemoved) {
-      await this.parts.decisions.withdrawSessionDecisions(record.id)
+      await this.parts.decisionsUnit.withdrawSessionDecisions(record.id)
       this.parts.limits.clearContinueTimer(record.id)
       this.parts.limits.continueRetries.delete(record.id)
-      this.parts.limits.limitRelayChain.delete(record.id)
+      this.parts.limits.endRelayChain(record.id)
+      this.parts.pluginRouting.turnStarted(record.id)
       this.parts.limits.autoSwitchingLimit.delete(record.id)
+      this.parts.limits.nonLimitFailedTurns.delete(record.id)
     }
     if (orderedRemoved.length > 0) {
       await this.closeAll(orderedRemoved, false)
       const removedIds = orderedRemoved.map((record) => record.id)
       this.deps.events.ended(removedIds)
       for (const record of orderedRemoved) {
-        const live = this.core.live.get(record.id)
-        if (live) this.parts.attach.dropLive(live)
-        this.forget(record.id)
+        this.forgetDeleted(record.id)
       }
       this.core.saveIndex([])
       this.deps.agentInbox?.removeForSessions(removedIds)
@@ -982,7 +1270,7 @@ export class SessionRemoval {
    */
   removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
     // The run records itself before it removes the threads, so a caller meanwhile waits for it.
-    if (!this.emptyRemoval && !this.core.emptySessionsRemoved() && !this.deps.file.readOnly) {
+    if (!this.emptyRemoval && !this.core.emptySessionsRemoved() && !this.core.listIncomplete) {
       this.emptyRemoval = this.removeEmpty(new Set(keep))
     }
     return this.emptyRemoval ?? Promise.resolve()
@@ -1075,6 +1363,39 @@ export class SessionRemoval {
   }
 
   /**
+   * The Kettu session that already holds an external session, as its own native session, an earlier
+   * agent's, or the source it was imported from (Tier A, B or C). Two sessions are the same only
+   * with the same harness, config directory and native id: a profile copied to another directory
+   * keeps its ids. `agentId` is the agent that owns the source directory, null when none does.
+   */
+  findImportedSession(lookup: {
+    harnessId: HarnessId
+    agentId: AgentId | null
+    canonicalConfigDir: string
+    nativeSessionId: string
+    remoteSessionId?: string | null
+    /** Only a session this agent runs counts, for "Continue with another agent". */
+    targetAgentId?: AgentId
+  }): ImportedLookupMatch | null {
+    return this.parts.importsUnit.findImportedSession(lookup)
+  }
+
+  /** Unified Session Import 2.0 dual-channel discovery across harnesses and config directories. */
+  discoverImportable(params?: DiscoverImportableParams): Promise<DiscoverImportableResult> {
+    return this.parts.importsUnit.discoverImportable(params)
+  }
+
+  /** Reads on for the titles a listing left pending. */
+  importableTitles(params: ImportableTitlesParams): Promise<ImportableTitlesResult> {
+    return this.parts.importsUnit.importableTitles(params)
+  }
+
+  /** Ephemeral on-demand preview for a candidate session (never persisted or logged). */
+  previewImportable(params: PreviewImportableParams): Promise<SessionImportPreview> {
+    return this.parts.importsUnit.previewImportable(params)
+  }
+
+  /**
    * Refuses a Claude Code session that a process outside Kettu, as in a terminal, has open: two
    * processes writing one transcript tangle it.
    */
@@ -1087,6 +1408,7 @@ export class SessionRemoval {
     const holder = await this.deps.outside
       .holder(agentId, acpSessionId, configDir)
       .catch(() => null)
-    if (holder) throw new HostError('busy', t('session.heldOutside'))
+    if (holder)
+      throw new HostError('busy', t('session.heldOutside'), { importCode: 'held_outside' })
   }
 }

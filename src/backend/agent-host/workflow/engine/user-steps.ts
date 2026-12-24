@@ -1,31 +1,59 @@
 // What the user does to a step: a review, an answer, an input, a step marked done or run again, a
 // note, and a question cleared.
 
+import { REMOTE_ATTACHMENT_MAX_BYTES, REMOTE_ATTACHMENT_TOTAL_BYTES } from './reports'
 import {
   MAX_TASK_NOTES,
   type StepInputAttachment,
   type StepUserInput,
   type TaskView,
+  type WorkflowOutcome,
 } from '@shared/workflow'
 import { HostError, invalidParams, notFound } from '../../errors'
 import { t } from '../../i18n'
 import { arrowKey, outcomeOf, stepOf } from '../graph'
-import { carryOnPrompt, notePrompt, structuredCarryOnPrompt } from '../prompts'
+import {
+  carryOnPrompt,
+  notePrompt,
+  structuredCarryOnPrompt,
+  type StepAttachmentResolver,
+  collectPromptAttachments,
+  type ResolvedStepAttachment,
+} from '../prompts'
 import { LIVE, WORKING } from '../views'
 import type { TaskEngineDeps } from './deps'
-import { MAIN, firstLine, isInteractiveStep } from './helpers'
+import { MAIN } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { firstLine } from '@shared/outline'
+import { isInteractiveStep, isPathsStuck } from '../round-state'
+import type { MaterializedStepAttachment } from '../../files/attachments'
+import type { TaskRecord, RoundRecord } from '../model'
+import { cutText } from '@shared/whole-text'
+import { takeAnswer, UNANSWERED } from '../ask-user'
 
 export class UserSteps {
   constructor(
-    private readonly deps: Pick<TaskEngineDeps, 'agentInbox' | 'documents' | 'sessions'>,
+    private readonly deps: Pick<
+      TaskEngineDeps,
+      'agentInbox' | 'attachments' | 'documents' | 'log' | 'sessions'
+    >,
     private readonly core: TaskCore,
     private readonly parts: Pick<
       TaskParts,
-      'breakers' | 'controls' | 'flow' | 'hosts' | 'launch' | 'titles' | 'turns'
+      | 'breakers'
+      | 'controls'
+      | 'flow'
+      | 'hosts'
+      | 'lanes'
+      | 'launch'
+      | 'remote'
+      | 'titles'
+      | 'turns'
     >,
   ) {}
+
+  // What the user does.
 
   /** Approves what a step handed in, or sends it back to the same step. */
   review(
@@ -49,6 +77,7 @@ export class UserSteps {
       if (text === null && comments.length === 0) throw invalidParams(t('tasks.sendBackEmpty'))
       const key = arrowKey(round.stepId, null)
       task.arrows[key] = (task.arrows[key] ?? 0) + 1
+      this.parts.flow.dropEnding(task, round)
       round.state = 'done'
       this.parts.flow.leaveWorking(round)
       this.parts.launch.stepEvent(task, round, 'ended')
@@ -97,6 +126,147 @@ export class UserSteps {
     })
   }
 
+  private async materializeInputAttachments(
+    attachments: readonly StepInputAttachment[] | undefined,
+  ): Promise<{ materialized: StepInputAttachment[]; releaseIds: string[] }> {
+    if (!attachments || attachments.length === 0) {
+      return { materialized: [], releaseIds: [] }
+    }
+    const resolvedById = new Map<string, MaterializedStepAttachment>()
+    const materialized: StepInputAttachment[] = []
+    const releaseIds: string[] = []
+    for (const att of attachments) {
+      if (att.attachmentId !== undefined) {
+        if (!this.deps.attachments) {
+          throw invalidParams(t('session.noAttachments'))
+        }
+        let resolved = resolvedById.get(att.attachmentId)
+        if (!resolved) {
+          resolved = await this.deps.attachments.materialize(att.attachmentId)
+          resolvedById.set(att.attachmentId, resolved)
+          releaseIds.push(att.attachmentId)
+        }
+        const mimeType = att.mimeType ?? resolved.mimeType ?? undefined
+        materialized.push({
+          kind: att.kind,
+          name: att.name,
+          path: resolved.path,
+          attachmentId: att.attachmentId,
+          ...(mimeType ? { mimeType } : {}),
+          ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+        })
+      } else {
+        materialized.push({ ...att })
+      }
+    }
+    return { materialized, releaseIds }
+  }
+
+  private async releaseInputAttachments(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0 || !this.deps.attachments?.release) return
+    await this.deps.attachments.release(ids).catch((error: unknown) => {
+      this.deps.log(
+        'warn',
+        `Could not release workflow step attachments: ${(error as Error).message}`,
+      )
+    })
+  }
+
+  /**
+   * Fallback resolver for local step launches if a stored round ever holds an `attachmentId`
+   * without a materialized host `path`. Runs disk I/O outside `this.core.locked`.
+   */
+  async resolveLocalPromptAttachments(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<StepAttachmentResolver | undefined> {
+    if (!this.deps.attachments) return undefined
+    const missingIds = await this.core.locked(() => {
+      if (!this.core.isStartingRound(taskId, roundId, task, round)) return []
+      const ids = new Set<string>()
+      for (const att of collectPromptAttachments(task, round)) {
+        if (att.attachmentId && !att.path) ids.add(att.attachmentId)
+      }
+      return [...ids]
+    })
+    if (missingIds.length === 0) return undefined
+    const resolvedPaths = new Map<string, string>()
+    for (const id of missingIds) {
+      try {
+        const materialized = await this.deps.attachments.materialize(id)
+        resolvedPaths.set(id, materialized.path)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not materialize workflow attachment ${id}: ${(error as Error).message}`,
+        )
+      }
+    }
+    if (resolvedPaths.size === 0) return undefined
+    return (att) => {
+      if (!att.attachmentId || att.path) return undefined
+      return resolvedPaths.get(att.attachmentId)
+    }
+  }
+
+  /**
+   * Resolves coordinator-hosted uploaded attachments for remote worker steps so the remote agent
+   * receives bounded UTF-8 file text inline rather than an unreachable coordinator filesystem path.
+   */
+  async resolveRemotePromptAttachments(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+    coordinatorName: string,
+  ): Promise<StepAttachmentResolver | undefined> {
+    const uploaded = await this.core.locked(() => {
+      if (!this.core.isStartingRound(taskId, roundId, task, round)) return []
+      const seen = new Set<string>()
+      const out: StepInputAttachment[] = []
+      for (const att of collectPromptAttachments(task, round)) {
+        if (!att.attachmentId || seen.has(att.attachmentId)) continue
+        seen.add(att.attachmentId)
+        out.push({ ...att })
+      }
+      return out
+    })
+    if (uploaded.length === 0) return undefined
+
+    const resolved = new Map<string, ResolvedStepAttachment>()
+    let remainingBytes = REMOTE_ATTACHMENT_TOTAL_BYTES
+    for (const att of uploaded) {
+      const id = att.attachmentId!
+      let effectivePath = att.path
+      if (!effectivePath && this.deps.attachments) {
+        try {
+          effectivePath = (await this.deps.attachments.materialize(id)).path
+        } catch {
+          effectivePath = undefined
+        }
+      }
+      if (effectivePath && this.deps.attachments?.readRemoteText && remainingBytes > 0) {
+        const budget = Math.min(REMOTE_ATTACHMENT_MAX_BYTES, remainingBytes)
+        const text = await this.deps.attachments.readRemoteText(
+          { ...att, path: effectivePath },
+          budget,
+        )
+        if (text !== null) {
+          remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(text, 'utf8'))
+          resolved.set(id, { path: null, text })
+          continue
+        }
+      }
+      resolved.set(id, {
+        path: null,
+        note: `stored on coordinator "${coordinatorName}"`,
+      })
+    }
+    return (att) => (att.attachmentId ? resolved.get(att.attachmentId) : undefined)
+  }
+
   /**
    * Submits user input (text, attachments, optional quick choice) on an `input` (`by: you`) step,
    * injecting it into downstream context and immediately triggering the next step(s).
@@ -125,10 +295,11 @@ export class UserSteps {
       const step = stepOf(task.workflow, round.stepId)!
       const text = params.text?.trim() || ''
       const choice = params.choice?.trim() || null
-      const attachments = params.attachments?.length
-        ? params.attachments.map((att) => ({ ...att }))
-        : []
-      if (step.input?.required === true && !text && !choice && attachments.length === 0) {
+      const rawAttachments = params.attachments ?? []
+      if (step.input?.allowAttachments === false && rawAttachments.length > 0) {
+        throw invalidParams(t('tasks.attachmentsNotAllowed'))
+      }
+      if (step.input?.required === true && !text && !choice && rawAttachments.length === 0) {
         throw invalidParams(t('tasks.inputRequired'))
       }
       const outcome = params.outcome
@@ -145,6 +316,8 @@ export class UserSteps {
             : t('tasks.outcomeRequired', { step: step.name }),
         )
       }
+      const { materialized: attachments, releaseIds } =
+        await this.materializeInputAttachments(rawAttachments)
       const userInput: StepUserInput = {
         text: text || null,
         at: this.core.now(),
@@ -152,6 +325,7 @@ export class UserSteps {
         ...(attachments.length > 0 ? { attachments } : {}),
       }
       round.userInput = userInput
+      this.parts.controls.dropUnreadMark(task)
       const noteParts = [choice && choice !== outcome.name ? choice : null, text || null].filter(
         Boolean,
       )
@@ -161,10 +335,11 @@ export class UserSteps {
       const summary = [choice, text].filter(Boolean).join(' · ')
       if (summary) {
         this.parts.titles.maybeGenerateStepTitle(task, round, summary, {
-          directTitle: firstLine(summary).slice(0, 48),
+          directTitle: cutText(firstLine(summary), 48),
         })
       }
       await this.parts.flow.follow(task, round)
+      await this.releaseInputAttachments(releaseIds)
       return this.core.view(task)
     })
   }
@@ -173,7 +348,7 @@ export class UserSteps {
    * Explicitly completes an active `collab` (interactive) step and advances to the chosen or sole
    * downstream branch without relying on the agent guessing when collaboration is finished.
    */
-  completeStep(
+  async completeStep(
     taskId: string,
     params: {
       stepId: string
@@ -182,6 +357,19 @@ export class UserSteps {
       note?: string
     },
   ): Promise<TaskView> {
+    // Asked before the lock is taken, which must not wait for another computer.
+    const before = this.core.tasks.get(taskId)
+    const asked = before?.rounds.findLast((r) =>
+      params.roundId ? r.id === params.roundId : r.stepId === params.stepId && LIVE.has(r.state),
+    )
+    const remoteOutside =
+      before?.status === 'running' &&
+      asked &&
+      LIVE.has(asked.state) &&
+      !isPathsStuck(asked) &&
+      isInteractiveStep(before, asked.stepId)
+        ? await this.parts.lanes.remoteOutsideFiles(before, asked)
+        : null
     return this.core.locked(async () => {
       const task = this.core.task(taskId)
       if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
@@ -197,6 +385,8 @@ export class UserSteps {
       if (!round || round.stepId !== params.stepId || !LIVE.has(round.state)) {
         throw new HostError('conflict', t('tasks.notCollab'))
       }
+      // Another round took over while the paired computer answered for the one before.
+      if (round.hostId && round !== asked) throw new HostError('conflict', t('tasks.notCollab'))
       const outcome = params.outcome
         ? outcomeOf(step, params.outcome)
         : step.outcomes.length === 1
@@ -208,6 +398,22 @@ export class UserSteps {
             ? t('tasks.noOutcome', { step: step.name, outcome: params.outcome })
             : t('tasks.outcomeRequired', { step: step.name }),
         )
+      }
+      // Completing a step already stopped for its paths means the user has seen the files listed.
+      if (!isPathsStuck(round)) {
+        const outside =
+          remoteOutside ??
+          (await this.parts.lanes.outsideFiles(task, round, this.core.closeController.signal))
+        if (outside.error !== null) throw new HostError('conflict', outside.error)
+        if (outside.files.length > 0) {
+          this.parts.lanes.stickOutside(task, round, outside)
+          if (round.sessionId && round.hostId) {
+            void this.parts.hosts.stopRemoteSession(round.hostId, round.sessionId)
+          } else if (round.sessionId) {
+            void this.deps.sessions.cancel(round.sessionId).catch(() => {})
+          }
+          return this.core.view(task)
+        }
       }
       this.parts.flow.leaveWorking(round)
       if (round.sessionId) {
@@ -259,10 +465,33 @@ export class UserSteps {
       if (!step) throw notFound(t('tasks.noStep'))
       const text = params.text?.trim() || ''
       const choice = params.choice?.trim() || null
-      const attachments = params.attachments?.length
-        ? params.attachments.map((att) => ({ ...att }))
-        : []
-      const hasInput = Boolean(text || choice || attachments.length > 0)
+      const rawAttachments = params.attachments ?? []
+      if (
+        step.by === 'you' &&
+        step.input?.allowAttachments === false &&
+        rawAttachments.length > 0
+      ) {
+        throw invalidParams(t('tasks.attachmentsNotAllowed'))
+      }
+      const hasInput = Boolean(text || choice || rawAttachments.length > 0)
+      let personOutcome: WorkflowOutcome | undefined
+      if (step.by === 'you' && (hasInput || params.outcome !== undefined)) {
+        if (params.outcome !== undefined) {
+          personOutcome = outcomeOf(step, params.outcome)
+          if (!personOutcome) {
+            throw invalidParams(t('tasks.noOutcome', { step: step.name, outcome: params.outcome }))
+          }
+        } else if (choice && outcomeOf(step, choice)) {
+          personOutcome = outcomeOf(step, choice)
+        } else if (step.outcomes.length === 1) {
+          personOutcome = step.outcomes[0]
+        }
+        if (personOutcome && step.input?.required === true && !hasInput) {
+          throw invalidParams(t('tasks.inputRequired'))
+        }
+      }
+      const { materialized: attachments, releaseIds } =
+        await this.materializeInputAttachments(rawAttachments)
       const userInput: StepUserInput | null = hasInput
         ? {
             text: text || null,
@@ -308,37 +537,26 @@ export class UserSteps {
       }
       this.parts.flow.advance(task)
 
-      if (step.by === 'you' && (hasInput || params.outcome !== undefined)) {
+      if (personOutcome) {
         const fresh = task.rounds.findLast((r) => r.stepId === step.id && r.state === 'person')
         if (fresh) {
-          const outcome = params.outcome
-            ? outcomeOf(step, params.outcome)
-            : choice && outcomeOf(step, choice)
-              ? outcomeOf(step, choice)
-              : step.outcomes.length === 1
-                ? step.outcomes[0]
-                : undefined
-          if (outcome) {
-            if (step.input?.required === true && !hasInput) {
-              throw invalidParams(t('tasks.inputRequired'))
-            }
-            fresh.userInput = userInput ?? { text: null, at: this.core.now() }
-            const noteParts = [
-              choice && choice !== outcome.name ? choice : null,
-              text || null,
-            ].filter(Boolean)
-            fresh.outcome = outcome.name
-            fresh.note = noteParts.length > 0 ? noteParts.join('\n\n') : null
-            fresh.startedAt ??= fresh.queuedAt
-            const summary = [choice, text].filter(Boolean).join(' · ')
-            if (summary) {
-              this.parts.titles.maybeGenerateStepTitle(task, fresh, summary, {
-                directTitle: firstLine(summary).slice(0, 48),
-              })
-            }
-            await this.parts.flow.follow(task, fresh)
-            return this.core.view(task)
+          fresh.userInput = userInput ?? { text: null, at: this.core.now() }
+          const noteParts = [
+            choice && choice !== personOutcome.name ? choice : null,
+            text || null,
+          ].filter(Boolean)
+          fresh.outcome = personOutcome.name
+          fresh.note = noteParts.length > 0 ? noteParts.join('\n\n') : null
+          fresh.startedAt ??= fresh.queuedAt
+          const summary = [choice, text].filter(Boolean).join(' · ')
+          if (summary) {
+            this.parts.titles.maybeGenerateStepTitle(task, fresh, summary, {
+              directTitle: cutText(firstLine(summary), 48),
+            })
           }
+          await this.parts.flow.follow(task, fresh)
+          await this.releaseInputAttachments(releaseIds)
+          return this.core.view(task)
         }
       }
 
@@ -346,6 +564,7 @@ export class UserSteps {
       this.parts.breakers.armBreakerTimer()
       this.parts.hosts.syncRemoteEvents()
       this.parts.flow.pump()
+      await this.releaseInputAttachments(releaseIds)
       return this.core.view(task)
     })
   }
@@ -356,6 +575,7 @@ export class UserSteps {
       const task = this.core.task(taskId)
       const clean = text.trim()
       if (!clean) throw invalidParams(t('tasks.noteEmpty'))
+      this.parts.controls.dropUnreadMark(task)
       task.notes = [...task.notes, { at: this.core.now(), text: clean }].slice(-MAX_TASK_NOTES)
       for (const round of task.rounds) {
         if (
@@ -363,10 +583,13 @@ export class UserSteps {
           round.sessionId
         ) {
           if (round.hostId) {
-            void this.parts.hosts.sendRemoteMessage(
+            void this.parts.hosts.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
               round.hostId,
               round.sessionId,
               notePrompt(clean),
+              { onlyOnNotFound: true },
             )
           } else {
             void this.core.message(round.sessionId, notePrompt(clean))
@@ -391,12 +614,23 @@ export class UserSteps {
       this.parts.turns.forget(round.id)
       if (WORKING.has(round.state) && round.sessionId) {
         const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
-        const msg = round.structuredReport
+        const carryOn = round.structuredReport
           ? structuredCarryOnPrompt(interactive)
           : carryOnPrompt(round.state === 'picking', interactive)
-        if (round.hostId)
-          void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, msg)
-        else void this.core.message(round.sessionId, msg)
+        const msg = takeAnswer(round) ? `${UNANSWERED}\n\n${carryOn}` : carryOn
+        if (round.hostId) {
+          const sendToken = this.parts.remote.resetRemoteRuntimeForSend(round.id)
+          void this.parts.hosts.deliverRemoteRoundMessage(
+            task.id,
+            round.id,
+            round.hostId,
+            round.sessionId,
+            msg,
+            { sendToken },
+          )
+        } else {
+          void this.core.message(round.sessionId, msg)
+        }
       }
       this.core.save(task)
       this.parts.flow.pump()
@@ -422,30 +656,49 @@ export class UserSteps {
         if (round.sessionId) {
           const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
           const msg = [
-            text,
+            takeAnswer(round) && !text ? UNANSWERED : text,
             round.structuredReport
               ? structuredCarryOnPrompt(interactive)
               : carryOnPrompt(round.state === 'picking', interactive),
           ]
             .filter(Boolean)
             .join('\n\n')
-          if (round.hostId)
-            void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, msg)
-          else void this.core.message(round.sessionId, msg)
+          if (round.hostId) {
+            const sendToken = this.parts.remote.resetRemoteRuntimeForSend(round.id)
+            void this.parts.hosts.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
+              round.hostId,
+              round.sessionId,
+              msg,
+              { sendToken },
+            )
+          } else {
+            void this.core.message(round.sessionId, msg)
+          }
         }
         this.core.save(task)
         this.parts.flow.pump()
         return this.core.view(task)
       }
       // 已 stopped/done 但任务仍在运行且该步需重跑：停止该步下游并原车道重排一轮。
-      this.parts.flow.stopFrom(task, round.stepId, round.id)
+      const arrivals: string[] = [round.lane]
+      for (const mergeLane of round.merge?.lanes ?? []) {
+        if (
+          task.lanes.some((l) => l.id === mergeLane && (l.id === MAIN || l.state === 'open')) &&
+          !arrivals.includes(mergeLane)
+        ) {
+          arrivals.push(mergeLane)
+        }
+      }
+      this.parts.flow.stopFrom(task, round.stepId, round.id, arrivals)
       round.state = 'stopped'
       round.endedAt ??= this.core.now()
       this.parts.flow.leaveWorking(round)
       task.waiting.push({
         stepId: round.stepId,
         since: this.core.now(),
-        arrivals: [round.lane],
+        arrivals,
         sentBack: round.sentBack,
         retryNote: text,
         blocked: null,

@@ -1,160 +1,44 @@
 // What the session list shows: each session's summary, the archived ones, and the revisions and
 // tombstones that let a client ask only for what changed since it last did.
 
-import {
-  DEFAULT_ARCHIVED_LIST_LIMIT,
-  MAX_ARCHIVED_LIST_LIMIT,
-  type ArchivedSessionItem,
-  type ArchivedSessionsPage,
-  type ArchivedSessionsStats,
-  type HostParams,
-  type SessionAttention,
-  type SessionListDelta,
-  type SessionPullRequest,
-  type SessionSummary,
-  type SessionSummaryResult,
+import type {
+  ArchivedSessionsPage,
+  ArchivedSessionsStats,
+  HostParams,
+  SessionAttention,
+  SessionListDelta,
+  SessionSummary,
+  SessionSummaryResult,
 } from '@shared/agent-host'
 import { effectiveEffortOf } from '@shared/effort'
-import { githubReferenceOf } from '@shared/git'
-import { foldBulk, queryWords } from '@shared/search-fold'
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
-import type { AgentId, SessionStatus } from '@shared/thread'
+import type { SessionStatus } from '@shared/thread'
 import { turnPhase } from '@shared/turn-phase'
-import path from 'node:path'
 import { pathKey, samePath } from '../../../common/node/paths'
-import type { GitServiceApi } from '../git/api'
 import { t } from '../i18n'
-import type { RunningSessionSnapshot, SessionRecord } from '../storage'
-import { isTakeoverCarry } from './carry'
+import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { isSyntheticOnlyConfig } from './option-values'
-import { dismissedReferenceKeys, githubReferenceKey, workDir } from './records'
-import { formatSessionError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { SessionUsage } from '@shared/thread'
-import { effectiveRecordTitle } from './titles'
-
-/** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
-const SESSION_LIST_TOMBSTONE_LIMIT = 500
-
-/** A row's pull requests: the ones it opened, newest first, then its branch's if not among them. */
-function sessionPullRequests(
-  record: SessionRecord,
-  branchUrl: string | null,
-  git: GitServiceApi | null,
-): SessionPullRequest[] {
-  const dismissed = dismissedReferenceKeys(record)
-  const urls = [...(record.pullRequests ?? [])].reverse()
-  if (branchUrl && !urls.includes(branchUrl)) urls.push(branchUrl)
-  return urls.flatMap((url) => {
-    const ref = githubReferenceOf(url)
-    if (ref?.kind !== 'pull') return []
-    const key = githubReferenceKey(url)
-    if (key && dismissed.has(key)) return []
-    const known = git?.knownPullRequest(url) ?? null
-    return [
-      {
-        url,
-        owner: ref.owner,
-        repo: ref.repo,
-        number: ref.number,
-        state: known?.state ?? null,
-        failing: known?.failing ?? false,
-      },
-    ]
-  })
-}
-
-export function sameSummaryValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!sameSummaryValue(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Array.isArray(b)) return false
-  const recA = a as Record<string, unknown>
-  const recB = b as Record<string, unknown>
-  let countA = 0
-  for (const key in recA) {
-    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
-    countA++
-    if (!sameSummaryValue(recA[key], recB[key])) return false
-  }
-  let countB = 0
-  for (const key in recB) {
-    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
-    countB++
-  }
-  return countA === countB
-}
-
-/**
- * Merges cumulative `.jsonl` usage collected for a Pi subagent into its existing `SessionUsage`,
- * returning `null` when nothing changed so repeated terminal syncs are strictly idempotent.
- */
-export function mergePiSubagentUsage(
-  existing: SessionUsage | null | undefined,
-  computed: SessionUsage,
-): SessionUsage | null {
-  const next: SessionUsage = {
-    used: computed.used > 0 ? computed.used : (existing?.used ?? 0),
-    size: computed.size > 0 ? computed.size : (existing?.size ?? 0),
-    cost: computed.cost ?? existing?.cost ?? null,
-    tokens: computed.tokens ?? existing?.tokens ?? null,
-    ...(existing?.cache ? { cache: existing.cache } : {}),
-    ...(computed.pending
-      ? { pending: true }
-      : existing?.pending && !(computed.used > 0)
-        ? { pending: true }
-        : {}),
-  }
-  if (existing && sameSummaryValue(existing, next)) return null
-  return next
-}
-
-/** Decouples fields that may be mutated in place on a record or live session before caching. */
-export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
-  if (
-    !summary.lastTurn &&
-    !summary.bot &&
-    !summary.routine &&
-    !summary.task &&
-    !summary.cache &&
-    !summary.activity &&
-    !summary.prepared
-  ) {
-    return summary
-  }
-  return {
-    ...summary,
-    ...(summary.lastTurn
-      ? {
-          lastTurn: {
-            ...summary.lastTurn,
-            ...(summary.lastTurn.limit ? { limit: { ...summary.lastTurn.limit } } : {}),
-          },
-        }
-      : {}),
-    ...(summary.bot ? { bot: { ...summary.bot } } : {}),
-    ...(summary.routine ? { routine: { ...summary.routine } } : {}),
-    ...(summary.task ? { task: { ...summary.task } } : {}),
-    ...(summary.cache ? { cache: { ...summary.cache } } : {}),
-    ...(summary.activity ? { activity: { ...summary.activity } } : {}),
-    ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
-  }
-}
+import type { RunningSessionSnapshot } from './running-file'
+import { isTakeoverCarry } from './fork-values'
+import { isSyntheticOnlyConfig } from './config-values'
+import {
+  dismissedReferenceKeys,
+  githubReferenceKey,
+  sessionPullRequests,
+} from './pull-request-values'
+import { workDir } from './worktree-records'
+import { formatSessionError } from './notices'
+import { sameSummaryValue, snapshotSummaryForDiff } from './summary-diff'
+import { SESSION_LIST_TOMBSTONE_LIMIT } from './constants'
 
 export class SessionSummaries {
   /** Subagents the last replay of their parent did not bring back. */
-  private readonly missing = new Set<string>()
+  readonly missing = new Set<string>()
   /** What the windows last got for each session. */
-  private readonly lastSummaries = new Map<string, SessionSummary>()
+  readonly lastSummaries = new Map<string, SessionSummary>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
   private listRev = 0
   /** 每个公开会话最近一次列表变更对应的修订号。 */
@@ -173,12 +57,14 @@ export class SessionSummaries {
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
+      | 'archivedList'
       | 'botAccess'
       | 'botSessions'
-      | 'compact'
+      | 'folderQuestions'
       | 'plans'
       | 'recovery'
       | 'removal'
+      | 'workViews'
       | 'worktrees'
     >,
   ) {}
@@ -204,6 +90,11 @@ export class SessionSummaries {
   }
 
   /** Whether `summary` says something else than the last one sent for its session. */
+  /** The summary the ports were last sent of a session. */
+  lastSent(sessionId: string): SessionSummary | undefined {
+    return this.lastSummaries.get(sessionId)
+  }
+
   isNews(summary: SessionSummary): boolean {
     const prev = this.lastSummaries.get(summary.id)
     return !prev || !sameSummaryValue(prev, summary)
@@ -229,10 +120,44 @@ export class SessionSummaries {
     this.summaryRevs.delete(sessionId)
   }
 
+  // Summaries and patches.
+
   persistedUnread(record: SessionRecord): boolean {
-    // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return false
+    if (record.origin === 'subagent') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
+  }
+
+  /**
+   * Whether a session shows an unread state of its own. A subagent's is its parent's, and a private
+   * Bot work session's is its Bot's; one shown in the project list has its own, as any other there.
+   */
+  showsUnread(record: SessionRecord): boolean {
+    if (record.origin === 'subagent') return false
+    return (
+      record.origin !== 'bot_work' ||
+      this.parts.botSessions.botWorkVisibilityOf(record) === 'project'
+    )
+  }
+
+  /** Whether the user marked the session unread and has not opened it since. */
+  markedUnread(record: SessionRecord): boolean {
+    return record.manualUnread === true && this.showsUnread(record)
+  }
+
+  isUnread(record: SessionRecord, live: Live | undefined): boolean {
+    if (!this.showsUnread(record)) return false
+    return this.markedUnread(record) || (live ? live.unread : this.persistedUnread(record))
+  }
+
+  /**
+   * Whether the session's failure comes ahead of its unread state. One that could not start stays
+   * failed once seen, except under the user's own unread mark, which it would hide for good.
+   */
+  failureShown(record: SessionRecord, live: Live | undefined): boolean {
+    const session = live?.thread.session
+    if (!live || !session || session.status === 'running') return false
+    if (session.status === 'failed') return !live.errorSeen || !this.markedUnread(record)
+    return Boolean(session.error) && !live.errorSeen
   }
 
   summary(sessionId: string): SessionSummary {
@@ -258,14 +183,14 @@ export class SessionSummaries {
         : 0
     let attention: SessionAttention = 'none'
     if (permissionCount > 0) attention = 'permission'
-    else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
-      attention = 'error'
-    else if (
-      record.origin !== 'subagent' &&
-      record.origin !== 'bot_work' &&
-      (live ? live.unread : this.persistedUnread(record))
-    )
-      attention = 'unread'
+    else if (this.failureShown(record, live)) attention = 'error'
+    else if (this.isUnread(record, live)) attention = 'unread'
+    const folderAsk =
+      record.archivedAt === undefined &&
+      !live?.prepared &&
+      this.parts.folderQuestions.asks(record.id)
+    // Nothing waits on it, so a failure or an unread reply is named first.
+    if (folderAsk && attention === 'none') attention = 'permission'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
     const rawPr =
@@ -284,10 +209,13 @@ export class SessionSummaries {
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.parts.worktrees.isScratchRecord(record),
       title:
-        record.customTitle ?? effectiveRecordTitle(record, session ? session.title : record.title),
+        record.customTitle ??
+        this.core.effectiveRecordTitle(record, session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
+      ...(folderAsk ? { folderAsk } : {}),
+      ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
       createdAt: record.createdAt,
@@ -297,6 +225,7 @@ export class SessionSummaries {
       routine: record.routine ?? null,
       task: record.task ?? null,
       bot: record.bot ?? null,
+      ...(record.movedChat ? { botMoved: true as const } : {}),
       description: record.description,
       missing: this.missing.has(record.id),
       branch: record.branch,
@@ -343,9 +272,18 @@ export class SessionSummaries {
           ? (live.thread.session.modelWait ?? null)
           : null,
       lastTurn: record.lastTurn ?? null,
+      userTurnAt: record.userTurnAt ?? null,
       stillRunning: live ? this.parts.activity.stillRunning(live) : null,
+      ...(session?.restart ? { restart: session.restart } : {}),
       ...(this.parts.activity.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
+      ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
+      ...(this.parts.workViews.seen(record) ? { botSeen: true as const } : {}),
+      ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+      ...(record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
+        ? { botOutsideTurns: true as const }
+        : {}),
+      ...(record.botDroppedCalls ? { botDroppedCalls: [...record.botDroppedCalls] } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(session?.swarm
         ? {
@@ -361,6 +299,8 @@ export class SessionSummaries {
       ...(record.worktree
         ? { worktree: this.parts.worktrees.worktreeSummary(record.worktree) }
         : {}),
+      ...(record.externalWorktree ? { externalWorktree: true as const } : {}),
+      ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
       ...(live?.prepared
         ? {
@@ -454,63 +394,64 @@ export class SessionSummaries {
     return { byProject, noProject }
   }
 
-  /** Resolves the owning project for a non-scratch session record, matching renderer ownership rules. */
-  private owningProjectOf(
-    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
-  ): { path: string; name: string } | undefined {
-    if (this.parts.worktrees.isScratchRecord(record)) return undefined
+  /** Finds the canonical project for `folderPath`, preferring primary path over extra folders. */
+  findProjectByPath(
+    folderPath: string,
+  ):
+    | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
+    | undefined {
     const { projects, platform } = this.deps
-    if (typeof projects.find === 'function') {
-      return (
-        projects.find(record.projectPath) ??
-        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      )
-    }
+    if (typeof projects.find === 'function') return projects.find(folderPath)
     const list = projects.list()
     return (
-      list.find((p) => samePath(p.path, record.projectPath, platform)) ??
-      list.find((p) => p.folders?.some((f) => samePath(f, record.projectPath, platform))) ??
-      (record.projectOwner !== undefined
-        ? list.find((p) => samePath(p.path, record.projectOwner!, platform))
-        : undefined)
+      list.find((p) => samePath(p.path, folderPath, platform)) ??
+      list.find((p) => p.folders?.some((f) => samePath(f, folderPath, platform)))
     )
   }
 
-  /** Counts non-subagent, non-prepared user sub-sessions archived under `rootId`. */
-  private countArchivedSubSessions(rootId: string): number {
-    const visited = new Set<string>([rootId])
-    const walk = (id: string): number => {
-      let total = 0
-      for (const child of this.core.children(id)) {
-        if (visited.has(child.id)) continue
-        visited.add(child.id)
-        if (this.core.live.get(child.id)?.prepared) continue
-        if (
-          child.origin === 'routine' ||
-          child.origin === 'task' ||
-          child.origin === 'bot_main' ||
-          child.origin === 'bot_work'
-        ) {
-          continue
-        }
-        if (child.origin === 'subagent') {
-          total += walk(child.id)
-        } else {
-          total += 1 + walk(child.id)
-        }
+  /** Resolves the owning project for a non-scratch session record, matching renderer ownership rules. */
+  owningProjectOf(
+    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
+  ):
+    | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
+    | undefined {
+    if (this.parts.worktrees.isScratchRecord(record)) return undefined
+    const { projects, platform } = this.deps
+    const hasFindPrimary = typeof projects.findPrimary === 'function'
+    const hasFind = typeof projects.find === 'function'
+    if (hasFindPrimary || hasFind) {
+      const primary = hasFindPrimary ? projects.findPrimary(record.projectPath) : undefined
+      if (primary) return primary
+      const explicitOwner =
+        hasFindPrimary && record.projectOwner !== undefined
+          ? projects.findPrimary(record.projectOwner)
+          : undefined
+      if (
+        explicitOwner &&
+        explicitOwner.folders?.some((f) => samePath(f, record.projectPath, platform))
+      ) {
+        return explicitOwner
       }
-      return total
+      const folderOwner = hasFind ? projects.find(record.projectPath) : undefined
+      return folderOwner ?? explicitOwner
     }
-    return walk(rootId)
-  }
-
-  /** Whether a record's origin is eligible for Settings > Archived and archived search. */
-  private isArchivedListOrigin(record: SessionRecord): boolean {
-    if (record.origin === 'subagent' || record.origin === 'routine' || record.origin === 'task') {
-      return false
+    const list = projects.list()
+    const primary = list.find((p) => samePath(p.path, record.projectPath, platform))
+    if (primary) return primary
+    const explicitOwner =
+      record.projectOwner !== undefined
+        ? list.find((p) => samePath(p.path, record.projectOwner!, platform))
+        : undefined
+    if (
+      explicitOwner &&
+      explicitOwner.folders?.some((f) => samePath(f, record.projectPath, platform))
+    ) {
+      return explicitOwner
     }
-    if (record.origin === 'bot_main') return this.parts.botSessions.isNonEmptyBotMain(record)
-    return true
+    return (
+      list.find((p) => p.folders?.some((f) => samePath(f, record.projectPath, platform))) ??
+      explicitOwner
+    )
   }
 
   /**
@@ -520,276 +461,13 @@ export class SessionSummaries {
    * returns all searchable archived sessions including sub-sessions archived under an archived
    * parent (used by global Cmd+K search).
    */
-  listArchived(params: HostParams<'sessions.listArchived'> = {}): ArchivedSessionsPage {
-    const limit = Math.min(
-      MAX_ARCHIVED_LIST_LIMIT,
-      Math.max(1, params.limit ?? DEFAULT_ARCHIVED_LIST_LIMIT),
-    )
-    const includeDescendants = params.includeDescendants === true
-    const words = params.query ? queryWords(params.query) : []
-    const { platform } = this.deps
-    let projectFilterKey: string | null | undefined = undefined
-    if (params.projectPath === null) {
-      projectFilterKey = null
-    } else if (params.projectPath !== undefined) {
-      const owner =
-        typeof this.deps.projects.find === 'function'
-          ? this.deps.projects.find(params.projectPath)
-          : this.deps.projects
-              .list()
-              .find(
-                (p) =>
-                  samePath(p.path, params.projectPath!, platform) ||
-                  (p.folders?.some((f) => samePath(f, params.projectPath!, platform)) ?? false),
-              )
-      projectFilterKey = pathKey(owner?.path ?? params.projectPath, platform)
-    }
-
-    let cursorAt: number | null = null
-    let cursorId: string | null = null
-    if (params.cursor) {
-      const sep = params.cursor.indexOf(':')
-      if (sep > 0) {
-        const parsedAt = Number(params.cursor.slice(0, sep))
-        const parsedId = params.cursor.slice(sep + 1)
-        if (Number.isSafeInteger(parsedAt) && parsedAt >= 0 && parsedId.length > 0) {
-          cursorAt = parsedAt
-          cursorId = parsedId
-        }
-      }
-    }
-
-    interface Candidate {
-      record: SessionRecord
-      projectPath: string | null
-      projectKey: string | null
-      projectLabel: string
-      parentTitle: string | null
-      sortAt: number
-    }
-
-    const ids = new Set<string>([...this.core.records.keys(), ...this.core.live.keys()])
-    const candidates: Candidate[] = []
-    for (const id of ids) {
-      const live = this.core.live.get(id)
-      if (live?.prepared) continue
-      const record = live?.record ?? this.core.records.get(id)
-      if (!record || !this.isArchivedListOrigin(record)) continue
-      const parentRecord =
-        record.parentId !== null
-          ? (this.core.live.get(record.parentId)?.record ?? this.core.records.get(record.parentId))
-          : undefined
-      if (includeDescendants) {
-        if (this.missing.has(id) || !this.core.isArchived(record)) continue
-      } else {
-        if (record.archivedAt === undefined) continue
-        if (parentRecord && this.core.isArchived(parentRecord)) continue
-      }
-      const isProjectless =
-        this.parts.worktrees.isScratchRecord(record) || record.origin === 'bot_main'
-      const owner = isProjectless ? undefined : this.owningProjectOf(record)
-      const resolvedProjectPath = isProjectless ? null : (owner?.path ?? record.projectPath)
-      const resolvedProjectKey =
-        resolvedProjectPath === null ? null : pathKey(resolvedProjectPath, platform)
-      const projectLabel = isProjectless
-        ? ''
-        : (owner?.name ?? path.basename(record.projectPath.replace(/[\\/]+$/, '')))
-      let parentTitle: string | null = null
-      if (parentRecord) {
-        const parentLive = this.core.live.get(parentRecord.id)
-        const rawTitle =
-          parentRecord.customTitle ??
-          effectiveRecordTitle(
-            parentRecord,
-            parentLive ? parentLive.thread.session.title : parentRecord.title,
-          )
-        parentTitle = rawTitle?.trim() || ''
-      }
-      const sortAt = includeDescendants
-        ? (live?.thread.session.updatedAt ?? record.updatedAt)
-        : (record.archivedAt ?? record.updatedAt)
-      candidates.push({
-        record,
-        projectPath: resolvedProjectPath,
-        projectKey: resolvedProjectKey,
-        projectLabel,
-        parentTitle,
-        sortAt,
-      })
-    }
-
-    const totalArchived = candidates.length
-    const matchesQuery = (candidate: Candidate): boolean => {
-      if (words.length === 0) return true
-      const { record } = candidate
-      const live = this.core.live.get(record.id)
-      const title =
-        record.customTitle ??
-        effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
-        ''
-      const botText = record.bot
-        ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
-        : ''
-      const branch = record.worktree?.branch ?? record.branch ?? ''
-      const haystack = foldBulk(
-        `${title}\n${candidate.projectLabel}\n${branch}\n${candidate.parentTitle ?? ''}\n${record.description ?? ''}\n${botText}`,
-      )
-      return words.every((word) => haystack.includes(word))
-    }
-
-    const projectFacetCounts = new Map<
-      string | null,
-      { projectPath: string | null; count: number }
-    >()
-    const agentFacetCounts = new Map<AgentId, number>()
-    const matched: Candidate[] = []
-
-    for (const candidate of candidates) {
-      if (!matchesQuery(candidate)) continue
-      const matchesProject =
-        projectFilterKey === undefined
-          ? true
-          : projectFilterKey === null
-            ? candidate.projectKey === null
-            : candidate.projectKey === projectFilterKey
-      const matchesAgent =
-        params.agentId === undefined || candidate.record.agentId === params.agentId
-
-      if (matchesAgent) {
-        const bucketKey = candidate.projectKey
-        const existing = projectFacetCounts.get(bucketKey)
-        if (existing) existing.count += 1
-        else projectFacetCounts.set(bucketKey, { projectPath: candidate.projectPath, count: 1 })
-      }
-      if (matchesProject) {
-        agentFacetCounts.set(
-          candidate.record.agentId,
-          (agentFacetCounts.get(candidate.record.agentId) ?? 0) + 1,
-        )
-      }
-      if (matchesProject && matchesAgent) {
-        matched.push(candidate)
-      }
-    }
-
-    matched.sort((a, b) => {
-      if (b.sortAt !== a.sortAt) return b.sortAt - a.sortAt
-      return b.record.id > a.record.id ? 1 : b.record.id < a.record.id ? -1 : 0
-    })
-
-    const total = matched.length
-    const afterCursor =
-      cursorAt !== null && cursorId !== null
-        ? matched.filter(
-            (item) =>
-              item.sortAt < cursorAt! || (item.sortAt === cursorAt! && item.record.id < cursorId!),
-          )
-        : matched
-
-    const pageCandidates = afterCursor.slice(0, limit)
-    const hasMore = afterCursor.length > limit
-    const last = pageCandidates.at(-1)
-    const nextCursor = hasMore && last ? `${last.sortAt}:${last.record.id}` : null
-
-    const items: ArchivedSessionItem[] = pageCandidates.map((candidate) => ({
-      summary: this.summary(candidate.record.id),
-      parentTitle: candidate.parentTitle,
-      subSessionCount: this.countArchivedSubSessions(candidate.record.id),
-    }))
-
-    const projectFacets = [...projectFacetCounts.values()].sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count
-      if ((a.projectPath === null) !== (b.projectPath === null)) {
-        return a.projectPath === null ? 1 : -1
-      }
-      return (a.projectPath ?? '').localeCompare(b.projectPath ?? '')
-    })
-    const agentFacets = [...agentFacetCounts.entries()]
-      .map(([id, count]) => ({ agentId: id, count }))
-      .sort((a, b) => b.count - a.count || a.agentId.localeCompare(b.agentId))
-
-    return {
-      items,
-      nextCursor,
-      total,
-      totalArchived,
-      projectFacets,
-      agentFacets,
-    }
+  listArchived(params?: HostParams<'sessions.listArchived'>): ArchivedSessionsPage {
+    return this.parts.archivedList.listArchived(params)
   }
 
   /** Lightweight host-wide aggregate stats over archived sessions for greeting and dialogs. */
   archivedStats(): ArchivedSessionsStats {
-    const ids = new Set<string>([...this.core.records.keys(), ...this.core.live.keys()])
-    let total = 0
-    let topLevel = 0
-    let lastUserStartedAt: number | null = null
-    const byProject: Record<string, number> = {}
-    const byProjectTopLevel: Record<string, number> = {}
-    const byBot: Record<string, { mainChats: number; workSessions: number }> = {}
-
-    for (const id of ids) {
-      const live = this.core.live.get(id)
-      if (live?.prepared) continue
-      const record = live?.record ?? this.core.records.get(id)
-      if (!record || !this.isListedOrigin(record.origin)) continue
-      if (!this.core.isArchived(record)) continue
-
-      total += 1
-      if (record.origin === 'user') {
-        if (lastUserStartedAt === null || record.createdAt > lastUserStartedAt) {
-          lastUserStartedAt = record.createdAt
-        }
-      }
-
-      const parentRecord =
-        record.parentId !== null
-          ? (this.core.live.get(record.parentId)?.record ?? this.core.records.get(record.parentId))
-          : undefined
-      if (
-        this.isArchivedListOrigin(record) &&
-        record.archivedAt !== undefined &&
-        !(parentRecord && this.core.isArchived(parentRecord))
-      ) {
-        topLevel += 1
-      }
-
-      if (!this.parts.worktrees.isScratchRecord(record) && record.origin !== 'subagent') {
-        const owner = this.owningProjectOf(record)
-        if (owner) {
-          byProject[owner.path] = (byProject[owner.path] ?? 0) + 1
-          if (record.origin !== 'bot_main') {
-            const parentOwner =
-              parentRecord && !this.parts.worktrees.isScratchRecord(parentRecord)
-                ? this.owningProjectOf(parentRecord)
-                : undefined
-            if (parentOwner?.path !== owner.path) {
-              byProjectTopLevel[owner.path] = (byProjectTopLevel[owner.path] ?? 0) + 1
-            }
-          }
-        }
-      }
-
-      const botId = record.bot?.botId
-      if (botId) {
-        if (record.origin === 'bot_main' && this.parts.botSessions.isNonEmptyBotMain(record)) {
-          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
-          entry.mainChats += 1
-        } else if (record.origin === 'bot_work') {
-          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
-          entry.workSessions += 1
-        }
-      }
-    }
-
-    return {
-      total,
-      topLevel,
-      lastUserStartedAt,
-      byProject,
-      byProjectTopLevel,
-      byBot,
-    }
+    return this.parts.archivedList.archivedStats()
   }
 
   /**
@@ -980,18 +658,52 @@ export class SessionSummaries {
     return null
   }
 
+  /** Total pending user requests for a session (live waits, persisted decisions, or suggestion cards). */
+  waitingRequestsOf(record: SessionRecord, live: Live | undefined, now = this.core.now()): number {
+    const persistedDecisions =
+      !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
+    const waitingCards = this.deps.cards?.waiting(record.id) ?? 0
+    return (
+      (live ? this.parts.botAccess.waitingCountOf(live, now) : persistedDecisions) + waitingCards
+    )
+  }
+
   /**
    * All local sessions actively executing work, awaiting user approval, or waiting on background
-   * tasks/subagents right now, including workflow steps, routines, Bot sessions, and child or
-   * native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
+   * tasks/subagents or their next scheduled run right now, including workflow steps, routines, Bot
+   * sessions, and child or native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
    * user-cancelled turns, and idle ready sessions only holding finished-turn background shell
    * commands.
    */
   activeRunningSnapshots(): RunningSessionSnapshot[] {
     const out: RunningSessionSnapshot[] = []
+    const seen = new Set<string>()
     for (const live of this.core.live.values()) {
       const snapshot = this.parts.recovery.activeRunningState(live)
-      if (snapshot) out.push(snapshot)
+      if (snapshot) {
+        seen.add(snapshot.sessionId)
+        out.push(snapshot)
+      }
+    }
+    for (const record of this.core.records.values()) {
+      if (
+        seen.has(record.id) ||
+        this.core.live.has(record.id) ||
+        record.origin !== 'bot_work' ||
+        this.core.isArchived(record) ||
+        this.parts.worktrees.isProjectArchived(record)
+      ) {
+        continue
+      }
+      if (!this.parts.activity.workPending(record, 'closed')) continue
+      out.push({
+        sessionId: record.id,
+        startedAt: record.updatedAt || this.core.now(),
+        waitingForUser: false,
+        waitingBackground: true,
+        origin: record.origin,
+        ...(record.parentId ? { parentId: record.parentId } : {}),
+      })
     }
     out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
     return out

@@ -25,7 +25,8 @@ import { HostError } from '../errors'
 import type { Projects } from '../projects/projects'
 import { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../projects/scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 interface Deferred<T> {

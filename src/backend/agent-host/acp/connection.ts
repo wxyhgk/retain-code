@@ -93,6 +93,7 @@ export class AcpConnection implements AgentConnection {
     this.core = core
     this.parts = parts
     core.connection = parts.wire.connect()
+    void core.connection.closed.then(() => parts.config.rejectAllPendingPrompts())
     if (core.agy) {
       this.offersFullAccess = () => parts.access.offersFullAccess()
       this.readLiveLimits = (existingLimits) => parts.usage.readAgyLiveLimits(existingLimits)
@@ -283,6 +284,7 @@ export class AcpConnection implements AgentConnection {
     this.parts.turns.close()
     this.core.clearPrompting()
     this.parts.commands.close()
+    this.parts.plans.close()
     this.parts.usage.close()
     this.parts.metrics.close()
     this.parts.waits.close()

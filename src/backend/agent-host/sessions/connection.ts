@@ -10,9 +10,10 @@ import {
   type Patch,
   type SessionSnapshot,
   type ThreadEntry,
+  type AgentId,
 } from '@shared/thread'
 import { pathKey } from '../../../common/node/paths'
-import { isValueOf } from '../agent-config/agent-options'
+import { isValueOf, mergeStartValues, resolveStartOption } from '../agent-config/agent-options'
 import { agentError, type AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import { OPTION_IDS as CLAUDE_OPTION_IDS } from '../claude/config'
@@ -30,8 +31,8 @@ import { t } from '../i18n'
 import { parseOmpModelRestoreError } from '../omp/session-restore'
 import { managedProviderKey } from '../providers/backup'
 import type { PreparedSessionProviderLaunch } from '../providers/manager'
-import { modelOf, newTurnScope } from '../session-updates'
-import type { OutsideValues, SessionRecord } from '../storage'
+import { modelOf, newTurnScope, SYNTHETIC_MODE_ID } from '../session-updates'
+import type { SessionRecord, PendingCarry } from '../storage'
 import {
   settled,
   splitLinks,
@@ -39,99 +40,85 @@ import {
   type StoredThread,
   type StoredWindow,
 } from '../threads/model'
-import type { StoredOrigin } from '../threads/origins'
-import { isTakeoverCarry, RECOVERED_CARRY_ID } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Failure, Live } from './live'
-import { resentOnResume } from './option-values'
-import { idNumber, workDir } from './records'
-import { isEmptyStoredThread, storedContext, storedMetrics, storedSide } from './thread-entries'
-import { isIgnoredCodexTitle } from './titles'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+import { isTakeoverCarry, RECOVERED_CARRY_ID, idNumber } from './fork-values'
+import { resentOnResume } from './resume'
+import { workDir } from './worktree-records'
+import { isEmptyStoredThread, storedSide } from './stored-entries'
+import { storedContext, storedMetrics } from './usage-values'
+import { isIgnoredCodexTitle } from './title-values'
 import {
   isCredentialExpiredError,
   isPiResumeStartExit,
-  normalizeAgyTransientAuthError,
-  unknownSession,
-} from './turn-errors'
-import type { SessionCore } from './core'
-import type { SessionParts } from './parts'
-
-/** The choice of a Claude Code model option that runs the model `id` names, suffix and all. */
-function claudeModelChoice(option: ConfigOption, id: string): string | null {
-  const choices = option.choices ?? []
-  const named = (value: string | undefined): boolean =>
-    value !== undefined && value.toLowerCase() === id.toLowerCase()
-  const current = choices.find((choice) => choice.value === option.value)
-  if (current && (named(current.modelId) || named(current.value))) return current.value
-  return (
-    choices.find((choice) => named(choice.modelId))?.value ??
-    choices.find((choice) => named(choice.value))?.value ??
-    null
-  )
-}
-
-/**
- * The option values that make a Claude Code session's next request like its last one outside
- * Kettu: the model it named, its effort and fast mode, and its mode unless that was full access,
- * which is never taken.
- */
-function outsideOptionValues(
-  config: readonly ConfigOption[],
-  outside: OutsideValues,
-): { values: Record<string, string | boolean>; fullAccess: boolean } {
-  const values: Record<string, string | boolean> = {}
-  const option = (id: string): ConfigOption | undefined => config.find((o) => o.id === id)
-  const model = option(CLAUDE_OPTION_IDS.model)
-  const modelValue = model && outside.model ? claudeModelChoice(model, outside.model) : null
-  if (modelValue !== null) values[CLAUDE_OPTION_IDS.model] = modelValue
-  const effort = option(CLAUDE_OPTION_IDS.effort)
-  if (effort && outside.effort && isValueOf(effort, outside.effort)) {
-    values[CLAUDE_OPTION_IDS.effort] = outside.effort
-  }
-  if (option(CLAUDE_OPTION_IDS.fast) && outside.fast !== undefined) {
-    values[CLAUDE_OPTION_IDS.fast] = outside.fast
-  }
-  const fullAccess = outside.mode === 'bypassPermissions'
-  const mode = option(CLAUDE_OPTION_IDS.mode)
-  if (mode && outside.mode && !fullAccess && isValueOf(mode, outside.mode)) {
-    values[CLAUDE_OPTION_IDS.mode] = outside.mode
-  }
-  return { values, fullAccess }
-}
+  startedOver,
+  RESUMES_AT_PROMPT,
+  sessionGoneNotice,
+  normalizeTransientAuthError,
+} from './notices'
+import { unlessStopped, ReplayStopped } from './replays'
+import { outsideOptionValues, modeOptionId } from './config-values'
+import { withKeptValues } from './kept-settings'
+import {
+  FULL_ACCESS_RANK,
+  startedMode,
+  unrankedModeAllowed,
+  safeUnrankedModeFrom,
+} from '../turns/started-mode'
+import { piPermissionModesEnabled } from '@shared/settings'
+import { modelHasNoLevels } from '@shared/effort'
+import { modelHasNoSpeeds, isSpeedOption } from '@shared/speed-option'
+import { botModeAllowedByCeiling } from '@shared/permission-modes'
+import { sessionGone, type ResumeFailure, resumeFailure } from '../resume-failure'
 
 export class SessionConnection {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      'agentProviders' | 'agents' | 'diagnostics' | 'events' | 'mcp' | 'options' | 'platform'
+      | 'agentProviders'
+      | 'agents'
+      | 'botChatCeiling'
+      | 'diagnostics'
+      | 'events'
+      | 'mcp'
+      | 'options'
+      | 'platform'
+      | 'settings'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'upstreamTitles'
       | 'attach'
-      | 'botAccess'
-      | 'cancel'
+      | 'botTargets'
       | 'checkpoints'
       | 'create'
       | 'effects'
       | 'failures'
+      | 'folderQuestions'
+      | 'importTimes'
       | 'modelFallback'
       | 'models'
-      | 'pages'
-      | 'projectConfig'
+      | 'projectGate'
       | 'promptPrefixes'
       | 'prompts'
       | 'providers'
+      | 'refresh'
       | 'release'
       | 'removal'
+      | 'replays'
       | 'restoreConfig'
       | 'rewind'
+      | 'runningTurns'
       | 'startOptions'
+      | 'startTool'
       | 'subagents'
-      | 'summaries'
       | 'switching'
-      | 'turns'
+      | 'threadPages'
+      | 'titlesUnit'
+      | 'upstreamTitles'
+      | 'viewers'
       | 'worktrees'
     >,
   ) {}
@@ -147,9 +134,23 @@ export class SessionConnection {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
-    const existing = this.core.live.get(sessionId)
+    this.parts.importTimes.check(sessionId)
+    const inFlightSync = this.parts.viewers.outsideSyncing.get(sessionId)
+    if (inFlightSync) await inFlightSync.catch(() => null)
+    let existing = this.core.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
+      if (
+        !inFlightSync &&
+        this.parts.release.sharedOutside(existing.record) &&
+        existing.thread.session.heldOutside !== true &&
+        this.parts.release.holdReason(existing) === null
+      ) {
+        const synced = await this.parts.release.syncLiveOutside(sessionId).catch(unlessStopped)
+        if (synced) existing = synced
+        else if (!this.core.has(sessionId) || this.core.live.get(sessionId) !== existing)
+          return this.parts.threadPages.snapshot(sessionId, undefined, images, digest)
+      }
       if (!existing.connection && existing.thread.session.status === 'closed') {
         this.parts.models.syncDetachedCatalogModels(existing)
       }
@@ -174,16 +175,16 @@ export class SessionConnection {
       if (
         !existing.connection &&
         existing.thread.session.projectConfigSkipped === undefined &&
-        this.parts.projectConfig.hasAnySkippedProjectConfig()
+        this.parts.projectGate.hasAnySkippedProjectConfig()
       ) {
-        const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(
+        const skipped = await this.parts.projectGate.computeProjectConfigSkipped(
           existing.record,
           existing,
         )
         if (this.core.live.get(sessionId) === existing)
-          this.parts.projectConfig.setProjectConfigSkipped(existing, skipped)
+          this.parts.projectGate.setProjectConfigSkipped(existing, skipped)
       }
-      return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+      return this.parts.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const record = this.core.recordOf(sessionId)
     const page = await this.parts.checkpoints.readPage(record, (store) =>
@@ -193,30 +194,28 @@ export class SessionConnection {
       return this.open(sessionId, images, digest)
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
-        if ((await this.parts.release.outsideState(record)) === 'current') {
+        // Through its revive when a program outside Kettu has it, or entries are to be taken back.
+        const kept = !this.parts.runningTurns.takesBack(record)
+        if (kept && (await this.parts.release.outsideState(record)) === 'current') {
           const hydrated = await this.parts.checkpoints.hydratePage(sessionId, page)
-          await this.parts.botAccess.persistStaleBotTargetCards(record, hydrated?.entries)
+          await this.parts.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
           if (this.core.live.has(sessionId) || !this.core.has(sessionId)) {
             return this.open(sessionId, images, digest)
           }
-          const snap = this.parts.pages.storedSnapshot(record, hydrated)
-          if (this.parts.projectConfig.hasAnySkippedProjectConfig()) {
-            const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(record)
+          const snap = this.parts.threadPages.storedSnapshot(record, hydrated)
+          if (this.parts.projectGate.hasAnySkippedProjectConfig()) {
+            const skipped = await this.parts.projectGate.computeProjectConfigSkipped(record)
             if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
           }
           return snap
         }
-        const revived = await this.parts.release.revive(sessionId)
-        if (!revived.connection && this.parts.projectConfig.hasAnySkippedProjectConfig()) {
-          const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(
-            record,
-            revived,
-          )
+        const revived = await this.parts.release.revive(sessionId).catch(unlessStopped)
+        if (revived && !revived.connection && this.parts.projectGate.hasAnySkippedProjectConfig()) {
+          const skipped = await this.parts.projectGate.computeProjectConfigSkipped(record, revived)
           if (this.core.live.get(sessionId) === revived)
-            this.parts.projectConfig.setProjectConfigSkipped(revived, skipped)
+            this.parts.projectGate.setProjectConfigSkipped(revived, skipped)
         }
-        return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+        return this.parts.threadPages.snapshot(sessionId, undefined, images, digest)
       }
     }
     // A removed agent cannot replay a session; show what is stored without entering a retryable
@@ -224,8 +223,8 @@ export class SessionConnection {
     // while viewing history and creates a new worktree only when the user actually sends a message.
     if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
       const hydrated = await this.parts.checkpoints.hydratePage(sessionId, page)
-      await this.parts.botAccess.persistStaleBotTargetCards(record, hydrated?.entries)
-      return this.parts.pages.storedSnapshot(record, hydrated)
+      await this.parts.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
+      return this.parts.threadPages.storedSnapshot(record, hydrated)
     }
     if (record.origin === 'subagent' && record.parentId) {
       // Uncached historical subagents whose harness supports standalone lazy loading (agy, Pi)
@@ -245,7 +244,7 @@ export class SessionConnection {
       }
       // A subagent's thread comes back with its parent's load, which replays the children.
       await this.open(record.parentId, 'refs', digest)
-      return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+      return this.parts.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.parts.attach.makeLive(record, true, 'starting')
     if (page && page.session.config.length > 0) {
@@ -256,7 +255,7 @@ export class SessionConnection {
       )
     }
     await this.runOpening(live)
-    return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+    return this.parts.threadPages.snapshot(sessionId, undefined, images, digest)
   }
 
   runOpening(live: Live): Promise<void> {
@@ -387,16 +386,14 @@ export class SessionConnection {
         throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
       }
     }
-    const resumeMode =
-      !takeover && !hasOutside ? this.parts.restoreConfig.savedModeOf(live, own) : undefined
-    const resumeFullAccess =
-      !takeover &&
-      !hasOutside &&
-      !live.startedMode &&
-      live.routineMode === null &&
-      live.routineScope === null &&
-      typeof resumeMode === 'string' &&
-      isFullAccessMode(resumeMode)
+    const { resumeMode, resumeFullAccess } = this.attachResumeModeAndFullAccess(
+      live,
+      own,
+      takeover,
+      carry,
+      undefined,
+      hasOutside,
+    )
     const isOmp = harnessOf(live.record.agentId) === 'omp'
     const ompFallbackModel = isOmp
       ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
@@ -413,28 +410,40 @@ export class SessionConnection {
       throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
     }
     const afterCleanIdleRelease = this.parts.release.takeCleanIdleRelease(live.id)
+    const reconnectModeId = modeOptionId(live.record.agentId)
+    const reconnectInitialMode =
+      attachBase.enforcePermissions && harnessOf(live.record.agentId) === 'codex'
+        ? await this.parts.startOptions.explicitInitialMode(
+            live,
+            typeof resumeMode === 'string' && reconnectModeId !== null
+              ? { [reconnectModeId]: resumeMode }
+              : {},
+            projectPath,
+          )
+        : undefined
     const attach: SessionOptions = {
       ...attachBase,
       ...(resumeFullAccess ? { fullAccess: true } : {}),
+      ...(reconnectInitialMode !== undefined ? { initialMode: reconnectInitialMode } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(isOmp
         ? {
-            allowDetachedModelFallback: true,
+            allowDetachedModelFallback: !live.record.folderMoved,
             ...(ompFallbackModel ? { fallbackModel: ompFallbackModel } : {}),
           }
         : {}),
+      ...(live.record.folderMoved ? { folderMoved: true } : {}),
     }
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
       !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
-    // Preserve any already-cached thread entries before prepareReplay resets the live thread so a
-    // detached OMP model-restore fallback can render them instead of leaving an empty replay.
-    const priorEntries: ThreadEntry[] =
-      isOmp && useLoad
-        ? live.thread.order
-            .map((id) => live.thread.byId[id])
-            .filter((entry): entry is ThreadEntry => entry !== undefined)
-        : []
+    // Preserve already-cached thread entries before prepareReplay resets the live thread so a
+    // detached OMP fallback or a failed replay (e.g. Codex writer lock) keeps prior history visible.
+    const priorEntries: ThreadEntry[] = useLoad
+      ? live.thread.order
+          .map((id) => live.thread.byId[id])
+          .filter((entry): entry is ThreadEntry => entry !== undefined)
+      : []
     // Read before the replay empties the thread, which a write in flight may still be storing.
     const kept = useLoad && acpSessionId !== '' ? await this.parts.prompts.keptOrigins(live.id) : []
     let config: ConfigOption[]
@@ -468,22 +477,9 @@ export class SessionConnection {
       }
       const runLoadOrResume = async (nextAttach: SessionOptions): Promise<SessionSetup> => {
         if (useLoad) {
-          this.prepareReplay(live, connection)
-          let setup: SessionSetup
-          try {
-            setup = await connection.loadSession(acpSessionId, projectPath, nextAttach)
-          } catch (loadError) {
-            this.finishReplay(live, false, kept)
-            throw loadError
-          }
-          if (setup.modelFallback?.detached) {
-            // Detached OMP fallback did not complete a live agent replay; skip the live empty-cache
-            // warning so finishDetachedOmpModelFallback can restore any cached thread history.
-            this.finishReplay(live, false, kept)
-            return setup
-          }
-          this.finishReplay(live, true, kept)
-          return setup
+          return this.parts.replays.load(live, connection, kept, caps.closeSession, (signal) =>
+            connection.loadSession(acpSessionId, projectPath, { ...nextAttach, signal }),
+          )
         }
         return connection.resumeSession(acpSessionId, projectPath, nextAttach)
       }
@@ -494,6 +490,10 @@ export class SessionConnection {
         modelSpeeds = setup.modelSpeeds
         modelFallback = setup.modelFallback
         resumed = !takeover
+        if (harnessOf(live.record.agentId) === 'codex' && resumed) {
+          const resumedModel = modelOf(config)?.trim()
+          if (resumedModel) live.codexLastCompletedModel = resumedModel
+        }
         if (!modelFallback?.detached) {
           await this.parts.providers.pinCodexProviderFromSetup(live, setup)
           if (!this.parts.promptPrefixes.hasPromptPrefixFor(live.record, acpSessionId)) {
@@ -509,7 +509,12 @@ export class SessionConnection {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        if (error instanceof ReplayStopped) {
+          detachFailedLoad()
+          throw this.failStart(live, error, { action: 'load' })
+        }
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (missingOmpModel) {
           const probed = await this.parts.modelFallback.probeDetachedOmpFallbackConfig(
             live,
@@ -641,6 +646,9 @@ export class SessionConnection {
                 action: useLoad ? 'load' : 'resume',
               })
             }
+          } else if (moved) {
+            detachFailedLoad()
+            throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
           } else {
             // Persisted thread uses a different Codex model_provider than the session's target.
             // Replay uncached history under the original provider when possible, then detach and
@@ -673,7 +681,11 @@ export class SessionConnection {
                 try {
                   await runLoadOrResume(replayAttach)
                   replayedForHandoff = true
-                } catch {
+                } catch (replayError) {
+                  if (replayError instanceof ReplayStopped) {
+                    detachFailedLoad()
+                    throw this.failStart(live, replayError, { action: 'load' })
+                  }
                   replayedForHandoff = false
                 } finally {
                   replayPrepared?.launch.bridgeLease?.release()
@@ -748,8 +760,7 @@ export class SessionConnection {
             harnessOf(live.record.agentId) === 'pi' && isPiResumeStartExit(error)
           if (
             canRenewEmpty &&
-            error instanceof AgentRequestError &&
-            (unknownSession(error) || piResumeExited) &&
+            (moved ? moved === 'missing' : this.isGone(live, error) || piResumeExited) &&
             checked === error
           ) {
             let freshAttach: SessionOptions | undefined
@@ -877,69 +888,6 @@ export class SessionConnection {
     }
   }
 
-  /** Resets the parent's thread and every known subagent below it for a replay. */
-  prepareReplay(live: Live, connection: AgentConnection): void {
-    this.parts.cancel.endBackground(live)
-    live.replaying = true
-    live.partial = false
-    live.emptyReplay = false
-    live.scope = newTurnScope()
-    this.core.emit(live, [{ op: 'thread.reset' }])
-    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
-    for (const record of this.core.descendants(live.id, 'subagent')) {
-      const existing = this.core.live.get(record.id)
-      // agy 全量回放不再把已完成的历史子代理强行灌回内存或清空其既有缓存，仅处理当前已在内存中的子代理。
-      if (isAgy && !existing) continue
-      const child =
-        existing ?? this.parts.attach.makeLive(record, this.core.records.has(record.id), 'starting')
-      child.replaying = true
-      child.mentioned = false
-      child.scope = newTurnScope()
-      if (!isAgy) this.core.emit(child, [{ op: 'thread.reset' }])
-      this.parts.attach.attach(child, connection)
-    }
-  }
-
-  /**
-   * After a replay, its messages get back the origins Kettu kept for them, and children it did not
-   * mention are marked missing. After a failed one, every child goes back to the index, to come
-   * back with the next attempt.
-   */
-  finishReplay(live: Live, ok: boolean, kept: readonly StoredOrigin[]): void {
-    live.replaying = false
-    live.partial = !ok
-    this.parts.prompts.restoreOrigins(live, kept)
-    this.core.restoreKept(live)
-    if (ok) this.parts.turns.closeOpenEntries(live)
-    if (ok && live.thread.order.length === 0) {
-      live.emptyReplay = true
-      this.deps.diagnostics.log(
-        'warn',
-        `Replay of ${live.record.agentId} session ${live.id} (${live.record.acpSessionId}) returned 0 entries; skipping empty thread cache`,
-      )
-    }
-    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
-    for (const record of this.core.descendants(live.id, 'subagent')) {
-      const child = this.core.live.get(record.id)
-      if (!child) continue
-      child.replaying = false
-      this.core.restoreKept(child)
-      if (ok && child.mentioned) {
-        this.parts.turns.closeOpenEntries(child)
-        if (child.thread.session.status === 'starting') this.core.update(child, { status: 'ready' })
-        this.core.touch(child.id)
-        this.parts.checkpoints.checkpoint(child)
-        // 回放结束后，所有 harness 已结束且无人观看的子代理立即排期从宿主内存卸载。
-        this.parts.subagents.scheduleSubagentUnload(child, 0)
-        continue
-      }
-      if (ok && !isAgy) this.parts.summaries.markMissing(child.id)
-      this.parts.attach.dropLive(child)
-      if (this.core.records.has(child.id)) this.core.touch(child.id)
-      else this.parts.removal.forget(child.id)
-    }
-  }
-
   /** Puts a stored thread, settled, into a session that just went live. */
   fill(live: Live, stored: StoredThread | StoredWindow): void {
     const order: string[] = []
@@ -974,7 +922,7 @@ export class SessionConnection {
     const now = this.core.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
-      const shown = settled(entry, now)
+      const shown = settled(entry, now, this.parts.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
         if (entry.kind === 'bot_target_access') settledBotTarget = true
@@ -1014,9 +962,13 @@ export class SessionConnection {
     live.thread = {
       session: {
         ...live.thread.session,
-        config: this.parts.models.mergeDetachedCatalogModels(
+        config: withKeptValues(
+          this.parts.models.mergeDetachedCatalogModels(
+            live.record,
+            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          ),
           live.record,
-          this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
         commands,
         usage,
@@ -1107,6 +1059,7 @@ export class SessionConnection {
       live.attachAbort = abort
       const run = (async () => {
         if (live.detaching) await live.detaching.catch(() => {})
+        await this.parts.refresh.waitForExit(live)
         abort.signal.throwIfAborted()
         const conn = await this.attachStored(live, targetMode, { ...options, signal: abort.signal })
         if (
@@ -1169,18 +1122,16 @@ export class SessionConnection {
     // A takeover's agent opens its own session at the values chosen for it, not the session's.
     const carry = record.carry
     const takeover = isTakeoverCarry(carry)
-    // 若已关闭的会话原本或即将处于完全访问模式，恢复时直接带上启动参数，避免先普通启动再二次重启。
-    const resumeMode =
-      !takeover && targetMode !== undefined
-        ? targetMode
-        : this.parts.restoreConfig.savedModeOf(live, own)
-    const resumeFullAccess =
-      !takeover &&
-      !live.startedMode &&
-      live.routineMode === null &&
-      live.routineScope === null &&
-      typeof resumeMode === 'string' &&
-      isFullAccessMode(resumeMode)
+    // Pass fullAccess on open/resume when the session's target mode (including a takeover's
+    // resolved mode) is Full access, avoiding an unnecessary restart after session/new.
+    const { resumeMode, resumeFullAccess } = this.attachResumeModeAndFullAccess(
+      live,
+      own,
+      takeover,
+      carry,
+      targetMode,
+      false,
+    )
     // A released session is marked closed on the connection; what the agent sends before the
     // session attaches waits for it instead of being dropped.
     if (record.acpSessionId !== '') connection.reopen(record.acpSessionId)
@@ -1196,12 +1147,47 @@ export class SessionConnection {
     let version: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.parts.release.takeCleanIdleRelease(live.id)
+    const resolveAttachInitialMode = async (
+      baseAttach: SessionOptions,
+    ): Promise<string | undefined> => {
+      if (harnessOf(record.agentId) !== 'codex') return undefined
+      if (baseAttach.enforcePermissions) {
+        const modeId = modeOptionId(record.agentId)
+        const modeValues =
+          typeof resumeMode === 'string' && modeId !== null ? { [modeId]: resumeMode } : {}
+        return this.parts.startOptions.explicitInitialMode(
+          live,
+          modeValues,
+          resolvedCwd ?? (await this.parts.worktrees.cwdOf(live)),
+        )
+      }
+      if (
+        !takeover &&
+        targetMode !== undefined &&
+        !live.startedMode &&
+        live.routineMode === null &&
+        live.routineScope === null
+      ) {
+        return targetMode
+      }
+      return undefined
+    }
     if (record.acpSessionId === '') {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime, {
         freshPrefix: true,
       })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
+      const renewInitialModel =
+        !takeover && !record.provider && harnessOf(record.agentId) === 'codex'
+          ? modelOf(own)?.trim() ||
+            (typeof record.config?.model === 'string' ? record.config.model.trim() : '') ||
+            record.model?.trim() ||
+            undefined
+          : undefined
+      if (renewInitialModel !== undefined) attach = { ...attach, initialModel: renewInitialModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
@@ -1218,10 +1204,23 @@ export class SessionConnection {
         connection,
         acpSessionId: record.acpSessionId,
       })
-      if (!poisonedAgyRenew) {
+      if (!poisonedAgyRenew && record.provider === undefined) {
+        const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
+        const renewCacheConfig =
+          attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
+            ? this.parts.startOptions.defaultConfigForCache(
+                record.agentId,
+                config,
+                cachedForRenew,
+                {
+                  explicitMode: attach.initialMode !== undefined,
+                  explicitModel: attach.initialModel !== undefined,
+                },
+              )
+            : config
         this.deps.options?.started(
           record.agentId,
-          config,
+          renewCacheConfig,
           pathKey(record.projectPath, this.deps.platform),
           modelLevels,
           modelSpeeds,
@@ -1238,13 +1237,21 @@ export class SessionConnection {
         : undefined
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
-        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+        attach = {
+          ...attach,
+          allowDetachedModelFallback:
+            options?.recoverMissingHistory !== false && !record.folderMoved,
+        }
       }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
+        if (live.startOver) throw startedOver(record.acpSessionId)
         const setup = await connection.resumeSession(
           record.acpSessionId,
           resolvedCwd ?? (await this.parts.worktrees.cwdOf(live)),
@@ -1277,6 +1284,10 @@ export class SessionConnection {
           modelFallback = setup.modelFallback
           version = setup.harnessVersion
           resumed = !takeover
+          if (harnessOf(record.agentId) === 'codex' && resumed) {
+            const resumedModel = modelOf(config)?.trim()
+            if (resumedModel) live.codexLastCompletedModel = resumedModel
+          }
           if (!this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)) {
             this.parts.promptPrefixes.freezePromptPrefix(
               record,
@@ -1290,8 +1301,9 @@ export class SessionConnection {
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
         if (options?.signal?.aborted) throw error
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
-        if (carry) {
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
+        if (carry && (!moved || moved === 'missing')) {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
@@ -1323,15 +1335,28 @@ export class SessionConnection {
           }
           if (
             takeover &&
+            record.provider === undefined &&
             !this.parts.create.isDegradedAgyConfig(record.agentId, config, {
               provider: record.provider,
               connection,
               acpSessionId: record.acpSessionId,
             })
           ) {
+            const cachedForTakeover = this.deps.options?.get(record.agentId)?.config ?? []
+            const takeoverCacheConfig =
+              freshAttach.fullAccess || freshAttach.initialMode !== undefined
+                ? this.parts.startOptions.defaultConfigForCache(
+                    record.agentId,
+                    config,
+                    cachedForTakeover,
+                    {
+                      explicitMode: freshAttach.initialMode !== undefined,
+                    },
+                  )
+                : config
             this.deps.options?.started(
               record.agentId,
-              config,
+              takeoverCacheConfig,
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
               modelSpeeds,
@@ -1388,41 +1413,15 @@ export class SessionConnection {
               )
               this.core.save(live)
             }
-          } else if (error instanceof AgentRequestError && unknownSession(error)) {
-            const checked = this.parts.restoreConfig.otherConfig(live, error)
-            if (checked !== error) throw checked
-            const unanswered = this.neverAnswered(live, error)
-            if (!unanswered && options?.recoverMissingHistory === false) throw error
-            const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-            try {
-              const renewedSetup = await this.renew(
-                live,
-                connection,
-                freshAttach,
-                runtime,
-                resolvedCwd,
-              )
-              this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
-              config = renewedSetup.config
-              modelLevels = renewedSetup.modelLevels
-              modelSpeeds = renewedSetup.modelSpeeds
-            } catch (renewErr) {
-              freshAttach.providerLaunch?.bridgeLease?.release()
-              throw renewErr
-            }
-            if (!unanswered) {
-              // The agent no longer has this session's transcript in the same config folder (for
-              // example, a turn hung and was stopped before Claude Code flushed its history). Renew
-              // and carry Kettu's locally stored conversation into the next prompt instead of
-              // stranding the session.
-              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
-              this.core.save(live)
-              this.deps.diagnostics.log(
-                'warn',
-                `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
-              )
-            }
-          } else if (harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
+          } else if (moved ? moved === 'missing' : this.isGone(live, error)) {
+            const renewedSetup = await this.renewGone(
+              { live, connection, attach, runtime, resolvedCwd, error, moved },
+              options?.recoverMissingHistory,
+            )
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
+          } else if (!moved && harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
             const unanswered = this.parts.failures.hasNeverAnswered(live)
             if (!unanswered && options?.recoverMissingHistory === false) throw error
             const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
@@ -1470,13 +1469,21 @@ export class SessionConnection {
         : undefined
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
-        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+        attach = {
+          ...attach,
+          allowDetachedModelFallback:
+            options?.recoverMissingHistory !== false && !record.folderMoved,
+        }
       }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
+        if (live.startOver) throw startedOver(record.acpSessionId)
         const loaded = await this.loadQuietly(live, connection, attach)
         if (isOmp && loaded.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
@@ -1504,6 +1511,10 @@ export class SessionConnection {
           modelSpeeds = loaded.modelSpeeds
           modelFallback = loaded.modelFallback
           resumed = !takeover
+          if (harnessOf(record.agentId) === 'codex' && resumed) {
+            const resumedModel = modelOf(config)?.trim()
+            if (resumedModel) live.codexLastCompletedModel = resumedModel
+          }
           if (!this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)) {
             this.parts.promptPrefixes.freezePromptPrefix(
               record,
@@ -1516,7 +1527,8 @@ export class SessionConnection {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (missingOmpModel) {
           const recoveredOmp = await this.parts.modelFallback.recoverOmpAttachModelRestore({
             live,
@@ -1565,6 +1577,14 @@ export class SessionConnection {
               )
               this.core.save(live)
             }
+          } else if (moved ? moved === 'missing' : this.isGone(live, error)) {
+            const renewedSetup = await this.renewGone(
+              { live, connection, attach, runtime, resolvedCwd, error, moved },
+              options?.recoverMissingHistory,
+            )
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
           } else {
             throw this.parts.restoreConfig.otherConfig(live, error)
           }
@@ -1608,6 +1628,10 @@ export class SessionConnection {
       throw new HostError('busy', t('session.openFirst'))
     }
     if (connection.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (record.folderMoved && !RESUMES_AT_PROMPT.has(harnessOf(record.agentId))) {
+      delete record.folderMoved
+      this.core.save(live)
+    }
     this.parts.attach.attach(live, connection)
     this.parts.release.attachedOn(live, version, resumed)
     this.parts.rewind.checkRewind(live, connection)
@@ -1821,6 +1845,257 @@ export class SessionConnection {
     }
   }
 
+  /**
+   * Computes the ordered start-option map for a pending takeover: lowest-precedence fallbacks
+   * (`carry.fallbackValues`), then target `rememberedOf`, then target `startModeOf`, then explicit
+   * `carry.values`, and finally any explicit `targetMode` override.
+   */
+  mergedTakeoverValues(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    carry: PendingCarry,
+    targetMode?: string,
+  ): Record<string, string | boolean> {
+    const entry = this.deps.options?.get(agentId)
+    const knownOptions: ConfigOption[] = [
+      ...config,
+      ...(entry
+        ? [...entry.config, ...Object.values(entry.levels), ...Object.values(entry.speeds ?? {})]
+        : []),
+    ]
+    const targetOverride =
+      targetMode !== undefined ? { [modeOptionId(agentId) ?? 'mode']: targetMode } : undefined
+    return mergeStartValues(
+      knownOptions,
+      carry.fallbackValues,
+      this.deps.options?.rememberedOf(agentId),
+      this.parts.startOptions.startModeOf(agentId),
+      carry.values,
+      targetOverride,
+    )
+  }
+
+  /**
+   * Resolves the effective permission mode a takeover requests on attach, clamped fail-closed to
+   * `carry.maxRank` when present.
+   */
+  takeoverTargetMode(
+    agentId: AgentId,
+    carry: PendingCarry,
+    targetMode?: string,
+  ): string | undefined {
+    const knownConfig = this.deps.options?.get(agentId)?.config ?? []
+    const modeIds = this.parts.startOptions.modeOptionIdsOf(agentId, knownConfig)
+    const merged = this.mergedTakeoverValues(agentId, knownConfig, carry, targetMode)
+    let mode: string | undefined
+    for (const [key, value] of Object.entries(merged)) {
+      if (typeof value !== 'string') continue
+      if (key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)) {
+        mode = value
+      }
+    }
+    const maxRank = carry.maxRank
+    if (maxRank === undefined) return mode
+    const harness = harnessOf(agentId)
+    const ranked = this.parts.startTool.isRankedTarget(harness)
+    const allowFull =
+      maxRank >= FULL_ACCESS_RANK && this.parts.startOptions.allowsAgentFullAccess(agentId)
+    const modeOpt = knownConfig.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    const current = mode ?? (typeof modeOpt?.value === 'string' ? modeOpt.value : undefined)
+    if (current === undefined) return undefined
+    if (ranked) {
+      return startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+    }
+    if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+      return (
+        safeUnrankedModeFrom(modeOpt?.choices?.map((choice) => choice.value) ?? []) ?? undefined
+      )
+    }
+    return current
+  }
+
+  /**
+   * Computes the permission mode and `fullAccess` launch flag for `attachStored` / `reconnect`,
+   * supporting both regular resumes and takeovers while honoring scope and ceiling restrictions.
+   */
+  private attachResumeModeAndFullAccess(
+    live: Live,
+    own: readonly ConfigOption[],
+    takeover: boolean,
+    carry: PendingCarry | undefined,
+    targetMode: string | undefined,
+    hasOutside: boolean,
+  ): { resumeMode: string | undefined; resumeFullAccess: boolean } {
+    const { record } = live
+    const resumeMode = hasOutside
+      ? undefined
+      : takeover
+        ? this.takeoverTargetMode(record.agentId, carry!, targetMode)
+        : targetMode !== undefined
+          ? targetMode
+          : this.parts.restoreConfig.savedModeOf(live, own)
+    const piModeAllowed =
+      harnessOf(record.agentId) !== 'pi' ||
+      record.origin === 'routine' ||
+      record.origin === 'task' ||
+      record.origin === 'bot_work' ||
+      piPermissionModesEnabled(this.deps.settings())
+    const resumeFullAccess =
+      !hasOutside &&
+      !live.startedMode &&
+      live.routineMode === null &&
+      live.routineScope === null &&
+      piModeAllowed &&
+      this.parts.startOptions.allowsAgentFullAccess(record.agentId) &&
+      typeof resumeMode === 'string' &&
+      isFullAccessMode(resumeMode)
+    return { resumeMode, resumeFullAccess }
+  }
+
+  /**
+   * Builds the preview config emitted immediately on `handOver` before the incoming agent
+   * attaches: reconciles per-model cached `levels`/`speeds` for the resolved target model, then
+   * applies `takeoverValues` (merging fallback, remembered, startMode, explicit values, and cap).
+   */
+  previewTakeoverConfig(
+    agentId: AgentId,
+    baseConfig: readonly ConfigOption[],
+    carry: PendingCarry,
+  ): ConfigOption[] {
+    if (baseConfig.length === 0) return []
+    const merged = this.mergedTakeoverValues(agentId, baseConfig, carry)
+    const modelOpt = baseConfig.find(
+      (option) => option.category === 'model' && option.type === 'select',
+    )
+    let targetModel: string | null =
+      modelOpt && typeof modelOpt.value === 'string' ? modelOpt.value : null
+    if (modelOpt) {
+      for (const [id, raw] of Object.entries(merged)) {
+        const resolved = resolveStartOption([modelOpt], id, raw)
+        if (
+          resolved &&
+          typeof resolved.value === 'string' &&
+          isValueOf(resolved.option, resolved.value)
+        ) {
+          targetModel = resolved.value
+        }
+      }
+    }
+    const entry = this.deps.options?.get(agentId)
+    let reconciled: ConfigOption[] = [...baseConfig]
+    if (entry && targetModel !== null) {
+      const noLevel = modelHasNoLevels(entry.noLevels, targetModel)
+      const hasLevel = reconciled.some((option) => option.category === 'thought_level')
+      const addedLevel = !hasLevel && !noLevel ? entry.levels[targetModel] : undefined
+      const noSpeed = modelHasNoSpeeds(entry.noSpeeds, targetModel)
+      const hasSpeed = reconciled.some(isSpeedOption)
+      const addedSpeed = !hasSpeed && !noSpeed ? entry.speeds?.[targetModel] : undefined
+      reconciled = reconciled.flatMap((option) => {
+        if (option.category === 'thought_level') {
+          if (noLevel) return []
+          return [entry.levels[targetModel] ?? option]
+        }
+        if (isSpeedOption(option)) {
+          if (noSpeed) return []
+          return [entry.speeds?.[targetModel] ?? option]
+        }
+        return [option]
+      })
+      if (addedLevel) {
+        const modelIndex = reconciled.findIndex((option) => option.category === 'model')
+        const insertAt = modelIndex >= 0 ? modelIndex + 1 : reconciled.length
+        reconciled.splice(insertAt, 0, addedLevel)
+      }
+      if (addedSpeed) {
+        const levelIndex = reconciled.findIndex((option) => option.category === 'thought_level')
+        const modelIndex = reconciled.findIndex((option) => option.category === 'model')
+        const anchor = levelIndex >= 0 ? levelIndex : modelIndex
+        const insertAt = anchor >= 0 ? anchor + 1 : reconciled.length
+        reconciled.splice(insertAt, 0, addedSpeed)
+      }
+    }
+    return this.parts.restoreConfig.takeoverValues(agentId, reconciled, carry)
+  }
+
+  /**
+   * Extracts compatible `mode` and `thought_level` values from the previous session when
+   * switching between accounts of the same harness, used only as lowest-precedence fallbacks when
+   * the incoming account has no remembered value, startMode, or explicit choice for that slot.
+   */
+  sameHarnessTakeoverFallback(
+    live: Live,
+    from: AgentId,
+    agentId: AgentId,
+    prevConfig: readonly ConfigOption[],
+    prevRecordConfig: Readonly<Record<string, string | boolean>> | undefined,
+  ): Record<string, string | boolean> {
+    if (from === agentId || harnessOf(from) !== harnessOf(agentId)) return {}
+    const fallback: Record<string, string | boolean> = {}
+
+    const prevThoughtOpt = prevConfig.find(
+      (option) => option.category === 'thought_level' && typeof option.value === 'string',
+    )
+    if (prevThoughtOpt && typeof prevThoughtOpt.value === 'string') {
+      fallback[prevThoughtOpt.id] = prevThoughtOpt.value
+    } else if (prevRecordConfig) {
+      const thoughtIds = new Set<string>(['thought_level', 'effort', 'reasoning_effort'])
+      for (const option of this.parts.startOptions.knownOptionsOf(from)) {
+        if (option.category === 'thought_level') thoughtIds.add(option.id)
+      }
+      for (const id of thoughtIds) {
+        const raw = prevRecordConfig[id]
+        if (typeof raw === 'string') {
+          fallback[id] = raw
+          break
+        }
+      }
+    }
+
+    const piModeAllowed =
+      harnessOf(agentId) !== 'pi' ||
+      live.record.origin === 'routine' ||
+      live.record.origin === 'task' ||
+      live.record.origin === 'bot_work' ||
+      piPermissionModesEnabled(this.deps.settings())
+    if (live.routineScope === null && live.routineMode === null && piModeAllowed) {
+      const prevModeOpt = prevConfig.find(
+        (option) => option.category === 'mode' && typeof option.value === 'string',
+      )
+      let prevModeId: string | undefined = prevModeOpt?.id
+      let prevModeVal: string | undefined =
+        typeof prevModeOpt?.value === 'string' ? prevModeOpt.value : undefined
+      if (prevModeVal === undefined && prevRecordConfig) {
+        for (const id of this.parts.startOptions.modeOptionIdsOf(from)) {
+          const raw = prevRecordConfig[id]
+          if (typeof raw === 'string') {
+            prevModeId = id
+            prevModeVal = raw
+            break
+          }
+        }
+      }
+      if (prevModeVal !== undefined) {
+        const allowFull =
+          !isFullAccessMode(prevModeVal) || this.parts.startOptions.allowsAgentFullAccess(agentId)
+        const allowChannel =
+          live.record.origin !== 'bot_main' ||
+          live.record.bot?.sourceKind !== 'channel' ||
+          botModeAllowedByCeiling(
+            agentId,
+            prevModeVal,
+            this.deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'read',
+          )
+        if (allowFull && allowChannel) {
+          fallback[prevModeId ?? modeOptionId(agentId) ?? 'mode'] = prevModeVal
+        }
+      }
+    }
+
+    return fallback
+  }
+
   /** A loaded or resumed session's options, which New session also learns from. */
   opened(
     live: Live,
@@ -1835,7 +2110,10 @@ export class SessionConnection {
       provider: live.record.provider ? { ...live.record.provider } : null,
     })
     if (live.saved) this.core.persist(live)
-    this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
+    if (live.record.provider === undefined) {
+      this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
+    }
+    void this.parts.titlesUnit.recheckTitleOrigin(live)
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
@@ -1858,13 +2136,71 @@ export class SessionConnection {
     return connection
   }
 
+  isGone({ record }: Live, error: unknown): boolean {
+    return sessionGone(record.agentId, record.acpSessionId, error)
+  }
+
   /**
-   * Claude Code and Codex keep no history for a session nothing was sent to, so they cannot resume
-   * one: an agent that never answered loses nothing when the session starts over.
+   * Opens a new session of the agent in place of one it no longer has. The next prompt takes the
+   * conversation Kettu saved along, and the thread says so. The old session stays the record's
+   * until the new one is open.
    */
-  private neverAnswered(live: Live, error: unknown): boolean {
-    if (!(error instanceof AgentRequestError) || !unknownSession(error)) return false
-    return this.parts.failures.hasNeverAnswered(live)
+  private async renewGone(
+    failed: {
+      live: Live
+      connection: AgentConnection
+      attach: SessionOptions
+      runtime: AgentRuntime
+      resolvedCwd: string | undefined
+      error: unknown
+      moved: ResumeFailure | null
+    },
+    recoverHistory = true,
+  ): Promise<Awaited<ReturnType<SessionConnection['renew']>>> {
+    const { live, connection, attach, runtime, resolvedCwd, error, moved } = failed
+    const { record } = live
+    const checked = live.startOver ? error : this.parts.restoreConfig.otherConfig(live, error)
+    if (checked !== error) throw checked
+    const unanswered = this.parts.failures.hasNeverAnswered(live)
+    if (!unanswered && !recoverHistory) throw error
+    const said = moved === null && resumeFailure(record.agentId, record.acpSessionId, error)
+    const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+      preservePromptPrefix: moved !== null,
+    })
+    let setup: Awaited<ReturnType<SessionConnection['renew']>>
+    try {
+      setup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+    } catch (renewErr) {
+      freshAttach.providerLaunch?.bridgeLease?.release()
+      throw renewErr
+    }
+    this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+    if (unanswered && !record.carry) return setup
+    record.carry = { ...(record.carry ?? { entryId: RECOVERED_CARRY_ID }), fromTurn: 1 }
+    this.core.save(live)
+    this.deps.diagnostics.log(
+      'warn',
+      `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
+    )
+    if (said === 'missing') {
+      const notice = sessionGoneNotice(this.deps.agents.name(record.agentId))
+      const after = agentEntryBefore(live.thread)
+      this.core.emit(live, [
+        {
+          op: 'entry.add',
+          entry: { kind: 'notice', id: this.core.nextId(live), ...notice, after },
+        },
+      ])
+    }
+    return setup
+  }
+
+  /** What a failed resume says of a session whose project got another folder; null for any other. */
+  movedResume(live: Live, error: unknown): ResumeFailure | null {
+    const { record } = live
+    if (!record.folderMoved) return null
+    if (live.startOver) return 'missing'
+    return resumeFailure(record.agentId, record.acpSessionId, error)
   }
 
   /** Drops any frozen prefix before renewing an underlying session and builds fresh attach options. */
@@ -1887,6 +2223,7 @@ export class SessionConnection {
     return {
       ...fresh,
       ...(previous.fullAccess ? { fullAccess: true } : {}),
+      ...(previous.initialMode !== undefined ? { initialMode: previous.initialMode } : {}),
       ...(previous.afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(previous.signal ? { signal: previous.signal } : {}),
     }
@@ -1906,12 +2243,19 @@ export class SessionConnection {
       sessionId,
       Boolean(runtime?.connection.systemPromptAppend || attach.systemPromptAppend !== undefined),
     )
+    const harness = harnessOf(record.agentId)
     if (
-      harnessOf(record.agentId) === 'antigravity' &&
+      harness === 'antigravity' &&
       record.origin !== 'subagent' &&
       attach.agySuggestRoute !== undefined
     ) {
       record.suggestRoute = attach.agySuggestRoute
+    } else if (
+      harness === 'codex' &&
+      record.origin !== 'subagent' &&
+      attach.codexSuggestRoute !== undefined
+    ) {
+      record.suggestRoute = attach.codexSuggestRoute
     }
   }
 
@@ -1938,6 +2282,11 @@ export class SessionConnection {
       cwd ?? (await this.parts.worktrees.cwdOf(live)),
       attach,
     )
+    if (attach.signal?.aborted) {
+      if (runtime)
+        await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId).catch(() => {})
+      throw attach.signal.reason ?? new Error('Aborted')
+    }
     if (
       this.parts.promptPrefixes.clearPromptPrefix(live.record) &&
       this.core.records.get(live.id) === live.record
@@ -1945,6 +2294,11 @@ export class SessionConnection {
       this.core.saveIndex(live.id)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.folderMoved
+    live.startOver = false
+    delete live.record.outsideTail
+    delete live.record.codexStuckCompactionModel
+    live.codexLastCompletedModel = null
     live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
@@ -2006,14 +2360,7 @@ export class SessionConnection {
    * the session stays unused, so its agent is let go again when no message follows.
    */
   async attachEarly(sessionId: string): Promise<void> {
-    const record = this.core.recordOf(sessionId)
-    if (this.core.stopped || record.origin === 'subagent' || this.core.isArchived(record)) return
-    if (harnessOf(record.agentId) !== 'claude-code') return
-    // An edit waiting to be sent may carry on in another session of the agent's.
-    if (record.rewound) return
-    // A worktree that is not there yet, or no longer, is the send's to make or refuse.
-    if (record.worktree && this.parts.worktrees.worktreeSummary(record.worktree).state !== 'ready')
-      return
+    if (!this.mayAttachUnasked(this.core.recordOf(sessionId))) return
     if (!this.attachable(this.core.live.get(sessionId))) return
     this.parts.prompts.assertRegistered(sessionId)
     const live = await this.parts.release.revive(sessionId)
@@ -2027,8 +2374,21 @@ export class SessionConnection {
     }
   }
 
+  /** Whether a session's agent may be attached before anything is sent to it. */
+  mayAttachUnasked(record: SessionRecord): boolean {
+    if (this.core.stopped || record.origin === 'subagent' || this.core.isArchived(record))
+      return false
+    if (harnessOf(record.agentId) !== 'claude-code') return false
+    // An edit waiting to be sent may carry on in another session of the agent's.
+    if (record.rewound) return false
+    // A worktree that is not there yet, or no longer, is the send's to make or refuse.
+    return (
+      !record.worktree || this.parts.worktrees.worktreeSummary(record.worktree).state === 'ready'
+    )
+  }
+
   /** Whether a session is let go, or live without its agent, and no attach of it runs. */
-  private attachable(live: Live | undefined): boolean {
+  attachable(live: Live | undefined): boolean {
     if (!live) return true
     if (
       live.prepared ||
@@ -2063,14 +2423,26 @@ export class SessionConnection {
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
   failStart(live: Live, error: unknown, failure: Failure): HostError {
-    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
+    if (error instanceof ReplayStopped) {
+      this.core.update(live, { status: 'closed', error: null })
+      this.core.touch(live.id)
+      return error
+    }
+    live.agyAutoCompact.eligibleTurn = null
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mapped = normalizeTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+    )
     const codexProvider =
       harnessOf(live.record.agentId) === 'codex' &&
       (failure.codexProvider === true ||
         parseCodexResumeProviderError(error) !== null ||
         parseCodexResumeProviderError(mapped.message) !== null)
     live.failure = codexProvider ? { ...failure, codexProvider: true } : failure
-    // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
+    // Third-party model provider auth failures are session-scoped and never lock official sign-in.
     if (mapped.code === 'auth_required' && !live.record.provider) {
       this.deps.agents.authRequired(
         live.record.agentId,
@@ -2078,7 +2450,13 @@ export class SessionConnection {
       )
       this.core.update(live, { status: 'auth_required', error: null })
     } else {
-      this.core.update(live, { status: 'failed', error: { message: mapped.message } })
+      const canStartOver =
+        failure.action !== 'create' &&
+        (this.movedResume(live, error) ?? 'temporary') !== 'temporary'
+      this.core.update(live, {
+        status: 'failed',
+        error: { message: mapped.message, ...(canStartOver ? { canStartOver: true } : {}) },
+      })
       // A session still being created is in front of the user, and create rejects instead.
       if (live.saved)
         this.deps.events.attention(live.id, 'error', this.core.titleOf(live), mapped.message)

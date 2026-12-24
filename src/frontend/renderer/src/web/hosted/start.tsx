@@ -20,8 +20,9 @@ import { browserPeers } from '../peers'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
 import { leavePage } from '@renderer/stores/back-layers'
 import type { WebSettings } from '../settings'
-import { preloadApp } from '../locale-messages'
+import { preloadApp } from '../locale-catalogs'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
+import { registerWebTeardown } from '../lock-lifecycle'
 import { HostedAccount } from './account'
 import { accountUrl, ownService, regionListKeys, relayUrl } from './config'
 import { HOSTED_FEATURES, HostedRelay } from './relay-regions'
@@ -40,6 +41,7 @@ import {
   foldedHosted,
   loadHosts,
   namedRelays,
+  prioritizeRelays,
   relayDial,
   RelayMiss,
   saveHosts,
@@ -163,7 +165,8 @@ export async function startHosted(base: HostedBase): Promise<void> {
   if (ACCOUNT_PATH.test(location.pathname)) return showAccount(base, account)
   // A sign-in the service ends while the page is open starts it over, at the sign-in page.
   account.onChanged((next) => {
-    if (next.state !== 'signed-out') return
+    // Signing out here goes on once it is done, since leaving now would cut the revocation off.
+    if (next.state !== 'signed-out' || account.leaving) return
     try {
       if (next.reason) sessionStorage.setItem(SIGNED_OUT_KEY, next.reason)
     } catch {
@@ -255,7 +258,9 @@ async function showSignIn(
     ?.getRegistrations()
     .then((workers) => Promise.all(workers.map((worker) => worker.unregister())))
     .catch(() => {})
-  createRoot(base.root).render(
+  const page = createRoot(base.root)
+  registerWebTeardown(() => page.unmount())
+  page.render(
     <SignInPage
       status={status}
       pairing={pairing}
@@ -295,6 +300,7 @@ async function showPairing(
   const accountId = account.accountId!
   const name = deviceName(base.browser)
   const page = createRoot(base.root)
+  const stopTeardown = registerWebTeardown(() => page.unmount())
   let generatedKey: KeyPair | null = null
   /** A computer is being paired here, so none is added beside it. */
   let byHand = false
@@ -317,6 +323,7 @@ async function showPairing(
     void keepStorage()
     // The code is spent; the address alone opens the app from now on.
     history.replaceState(null, '', '/')
+    stopTeardown()
     page.unmount()
     await showApp(base, account, kept, next, added, paired)
     return true
@@ -339,13 +346,14 @@ async function showPairing(
     }
     const key = await deviceKey()
     if (signal?.aborted) return false
+    const relays = relaysOf(account)
     const paired = await pair(
       {
         dial: relayDial(
           code.relay,
-          () => relaysOf(account).token(),
+          () => relays.token(),
           () => {},
-          relaysOf(account),
+          prioritizeRelays(relays, code.relay.urls),
           signal,
         ),
         payload: code,

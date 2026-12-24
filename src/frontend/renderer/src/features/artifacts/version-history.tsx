@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown01Icon, Clock01Icon, Globe02Icon } from '@hugeicons/core-free-icons'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Globe02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import { selectHistoryVersion } from '@shared/artifact-compare'
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -9,13 +15,18 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { host } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { setViewerState } from '@renderer/stores/artifact-viewer'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { artifactSharing, useArtifactRecord } from './artifact-host'
-import { changeLine } from './change-words'
+import { changeLine, changesLabel } from './change-words'
+import { walks } from './change-walk'
+import type { ChangeWalk } from './use-change-walk'
 import { CardHead } from './tool-parts'
 import { useAuthor, versionNote } from './use-versions'
+
+const glideVersions = pageGlide('.k-vt-ver', '[aria-current]')
 
 /** The most rows whose changes are read. */
 const READ_ROWS = 40
@@ -62,7 +73,8 @@ function rowsOf(versions: readonly VersionSummary[]): Row[] {
 /**
  * The History card: every version, newest first, with who wrote it, its note, when, and what it
  * changed; the latest and the published one marked, and a run of the user's own edits folded.
- * A click shows that version in place; the arrow keys walk them.
+ * A click shows that version in place; the arrow keys walk them. Under the version whose changes the
+ * viewer walks it says what they are and goes through them one by one.
  */
 export function VersionHistory({
   id,
@@ -71,6 +83,8 @@ export function VersionHistory({
   shown,
   published,
   changes,
+  walk,
+  onStep,
   onPick,
 }: {
   id: string
@@ -82,6 +96,8 @@ export function VersionHistory({
   published: number | null
   /** Whether the host compares versions. */
   changes: boolean
+  walk: ChangeWalk | null
+  onStep: (direction: 1 | -1) => void
   onPick: (version: number) => void
 }) {
   const { t } = useTranslation('artifacts')
@@ -90,6 +106,7 @@ export function VersionHistory({
   const rows = useMemo(() => (versions ? rowsOf(versions) : []), [versions])
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
   const list = useRef<HTMLDivElement>(null)
+  useEffect(() => glideVersions(list.current), [])
 
   useEffect(() => {
     list.current
@@ -109,16 +126,12 @@ export function VersionHistory({
     )
   }
 
-  const sub = versions
-    ? [
-        t('history.count', { count: versions.length }),
-        ...(published !== null ? [t('history.published')] : []),
-      ].join(' · ')
-    : undefined
-
   return (
     <aside aria-label={t('history.title')} className="k-av-side k-vt-card">
-      <CardHead icon={Clock01Icon} title={t('history.title')} sub={sub} />
+      <CardHead
+        title={t('history.title')}
+        count={versions ? t('history.count', { count: versions.length }) : undefined}
+      />
       <div ref={list} role="list" className="k-vt-list k-vt-hist" onKeyDown={onKeyDown}>
         {error && !versions && <p className="k-av-error k-vt-pad">{error}</p>}
         {!versions && !error && (
@@ -131,16 +144,20 @@ export function VersionHistory({
         {rows.map((row, i) => {
           if (row.kind === 'one') {
             return (
-              <VersionRow
-                key={row.version.version}
-                id={id}
-                version={row.version}
-                current={row.version.version === head}
-                published={row.version.version === published}
-                on={row.version.version === on}
-                changes={changes && i < READ_ROWS}
-                onPick={onPick}
-              />
+              <Fragment key={row.version.version}>
+                <VersionRow
+                  id={id}
+                  version={row.version}
+                  current={row.version.version === head}
+                  published={row.version.version === published}
+                  on={row.version.version === on}
+                  changes={changes && i < READ_ROWS && walk?.range.to !== row.version.version}
+                  onPick={onPick}
+                />
+                {walk?.range.to === row.version.version && (
+                  <ChangeSteps walk={walk} onStep={onStep} />
+                )}
+              </Fragment>
             )
           }
           const first = row.versions[0]!
@@ -200,6 +217,51 @@ export function VersionHistory({
   )
 }
 
+/** What changed, and the way through its places: one by one, or to the only one. */
+function ChangeSteps({ walk, onStep }: { walk: ChangeWalk; onStep: (direction: 1 | -1) => void }) {
+  const { t } = useTranslation('artifacts')
+  const { range, changes, places, at } = walk
+  const said = changesLabel(changes)
+  return (
+    <div role="group" aria-label={t('history.changed')} className="k-vt-steps">
+      <span className="k-vt-steps__said">
+        {range.since ? t('sheet.changedSince', { changes: said, version: range.from }) : said}
+      </span>
+      {walks(places) ? (
+        <>
+          <button
+            type="button"
+            className="k-vt-steps__btn"
+            aria-label={t('sheet.previousChange')}
+            title={t('sheet.previousChange')}
+            onClick={() => onStep(-1)}
+          >
+            <Icon icon={ArrowLeft01Icon} size={16} />
+          </button>
+          <span className="k-vt-steps__at" aria-live="polite">
+            {t('sheet.changeAt', { number: at === null ? '–' : at + 1, count: places.length })}
+          </span>
+          <button
+            type="button"
+            className="k-vt-steps__btn"
+            aria-label={t('sheet.nextChange')}
+            title={t('sheet.nextChange')}
+            onClick={() => onStep(1)}
+          >
+            <Icon icon={ArrowRight01Icon} size={16} />
+          </button>
+        </>
+      ) : (
+        places.length === 1 && (
+          <button type="button" className="k-vt-steps__btn" data-text="" onClick={() => onStep(1)}>
+            {t('history.goToChange')}
+          </button>
+        )
+      )}
+    </div>
+  )
+}
+
 function VersionRow({
   id,
   version,
@@ -225,7 +287,7 @@ function VersionRow({
 }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
-  const author = useAuthor()
+  const author = useAuthor(id)
   const session = useSessionsStore((s) =>
     version.author === null ? null : (s.byId[version.author] ?? null),
   )
@@ -293,12 +355,16 @@ export function HistoryCard({
   error,
   shown,
   head,
+  walk,
+  onStep,
 }: {
   id: string
   versions: VersionSummary[] | null
   error: string | null
   shown: number | null
   head: number | null
+  walk: ChangeWalk | null
+  onStep: (direction: 1 | -1) => void
 }) {
   const changes = useArtifactRecord(id, 'changes')
   const published = artifactSharing(id).useSharingStore(
@@ -312,7 +378,9 @@ export function HistoryCard({
       shown={shown}
       published={published}
       changes={changes}
-      onPick={(version) => setViewerState(id, { version: version === head ? null : version })}
+      walk={walk}
+      onStep={onStep}
+      onPick={(version) => setViewerState(id, selectHistoryVersion(version, head))}
     />
   )
 }

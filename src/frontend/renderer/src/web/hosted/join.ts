@@ -17,7 +17,7 @@ import {
   type HostedDiscoveredHost,
   type HostedDiscoveredHosts,
 } from './discovery'
-import { relayDial, RelayMiss, type AccountHosts, type HostedHost } from './hosts'
+import { prioritizeRelays, relayDial, RelayMiss, type AccountHosts, type HostedHost } from './hosts'
 import { HOSTED_FEATURES, type HostedRelay } from './relay-regions'
 
 /** How long one computer has to answer before the next look at the list tries it again. */
@@ -77,7 +77,7 @@ export function pairListed(
           relayOf(target),
           () => relays.token(),
           () => {},
-          relays,
+          prioritizeRelays(relays, target.relays),
           signal,
         )(),
       key,

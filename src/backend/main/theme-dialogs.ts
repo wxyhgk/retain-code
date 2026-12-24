@@ -1,7 +1,7 @@
 // The desktop app's system dialogs and file manager for the themes folder, which the daemon has none
 // of; the store checks and writes the files and packages.
 
-import { lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { app, type BrowserWindow, dialog, shell } from 'electron'
 import { safeName } from '@shared/file-name'
@@ -14,8 +14,10 @@ import {
   type ThemeTweakAssetResult,
 } from '@shared/theme-tweaks'
 import { THEME_ASSET_MAX_BYTES, themeSlug, type ThemeInstallResult } from '@shared/themes'
+import { writeExportFileAtomic } from './export-write'
 import { t } from './i18n'
 import {
+  readCapped,
   readThemeFile,
   readThemePackageFolder,
   zipThemePackageFiles,
@@ -25,22 +27,6 @@ import {
 const THEME_FILTER = { name: 'Theme', extensions: ['json', 'zip'] }
 const JSON_FILTER = { name: 'JSON', extensions: ['json'] }
 const ZIP_FILTER = { name: 'Theme Package (.zip)', extensions: ['zip'] }
-
-async function readCappedFile(path: string, max: number): Promise<Buffer | null> {
-  const handle = await open(path, 'r')
-  try {
-    const buffer = Buffer.alloc(max + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
-      if (bytesRead === 0) break
-      length += bytesRead
-    }
-    return length > max ? null : buffer.subarray(0, length)
-  } finally {
-    await handle.close()
-  }
-}
 
 async function uniqueFolderPath(parent: string, baseSlug: string): Promise<string> {
   for (let i = 0; i < 100; i++) {
@@ -113,7 +99,7 @@ export async function exportThemeFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return null
-  await writeFile(result.filePath, text as string, 'utf8')
+  await writeExportFileAtomic(result.filePath, text as string)
   return result.filePath
 }
 
@@ -156,7 +142,7 @@ export async function pickThemeTweakAsset(
   )
   let bytes: Buffer | null
   try {
-    bytes = await readCappedFile(path, maxBytes)
+    bytes = await readCapped(path, maxBytes)
   } catch {
     return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
   }
@@ -197,7 +183,7 @@ export async function exportThemePackage(
       : await dialog.showSaveDialog(dialogOpts)
     if (result.canceled || !result.filePath) return { status: 'cancelled' }
     const zipBytes = await zipThemePackageFiles(built.pkg.files)
-    await writeFile(result.filePath, zipBytes)
+    await writeExportFileAtomic(result.filePath, zipBytes)
     return {
       status: 'exported',
       path: result.filePath,

@@ -13,22 +13,35 @@ import {
   comparison,
   dayOf,
   dayStarts,
+  dayTotals,
   firstDayOfWeek,
   heatmapRange,
   hourStarts,
   oneDay,
+  rangeNearWindow,
   rangeOf,
+  TILE_SPARK_DAYS,
+  usageTileStats,
+  windowUnit,
   type AgentFilter,
   type Comparison,
   type DayRange,
   type Generations,
   type Metric,
   type RangeChoice,
+  type UsageTileStats,
+  type WindowChoice,
 } from '@renderer/features/usage/model'
-import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
+import {
+  addCost,
+  mergeSummaries,
+  type HostSummaries,
+  type UsagePlace,
+} from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
+import { readJson, writeJson } from '@renderer/lib/storage'
 import {
   isUsagePageFresh,
   shouldAutoSyncHost,
@@ -47,6 +60,7 @@ export {
   type UsagePageFreshnessInput,
 }
 import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import { useSettingsStore } from './settings'
 import { THIS_COMPUTER, useViewStore } from './view'
 import type { WindowHost } from './window-host'
 
@@ -79,14 +93,23 @@ export interface UsagePage {
   summary: UsageSummary
   /** Each host's agents with usage in the range, by host id, '' for this computer. */
   used: Record<string, AgentId[]>
-  /** A one-day range's sums per hour, for its trend; null for a longer range. */
-  hours: { starts: number[]; summary: UsageSummary } | null
-  /** The days the summary's hours of the day cover: the range, or the last 30 days for one day. */
+  /**
+   * The sums its trend is drawn from when they are not the days': a one-day range's per hour, a
+   * plan window's per hour or per part of a day; null for a range of days.
+   */
+  hours: { unit: 'hour' | 'day'; starts: number[]; summary: UsageSummary } | null
+  /** What the summary's hours of the day cover: the range, or the last 30 days for one by hour. */
   clock: DayRange
   /** What the figures are set against; the days before the range are among `starts`. */
   compare: Comparison
   /** Yesterday up to the time it was read, when today is set against it. */
   sameTime: UsageSummary | null
+  /** The answers it adds up, for narrowing it to one account's computers. */
+  byHost: HostSummaries
+  /** The computers whose usage it should hold but does not: away, or without a full answer. */
+  missing: (string | null)[]
+  /** None of its computers answered, so its figures are unknown rather than nothing. */
+  unread: boolean
 }
 
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
@@ -116,6 +139,35 @@ export const DEFAULT_USAGE_UI: UsageUiState = {
   scrollTop: 0,
 }
 
+export type UsageViewMode = 'usage' | 'quota'
+
+/** Account chip shown in the Usage toolbar after jumping from a plan-quota card. */
+export interface UsageAccountChip {
+  /** The account's card on the plan-quota view. */
+  card: string
+  name: string
+  tier: string | null
+  agentId: AgentId
+  hostId: string | null
+  /** Every agent and computer the account is signed in on, which its figures are kept to. */
+  places: readonly UsagePlace[]
+}
+
+/** A chosen plan window that is over, followed until the account's next one starts. */
+export type AwaitedWindow = Pick<WindowChoice, 'card' | 'window' | 'resetsAt'>
+
+/** Unfiltered "now" usage figures for the Usage summary tile (follows computer picker only). */
+export interface UsageTileSnapshot extends UsageTileStats {
+  key: string
+  today: number
+}
+
+const USAGE_VIEW_STORAGE = 'usage-page-view'
+
+function readUsageView(): UsageViewMode {
+  return readJson<unknown>(USAGE_VIEW_STORAGE, 'usage') === 'quota' ? 'quota' : 'usage'
+}
+
 interface UsageStore {
   /** Each session's last context breakdown. */
   context: Record<string, ContextReport>
@@ -124,6 +176,14 @@ interface UsageStore {
   today: number | null
   /** Today's estimated cost in dollars; null until read, or while no model had a price. */
   todayCost: number | null
+  /** Active view on the Usage page, remembered across visits. */
+  view: UsageViewMode
+  /** Active account badge when filtering usage from a plan-quota card. */
+  accountChip: UsageAccountChip | null
+  /** The plan window the range goes back to once it starts; null when none was left behind. */
+  awaitedWindow: AwaitedWindow | null
+  /** Unfiltered "now" snapshot for the Usage summary tile. */
+  tile: UsageTileSnapshot | null
   filters: UsageFilters
   /** 用量页独立的本地设备筛选状态（null 表示全部电脑，THIS_COMPUTER 表示本机，或远程主机 ID）。 */
   hostFilter: string | null
@@ -134,6 +194,7 @@ interface UsageStore {
   page: UsagePage | null
   loading: boolean
   error: string | null
+  clearSession(sessionId: string): void
 }
 
 export const DEFAULT_FILTERS: UsageFilters = {
@@ -150,6 +211,10 @@ export const useUsageStore = create<UsageStore>()(() => ({
   status: null,
   today: null,
   todayCost: null,
+  view: readUsageView(),
+  accountChip: null,
+  awaitedWindow: null,
+  tile: null,
   filters: DEFAULT_FILTERS,
   hostFilter: null,
   ui: DEFAULT_USAGE_UI,
@@ -157,7 +222,75 @@ export const useUsageStore = create<UsageStore>()(() => ({
   page: null,
   loading: false,
   error: null,
+  clearSession(sessionId) {
+    clearSessionContext(sessionId)
+  },
 }))
+
+/** Switches between the usage statistics view and the plan-quota view, remembering the choice. */
+export function setUsageView(view: UsageViewMode): void {
+  writeJson(USAGE_VIEW_STORAGE, view)
+  if (useUsageStore.getState().view === view) return
+  useUsageStore.setState({ view })
+}
+
+/** The range once its account is no longer the one shown: a plan window belongs to its account. */
+function withoutWindow(range: RangeChoice): RangeChoice {
+  return range.kind === 'window' ? { kind: rangeNearWindow(range) } : range
+}
+
+/**
+ * Jumps from a plan-quota card to the usage view filtered to that account's places, over one of its
+ * plan windows when given.
+ */
+export function openUsageAccount(chip: UsageAccountChip, window?: WindowChoice): void {
+  const agent = agentsOfPlaces(chip.places)
+  writeJson(USAGE_VIEW_STORAGE, 'usage')
+  const before = useUsageStore.getState().filters.range
+  const range = window ?? withoutWindow(before)
+  const read = range !== before
+  useUsageStore.setState((s) => ({
+    view: 'usage',
+    accountChip: chip.places.length > 0 ? chip : null,
+    awaitedWindow: null,
+    filters: { ...s.filters, agent, range },
+    generations: {
+      agent: s.generations.agent + 1,
+      figures: s.generations.figures + (read ? 1 : 0),
+    },
+  }))
+  if (read) void loadUsagePage()
+}
+
+function agentsOfPlaces(places: readonly UsagePlace[]): AgentFilter {
+  const unique = [...new Set(places.map((place) => place.agentId))]
+  return unique.length === 0 ? 'all' : unique.length === 1 ? unique[0]! : unique
+}
+
+/** The account shown is now signed in elsewhere, or other computers are shown: counts it there. */
+export function moveUsageAccount(places: readonly UsagePlace[]): void {
+  const { accountChip } = useUsageStore.getState()
+  if (!accountChip || places.length === 0) return
+  const key = (list: readonly UsagePlace[]) =>
+    JSON.stringify(list.map(({ hostId, agentId }) => [hostId, agentId]))
+  if (key(places) === key(accountChip.places)) return
+  useUsageStore.setState((s) => ({
+    accountChip: { ...accountChip, places },
+    filters: { ...s.filters, agent: agentsOfPlaces(places) },
+    generations: { ...s.generations, agent: s.generations.agent + 1 },
+  }))
+}
+
+/** The chosen plan window is over: shows a range of days near its length until the next starts. */
+export function awaitUsageWindow({ card, window, startsAt, resetsAt }: WindowChoice): void {
+  setUsageFilters({ range: { kind: rangeNearWindow({ startsAt, resetsAt }) } })
+  useUsageStore.setState({ awaitedWindow: { card, window, resetsAt } })
+}
+
+/** Stops following a plan window whose account is no longer the one shown. */
+export function forgetAwaitedWindow(): void {
+  useUsageStore.setState({ awaitedWindow: null })
+}
 
 /** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
 export function setUsageUi(patch: Partial<UsageUiState>): void {
@@ -170,8 +303,22 @@ export function setUsageHostFilter(hostFilter: string | null): void {
   useUsageStore.setState({ hostFilter })
 }
 
+let nextContextRequest = 0
+const contextInFlight = new Map<string, number>()
+
 function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
+}
+
+/** Drops a session's cached context breakdown and invalidates any in-flight context read. */
+export function clearSessionContext(sessionId: string): void {
+  contextInFlight.delete(sessionId)
+  useUsageStore.setState((s) => {
+    if (!(sessionId in s.context)) return s
+    const context = { ...s.context }
+    delete context[sessionId]
+    return { context }
+  })
 }
 
 /** Reads a report on demand for hosts without a pushed snapshot, or retries a stale snapshot. */
@@ -180,6 +327,8 @@ export function loadContext(sessionId: string, key: string, force = false): void
   const fresh = current?.breakdown && Date.now() - current.breakdown.observedAt < CONTEXT_REFRESH_MS
   if (current && (current.loading || (!force && fresh && current.key === key && !current.error)))
     return
+  const requestId = ++nextContextRequest
+  contextInFlight.set(sessionId, requestId)
   setReport(sessionId, {
     key,
     breakdown: current?.breakdown ?? null,
@@ -187,22 +336,26 @@ export function loadContext(sessionId: string, key: string, force = false): void
     error: null,
   })
   host('sessions.context', { sessionId })
-    .then((breakdown) =>
+    .then((breakdown) => {
+      if (contextInFlight.get(sessionId) !== requestId) return
+      contextInFlight.delete(sessionId)
       setReport(sessionId, {
         key: breakdown ? `${breakdown.used}/${breakdown.size}` : key,
         breakdown,
         loading: false,
         error: null,
-      }),
-    )
-    .catch((error: unknown) =>
+      })
+    })
+    .catch((error: unknown) => {
+      if (contextInFlight.get(sessionId) !== requestId) return
+      contextInFlight.delete(sessionId)
       setReport(sessionId, {
         key,
         breakdown: current?.breakdown ?? null,
         loading: false,
         error: errorMessage(error),
-      }),
-    )
+      })
+    })
 }
 
 /** Asks the agent for the current use of its plan limits; they arrive in its status. */
@@ -270,6 +423,7 @@ export function spendReset(
 /** What reads every plan limit this window knows of, by card key, each account once. */
 export function planLimitWays(
   isReachable: (hostId: string | null) => boolean = reachable,
+  options?: { force?: boolean },
 ): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
   const providersByHost = useAgentProvidersStore.getState().byHost
@@ -284,15 +438,19 @@ export function planLimitWays(
       ),
     })),
     isReachable,
+    options,
   )
 }
 
 /** Reads a card's limits through the first of `ways` that answers; rejects as the last one did. */
-export async function readLimitsThrough(ways: readonly LimitWay[]): Promise<void> {
+export async function readLimitsThrough(
+  ways: readonly LimitWay[],
+  options?: { force?: boolean },
+): Promise<void> {
   let error: unknown = new Error('No host to read the plan limits through')
   for (const way of ways) {
     try {
-      await refreshLimits(way.agentId, way.hostId)
+      await refreshLimits(way.agentId, way.hostId, options)
       return
     } catch (failed) {
       error = failed
@@ -398,18 +556,54 @@ export function reachable(hostId: string | null): boolean {
 
 /** The last page read for each choice of hosts, shown while a chosen host is away. */
 const keptPages = new BoundedMap<string, UsagePage>(20)
+/** Unfiltered "now" 30-day tile snapshot per host key so toolbar filters never shift the tile. */
+const keptTiles = new BoundedMap<string, UsageTileSnapshot>(20)
+let tileRequest = 0
+
+function tileFromSummary(
+  key: string,
+  summary: UsageSummary,
+  starts: readonly number[],
+  today: number,
+): UsageTileSnapshot {
+  const days = dayTotals(summary, starts, 'all')
+  return { key, today, ...usageTileStats(days, today) }
+}
+
+function isUnfilteredTilePage(filters: UsagePage['filters']): boolean {
+  return filters.scope === 'computer' && filters.model === null && filters.project === null
+}
+
+async function loadUsageTile(
+  key: string,
+  targets: readonly (string | null)[],
+  today: number,
+): Promise<void> {
+  if (targets.length === 0) return
+  const id = ++tileRequest
+  const range: DayRange = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
+  const starts = dayStarts(range)
+  try {
+    const summaries = await readEach(targets, (hostId) =>
+      hostAt(hostId, 'usage.summary', summaryParams(range, 'computer', starts, null, null, null)),
+    )
+    if (id !== tileRequest) return
+    const merged = mergeSummaries(summaries)
+    const snapshot = tileFromSummary(key, merged, starts, today)
+    keptTiles.set(key, snapshot)
+    if (usageKey(usageHosts()) === key) {
+      useUsageStore.setState({ tile: snapshot })
+    }
+  } catch {
+    // Keep any previous tile snapshot on transient failures.
+  }
+}
 
 /** Each host's answers behind the page, so a change on one host reads only that host again. */
 interface PageParts {
   /** The read they came from, as `request` numbers it. */
   request: number
   page: UsagePage
-  /** By host; a host that did not answer is absent. */
-  summaries: Map<string | null, UsageSummary>
-  /** A one-day range's sums per hour, by host. */
-  hours: Map<string | null, UsageSummary>
-  /** Yesterday up to the same time, by host, when today is set against it. */
-  sameTime: Map<string | null, UsageSummary>
 }
 
 let pageOpen = false
@@ -425,6 +619,21 @@ let pageReadAt = 0
 const lastSyncedAt = new Map<string, number>()
 /** Hosts whose usage changed while the whole page was read, read again once it is. */
 const changedMeanwhile = new Set<string | null>()
+
+/** 触发一次受节流窗口保护的后台日志扫描，用于切入用量页或窗口重新聚焦时补拉外部 CLI 写入。 */
+export function triggerUsageFocusSync(): void {
+  if (!pageOpen) return
+  const now = Date.now()
+  const targets = usageHosts().filter(reachable)
+  for (const hostId of targets) {
+    const hostKey = hostId ?? ''
+    if (!shouldAutoSyncHost(lastSyncedAt.get(hostKey), now)) continue
+    lastSyncedAt.set(hostKey, now)
+    void hostAt(hostId, 'usage.sync', undefined).catch(() => {
+      if (lastSyncedAt.get(hostKey) === now) lastSyncedAt.delete(hostKey)
+    })
+  }
+}
 
 /** The page came into view or left it; while it shows, a change in the figures reads them again. */
 export function usagePageShown(shown: boolean): void {
@@ -452,32 +661,28 @@ export function usagePageShown(shown: boolean): void {
   // 数据仍在新鲜期内或已有整页读取在途时，直接复用缓存，避免切页瞬间重复打出多路 SQL 查询。
   if (!fresh && !reading) readPage()
   // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
-  for (const hostId of targets) {
-    const hostKey = hostId ?? ''
-    if (!shouldAutoSyncHost(lastSyncedAt.get(hostKey), now)) continue
-    lastSyncedAt.set(hostKey, now)
-    void hostAt(hostId, 'usage.sync', undefined).catch(() => {
-      if (lastSyncedAt.get(hostKey) === now) lastSyncedAt.delete(hostKey)
-    })
-  }
+  triggerUsageFocusSync()
 }
 
 export function setUsageFilters(patch: Partial<UsageFilters>): void {
   const { filters: before, generations } = useUsageStore.getState()
   const filters = { ...before, ...patch }
+  if (filters.agent !== before.agent && !patch.range) filters.range = withoutWindow(before.range)
   // The agent filter is applied to the figures already read.
   const read =
     filters.range !== before.range ||
     filters.scope !== before.scope ||
     filters.model !== before.model ||
     filters.project !== before.project
-  useUsageStore.setState({
+  useUsageStore.setState((s) => ({
     filters,
+    accountChip: 'agent' in patch ? null : s.accountChip,
+    awaitedWindow: 'agent' in patch || 'range' in patch ? null : s.awaitedWindow,
     generations: {
       agent: generations.agent + (filters.agent !== before.agent ? 1 : 0),
       figures: generations.figures + (read ? 1 : 0),
     },
-  })
+  }))
   if (read) void loadUsagePage()
 }
 
@@ -485,10 +690,7 @@ export function setUsageFilters(patch: Partial<UsageFilters>): void {
  * Asks each host and adds up those that answer; only when none does is it a failure, so a host
  * that drops mid-read leaves the rest of All hosts.
  */
-async function readEach<T>(
-  hosts: readonly (string | null)[],
-  read: (hostId: string | null) => Promise<T>,
-): Promise<T[]> {
+async function readEach<H, T>(hosts: readonly H[], read: (host: H) => Promise<T>): Promise<T[]> {
   const settled = await Promise.allSettled(hosts.map(read))
   const answers = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
   if (answers.length === 0) {
@@ -507,9 +709,15 @@ export async function loadUsagePage(): Promise<void> {
   const hosts = usageHosts()
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
+  let answering = targets
   if (targets.length === 0) {
     pageReadAt = 0
-    useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
+    useUsageStore.setState({
+      page: keptPages.get(key) ?? null,
+      tile: keptTiles.get(key) ?? null,
+      loading: false,
+      error: null,
+    })
     return
   }
   const { filters, generations, page } = useUsageStore.getState()
@@ -518,61 +726,73 @@ export async function loadUsagePage(): Promise<void> {
   useUsageStore.setState({ loading: true })
   try {
     let first = page?.key === key ? page.summary.first : null
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; ; pass++) {
       const range = rangeOf(filters.range, today, first)
       const heat = heatmapRange(today, firstDay)
       const compare = comparison(filters.range, range, today, Date.now())
+      const window = filters.range.kind === 'window'
       // The heatmap always shows the last 53 weeks, whatever the range, and the days before the
-      // range are what it is set against.
-      const starts = dayStarts({
-        from: Math.min(
-          range.from,
-          heat.from,
-          compare.kind === 'before' ? compare.range.from : range.from,
-        ),
-        to: Math.max(range.to, heat.to),
-      })
-      const hourly = oneDay(range) ? hourStarts(range) : null
-      const clock = hourly ? { from: addDays(range.to, -CLOCK_DAYS), to: range.to } : range
+      // range are what it is set against. A plan window's own days are read apart, being cut.
+      const starts = window
+        ? dayStarts(heat)
+        : dayStarts({
+            from: Math.min(
+              range.from,
+              heat.from,
+              compare.kind === 'before' ? compare.range.from : range.from,
+            ),
+            to: Math.max(range.to, heat.to),
+          })
+      const unit = window ? windowUnit(range) : oneDay(range) ? 'hour' : null
+      const hourly = unit === 'hour' ? hourStarts(range) : unit === 'day' ? dayStarts(range) : null
+      const clockEnd = window ? addDays(today, 1) : range.to
+      const clock = unit === 'hour' ? { from: addDays(clockEnd, -CLOCK_DAYS), to: clockEnd } : range
       const sameTime = compare.kind === 'sameTime' ? compare.range : null
-      const read = async (span: DayRange, boundaries: number[], byHour = false) =>
-        new Map(
-          await readEach(
-            targets,
-            async (hostId) =>
-              [
-                hostId,
-                await hostAt(
-                  hostId,
-                  'usage.summary',
-                  summaryParams(
-                    span,
-                    filters.scope,
-                    boundaries,
-                    byHour ? clock : null,
-                    filters.model,
-                    filters.project,
-                  ),
-                ),
-              ] as const,
-          ),
+      const ask = (
+        hostId: string | null,
+        span: DayRange,
+        boundaries: number[],
+        clock: DayRange | null = null,
+      ) =>
+        hostAt(
+          hostId,
+          'usage.summary',
+          summaryParams(span, filters.scope, boundaries, clock, filters.model, filters.project),
         )
       // All time starts at the first day with usage of this scope, known only from the answer, so
       // its hours are read after it; any other range's along with it.
       const settled = filters.range.kind !== 'all'
-      const [summaries, early, before] = await Promise.all([
-        read(range, starts, true),
-        settled && hourly ? read(range, hourly) : null,
-        sameTime ? read(sameTime, [sameTime.from, sameTime.to]) : null,
-      ])
+      // A computer that fails one of its reads is left out of all: every figure adds up the same.
+      let answers = await readEach(answering, async (hostId) => {
+        const [summary, hours, before] = await Promise.all([
+          ask(hostId, range, starts, clock),
+          settled && hourly ? ask(hostId, range, hourly) : null,
+          sameTime ? ask(hostId, sameTime, [sameTime.from, sameTime.to]) : null,
+        ])
+        return { hostId, summary, hours, before }
+      })
       if (id !== request) return
-      const summary = mergeSummaries([...summaries.values()])
-      if (pass === 0 && rangeOf(filters.range, today, summary.first).from !== range.from) {
-        first = summary.first
+      answering = answers.map((answer) => answer.hostId)
+      const earliest = mergeSummaries(answers.map((answer) => answer.summary)).first
+      if (pass === 0 && rangeOf(filters.range, today, earliest).from !== range.from) {
+        first = earliest
         continue
       }
-      const hours = hourly && (early ?? (await read(range, hourly)))
-      if (id !== request) return
+      if (hourly && !settled) {
+        answers = await readEach(answers, async (answer) => ({
+          ...answer,
+          hours: await ask(answer.hostId, range, hourly),
+        }))
+        if (id !== request) return
+      }
+      const byHost: HostSummaries = {
+        summaries: new Map(answers.map((answer) => [answer.hostId, answer.summary])),
+        hours: new Map(answers.flatMap(({ hostId, hours }) => (hours ? [[hostId, hours]] : []))),
+        sameTime: new Map(
+          answers.flatMap(({ hostId, before }) => (before ? [[hostId, before]] : [])),
+        ),
+      }
+      const summary = mergeSummaries([...byHost.summaries.values()])
       const next: UsagePage = {
         key,
         filters: {
@@ -587,28 +807,52 @@ export async function loadUsagePage(): Promise<void> {
         starts,
         range,
         summary,
-        used: usedBy(summaries),
+        used: usedBy(byHost.summaries),
         hours:
-          hourly && hours ? { starts: hourly, summary: mergeSummaries([...hours.values()]) } : null,
+          unit && hourly
+            ? { unit, starts: hourly, summary: mergeSummaries([...byHost.hours.values()]) }
+            : null,
         clock,
         compare,
-        sameTime: before ? mergeSummaries([...before.values()]) : null,
+        sameTime: sameTime ? mergeSummaries([...byHost.sameTime.values()]) : null,
+        byHost,
+        missing: missingFrom(hosts, byHost),
+        unread: false,
       }
-      parts = {
-        request: id,
-        page: next,
-        summaries,
-        hours: hours ?? new Map(),
-        sameTime: before ?? new Map(),
-      }
+      parts = { request: id, page: next }
       keptPages.set(key, next)
-      pageReadAt = startedDirty === dirtyEpoch ? Date.now() : 0
-      useUsageStore.setState({ page: next, loading: false, error: null })
+      // One that could not be read is asked again on the next visit.
+      const whole = targets.every((hostId) => byHost.summaries.has(hostId))
+      pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
+      if (isUnfilteredTilePage(next.filters)) {
+        const snapshot = tileFromSummary(key, next.summary, next.starts, next.today)
+        keptTiles.set(key, snapshot)
+        useUsageStore.setState({ page: next, tile: snapshot, loading: false, error: null })
+      } else {
+        const existingTile = keptTiles.get(key)
+        useUsageStore.setState({
+          page: next,
+          tile: existingTile ?? null,
+          loading: false,
+          error: null,
+        })
+        if (!existingTile || existingTile.today !== today) {
+          void loadUsageTile(key, targets, today)
+        }
+      }
       return
     }
   } catch (error) {
     if (id === request) useUsageStore.setState({ loading: false, error: errorMessage(error) })
   }
+}
+
+/** The hosts shown whose usage is not among the answers. */
+function missingFrom(
+  hosts: readonly (string | null)[],
+  { summaries }: HostSummaries,
+): (string | null)[] {
+  return hosts.filter((hostId) => !summaries.has(hostId))
 }
 
 /** Each answering host's agents with usage in the range, as `UsagePage.used` holds them. */
@@ -687,9 +931,9 @@ async function readHostPart(hostId: string | null): Promise<void> {
   }
   // As in a whole read, a host that does not answer is left out, and fails the page only when no
   // other host answered.
-  const summaries = new Map(base.summaries)
-  const byHour = new Map(base.hours)
-  const sameTimes = new Map(base.sameTime)
+  const summaries = new Map(base.page.byHost.summaries)
+  const byHour = new Map(base.page.byHost.hours)
+  const sameTimes = new Map(base.page.byHost.sameTime)
   if (summary) summaries.set(hostId, summary)
   else summaries.delete(hostId)
   if (hours) byHour.set(hostId, hours)
@@ -704,23 +948,30 @@ async function readHostPart(hostId: string | null): Promise<void> {
   const shown = base.page
   const moved = rangeOf(shown.filters.range, shown.today, merged.first).from !== shown.range.from
   if (moved || (shown.hours && byHour.size === 0)) return readPage()
-  base.summaries = summaries
-  base.hours = byHour
-  base.sameTime = sameTimes
+  const answers: HostSummaries = { summaries, hours: byHour, sameTime: sameTimes }
   const next: UsagePage = {
     ...shown,
     summary: merged,
     used: usedBy(summaries),
     hours: shown.hours && {
-      starts: shown.hours.starts,
+      ...shown.hours,
       summary: mergeSummaries([...byHour.values()]),
     },
     sameTime: shown.sameTime && mergeSummaries([...sameTimes.values()]),
+    byHost: answers,
+    missing: missingFrom(usageHosts(), answers),
   }
   base.page = next
   keptPages.set(next.key, next)
-  if (startedDirty === dirtyEpoch) pageReadAt = Date.now()
-  useUsageStore.setState({ page: next, error: null })
+  if (startedDirty === dirtyEpoch && !next.missing.some(reachable)) pageReadAt = Date.now()
+  if (isUnfilteredTilePage(next.filters)) {
+    const snapshot = tileFromSummary(next.key, next.summary, next.starts, next.today)
+    keptTiles.set(next.key, snapshot)
+    useUsageStore.setState({ page: next, tile: snapshot, error: null })
+  } else {
+    useUsageStore.setState({ page: next, error: null })
+    void loadUsageTile(next.key, usageHosts().filter(reachable), next.today)
+  }
 }
 
 /** Runs a host's read one at a time; asked again while it runs, it runs once more after. */
@@ -868,7 +1119,7 @@ export function followUsageHosts(): () => void {
 
   const followSidebar = (): void => {
     const hosts = sidebarUsageHosts()
-    const key = usageKey(hosts)
+    const key = hosts.map((hostId) => hostId ?? '').join('\n')
     const reach = hosts
       .filter(reachable)
       .map((hostId) => hostId ?? '')
@@ -905,7 +1156,13 @@ export function followUsageHosts(): () => void {
     if (moved) {
       // 旧主机范围尚未返回的查询结果需作废，并立即切换到目标主机的最近缓存页。
       request++
-      useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
+      tileRequest++
+      useUsageStore.setState({
+        page: keptPages.get(key) ?? null,
+        tile: keptTiles.get(key) ?? null,
+        loading: false,
+        error: null,
+      })
     }
     if (pageOpen) readPage()
   }
@@ -922,6 +1179,11 @@ export function followUsageHosts(): () => void {
       followPage()
     }
   })
+  const offSettings = useSettingsStore.subscribe((state, previous) => {
+    if (state.settings.hostWorkspaces !== previous.settings.hostWorkspaces) {
+      followSidebar()
+    }
+  })
   followSidebar()
   followPage()
 
@@ -929,6 +1191,7 @@ export function followUsageHosts(): () => void {
     offView()
     offUsage()
     offHosts()
+    offSettings()
     if (stopFollowing === stop) stopFollowing = null
   }
   stopFollowing = stop
@@ -945,10 +1208,21 @@ export function syncUsage(hostId: string | null = null): Promise<void> {
   return hostAt(hostId, 'usage.sync', undefined)
 }
 
+/**
+ * Reads logs across multiple hosts in parallel; rejects only when every reachable host fails so
+ * a transient failure on one host does not block syncing the others.
+ */
+export async function syncUsageHosts(hosts: readonly (string | null)[]): Promise<void> {
+  const targets = hosts.filter(reachable)
+  if (targets.length === 0) return
+  await readEach(targets, (hostId) => syncUsage(hostId))
+}
+
 export function reimportUsage(agentId: AgentId): Promise<void> {
   dirtyEpoch += 1
   pageReadAt = 0
   lastSyncedAt.clear()
+  keptTiles.clear()
   return host('usage.reimport', { agentId })
 }
 
@@ -956,5 +1230,6 @@ export function clearUsageRecord(): Promise<void> {
   dirtyEpoch += 1
   pageReadAt = 0
   lastSyncedAt.clear()
+  keptTiles.clear()
   return host('usage.clearRecord', undefined)
 }

@@ -10,6 +10,7 @@ import {
   PlugSocketIcon,
   RoboticIcon,
   Search01Icon,
+  PuzzleIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -29,6 +30,7 @@ import type {
 import { BUILTIN_MEMORY_BACKEND_ID, MEMORY_LAYERS } from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ListFailed, type ListFailedProps } from '@renderer/components/list-failed'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -38,7 +40,12 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ALL_MEMORY_PROJECTS, chooseMemoryProject } from '@renderer/stores/memory'
+import {
+  ALL_MEMORY_PROJECTS,
+  chooseMemoryProject,
+  enqueueMemoryProvidersChange,
+  useMemoryProvidersQueueState,
+} from '@renderer/stores/memory'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
   ControlError,
@@ -49,16 +56,17 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
-import { useImportScan, writerName } from './memory-data'
+import { useImportScan, useWriter, type FailedProjectRead } from './memory-data'
 import { memoryItemKey, NEW_MEMORY } from './memory-items'
 import {
   backendDisplayName,
   backendDotTone,
   backendInfoById,
-  buildDefaultProviderUpdate,
-  buildLayerOverrideUpdate,
-  buildResetLayerProviders,
+  buildDefaultProviderChange,
+  buildLayerOverrideChange,
+  buildResetLayerProviderChange,
   countLayerOverrides,
+  defaultProviderMutationTargets,
   formatMemoryLayerNames,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
@@ -209,7 +217,8 @@ export function MemoryDefaultProviderRow({
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
-  const [busy, setBusy] = useState(false)
+  const queueState = useMemoryProvidersQueueState(hostId)
+  const busy = queueState.busyTargets.has('default')
   const [error, setError] = useState<string | null>(null)
   const builtinLabel = t('memory.providers.builtinOption')
   const selectedPlugin = backendInfoById(backends, providers.defaultBackend)
@@ -240,15 +249,16 @@ export function MemoryDefaultProviderRow({
   }
 
   const handleChange = async (value: string): Promise<void> => {
-    setBusy(true)
     setError(null)
+    const selected = value as MemoryBackendId
     try {
-      const { next, routedPartial } = buildDefaultProviderUpdate(
-        providers,
-        value as MemoryBackendId,
-        backends,
-      )
-      await request('memory.setProviders', next)
+      const { providers: updated, planned } = await enqueueMemoryProvidersChange(hostId, {
+        targets: defaultProviderMutationTargets(selected, backends),
+        fallbackBase: providers,
+        plan: (base) => buildDefaultProviderChange(base, selected, backends),
+        submit: (update) => request('memory.setProviders', update),
+      })
+      const routedPartial = planned.meta
       if (routedPartial) {
         onAutoExpandPerLayer?.()
         const layersText = formatMemoryLayerNames(
@@ -256,7 +266,7 @@ export function MemoryDefaultProviderRow({
           (l) => layerShortName(l, t),
           locale,
         )
-        const defaultName = backendDisplayName(next.defaultBackend, backends, builtinLabel)
+        const defaultName = backendDisplayName(updated.defaultBackend, backends, builtinLabel)
         toast(
           t('memory.providers.routedPartialToast', {
             name: routedPartial.backend.name,
@@ -269,8 +279,6 @@ export function MemoryDefaultProviderRow({
       }
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -278,7 +286,11 @@ export function MemoryDefaultProviderRow({
     <div className="ui-sg-row">
       <span className="ui-sg-label">
         <b>{t('memory.providers.default.label')}</b>
-        <small>{t('memory.providers.default.hint')}</small>
+        <small>
+          {selectedPlugin
+            ? t('memory.providers.default.receives', { name: selectedPlugin.name })
+            : t('memory.providers.default.hint')}
+        </small>
       </span>
       <span className="ui-sg-control">
         <ControlError error={error} />
@@ -332,24 +344,25 @@ export function MemoryPerLayerProvidersRow({
   onToggle: () => void
 }) {
   const { t } = useTranslation('settings')
-  const { request } = useHostScope()
-  const [busyLayer, setBusyLayer] = useState<MemoryLayer | null>(null)
+  const { hostId, request } = useHostScope()
+  const queueState = useMemoryProvidersQueueState(hostId)
   const [error, setError] = useState<string | null>(null)
   const overrideCount = countLayerOverrides(providers)
   const builtinLabel = t('memory.providers.builtinOption')
   const defaultPlugin = backendInfoById(backends, providers.defaultBackend)
 
   const handleLayerChange = async (layer: MemoryLayer, value: string): Promise<void> => {
-    setBusyLayer(layer)
     setError(null)
     try {
       const nextValue = value === INHERIT_VALUE ? null : (value as MemoryBackendId)
-      const next = buildLayerOverrideUpdate(providers, layer, nextValue)
-      await request('memory.setProviders', next)
+      await enqueueMemoryProvidersChange(hostId, {
+        targets: [`layer:${layer}`],
+        fallbackBase: providers,
+        plan: (base) => buildLayerOverrideChange(base, layer, nextValue),
+        submit: (update) => request('memory.setProviders', update),
+      })
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusyLayer(null)
     }
   }
 
@@ -357,10 +370,11 @@ export function MemoryPerLayerProvidersRow({
     <div className="k-mem-disclosure">
       <button
         type="button"
-        className="ui-sg-row k-mem-disclosure__trigger"
+        className="ui-sg-row k-item k-mem-disclosure__trigger"
         aria-expanded={expanded}
         onClick={onToggle}
       >
+        <span className="k-hit" aria-hidden />
         <span className="ui-sg-label">
           <b className="k-mem-disclosure__title">
             <span>{t('memory.providers.perLayer.label')}</span>
@@ -436,7 +450,7 @@ export function MemoryPerLayerProvidersRow({
                   <SettingSelect
                     label={t(`memory.providers.perLayer.${layer}Name`)}
                     value={override ?? INHERIT_VALUE}
-                    disabled={busyLayer !== null}
+                    disabled={queueState.busyTargets.has(`layer:${layer}`)}
                     options={options}
                     onChange={(next) => void handleLayerChange(layer, next)}
                   />
@@ -499,7 +513,8 @@ export function DegradedLayerCard({
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
-  const [busy, setBusy] = useState(false)
+  const queueState = useMemoryProvidersQueueState(hostId)
+  const busy = queueState.busyTargets.has(`layer:${layer}`)
   const [error, setError] = useState<string | null>(null)
   const name = backendDisplayName(status.backendId, backends, t('memory.providers.builtinOption'))
   const isMissing = status.state === 'missing'
@@ -521,11 +536,14 @@ export function DegradedLayerCard({
           : 'memory.degraded.errorBody'
 
   const switchToBuiltin = async (): Promise<void> => {
-    setBusy(true)
     setError(null)
     try {
-      const next = buildResetLayerProviders(providers, layer, backends)
-      await request('memory.setProviders', next)
+      await enqueueMemoryProvidersChange(hostId, {
+        targets: [`layer:${layer}`],
+        fallbackBase: providers,
+        plan: (base) => buildResetLayerProviderChange(base, layer, backends),
+        submit: (update) => request('memory.setProviders', update),
+      })
       toast(
         t('memory.degraded.switchedBuiltinToast', {
           layer: layerShortName(layer, t),
@@ -535,8 +553,6 @@ export function DegradedLayerCard({
       )
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -597,7 +613,7 @@ export function EntryRow({
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const now = useNow()
-  const who = writerName(entry, hostId) ?? t('memory.you')
+  const who = useWriter(entry, hostId)
   const projectLabel = project ? project.name || basename(project.path) : null
   return (
     <div className="ui-sg-row k-item k-mem-row">
@@ -629,11 +645,7 @@ export function EntryRow({
           </button>
         )}
         <span className="k-mem-row__who" title={who}>
-          {entry.source.agentId !== null ? (
-            <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} mono />
-          ) : (
-            <Icon icon={UserIcon} size={14} />
-          )}
+          <WriterMark entry={entry} hostId={hostId} mono />
         </span>
         <span className="k-num">{mediumAgo(entry.updatedAt, now)}</span>
         <span className="k-chevron">
@@ -642,6 +654,21 @@ export function EntryRow({
       </span>
     </div>
   )
+}
+
+/** Whose mark an entry carries: its agent's, a plugin's or the user's. */
+export function WriterMark({
+  entry,
+  hostId,
+  mono,
+}: {
+  entry: MemoryEntry
+  hostId: string | null
+  mono?: boolean
+}) {
+  const { agentId, sessionId } = entry.source
+  if (agentId !== null) return <AgentMark agent={agentId} size={14} hostId={hostId} mono={mono} />
+  return <Icon icon={sessionId === null ? UserIcon : PuzzleIcon} size={14} />
 }
 
 const add = (scope: MemoryScope) => openSettingsItem('memory', memoryItemKey(scope, NEW_MEMORY))
@@ -771,7 +798,8 @@ export function MemorySearch({
 export function ShowMoreRow({ count, onClick }: { count: number; onClick: () => void }) {
   const { t } = useTranslation('settings')
   return (
-    <button type="button" onClick={onClick} className="ui-sg-row k-add-row k-mem-more">
+    <button type="button" onClick={onClick} className="ui-sg-row k-item k-add-row k-mem-more">
+      <span className="k-hit" aria-hidden />
       {t('memory.showMore', { count })}
     </button>
   )
@@ -785,8 +813,9 @@ export function LoadMoreRow({ loading, onClick }: { loading: boolean; onClick: (
       type="button"
       disabled={loading}
       onClick={onClick}
-      className="ui-sg-row k-add-row k-mem-more"
+      className="ui-sg-row k-item k-add-row k-mem-more"
     >
+      <span className="k-hit" aria-hidden />
       {loading ? <LoadingDots decorative className="size-3" /> : t('memory.loadMore')}
     </button>
   )
@@ -924,15 +953,35 @@ export function MemoryPending() {
   )
 }
 
-export function ListFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
-  const { t } = useTranslation('settings')
+/** Above a layer's list: `text` tells what failed when it is not a refresh of what shows. */
+export function MemoryFailed(props: ListFailedProps) {
   return (
     <div className="ui-sg-row">
-      <ControlError error={t('memory.loadFailed', { error })} wrap />
-      <span className="ui-sg-control">
-        <SetButton onClick={onRetry}>{t('memory.retry')}</SetButton>
-      </span>
+      <ListFailed {...props} />
     </div>
+  )
+}
+
+/** The projects an all-projects list could not read, each with why. */
+export function ProjectsFailed({
+  failed,
+  onRetry,
+}: {
+  failed: readonly FailedProjectRead[]
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <MemoryFailed text={t('memory.project.failed', { count: failed.length })} onRetry={onRetry}>
+      <ul className="k-mem-failed__list">
+        {failed.map(({ project, error }) => (
+          <li key={project.path} title={`${project.path}\n${error}`}>
+            <b>{project.name || basename(project.path)}</b>
+            <span>{error}</span>
+          </li>
+        ))}
+      </ul>
+    </MemoryFailed>
   )
 }
 

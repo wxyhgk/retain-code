@@ -7,18 +7,19 @@ import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import { BOT_SPACE_ADD_MAX_BYTES } from '@shared/bots'
 import { classifyProtectedPath } from '@shared/file-access'
 import { mentionedSkills } from '@shared/slash'
-import {
-  threadEntries,
-  type AgentId,
-  type Attachment,
-  type CommandRun,
-  type FromChannel,
-  type FromDevice,
-  type FromSession,
-  type Patch,
-  type SlashCommand,
-  type ThreadEntry,
-  type UserContent,
+import type {
+  AgentId,
+  Attachment,
+  CommandRun,
+  FromChannel,
+  FromDevice,
+  FromSession,
+  Patch,
+  SlashCommand,
+  ThreadEntry,
+  UserContent,
+  InterSessionKind,
+  QueuedPrompt,
 } from '@shared/thread'
 import { fileURLToPath } from 'node:url'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -39,35 +40,15 @@ import { HostError, invalidParams, notFound } from '../errors'
 import { listOf, t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { StoredBlob } from '../threads/model'
-import { originOf, originText, restoredOrigins, type StoredOrigin } from '../threads/origins'
+import { originOf, originText, type StoredOrigin } from '../threads/origins'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { canSend } from './records'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/**
- * Whether an entry authorizes a session's media lookup for `text`: agent and user text holds it,
- * or a non-delete tool call without carried images names it verbatim in its locations or diffs.
- */
-export function entryHolds(entry: ThreadEntry, text: string): boolean {
-  if (text === '') return false
-  if (entry.kind === 'agent') return entry.markdown.includes(text)
-  if (entry.kind === 'user') {
-    return entry.content.some((part) => part.type === 'text' && part.text.includes(text))
-  }
-  if (entry.kind === 'tool' && entry.toolKind !== 'delete') {
-    if (entry.content.some((part) => part.type === 'ref' && part.ref.kind === 'image')) {
-      return false
-    }
-    return (
-      entry.locations.some((location) => location.path === text) ||
-      entry.content.some((part) => part.type === 'diff' && part.path === text)
-    )
-  }
-  return false
-}
+import { canSend } from './agent-tasks'
+import { busyError } from './notices'
+import { agentGone } from '../agent-manager/errors'
+import { entryHolds } from './thread-activity'
 
 export class SessionPrompts {
   constructor(
@@ -88,13 +69,19 @@ export class SessionPrompts {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'botSessions'
       | 'checkpoints'
       | 'connection'
-      | 'decisions'
+      | 'decisionsUnit'
+      | 'interSession'
       | 'limits'
+      | 'outsideTurns'
       | 'queue'
+      | 'recovery'
+      | 'refresh'
       | 'release'
       | 'reports'
+      | 'runningTurns'
       | 'subagents'
       | 'switching'
       | 'titles'
@@ -105,7 +92,7 @@ export class SessionPrompts {
 
   assertRegistered(sessionId: string): void {
     const { agentId } = this.core.recordOf(sessionId)
-    if (!this.deps.agents.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.deps.agents.has(agentId)) throw agentGone(agentId)
     this.deps.agents.assertEnabled(agentId)
   }
 
@@ -117,12 +104,13 @@ export class SessionPrompts {
     device?: FromDevice,
     language?: string,
   ): Promise<void> {
-    this.assertRegistered(sessionId)
+    this.parts.worktrees.refuseWhileHeld()
+    this.parts.limits.assertRegisteredOrPreSendRescuable(sessionId)
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.parts.reports.resumeReports(sessionId)
     this.parts.limits.endRelayChain(sessionId)
-    const revived = await this.parts.release.revive(sessionId)
+    const revived = await this.parts.release.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&
       !this.parts.subagents.isLiveDirectPromptableSwarmWorker(sessionId)
@@ -139,12 +127,25 @@ export class SessionPrompts {
       if (this.core.live.get(target.id) === target) this.parts.release.refreshRelease(target)
     }
     try {
-      if (
-        this.parts.switching.hasActiveTransition(revived) ||
-        this.parts.switching.isTeardownPending(sessionId)
-      ) {
+      this.parts.switching.refuseIfClosing(sessionId)
+      if (this.parts.refresh.restartHoldsTurns(revived)) {
+        await this.parts.queue.queue(sessionId, content, portId, device, undefined, { language })
+        return
+      }
+      if (this.parts.switching.hasActiveTransition(revived)) {
         throw busyError(revived.thread.session.status)
       }
+      if (
+        canSend(revived.thread.session.status) ||
+        revived.thread.session.status === 'auth_required' ||
+        revived.thread.session.status === 'failed'
+      ) {
+        await this.parts.limits.tryPreSendAutoSwitch(revived)
+      }
+      if (!this.parts.switching.isLiveCurrent(sessionId, revived)) {
+        throw busyError(revived.thread.session.status)
+      }
+      this.deps.agents.assertEnabled(revived.record.agentId)
       const prepared = await this.withCommand(revived, this.hydrate(content))
       let live = prepared.live
       if (live !== heldLive) {
@@ -159,12 +160,22 @@ export class SessionPrompts {
         heldLive.promptSubmitHolds += 1
       }
       if (
+        this.parts.refresh.restartHoldsTurns(live) ||
+        this.parts.outsideTurns.waitsForHelpers(live, {})
+      ) {
+        await this.parts.queue.queue(sessionId, content, portId, device, undefined, { language })
+        return
+      }
+      if (
         !canSend(live.thread.session.status) ||
         this.parts.worktrees.waitsForWorktree(live) ||
         this.parts.switching.hasActiveTransition(live) ||
-        this.parts.switching.isTeardownPending(sessionId)
+        this.parts.switching.teardownOver(sessionId) !== null
       ) {
-        throw busyError(live.thread.session.status)
+        throw busyError(
+          live.thread.session.status,
+          live.thread.session.status === 'failed' ? live.thread.session.error?.message : null,
+        )
       }
       this.sendPrompt(
         live,
@@ -276,15 +287,17 @@ export class SessionPrompts {
   }
 
   /** A new session's first turn is a user turn when it is the user's own message, as a send is. */
-  markFirstTurn(live: Live, user: boolean): void {
+  markFirstTurn(live: Live, first: { user: boolean; from?: FromSession; kettu?: true }): void {
+    const { user, from, kettu } = first
     live.userTurn = user
     live.channelTurn = false
+    this.parts.botSessions.noteTurnOrigin(live, [{ from, kettu, own: user }])
     if (user) this.deps.onUserPrompt?.(live.id)
   }
 
   startFirst(live: Live, first: NonNullable<Live['first']>): void {
     if (live.startSignal?.aborted) return
-    this.markFirstTurn(live, first.user === true)
+    this.markFirstTurn(live, { ...first, user: first.user === true })
     this.parts.turns.startTurn(live, first.content, this.core.now(), first.entryId, first.portId)
   }
 
@@ -297,7 +310,7 @@ export class SessionPrompts {
     device?: FromDevice,
     approval?: true,
     kettu?: true,
-    interSession?: true,
+    interSession?: InterSessionKind,
     language?: string,
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
@@ -311,13 +324,23 @@ export class SessionPrompts {
     ) {
       throw busyError(live.thread.session.status)
     }
+    if (this.sendUnsent(live, from, portId)) return
+    content = this.parts.runningTurns.resumeWith(live, content, from)
     live.used = true
     live.userTurn =
-      kettu !== true && from === undefined && approval !== true && interSession !== true
+      kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
+    this.parts.botSessions.noteTurnOrigin(live, [
+      { from, channel, approval, kettu, own: live.userTurn },
+    ])
+    if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
+      live.routineUserTakenOver = true
+    }
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
-      this.deps.options?.used(live.record.agentId, live.thread.session.config)
+      if (live.record.provider === undefined) {
+        this.deps.options?.used(live.record.agentId, live.thread.session.config)
+      }
     }
     const now = this.core.now()
     const entryId = this.addPrompt(
@@ -333,18 +356,56 @@ export class SessionPrompts {
       { deferTouch: true },
     )
     if (live.userTurn)
-      this.parts.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
+      this.parts.decisionsUnit.settleWaitingDecisionsForPrompt(live, true, { notify: false })
     this.parts.turns.startTurn(
       live,
       content,
       now,
       entryId,
       portId,
-      interSession === true,
+      interSession ?? false,
       recoverGoneWorktree,
     )
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.parts.queue.skipQuestions(live, true)
+  }
+
+  /** Sends the message the end of the app kept from the agent, in place of asking it to go on. */
+  private sendUnsent(live: Live, from?: FromSession, portId?: string): boolean {
+    if (from?.event?.kind !== 'resumed') return false
+    if (
+      live.pendingInterSession[0]?.unsentEntry &&
+      this.parts.interSession.drainInterSessionSync(live)
+    )
+      return true
+    const item = this.parts.runningTurns.unsentOf(live, from)
+    if (!item) return false
+    this.unlist(live, item)
+    this.sendQueued(live, item, portId)
+    return true
+  }
+
+  unlist(live: Live, item: QueuedPrompt): void {
+    const queue = live.thread.session.queue.filter((other) => other !== item)
+    this.core.update(live, { queue, ...(queue.length === 0 ? { queuePaused: false } : {}) })
+  }
+
+  sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {
+    const { content, from, device, approval, kettu, interSessionKind, channel } = item
+    this.sendPrompt(
+      live,
+      content,
+      from,
+      portId,
+      device,
+      approval,
+      kettu,
+      interSessionKind,
+      language,
+      channel,
+    )
+    if (live.turn) live.turn.took = [item.id]
+    this.parts.recovery.syncRunningSnapshot()
   }
 
   /**
@@ -378,17 +439,6 @@ export class SessionPrompts {
     }
   }
 
-  /** Puts back who sent each message of a rebuilt thread that matches one Kettu kept. */
-  restoreOrigins(live: Live, kept: readonly StoredOrigin[]): void {
-    if (kept.length === 0) return
-    const found = restoredOrigins(threadEntries(live.thread), kept)
-    if (found.size === 0) return
-    this.core.emit(
-      live,
-      [...found].map(([id, changes]): Patch => ({ op: 'entry.update', id, changes })),
-    )
-  }
-
   /** The user entry of a prompt, and the title it gives a session that has none; its entry id. */
   addPrompt(
     live: Live,
@@ -416,6 +466,13 @@ export class SessionPrompts {
           !existing.channel
         )
       })
+    // An agent's own commands may change its permissions in ways Kettu does not see.
+    if (
+      isRealUserPrompt &&
+      content.some((part) => part.type === 'text' && part.text.trimStart().startsWith('/'))
+    ) {
+      this.parts.botSessions.noteOwnerWidened(live)
+    }
     const entryId = this.core.nextId(live)
     const entry: ThreadEntry = {
       kind: 'user',
@@ -429,16 +486,17 @@ export class SessionPrompts {
       ...(channel ? { channel } : {}),
     }
     this.core.emit(live, [{ op: 'entry.add', entry }], options)
+    if (from?.channelMessage) live.record.channelMessage = from.channelMessage
     this.keepOrigin(live, entry)
-    this.parts.titles.prompted(
-      live,
-      content,
-      language,
-      isRealUserPrompt && !hadRealUserMessage,
+    this.parts.titles.prompted(live, content, language, isRealUserPrompt && !hadRealUserMessage, {
       kettu,
-    )
+      approval,
+    })
     return entryId
   }
+
+  // Attachments: the renderer names each by its record's id; the host fills in the rest from the
+  // record, and at send time builds what goes to the agent from what it advertised.
 
   /** The content with each attachment as its record shows it; refuses one no longer held. */
   hydrate(content: UserContent[]): UserContent[] {
@@ -447,6 +505,11 @@ export class SessionPrompts {
       if (item.type === 'text') bytes += Buffer.byteLength(item.text, 'utf8')
       if (item.type !== 'ref' || item.ref.kind !== 'attachment') return item
       const store = this.deps.attachments
+      // Sent before: the thread keeps what it was, and its record is gone.
+      if (item.ref.attachment.sent) {
+        bytes += promptShare(item.ref.attachment)
+        return item
+      }
       if (!store) throw invalidParams(t('session.noAttachments'))
       const attachment = store.view(item.ref.attachment.id)
       bytes += promptShare(attachment)
@@ -536,6 +599,7 @@ export class SessionPrompts {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -652,11 +716,35 @@ export class SessionPrompts {
   /**
    * Whether an agent reply, user message, or tool call location/diff in the session's thread
    * authorizes `text`: in memory first, since a live turn is not stored yet, then in the thread store.
+   * Scans newest-first and yields between batches so long live threads cannot stall the event loop.
    */
   async names(sessionId: string, text: string): Promise<boolean> {
     if (!this.core.records.has(sessionId)) return false
     const thread = this.core.live.get(sessionId)?.thread
-    if (thread && Object.values(thread.byId).some((entry) => entryHolds(entry, text))) return true
+    if (thread) {
+      const fromOrder = thread.order.length > 0
+      const keys = fromOrder ? [...thread.order] : Object.keys(thread.byId)
+      const initialLen = keys.length
+      let sliceStart = performance.now()
+      let scanned = 0
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const entry = thread.byId[keys[i]!]
+        if (entry && entryHolds(entry, text)) return true
+        scanned++
+        if ((scanned & 63) === 0 && i > 0 && performance.now() - sliceStart >= 4) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          if (!this.core.records.has(sessionId)) return false
+          sliceStart = performance.now()
+        }
+      }
+      // Also check entries appended to the live thread while yielded above.
+      if (fromOrder && this.core.live.get(sessionId)?.thread === thread) {
+        for (let i = thread.order.length - 1; i >= initialLen; i--) {
+          const entry = thread.byId[thread.order[i]!]
+          if (entry && entryHolds(entry, text)) return true
+        }
+      }
+    }
     return (await this.deps.threads?.mentions(sessionId, text)) ?? false
   }
 

@@ -134,20 +134,25 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 
 import {
   clearMediaGrantCache,
+  FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   forgetSessionMedia,
   invalidateAllMedia,
   invalidateMediaForProject,
   invalidateMediaForSession,
+  MAX_OPEN_MEDIA_CONCURRENCY,
+  MAX_REVALIDATE_CONCURRENCY,
   openMedia,
   peekMedia,
   subscribeMedia,
 } from '@renderer/features/session/media/grants'
+import { viewerProbeOrder } from '@renderer/features/session/media/viewer-items'
 import {
   entryPictures,
   MAX_THUMB_CANDIDATES,
@@ -916,6 +921,271 @@ describe('media grants cache', () => {
     expect(pictures[0]?.entryId).toBe('ord-5')
     expect(pictures.at(-1)?.entryId).toBe(`ord-${MAX_THUMB_CANDIDATES + 4}`)
     expect(generated.map((pic) => pic.entryId)).toEqual(['early-gen', 'late-gen'])
+  })
+
+  it('throttles focus-triggered invalidateAllMedia within cooldown while keeping explicit invalidation immediate (#7136)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
+
+    let seq = 0
+    const calls: string[] = []
+    hostMock.mockImplementation(async (method: string, params: { path: string }) => {
+      if (method !== 'media.open') return undefined
+      calls.push(params.path)
+      seq++
+      return {
+        kind: 'granted',
+        grant: {
+          url: `kettu-media://tok-${seq}/${params.path}?v=${seq}`,
+          kind: 'image',
+          mimeType: 'image/png',
+          size: 100 + seq,
+          mtimeMs: seq,
+          version: `${100 + seq}:${seq}:${seq}:h${seq}`,
+        },
+      } satisfies MediaOpenResult
+    })
+
+    const unsub = subscribeMedia('/p', 'shot.png', 's-focus', () => {})
+    try {
+      await openMedia('/p', 'shot.png', 's-focus')
+      expect(calls).toEqual(['shot.png'])
+
+      // Brief blur -> focus right after settling skips redundant full revalidation.
+      await vi.advanceTimersByTimeAsync(300)
+      expect(invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(calls).toHaveLength(1)
+
+      // After the cooldown elapses, focus revalidation runs.
+      await vi.advanceTimersByTimeAsync(FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS)
+      expect(invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })).toBe(true)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(calls).toHaveLength(2)
+
+      // Another brief switch within the cooldown is skipped again.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })).toBe(false)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(calls).toHaveLength(2)
+
+      // Explicit/manual invalidateAllMedia (e.g. host reconnect) ignores the focus cooldown.
+      expect(invalidateAllMedia()).toBe(true)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(calls).toHaveLength(3)
+    } finally {
+      unsub()
+    }
+  })
+
+  it('caps flushRevalidations concurrency, deduplicates queued keys, and cancels on unmount or session forget (#7136)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(200_000)
+
+    const waiters = new Map<string, Array<(result: MediaOpenResult) => void>>()
+    let inFlight = 0
+    let maxInFlight = 0
+    let totalCalls = 0
+    let seq = 0
+
+    hostMock.mockImplementation((method: string, params: { path: string }) => {
+      if (method !== 'media.open') return Promise.resolve(undefined)
+      totalCalls++
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise<MediaOpenResult>((resolve) => {
+        const list = waiters.get(params.path) ?? []
+        list.push((result) => {
+          inFlight--
+          resolve(result)
+        })
+        waiters.set(params.path, list)
+      })
+    })
+
+    const settle = (file: string): void => {
+      const resolve = waiters.get(file)?.shift()
+      if (!resolve) throw new Error(`no pending media.open for ${file}`)
+      seq++
+      resolve({
+        kind: 'granted',
+        grant: {
+          url: `kettu-media://tok-${seq}/${file}?v=${seq}`,
+          kind: 'image',
+          mimeType: 'image/png',
+          size: 100 + seq,
+          mtimeMs: seq,
+          version: `${100 + seq}:${seq}:${seq}:v${seq}`,
+        },
+      })
+    }
+
+    const totalTargets = MAX_REVALIDATE_CONCURRENCY * 3
+    const unsubs = Array.from({ length: totalTargets }, (_, i) =>
+      subscribeMedia('/p', `img-${i}.png`, 's-batch', () => {}),
+    )
+    const unsubOther = subscribeMedia('/p', 'other.png', 's-other', () => {})
+
+    try {
+      // Trigger two back-to-back invalidations; debounce + queue must deduplicate them.
+      invalidateAllMedia()
+      invalidateAllMedia()
+      await vi.advanceTimersByTimeAsync(150)
+
+      // Only MAX_REVALIDATE_CONCURRENCY requests run at once instead of firing all 13 simultaneously.
+      expect(inFlight).toBe(MAX_REVALIDATE_CONCURRENCY)
+      expect(maxInFlight).toBe(MAX_REVALIDATE_CONCURRENCY)
+      expect(totalCalls).toBe(MAX_REVALIDATE_CONCURRENCY)
+
+      // Unsubscribe several queued targets and forget the other session before they start.
+      for (let i = MAX_REVALIDATE_CONCURRENCY + 2; i < totalTargets; i++) {
+        unsubs[i]!()
+      }
+      forgetSessionMedia('s-other')
+
+      // Drain remaining active + queued targets one by one and confirm concurrency never exceeds the cap.
+      const started = () => [...waiters.entries()].filter(([, list]) => list.length > 0)
+      while (started().length > 0) {
+        const [file] = started()[0]!
+        settle(file)
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(maxInFlight).toBe(MAX_REVALIDATE_CONCURRENCY)
+      }
+
+      // Only the initial batch plus the 2 targets that stayed subscribed ran; unsubscribed and
+      // forgotten targets never hit the host.
+      expect(totalCalls).toBe(MAX_REVALIDATE_CONCURRENCY + 2)
+      expect(waiters.has('other.png')).toBe(false)
+      expect(waiters.has(`img-${totalTargets - 1}.png`)).toBe(false)
+
+      // Clearing cache while a batch is in flight drops queued work cleanly without post-reset leaks.
+      invalidateAllMedia()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(inFlight).toBe(MAX_REVALIDATE_CONCURRENCY)
+      const callsBeforeClear = totalCalls
+      clearMediaGrantCache()
+      for (const [file, list] of [...waiters.entries()]) {
+        while (list.length > 0) {
+          settle(file)
+          await Promise.resolve()
+        }
+      }
+      await Promise.resolve()
+      expect(totalCalls).toBe(callsBeforeClear)
+    } finally {
+      for (const unsub of unsubs) unsub()
+      unsubOther()
+    }
+  })
+
+  it('caps concurrent openMedia RPCs and lets high-priority requests preempt or promote queued work (#7913)', async () => {
+    const startedOrder: string[] = []
+    const waiters = new Map<string, (result: MediaOpenResult) => void>()
+    let inFlight = 0
+    let maxInFlight = 0
+
+    hostMock.mockImplementation((method: string, params: { path: string }) => {
+      if (method !== 'media.open') return Promise.resolve(undefined)
+      startedOrder.push(params.path)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise<MediaOpenResult>((resolve) => {
+        waiters.set(params.path, (result) => {
+          inFlight--
+          resolve(result)
+        })
+      })
+    })
+
+    const settle = (file: string): void => {
+      const resolve = waiters.get(file)
+      if (!resolve) throw new Error(`no pending media.open for ${file}`)
+      waiters.delete(file)
+      resolve({
+        kind: 'granted',
+        grant: {
+          url: `kettu-media://tok/${file}?v=1`,
+          kind: 'image',
+          mimeType: 'image/png',
+          size: 128,
+          mtimeMs: 1,
+          version: `128:1:1:${file}`,
+        },
+      })
+    }
+
+    const total = MAX_OPEN_MEDIA_CONCURRENCY + 4
+    const pending = Array.from({ length: total }, (_, i) => openMedia('/p', `bg-${i}.png`, 's-q'))
+
+    // Only MAX_OPEN_MEDIA_CONCURRENCY calls start immediately; the rest stay queued.
+    expect(inFlight).toBe(MAX_OPEN_MEDIA_CONCURRENCY)
+    expect(maxInFlight).toBe(MAX_OPEN_MEDIA_CONCURRENCY)
+    expect(startedOrder).toHaveLength(MAX_OPEN_MEDIA_CONCURRENCY)
+
+    // Promote an already-queued normal item by requesting it with high priority, and add a new
+    // high-priority viewer open behind it.
+    const promoted = openMedia('/p', `bg-${total - 1}.png`, 's-q', {
+      revalidate: true,
+      priority: 'high',
+    })
+    const clicked = openMedia('/p', 'clicked.png', 's-q', { revalidate: true, priority: 'high' })
+    expect(promoted).toBe(pending[total - 1])
+
+    // Completing two slots must dispatch the promoted item and the clicked item ahead of bg-4/bg-5.
+    settle('bg-0.png')
+    await Promise.resolve()
+    expect(startedOrder.at(-1)).toBe(`bg-${total - 1}.png`)
+
+    settle('bg-1.png')
+    await Promise.resolve()
+    expect(startedOrder.at(-1)).toBe('clicked.png')
+
+    while (waiters.size > 0) {
+      const [file] = waiters.keys()
+      settle(file!)
+      await Promise.resolve()
+    }
+
+    const results = await Promise.all([...pending, clicked])
+    expect(results.every((r) => r.kind === 'granted')).toBe(true)
+    expect(maxInFlight).toBe(MAX_OPEN_MEDIA_CONCURRENCY)
+  })
+
+  it('orders viewer probes nearest-first around the opened item (#7913)', () => {
+    const items = ['a', 'b', 'c', 'd', 'e', 'f'].map((key) => ({ key }))
+    expect(viewerProbeOrder(items, 'c').map((item) => item.key)).toEqual([
+      'c',
+      'd',
+      'b',
+      'e',
+      'a',
+      'f',
+    ])
+    expect(viewerProbeOrder(items, 'f').map((item) => item.key)).toEqual([
+      'f',
+      'e',
+      'd',
+      'c',
+      'b',
+      'a',
+    ])
+    expect(viewerProbeOrder(items, 'a').map((item) => item.key)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+      'f',
+    ])
+    expect(viewerProbeOrder(items, 'missing').map((item) => item.key)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+      'f',
+    ])
   })
 })
 

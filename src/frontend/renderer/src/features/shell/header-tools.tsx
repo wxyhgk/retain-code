@@ -18,6 +18,7 @@ import {
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
+import { drawnKey } from '@renderer/components/theme-components/hooks'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
@@ -61,12 +62,13 @@ import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
 import { PaneIcon } from './panel-button'
-import { NoDrag } from './top-bar'
+import { BarGroup } from './top-bar'
 import {
   computeTopBarToolSlots,
   subscribeTopBarOuterMetrics,
   type TopBarOuterMetrics,
 } from './top-bar-layout'
+import { useWindowAction } from './window-actions'
 
 function useShownVisiblePane(panel: string, projectPath: string | null): SidePane | undefined {
   const sessionId = panelSession(panel)
@@ -136,7 +138,7 @@ export function HeaderTools({
   const hidden = tools.filter((tool) => !buttons.includes(tool))
   useGlideRows(ref, '.kp-tool')
   return (
-    <NoDrag ref={ref} className="kp-bar-tools ks-glide-zone">
+    <BarGroup ref={ref} className="kp-bar-tools ks-glide-zone">
       <GlideHighlight className="rounded-lg bg-hover" />
       {summary && onRename && onNewSubSession && (
         <SessionMoreMenu
@@ -148,14 +150,21 @@ export function HeaderTools({
         />
       )}
       {buttons.map((tool) => (
-        <BarButton key={tool.id} label={tool.label} pressed={tool.open} onClick={tool.onSelect}>
-          <PaneIcon icon={tool.icon} size={16} />
+        <BarButton
+          key={tool.id}
+          id={tool.id}
+          label={tool.label}
+          icon={tool.icon}
+          mark={tool.dot}
+          pressed={tool.open}
+          onClick={tool.onSelect}
+        >
           {tool.dot && <span aria-hidden className={dotClass(tool.dot)} />}
         </BarButton>
       ))}
       <ClosePaneButton />
       <SidePanelButton panel={panel} projectPath={projectPath} hiddenTools={hidden} />
-    </NoDrag>
+    </BarGroup>
   )
 }
 
@@ -300,46 +309,65 @@ export function ClosePaneButton() {
   if (!pane?.split) return null
   return (
     <BarButton
+      id="close"
       label={t('headerTools.closePane')}
+      icon={Cancel01Icon}
       onClick={() => closeSplitPane(pane.paneId, pane.focused)}
-    >
-      <PaneIcon icon={Cancel01Icon} size={16} />
-    </BarButton>
+    />
   )
 }
 
 /** 顶栏 28px 图标按钮，悬停展示提示。 */
 function BarButton({
+  id,
   label,
+  icon,
+  mark,
+  shortcut,
   notices,
   pressed,
   onClick,
   children,
 }: {
+  id: string
   label: string
+  icon: IconSvgElement
+  mark?: 'news' | 'needs'
+  shortcut?: string
   notices?: readonly string[]
   pressed?: boolean
   onClick: () => void
-  children: ReactNode
+  children?: ReactNode
 }) {
+  const draw = useWindowAction()
   const hasNotices = !!notices && notices.length > 0
+  const { button } = draw(
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className="kp-tool"
+    />,
+    { id, place: 'page', label, pressed, mark },
+    (size = 16) => <PaneIcon icon={icon} size={size} />,
+  )
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={label}
-            aria-pressed={pressed}
-            onClick={onClick}
-            className="kp-tool"
-          />
-        }
-      >
+    <Tooltip key={drawnKey(button)}>
+      <TooltipTrigger render={button}>
+        <PaneIcon icon={icon} size={16} />
         {children}
       </TooltipTrigger>
       <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
-        <span>{label}</span>
+        <span>
+          {label}
+          {shortcut && (
+            <>
+              {' '}
+              <span className="opacity-60">{shortcut}</span>
+            </>
+          )}
+        </span>
         {notices?.map((notice) => (
           <span key={notice} className="opacity-60">
             {notice}
@@ -371,6 +399,7 @@ export function SidePanelButton({
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)
+  const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   if (shown) return null
   const hiddenDot = hiddenTools.some((tool) => tool.dot === 'needs')
     ? 'needs'
@@ -395,14 +424,17 @@ export function SidePanelButton({
   if (pageNews || deviceNews) notices.push(t('shell:surfaces.news'))
   return (
     <BarButton
+      id="panel"
       label={t('common:pane.open')}
+      icon={SidebarRightIcon}
+      mark={mark}
+      shortcut={sidePanelShortcut}
       notices={notices}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)
         if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)
       }}
     >
-      <PaneIcon icon={SidebarRightIcon} size={16} />
       {mark && <span aria-hidden className={dotClass(mark)} />}
     </BarButton>
   )
@@ -432,23 +464,30 @@ export function SessionMoreMenu({
 }) {
   const { t } = useTranslation('sidebar')
   const [deleting, setDeleting] = useState(false)
+  const [open, setOpen] = useState(false)
+  const draw = useWindowAction()
+  const own = (
+    <button
+      type="button"
+      aria-label={t('row.more')}
+      className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
+    />
+  )
+  const button =
+    trigger === 'title'
+      ? own
+      : draw(own, { id: 'session', place: 'page', label: t('row.more') }, (size = 16) => (
+          <PaneIcon icon={MoreHorizontalIcon} size={size} />
+        )).button
   return (
     <>
-      <DropdownMenu onOpenChangeComplete={menu?.onOpenChangeComplete}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t('row.more')}
-                    className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
-                  />
-                }
-              />
-            }
-          >
+      <DropdownMenu
+        open={open}
+        onOpenChange={setOpen}
+        onOpenChangeComplete={menu?.onOpenChangeComplete}
+      >
+        <Tooltip key={drawnKey(button)}>
+          <TooltipTrigger render={<DropdownMenuTrigger render={button} />}>
             {trigger === 'title' ? (
               <PaneIcon icon={ArrowDown01Icon} size={12} />
             ) : (
@@ -470,6 +509,7 @@ export function SessionMoreMenu({
             onRename={onRename}
             onNewSubSession={onNewSubSession}
             onDelete={() => setDeleting(true)}
+            onClose={() => setOpen(false)}
             scripts={scripts}
           />
         </DropdownMenuContent>

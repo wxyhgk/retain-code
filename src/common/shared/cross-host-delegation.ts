@@ -1,3 +1,4 @@
+import { cutText } from './whole-text'
 // Shared pure state machine and payload builders for manual cross-host task delegation (#2581):
 // constructs target `sessions.create` requests that never carry over origin permissions,
 // tracks delegated remote sessions across status updates, deletions, and reconnects, extracts
@@ -26,12 +27,56 @@ const MAX_ERROR_CHARS = 320
 function clampLine(text: string, maxChars: number): string {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= maxChars) return cleaned
-  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`
+  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
 }
 
 /** One-line task preview stored in the origin session's delegation notice. */
 export function promptPreviewOf(task: string): string {
   return clampLine(task, MAX_PROMPT_PREVIEW_CHARS)
+}
+
+/**
+ * Translates `(originHostId, targetHostId)` from the calling desktop's perspective into the
+ * `targetHostId` expected by `originHostId`'s `sessions.dispatchRemote`:
+ * - When `originHostId === null`, keeps `targetHostId` unchanged (`null` = local, id = remote).
+ * - When `targetHostId === originHostId`, returns `null` (origin host itself).
+ * - When `originHostId !== null` and `targetHostId === null` (targeting this computer from a
+ *   remote origin session), returns `selfHostId` so the origin host routes back to this computer;
+ *   returns `undefined` if `selfHostId` is unavailable (never falls back to `null`, which would
+ *   execute on the remote origin host itself).
+ */
+export function resolveRemoteDispatchTargetHostId(input: {
+  originHostId: string | null
+  targetHostId: string | null
+  selfHostId?: string | null
+}): string | null | undefined {
+  if (input.originHostId === null) return input.targetHostId
+  if (input.targetHostId === input.originHostId) return null
+  if (input.targetHostId === null) {
+    const cleanSelf = input.selfHostId?.trim() || ''
+    if (!cleanSelf || cleanSelf === input.originHostId) return undefined
+    return cleanSelf
+  }
+  return input.targetHostId
+}
+
+/**
+ * Translates a `RemoteDelegationEntry.targetHostId` recorded on `originHostId` back into the
+ * calling desktop's perspective (`null` for this computer, or a paired remote host id):
+ * - A `null` recorded target means the origin host itself (`originHostId`).
+ * - A recorded target matching this computer's `selfHostId` resolves to `null` (this computer).
+ */
+export function resolveDelegatedTargetHostId(input: {
+  originHostId: string | null
+  recordedTargetHostId: string | null
+  selfHostId?: string | null
+}): string | null {
+  if (input.recordedTargetHostId === null) return input.originHostId
+  const cleanSelf = input.selfHostId?.trim() || ''
+  if (input.originHostId !== null && cleanSelf && input.recordedTargetHostId === cleanSelf) {
+    return null
+  }
+  return input.recordedTargetHostId
 }
 
 /**
@@ -89,6 +134,12 @@ export interface ExecuteCrossHostDelegationInput {
   originSessionId: string
   originHostId: string | null
   targetHostId: string | null
+  /**
+   * This computer's host id as paired remote hosts know it (`hostsStatus.self.hostId`), used when
+   * `originHostId !== null` and `targetHostId === null` so the remote origin host dispatches back
+   * to this computer instead of executing locally on itself.
+   */
+  selfHostId?: string | null
   targetHostName: string
   targetHostPlatform?: string
   /** Qualified project path for `hostAt` (or null for No project). */
@@ -104,6 +155,8 @@ export interface ExecuteCrossHostDelegationInput {
   mode?: string
   /** 是否在目标项目中创建独立 worktree。 */
   worktree?: boolean
+  /** The same for a delegation submitted again, which goes on with the session it started. */
+  requestId?: string
 }
 
 export interface CrossHostDelegationOutcomeDetail {

@@ -52,7 +52,6 @@ const QUIET: ReadonlySet<SettingId> = new Set<SettingId>([
   'appearance.sidebar-hover',
   'appearance.sidebar-auto-follow',
   'appearance.close-side-panel-with-last-tab',
-  'appearance.sidebar-pins',
   'conversation.auto-hide-floating-board',
   'conversation.restore-attachments-on-cancel',
   'conversation.prompt-cache-expiry-notice',

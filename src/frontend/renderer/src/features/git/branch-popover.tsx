@@ -8,26 +8,40 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
-import type { GitStatus, PullRequest } from '@shared/git'
+import { changedFileCount, type GitStatus, type PullRequest } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
 import { BranchTree } from './branch-tree'
 import { handOffText } from './hand-off'
 import { Journey, NextStepCard } from './next-step-card'
+import { asksMergeOptions } from './next-step'
 import type { OpenGitPane } from './pane/open-pane'
 import { FetchButton } from './fetch-button'
 import { branchName, fetchedText, isLinkedWorktree } from './popover-keys'
 import { PullRequestPart } from './pr-part'
 import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
 import { useChanges } from './use-git-data'
+import { useMergeState } from './use-merge-state'
 
 export { CopyButton } from './copy-button'
 
 /** Uncommitted files shown before "N more", which opens them in the Git pane. */
 const CHANGES_SHOWN = 4
+
+const attachRowsGlide = glideRef({
+  resolve: (target) => {
+    const row = target.closest('[data-git-line]')
+    if (!row) return null
+    // While the arrow keys lead, rows scrolling under a resting pointer do not take the fill.
+    return target.closest('[data-git-lines]')?.querySelector('[data-git-line]:focus-visible') ?? row
+  },
+  followFocus: true,
+})
 
 /**
  * The branch, how far it is from a merge, the one step to take next, then below, scrolling on
@@ -54,8 +68,9 @@ export function BranchPopover({
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
-  const count = changeTotal(status)
+  const count = changedFileCount(status.changes)
   const changes = useChanges(status.projectPath, count > 0)
+  const merge = useMergeState(status.projectPath, pr, pr !== null && asksMergeOptions(pr))
   const fixChecks = (): void => {
     const text = handOffText('handOffFix', status, pr, changes.data, t)
     if (text) onHandOff(text)
@@ -71,18 +86,23 @@ export function BranchPopover({
             onOpenPane({ tab: 'changes' })
           }}
         />
-        <Journey status={status} pr={pr} gh={gh} glab={glab} />
+        <Journey status={status} pr={pr} gh={gh} glab={glab} merge={merge} />
         <NextStepCard
           status={status}
           pr={pr}
           gh={gh}
+          merge={merge}
           files={changes.data}
           onClose={onClose}
           onHandOff={onHandOff}
           onOpenPane={onOpenPane}
         />
       </div>
-      <div className="-mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5">
+      <div
+        ref={attachRowsGlide}
+        data-git-lines=""
+        className="relative isolate -mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5 [--glide-fill-bg:var(--bg-hover)]"
+      >
         <ChangesPart
           status={status}
           files={changes}
@@ -98,11 +118,6 @@ export function BranchPopover({
       </div>
     </div>
   )
-}
-
-function changeTotal(status: GitStatus): number {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  return staged + unstaged + untracked + conflicted
 }
 
 function Header({
@@ -201,7 +216,7 @@ export function WorktreeMark({ root }: { root: string }) {
             type="button"
             className="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full bg-selected px-1.75 text-caption font-medium text-secondary outline-none hover:bg-hover focus-ring"
             onClick={() => {
-              void navigator.clipboard.writeText(root).then(() => {
+              void copyOrTell(root, () => {
                 setCopied(true)
                 setTimeout(() => setCopied(false), 1500)
               })
@@ -265,9 +280,9 @@ function ChangesPart({
       </PartHead>
       <div className="mt-0.5">
         {data ? (
-          files
-            .slice(0, CHANGES_SHOWN)
-            .map((file) => (
+          <>
+            {error !== null && <ErrorRow message={error} />}
+            {files.slice(0, CHANGES_SHOWN).map((file) => (
               <ChangeRow
                 key={file.path}
                 status={status}
@@ -275,7 +290,8 @@ function ChangesPart({
                 commit={null}
                 onOpened={onClose}
               />
-            ))
+            ))}
+          </>
         ) : error ? (
           <ErrorRow message={error} />
         ) : (
@@ -286,6 +302,7 @@ function ChangesPart({
             type="button"
             tabIndex={-1}
             data-git-row=""
+            data-git-line=""
             className={`${ROW} h-6.5 text-small text-tertiary`}
             onClick={onViewAll}
           >

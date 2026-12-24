@@ -3,6 +3,7 @@ import type { AgentAccount } from './agent-host'
 import {
   associatedProfilesSummary,
   collectAccountPlaces,
+  currentCardOrder,
   EMPTY_REQUESTED_PLAN_LIMITS,
   mergeRequestedPlanLimits,
   mergedAccountTitle,
@@ -10,6 +11,7 @@ import {
   planAccountKey,
   planOwnKey,
   selectPlanLimitReads,
+  workspaceNames,
   type PlanAccountAgent,
   type PlanAccountPlace,
   type PlanLimitReadAgent,
@@ -105,6 +107,103 @@ describe('planAccountKey', () => {
         }),
       ),
     ).toBeNull()
+  })
+
+  it('ignores optional tier differences for Antigravity while keeping distinct accounts and plans separate (#7316)', () => {
+    const agyWith5x = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'a@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyWithoutTier = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'A@Example.Test',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyWith20x = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'a@example.test',
+        tier: '20x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyOtherEmail = makeAgent(
+      'antigravity~2',
+      'Google Antigravity Work',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'b@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyOtherPlan = makeAgent(
+      'antigravity~3',
+      'Google Antigravity Pro',
+      {
+        kind: 'account',
+        label: 'Google AI Pro',
+        email: 'a@example.test',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyUltraLite = makeAgent(
+      'antigravity~4',
+      'Google Antigravity Lite',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra Lite',
+        email: 'a@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const claudeMax5x = makeAgent('claude-code', 'Claude Max 5x', {
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'a@example.test',
+      tier: '5x',
+    })
+    const claudeMax20x = makeAgent('claude-code~2', 'Claude Max 20x', {
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'a@example.test',
+      tier: '20x',
+    })
+
+    expect(planAccountKey(agyWith5x)).toBe('antigravity\na@example.test\nGoogle AI Ultra\n')
+    expect(planAccountKey(agyWithoutTier)).toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyWith20x)).toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyOtherEmail)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyOtherPlan)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyUltraLite)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(claudeMax5x)).not.toBe(planAccountKey(claudeMax20x))
+
+    const collected = collectAccountPlaces([
+      { hostId: null, agents: [agyWith5x, agyOtherEmail] },
+      { hostId: 'host-b', agents: [agyWithoutTier] },
+    ])
+    expect(collected.size).toBe(2)
+    expect(collected.get(planAccountKey(agyWith5x)!)).toEqual([
+      { hostId: null, agentId: 'antigravity', agentName: 'Google Antigravity' },
+      { hostId: 'host-b', agentId: 'antigravity', agentName: 'Google Antigravity' },
+    ])
   })
 })
 
@@ -553,5 +652,145 @@ describe('selectPlanLimitReads (#6321)', () => {
       requested: EMPTY_REQUESTED_PLAN_LIMITS,
     })
     expect(selected.size).toBe(0)
+  })
+
+  it('keeps unidentified token-auth Claude Code agents separate from identified accounts and from each other (#8060)', () => {
+    const accountA = makeReadAgent('claude-code', 'claude-code', {
+      account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 19,
+          resetsAt: 2_000_000,
+          state: 'ok',
+          observedAt: 2000,
+        },
+      ],
+    })
+    const tokenB = makeReadAgent('claude-code~token-b', 'claude-code', {
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 87,
+          resetsAt: 3_000_000,
+          state: 'ok',
+          observedAt: 1000,
+        },
+      ],
+    })
+    const tokenC = makeReadAgent('claude-code~token-c', 'claude-code', {
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 42,
+          resetsAt: 4_000_000,
+          state: 'ok',
+          observedAt: 3000,
+        },
+      ],
+    })
+
+    expect(planAccountKey(accountA)).toBe('claude-code\nalice@example.com\nClaude Max\n5x')
+    expect(planAccountKey(tokenB)).toBeNull()
+    expect(planAccountKey(tokenC)).toBeNull()
+
+    const places = collectAccountPlaces([
+      {
+        hostId: null,
+        agents: [
+          { ...accountA, name: 'Claude Code' },
+          { ...tokenB, name: 'Claude Token B' },
+          { ...tokenC, name: 'Claude Token C' },
+        ],
+      },
+    ])
+    expect([...places.keys()]).toEqual([planAccountKey(accountA)!])
+    expect(places.get(planAccountKey(accountA)!)).toEqual([
+      { hostId: null, agentId: 'claude-code', agentName: 'Claude Code' },
+    ])
+
+    const shownHosts: PlanLimitReadHostList[] = [
+      { hostId: null, agents: [accountA, tokenB, tokenC] },
+    ]
+    const waysByKey = buildWays(shownHosts)
+    const selected = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: new Map(),
+      used: {},
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect([...selected.keys()]).toEqual([
+      planAccountCardKey(planAccountKey(accountA)!),
+      planOwnKey(null, 'claude-code~token-b'),
+      planOwnKey(null, 'claude-code~token-c'),
+    ])
+  })
+})
+
+describe('an email with several workspaces', () => {
+  const codex = (id: 'codex' | 'codex~2' | 'codex~3', workspace: string | null) =>
+    makeAgent(
+      id,
+      id,
+      {
+        kind: 'account',
+        label: 'ChatGPT Business',
+        email: 'me@example.com',
+        ...(workspace ? { id: workspace } : {}),
+      },
+      { harnessId: 'codex' },
+    )
+  const named = (agent: PlanAccountAgent, name: string, plan: string | null) => ({
+    key: planAccountKey(agent)!,
+    name,
+    plan,
+    harnessId: agent.harnessId,
+    account: agent.account,
+  })
+
+  it('is an account per workspace, and one account for a workspace on two computers', () => {
+    const places = collectAccountPlaces([
+      { hostId: null, agents: [codex('codex', 'a'), codex('codex~2', 'b')] },
+      { hostId: 'office', agents: [codex('codex', 'a')] },
+    ])
+    expect([...places.values()].map((list) => list.length)).toEqual([2, 1])
+  })
+
+  it('goes with neither workspace when a computer reports only the email', () => {
+    const places = collectAccountPlaces([
+      { hostId: null, agents: [codex('codex', 'a'), codex('codex~2', 'b')] },
+      { hostId: 'older', agents: [codex('codex', null)] },
+    ])
+    expect(places.size).toBe(3)
+  })
+
+  it('names the plan after each workspace, and a number where they are still alike', () => {
+    const [a, b, c] = [codex('codex', 'a'), codex('codex~2', 'b'), codex('codex~3', 'c')]
+    const names = workspaceNames([
+      named(c, 'Codex', 'Business'),
+      named(a, 'Codex', 'Business'),
+      named(b, 'Codex', 'Plus'),
+    ])
+    expect(names.get(planAccountKey(a)!)).toBe('Codex · Business 1')
+    expect(names.get(planAccountKey(b)!)).toBe('Codex · Plus')
+    expect(names.get(planAccountKey(c)!)).toBe('Codex · Business 2')
+    expect(workspaceNames([named(a, 'Codex', 'Business')]).size).toBe(0)
+  })
+
+  it('keeps the place of a card saved under its email', () => {
+    const cardKey = (agent: PlanAccountAgent) => planAccountCardKey(planAccountKey(agent)!)
+    const saved = ['account:x', cardKey(codex('codex', null)), 'account:y']
+    const agents = [codex('codex', 'a'), codex('codex~2', 'b')]
+    const moved = currentCardOrder(saved, agents)
+    expect(moved).toEqual(['account:x', ...agents.map(cardKey), 'account:y'])
+    expect(currentCardOrder(moved, agents)).toBe(moved)
+    expect(currentCardOrder(saved, [codex('codex', null)])).toBe(saved)
   })
 })

@@ -5,9 +5,10 @@ import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
 import { QUIT_REASON } from '../system/process-tree'
 import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
+import type { Harness } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { isDownloadError } from '../download-failure'
 
 export class AgentTasks {
   constructor(
@@ -50,7 +51,8 @@ export class AgentTasks {
         }
         const message = failure((error as Error).message)
         this.deps.diagnostics.event(h.def.id, `${kind} failed`, message)
-        h.task = { kind, state: 'failed', command, method, error: message }
+        const network = isDownloadError(error) ? { network: true } : {}
+        h.task = { kind, state: 'failed', command, method, error: message, ...network }
         throw new HostError('agent_error', message, { agentId: h.def.id })
       } finally {
         h.taskAbort = null

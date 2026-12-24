@@ -4,6 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows. The work is done by the parts in
 // `manager/`, one for each topic; this is what the rest of the host sees of them.
 
+import type { BotStorage } from './storage'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
@@ -47,6 +48,9 @@ import type {
   BotWorkspaceList,
   BotWorkVisibility,
   DeviceBotWorkspaceFileContent,
+  BotAvatarPalette,
+  BotGrantRef,
+  BotMoveFile,
 } from '@shared/bots'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
@@ -59,35 +63,66 @@ import type {
   StopReason,
   ToolEntry,
   UserContent,
+  SlashCommand,
 } from '@shared/thread'
 import type { ToolDelivery } from '../session-tools'
 import type { BotWorkPermissionSnapshot } from '../sessions'
-import { BotChannelManager } from './channels/manager'
+import type { BotChannelManager } from './channels/manager'
 import type { BotDeliveryReport } from './delivery'
-import type { BotCore } from './manager/core'
-import type { BotManagerDeps } from './manager/deps'
-import type { DispatchParams } from './manager/dispatch'
-import type { BotHandoffParams, BotHandoffStarted } from './manager/handoffs'
 import { type BotParts, createBotParts } from './manager/parts'
-import type { BotReworkRearmHandle } from './manager/rework'
-import type { BotTargetAccessCardDraft } from './manager/target-access'
 import type { WebhookAnswer, WebhookCall } from './webhooks'
+import type {
+  BotManagerDeps,
+  DispatchParams,
+  BotHandoffParams,
+  BotHandoffStarted,
+  BotReworkRearmHandle,
+  BotTargetAccessCardDraft,
+} from './manager-deps'
+import type { PortErrorCode } from '@shared/port-rpc'
+import type { RemoteStops } from '../sessions/remote-cascade'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import type { RoutineWaitReason } from '@shared/routine-wait'
+import type { WorktreeInspection } from '@shared/git'
+import type { PackAvatarBundle } from '@shared/avatar-packs'
+import type { TurnSender } from '../sessions/outside-turns'
+import type { SessionStart } from '../turn-origin'
+import type {
+  ChannelSendResult,
+  ChannelOutboundAuditEntry,
+  ChannelPairedTarget,
+} from './channels/types'
+import type { BotCore } from './manager/core'
+import type { BotReplyFile } from '@shared/bot-reply-files'
+import type { AttachedFiles } from './reply-files'
+import type { RoutineResults } from './routine-results'
+import type { BotPages } from './bot-pages'
+import type { AvatarPackStore } from './avatar-packs'
+import type { BotGroups } from './bot-groups'
 
-export { type BotSessionBridge, type BotManagerDeps } from './manager/deps'
-export { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './manager/deliveries'
-export { legacyView } from './manager/views'
+export { type BotSessionBridge, type BotManagerDeps } from './manager-deps'
+export { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
+export { legacyView } from './grants'
 
 /** Each method is explained where a part implements it. */
 export class BotManager {
   private readonly core: BotCore
   private readonly parts: BotParts
   readonly channels: BotChannelManager
+  readonly routineResults: RoutineResults
+  readonly pages: BotPages
+  readonly avatarPacks: AvatarPackStore
+  readonly groups: BotGroups
 
   constructor(deps: BotManagerDeps) {
     const { core, parts } = createBotParts(deps)
     this.core = core
     this.parts = parts
     this.channels = this.core.channels
+    this.routineResults = parts.routineResults
+    this.pages = parts.pages
+    this.avatarPacks = parts.avatarPacks
+    this.groups = parts.groups
   }
 
   load(): Promise<void> {
@@ -106,8 +141,13 @@ export class BotManager {
     return this.parts.lifecycle.dispose()
   }
 
-  show(botId: string | null, portId: string, chatSessionId?: string | null): Promise<void> {
-    return this.parts.front.show(botId, portId, chatSessionId)
+  show(
+    botId: string | null,
+    portId: string,
+    chatSessionId?: string | null,
+    opened?: boolean,
+  ): Promise<void> {
+    return this.parts.front.show(botId, portId, chatSessionId, opened)
   }
 
   portClosed(portId: string): void {
@@ -163,10 +203,6 @@ export class BotManager {
     started: boolean
   }> {
     return this.parts.siblings.openSiblingChat(params)
-  }
-
-  isSessionFromOutsideChat(sessionId: string): boolean {
-    return this.parts.queries.isSessionFromOutsideChat(sessionId)
   }
 
   handoffTrailOf(sessionId: string): {
@@ -368,7 +404,7 @@ export class BotManager {
     return this.parts.views.get(botId)
   }
 
-  countSessions(botId: string): number {
+  countSessions(botId: string): Promise<number> {
     return this.parts.views.countSessions(botId)
   }
 
@@ -447,6 +483,8 @@ export class BotManager {
 
   answerWorkRequestFromBot(params: {
     botId: string
+    /** The session whose turn answers. */
+    callerSessionId?: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
@@ -580,8 +618,8 @@ export class BotManager {
     return this.parts.editing.uploadAvatar(botId, mimeType, dataBase64, crop)
   }
 
-  readAvatar(botId: string): Promise<{ dataUrl: string } | null> {
-    return this.parts.editing.readAvatar(botId)
+  readAvatar(botId: string, requestedFile?: string): Promise<{ dataUrl: string } | null> {
+    return this.parts.editing.readAvatar(botId, requestedFile)
   }
 
   getTemporaryGrants(botId: string, sessionId?: string | null): BotTemporaryGrant[] {
@@ -595,7 +633,14 @@ export class BotManager {
   grantSsh(
     ref: BotSessionRef,
     sessionId: string,
-    grant: { serverId: string; level: BotSshGrantLevel; name: string; permanent: boolean },
+    grant: {
+      serverId: string
+      level: BotSshGrantLevel
+      name: string
+      permanent: boolean
+      /** Someone else's text set off the turn that asked for it. */
+      outside?: boolean
+    },
   ): Promise<void> {
     return this.parts.grants.grantSsh(ref, sessionId, grant)
   }
@@ -718,7 +763,13 @@ export class BotManager {
   ensureMainSession(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
+    options?: {
+      emit?: boolean
+      start?: BotChatStart
+      autoTitle?: boolean
+      portId?: string
+      preparedId?: string
+    },
   ): Promise<string> {
     return this.parts.mainSession.ensureMainSession(botId, initialTitle, options)
   }
@@ -738,6 +789,7 @@ export class BotManager {
       text: string
       content?: UserContent[]
       start?: BotChatStart
+      preparedId?: string
     },
     sender?: { portId?: string; device?: FromDevice },
   ): Promise<{ sessionId: string; bot: BotView }> {
@@ -788,8 +840,12 @@ export class BotManager {
     return this.parts.chats.setChatLevel(botId, chatId, level)
   }
 
-  mainContextPreamble(botId: string, sessionId?: string): Promise<string | null> {
-    return this.parts.preamble.mainContextPreamble(botId, sessionId)
+  mainContextPreamble(
+    botId: string,
+    sessionId?: string,
+    options?: { chatId?: string },
+  ): Promise<string | null> {
+    return this.parts.preamble.mainContextPreamble(botId, sessionId, options)
   }
 
   sendMain(
@@ -800,6 +856,7 @@ export class BotManager {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     },
     sender?: { portId?: string; device?: FromDevice },
   ): Promise<{ sessionId: string; bot: BotView }> {
@@ -827,12 +884,14 @@ export class BotManager {
   sshGrantsFor(
     ref: BotSessionRef,
     sessionId?: string,
+    outside = false,
+    standing = false,
   ): {
     botName: string
     servers: { serverId: string; level: BotSshGrantLevel }[]
     canExec: boolean
   } {
-    return this.parts.grants.sshGrantsFor(ref, sessionId)
+    return this.parts.grants.sshGrantsFor(ref, sessionId, outside, standing)
   }
 
   isFolderWorkSession(sessionId: string): boolean {
@@ -875,7 +934,10 @@ export class BotManager {
       | { kind: 'granted'; level: BotGrantLevel; once: boolean }
       | { kind: 'not_granted'; message: string; waiting: boolean }
     >,
-  ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+  ): Promise<
+    | { ok: true; request: BotRequest }
+    | { ok: false; hostName: string; error: string; code?: PortErrorCode }
+  > {
     return this.parts.dispatch.dispatchAsking(params, sessionId, ask)
   }
 
@@ -914,15 +976,16 @@ export class BotManager {
     targetHostId: string | null
     sessionIds: readonly string[]
     cascade: boolean
-  }): Promise<void> {
+  }): Promise<RemoteStops> {
     return this.parts.stops.finishSessionStop(params)
   }
 
   rearmForRework(
     targetHostId: string | null,
     sessionId: string,
+    options: { byUser?: boolean } = {},
   ): Promise<BotReworkRearmHandle | null> {
-    return this.parts.rework.rearmForRework(targetHostId, sessionId)
+    return this.parts.rework.rearmForRework(targetHostId, sessionId, options)
   }
 
   sendToWorkSession(
@@ -993,6 +1056,8 @@ export class BotManager {
     | {
         ok: true
         scope: PermissionScope
+        permissionMode: WorkflowPermissionMode | null
+        level: BotGrantLevel
         prompt: string
         agentId: AgentId
         options: Record<string, string | boolean>
@@ -1006,7 +1071,12 @@ export class BotManager {
         botTimeLimitMinutes: number | null
         bot: BotSessionRef
       }
-    | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
+    | {
+        ok: false
+        reason: string
+        skipReason?: RoutineRun['reason']
+        wait?: RoutineWaitReason
+      }
   > {
     return this.parts.routines.prepareRoutineRun(botId, routine)
   }
@@ -1018,6 +1088,7 @@ export class BotManager {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -1093,6 +1164,8 @@ export class BotManager {
     lastTurnEndedAt?: number | null
     lastTurnReason?: StopReason | 'failed' | 'limit' | null
     interrupted?: SessionInterrupted | null
+    droppedCalls?: string[]
+    outsideTurns?: true
   }): Promise<void> {
     return this.parts.sessionEvents.onLocalSessionUpdate(update)
   }
@@ -1147,8 +1220,12 @@ export class BotManager {
     return this.parts.deliveries.reportDelivery(sessionId, report)
   }
 
-  deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
-    return this.parts.deliveries.deliveryAction(requestId, action)
+  deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest> {
+    return this.parts.deliveries.deliveryAction(requestId, action, expected)
   }
 
   applyUnregisterProjects(params: {
@@ -1179,5 +1256,193 @@ export class BotManager {
 
   markAllBotContextsDirty(): void {
     this.parts.views.markAllBotContextsDirty()
+  }
+
+  webhookSessionsSettled(): Promise<void> {
+    return this.parts.webhooks.webhookSessionsSettled()
+  }
+
+  routineLimit(botId: string): Promise<RoutineWaitReason | null> {
+    return this.parts.routines.routineLimit(botId)
+  }
+
+  routineGrantLevel(botId: string, projectPath: string | null): Promise<BotGrantLevel | null> {
+    return this.parts.routines.routineGrantLevel(botId, projectPath)
+  }
+
+  onLateRemoteDispatchResult(params: {
+    hostId: string
+    botId: string
+    requestId: string
+    data: {
+      sessionId?: unknown
+      branch?: unknown
+      worktree?: unknown
+      baseBranch?: unknown
+    }
+  }): Promise<void> {
+    return this.parts.restarts.onLateRemoteDispatchResult(params)
+  }
+
+  runsReleased(): void {
+    this.parts.queue.runsReleased()
+  }
+
+  folderWorkLevel(sessionId: string, botId: string): BotGrantLevel | null {
+    return this.parts.levels.folderWorkLevel(sessionId, botId)
+  }
+
+  handoffAsk(params: BotHandoffParams): Promise<BotTargetAccessCardDraft | null> {
+    return this.parts.mainSession.handoffAsk(params)
+  }
+
+  syncChatArchivedFromSession(sessionId: string): Promise<boolean> {
+    return this.parts.chats.syncChatArchivedFromSession(sessionId)
+  }
+
+  applyPackAvatar(
+    botId: string,
+    packId: string,
+    avatarId: string,
+    palette?: BotAvatarPalette,
+    bundle?: PackAvatarBundle,
+  ): Promise<BotView> {
+    return this.parts.editing.applyPackAvatar(botId, packId, avatarId, palette, bundle)
+  }
+
+  confirmGrant(botId: string, ref: BotGrantRef): Promise<BotView> {
+    return this.parts.channelSettings.confirmGrant(botId, ref)
+  }
+
+  moveProvider(fromId: string, toId: string): Promise<void> {
+    return this.parts.personas.moveProvider(fromId, toId)
+  }
+
+  onLocalSessionActivity(sessionId: string, kind: 'activity' | 'state' = 'activity'): void {
+    this.parts.clocks.onLocalSessionActivity(sessionId, kind)
+  }
+
+  listCommands(
+    botId: string,
+    options?: { agentId?: AgentId; model?: string | null },
+  ): Promise<{ commands: SlashCommand[] }> {
+    return this.parts.workspace.listCommands(botId, options)
+  }
+
+  discardPrepared(params: { botId: string; preparedId?: string }, portId: string): Promise<void> {
+    return this.parts.workspace.discardPrepared(params, portId)
+  }
+
+  prepareChat(
+    params: {
+      botId: string
+      chatId?: string
+      start?: BotChatStart
+      replace?: boolean
+    },
+    portId: string,
+  ): Promise<{ preparedId: string | null; commands?: SlashCommand[] }> {
+    return this.parts.workspace.prepareChat(params, portId)
+  }
+
+  importWorkspaceFiles(botId: string, files: readonly BotMoveFile[]): Promise<void> {
+    return this.parts.workspace.importWorkspaceFiles(botId, files)
+  }
+
+  isGrantedReadRootForSession(sessionId: string, canonical: string): Promise<boolean> {
+    return this.parts.workspace.isGrantedReadRootForSession(sessionId, canonical)
+  }
+
+  get unreadable(): BotStorage['unreadable'] {
+    return this.parts.targets.unreadable
+  }
+
+  chatsInFullAccess(botId: string): boolean {
+    return this.parts.chats.chatsInFullAccess(botId)
+  }
+
+  turnCeiling(sessionId: string, sender: TurnSender | null): BotGrantLevel | null {
+    return this.parts.queries.turnCeiling(sessionId, sender)
+  }
+
+  workPermissionForSession(
+    targetHostId: string | null,
+    sessionId: string,
+  ): {
+    level: BotGrantLevel
+    scopeLevel: PermissionScope['level']
+    requestedMode?: string | null
+  } | null {
+    return this.parts.queries.workPermissionForSession(targetHostId, sessionId)
+  }
+
+  keepFollowUpReport(
+    targetHostId: string | null,
+    sessionId: string,
+    { report, rearmed }: { report: boolean; rearmed: boolean },
+  ): void {
+    this.parts.queries.keepFollowUpReport(targetHostId, sessionId, { report, rearmed })
+  }
+
+  hasOpenWorkFrom(sessionId: string): boolean {
+    return this.parts.queries.hasOpenWorkFrom(sessionId)
+  }
+
+  isMainServingHandoff(sessionId: string): boolean {
+    return this.parts.handoffState.isMainServingHandoff(sessionId)
+  }
+
+  sessionStart(sessionId: string): SessionStart {
+    return this.parts.queries.sessionStart(sessionId)
+  }
+
+  outsideLevelOf(sessionId: string): BotGrantLevel | null {
+    return this.parts.queries.outsideLevelOf(sessionId)
+  }
+
+  sendProactiveChannelMessage(params: {
+    callerSessionId: string
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId?: string | null
+    title?: string
+    body: string
+    meta?: string
+    /** Paths of the files to go with it. */
+    files?: readonly string[]
+    recordInChannelChat?: boolean
+  }): Promise<
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
+  > {
+    return this.parts.siblings.sendProactiveChannelMessage(params)
+  }
+
+  recentChannelOutboundAudit(botId?: string): ChannelOutboundAuditEntry[] {
+    return this.parts.siblings.recentChannelOutboundAudit(botId)
+  }
+
+  listPairedChannelTargets(botId: string): Promise<ChannelPairedTarget[]> {
+    return this.parts.siblings.listPairedChannelTargets(botId)
+  }
+
+  attachReplyFiles(sessionId: string, paths: readonly string[]): Promise<AttachedFiles> {
+    return this.parts.siblings.attachReplyFiles(sessionId, paths)
+  }
+
+  answersChannel(sessionId: string): boolean {
+    return this.parts.siblings.answersChannel(sessionId)
+  }
+
+  canSendProactiveChannelMessage(sessionId: string): boolean {
+    return this.parts.siblings.canSendProactiveChannelMessage(sessionId)
+  }
+
+  onSessionViewed(sessionId: string): Promise<void> {
+    return this.parts.front.onSessionViewed(sessionId)
   }
 }

@@ -58,6 +58,7 @@ export type CapabilityNoteKey =
   | 'noSilentSessionDelete'
   | 'piExtensionRequired'
   | 'sideChatHiddenCopyOnly'
+  | 'zcodeMcpMinVersion'
 
 export interface HarnessCapabilityEntry {
   readonly status: CapabilitySupport
@@ -166,8 +167,9 @@ const LIMITS_NOT_YET_SUPPORTED: HarnessCapabilityEntry = {
 }
 
 /**
- * Baseline capability profile for harnesses driven over generic ACP (`acp` / `acp-folders`),
- * grounded in `src/backend/agent-host/acp/connection.ts` and `src/backend/agent-host/acp/hidden-sessions.ts`.
+ * Baseline capability profile for harnesses driven over generic ACP (`acp`, `acp-folders` and
+ * `acp-providers`), grounded in `src/backend/agent-host/acp/connection.ts` and
+ * `src/backend/agent-host/acp/hidden-sessions.ts`.
  */
 function acpProfile(
   planLimits: HarnessCapabilityEntry,
@@ -312,7 +314,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fileRewind: UPSTREAM_UNAVAILABLE,
     fork: UPSTREAM_UNAVAILABLE,
     imageInput: SUPPORTED,
-    mcp: UPSTREAM_UNAVAILABLE,
+    mcp: SUPPORTED,
     additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: UNAVAILABLE,
@@ -331,6 +333,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     usageHistory: SUPPORTED,
     sideChat: SUPPORTED,
   }),
+  plugin: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
     contextBreakdown: SUPPORTED,
@@ -339,6 +342,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified plan-limits readers.
   auggie: acpProfile(SUPPORTED),
+  codebuddy: acpProfile(SUPPORTED, { contextBreakdown: SUPPORTED }),
   copilot: acpProfile(SUPPORTED),
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
@@ -352,6 +356,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   }),
   kilo: acpProfile(SUPPORTED),
   kimi: acpProfile(SUPPORTED),
+  kiro: acpProfile(SUPPORTED),
   minimax: acpProfile(SUPPORTED),
   'mistral-vibe': acpProfile(SUPPORTED),
   qoder: acpProfile(SUPPORTED),
@@ -359,7 +364,6 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),
@@ -381,11 +385,11 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   autohand: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   bob: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'corust-agent': acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  deveco: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   dimcode: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   glm: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   hermes: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   kimchi: acpProfile(LIMITS_NOT_YET_SUPPORTED),
-  kiro: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   nova: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   omp: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   stakpak: acpProfile(LIMITS_NOT_YET_SUPPORTED),
@@ -438,6 +442,10 @@ function refineWithRuntime(
 
   if (id === 'imageInput' && entry.note === 'dependsOnAcpAdapter' && runtime.prompt) {
     return runtime.prompt.image ? SUPPORTED : UPSTREAM_UNAVAILABLE
+  }
+
+  if (id === 'mcp' && harness === 'zcode' && runtime.mcpHttp === false) {
+    return { status: 'unavailable', gapReason: 'upstream', note: 'zcodeMcpMinVersion' }
   }
 
   if (

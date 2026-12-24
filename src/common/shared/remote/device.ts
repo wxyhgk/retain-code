@@ -107,6 +107,12 @@ export interface PortDevice {
   toolOutputAppend?: true
   /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
   structuredDiff?: true
+  /** The device draws the pages of plugins (`PLUGIN_PAGES_FEATURE`). */
+  pluginPages?: true
+  /** The device draws plugins' own pages in a frame (`PLUGIN_FRAMES_FEATURE`). */
+  pluginFrames?: true
+  /** The device takes the agents plugins added (`PLUGIN_AGENTS_FEATURE`). */
+  pluginAgents?: true
   /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
   deviceListWatch?: true
   /** The device is a web page that answers `settings.page` (`PAGE_SETTINGS_FEATURE`). */
@@ -159,6 +165,9 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     toolDigests,
     toolOutputAppend,
     structuredDiff,
+    pluginPages,
+    pluginFrames,
+    pluginAgents,
     deviceListWatch,
     pageSettings,
   } = value as Record<string, unknown>
@@ -171,6 +180,9 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
+    ...(pluginPages === true ? { pluginPages } : {}),
+    ...(pluginFrames === true ? { pluginFrames } : {}),
+    ...(pluginAgents === true ? { pluginAgents } : {}),
     ...(deviceListWatch === true ? { deviceListWatch } : {}),
     ...(pageSettings === true ? { pageSettings } : {}),
   }

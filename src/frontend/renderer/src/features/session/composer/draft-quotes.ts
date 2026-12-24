@@ -2,8 +2,10 @@
 // as single-line atomic quote chips and expand to standard Markdown blockquotes when sent.
 
 import { create } from 'zustand'
+import { randomId } from '@shared/random-id'
 import { formatSelectionQuoteBlock, normalizeQuoteText } from '../selection-quote'
 import { readDraftQuotes, writeDraftQuotes, type DraftQuote } from './drafts'
+import { addStoredRefs } from './stored-refs'
 
 /** Custom clipboard MIME type preserving inline quote chips across copy/cut/paste in composers. */
 export const CLIPBOARD_QUOTES_MIME = 'application/x-kettu-quotes'
@@ -165,27 +167,13 @@ export function restoreDraftQuotes(draft: string, items: readonly DraftQuote[]):
 
 function nextQuoteId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-        : Math.random().toString(36).slice(2, 10)
+    const random = randomId().replace(/-/g, '').slice(0, 8)
     const id = `q${random}`
     if (!used.has(id)) return id
   }
   let n = 1
   while (used.has(`q${n}`)) n++
   return `q${n}`
-}
-
-function pruneOverflow(items: readonly DraftQuote[], text: string): DraftQuote[] {
-  if (items.length <= MAX_STORED_QUOTES) return [...items]
-  const referenced = new Set<string>()
-  QUOTE_TOKEN_RE.lastIndex = 0
-  for (const match of text.matchAll(QUOTE_TOKEN_RE)) referenced.add(match[1]!)
-  const kept = items.filter((item) => referenced.has(item.id))
-  const unreferenced = items.filter((item) => !referenced.has(item.id))
-  const budget = Math.max(0, MAX_STORED_QUOTES - kept.length)
-  return [...unreferenced.slice(-budget), ...kept]
 }
 
 /**
@@ -211,7 +199,7 @@ export function addDraftQuote(
     ...(input.end !== undefined ? { end: input.end } : {}),
     ...(input.turnNumber !== undefined ? { turnNumber: input.turnNumber } : {}),
   }
-  const next = pruneOverflow([...current, quote], currentText)
+  const next = addStoredRefs(current, [quote], currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES)
   setDraftQuotes(draft, next)
   return quote
 }
@@ -305,7 +293,10 @@ export function importDraftQuotes(
   }
 
   if (added.length > 0) {
-    setDraftQuotes(draft, pruneOverflow([...current, ...added], currentText))
+    setDraftQuotes(
+      draft,
+      addStoredRefs(current, added, currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES),
+    )
   }
 
   QUOTE_TOKEN_RE.lastIndex = 0

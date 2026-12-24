@@ -57,9 +57,12 @@ export interface OmpAccess {
 
 export class OmpModes {
   /** Per-session Kettu-managed permission state for OMP sessions. */
-  private readonly ompAccess = new Map<string, OmpAccess>()
+  readonly ompAccess = new Map<string, OmpAccess>()
   /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
   private ompElicitationSeq = 0
+
+  /** Monotonic counter for synthetic tool call IDs on Factory Droid form elicitations. */
+  droidElicitationSeq = 0
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -189,6 +192,7 @@ export class OmpModes {
           sessionId: located.sessionId,
           cwd,
           platform,
+          signal: options.signal,
           deliver: (build) => {
             const out = build(target.context())
             if (!out || (out.patches.length === 0 && out.effects.length === 0)) return false

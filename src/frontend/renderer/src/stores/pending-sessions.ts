@@ -1,19 +1,41 @@
 import { create } from 'zustand'
+import type { HostParams } from '@shared/agent-host'
 import type { AgentId, SessionProviderView, UserContent } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 import { findPane, type Layout } from '@renderer/features/split/layout'
+
+export type PendingSessionWorktree = NonNullable<HostParams<'sessions.create'>['worktree']>
+
+export function clonePendingWorktree(
+  worktree: PendingSessionWorktree | null | undefined,
+): PendingSessionWorktree | null {
+  if (!worktree) return null
+  if ('path' in worktree) return { path: worktree.path }
+  return {
+    base: worktree.base,
+    ...(worktree.branch !== undefined ? { branch: worktree.branch } : {}),
+    ...(worktree.repositories !== undefined ? { repositories: [...worktree.repositories] } : {}),
+  }
+}
 
 export interface SubmittedNewSessionDraft {
   /** 提交首条消息时对应的新建会话草稿键。 */
   draft: string
   /** 提交时的纯文本内容（已包含产出品前缀，供失败回填比对）。 */
   text: string
+  /** The existing scratch folder a No project session starts in, in place of a new one. */
+  scratchFolder?: string
 }
 
 /** 正在创建中的会话：在后端 `sessions.create` 返回前展示在对应 pane，切走后转入后台继续完成。 */
 export interface PendingSession {
   /** 本次创建请求的唯一标识，用于并发创建时精确匹配，避免不同请求互相覆盖。 */
   id: string
+  /**
+   * The first message's own id, the same over every retry: the host creates one session for it,
+   * and a draft it was put back in loses what is this message's once it is on its way again.
+   */
+  messageId: string
   /** 当前展示该启动态的 pane ID；用户切去其他会话或重新打开新建会话后为 null，改为后台静默创建。 */
   paneId: string | null
   agentId: AgentId
@@ -28,6 +50,8 @@ export interface PendingSession {
   options: OptionValues | null
   /** 新建会话页选中的模型服务商；为 null 表示显式选择官方账号，省略表示沿用默认。 */
   provider?: SessionProviderView | null
+  /** Selected worktree options when starting the session in an isolated worktree. */
+  worktree?: PendingSessionWorktree | null
   /** 新建会话页选中的角色引用。 */
   role?: string
   /** 发起创建时捕获的草稿元信息，供重试或失败回填草稿使用。 */
@@ -96,7 +120,11 @@ export function addPendingSession(entry: Omit<PendingSession, 'id'>): string {
       }
       byPane[entry.paneId] = id
     }
-    byId[id] = { ...entry, id }
+    byId[id] = {
+      ...entry,
+      ...(entry.worktree !== undefined ? { worktree: clonePendingWorktree(entry.worktree) } : {}),
+      id,
+    }
     return { byId, byPane }
   })
   return id

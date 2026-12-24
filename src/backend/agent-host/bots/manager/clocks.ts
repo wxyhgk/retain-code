@@ -2,20 +2,30 @@
 
 import type { BotRequest } from '@shared/bots'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
+import type { WorkStallMonitor } from '../manager-state'
 
 export class BotClocks {
   /** Working clocks of triggered work under a time limit, by request ID. */
-  private readonly clocks = new Map<
+  readonly clocks = new Map<
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
   >()
 
+  /** Runtime post-reply/delivery stall and inactivity monitors for running local work requests. */
+  readonly workStalls = new Map<string, WorkStallMonitor>()
+
+  /** Active local work session ID -> request ID index for O(1) streaming activity notifications. */
+  readonly workStallSessionToRequest = new Map<string, string>()
+
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'minuteMs' | 'sessions'>,
     private readonly core: BotCore,
-    private readonly parts: Pick<BotParts, 'queue' | 'targets' | 'workState'>,
+    private readonly parts: Pick<
+      BotParts,
+      'queries' | 'queue' | 'targets' | 'workStall' | 'workState'
+    >,
   ) {}
 
   /** Work someone or something else triggered has a time limit; the owner's own has none. */
@@ -74,6 +84,7 @@ export class BotClocks {
     request.endedAt = this.core.now()
     request.updatedAt = this.core.now()
     this.syncClock(request)
+    this.clearWorkStallMonitor(request.id)
     if (request.sessionId) {
       try {
         if (request.targetHostId === null) {
@@ -99,9 +110,57 @@ export class BotClocks {
     await this.parts.workState.finishRequest(bot, request, prevStatus)
   }
 
+  /** Handles live streaming/tool activity or background-wait state changes from a local `bot_work` session. */
+  onLocalSessionActivity(sessionId: string, kind: 'activity' | 'state' = 'activity'): void {
+    if (this.core.disposed || !this.core.loaded) return
+    const indexedId = this.workStallSessionToRequest.get(sessionId)
+    const request =
+      (indexedId ? this.core.requests.get(indexedId) : undefined) ??
+      this.parts.queries.findLatestRequestForSession(null, sessionId)
+    if (
+      !request ||
+      request.targetHostId !== null ||
+      request.sessionId !== sessionId ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined
+    ) {
+      return
+    }
+    this.parts.workStall.syncWorkStallMonitor(request, { activityKind: kind })
+  }
+
+  clearWorkStallTimers(monitor: WorkStallMonitor): void {
+    if (monitor.noticeTimer !== null) {
+      clearTimeout(monitor.noticeTimer)
+      monitor.noticeTimer = null
+    }
+    monitor.noticeDueAt = 0
+    monitor.noticeThresholdMs = 0
+    if (monitor.inactivityTimer !== null) {
+      clearTimeout(monitor.inactivityTimer)
+      monitor.inactivityTimer = null
+    }
+    monitor.inactivityDueAt = 0
+    monitor.inactivityLimitMs = 0
+  }
+
+  clearWorkStallMonitor(requestId: string): void {
+    const existing = this.workStalls.get(requestId)
+    if (!existing) return
+    this.clearWorkStallTimers(existing)
+    this.workStalls.delete(requestId)
+    if (this.workStallSessionToRequest.get(existing.sessionId) === requestId) {
+      this.workStallSessionToRequest.delete(existing.sessionId)
+    }
+  }
+
   dispose(): void {
     for (const clock of this.clocks.values()) if (clock.timer) clearTimeout(clock.timer)
     this.clocks.clear()
+    for (const monitor of this.workStalls.values()) this.clearWorkStallTimers(monitor)
+    this.workStalls.clear()
+    this.workStallSessionToRequest.clear()
   }
 
   /** Forgets a request's clock, as when the request is removed. */

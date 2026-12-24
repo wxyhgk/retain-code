@@ -4,8 +4,10 @@
 
 import { app, BrowserWindow, dialog } from 'electron'
 import { PRODUCT_NAME } from '@shared/product'
+import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
 import { t } from './i18n'
 import { createLogger } from '../../common/node/log'
+import { liveContents } from './live-contents'
 import { loadRenderer } from './renderer'
 import { RestartPolicy, type RestartPolicyOptions } from '../../common/node/restart-policy'
 
@@ -25,6 +27,8 @@ export interface PageRecoveryDeps {
   restart(): void
   quit(): void
   quitting(): boolean
+  /** Runs before reloading a crashed window (for example, to hide covering native browser views). */
+  beforeReload?(window: BrowserWindow): void
 }
 
 // Plain Electron until startup hands over the quit flow, which asks about running work first.
@@ -62,7 +66,7 @@ export function watchPage(window: BrowserWindow, wanted: boolean): void {
   }
   pages.set(window, page)
   window.webContents.on('render-process-gone', (_event, details) => {
-    if (window.isDestroyed() || deps.quitting()) return
+    if (window.isDestroyed() || deps.quitting() || page.asking) return
     const what = `${details.reason}, exit code ${details.exitCode}`
     if (page.policy.crashed(Date.now()).kind === 'restart') {
       log.warn(`The window's page lost its process (${what}); loading it again`)
@@ -82,13 +86,14 @@ export function watchPage(window: BrowserWindow, wanted: boolean): void {
 /**
  * Before the window shows: a page that lost its process loads again, and the window shows once it
  * has drawn, so it never shows empty. True when the window will show, or is asking, by itself.
+ * `show` replaces the plain showing of a window that has not been up yet.
  */
-export function revivePage(window: BrowserWindow): boolean {
+export function revivePage(window: BrowserWindow, show: () => void = () => window.show()): boolean {
   const page = pages.get(window)
   if (!page) return false
   page.wanted = true
   if (page.asking) return true
-  if (!page.failed && !window.webContents.isCrashed()) return false
+  if (!page.failed && !liveContents(window)?.isCrashed()) return false
   log.info("Loading the window's page again to show the window")
   page.policy.reset()
   reload(window, page)
@@ -98,7 +103,7 @@ export function revivePage(window: BrowserWindow): boolean {
     window.once('ready-to-show', () => {
       if (window.isDestroyed()) return
       if (window.isMinimized()) window.restore()
-      window.show()
+      show()
       window.focus()
     })
   }
@@ -106,14 +111,18 @@ export function revivePage(window: BrowserWindow): boolean {
 }
 
 // Not webContents.reload(): a page that died before its first load has no address to reload.
+// Pass PAGE_RECOVERY_HASH so bootstrap lands on a clean New session view instead of immediately
+// re-opening a session that just crashed the renderer.
 function reload(window: BrowserWindow, page: Page): void {
   page.failed = false
-  void loadRenderer(window).catch((error: unknown) =>
+  deps.beforeReload?.(window)
+  void loadRenderer(window, 'index', PAGE_RECOVERY_HASH).catch((error: unknown) =>
     log.error('Could not load the renderer', error),
   )
 }
 
 async function askToRestart(window: BrowserWindow, page: Page): Promise<void> {
+  if (page.asking) return
   page.asking = true
   const options: Electron.MessageBoxOptions = {
     type: 'error',
@@ -129,6 +138,7 @@ async function askToRestart(window: BrowserWindow, page: Page): Promise<void> {
     ? await dialog.showMessageBox(window, options)
     : await dialog.showMessageBox(options)
   page.asking = false
+  if (deps.quitting()) return
   const restart = response === 0
   log.info(
     restart ? 'Restarting: the window could not load' : 'Quitting: the window could not load',

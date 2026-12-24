@@ -8,32 +8,27 @@ import type { AgentId } from '@shared/thread'
 import { shellKindForPath } from '@shared/windows-shell'
 import { needsShell } from '../../../common/node/find-command'
 import { formatCommand, type ShellKind } from '../../../common/node/quote'
-import { DELEGATED_SIGN_IN } from '../acp/sign-in'
 import { savedGoogleSignIn } from '../antigravity/antigravity-sign-in'
-import { removeAgyLocalSignIn } from '../antigravity/antigravity-token'
-import type { AgentDefinition, CommandWords, LaunchSpec } from '../catalog'
+import {
+  removeAgyLocalSignIn,
+  readAgyHomeTokenSummary,
+  AgyLocalSignInRemovalError,
+} from '../antigravity/antigravity-token'
+import type { CommandWords, LaunchSpec } from '../catalog'
 import { clearCodebuddyLocalCredentials } from '../codebuddy/credentials'
-import { parseCodebuddyUserInfo } from '../codebuddy/user-settings'
-import type { AgentConnection, AuthMethodInfo } from '../connection'
+import type { AuthMethodInfo } from '../connection'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
-import { antigravityLimitsRead, antigravitySignIn } from '../vendor-usage/antigravity'
+import { antigravityLimitsRead } from '../vendor-usage/antigravity'
 import { ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, zcodeProviderConfigFile } from '../zcode/credentials'
-import { accountIdentityChanged, accountSnapshot } from './account-changes'
-import { agentError } from './agent-error'
 import type { AgentManagerDeps, LaunchedAgent } from './deps'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import { isNodeBinary, sameCommandPath, isNodeScriptArg } from './versions'
-
-/** How long signing agy in again with the Google sign-in it holds may take. */
-const SIGN_IN_CHECK_MS = 30_000
-
-/** Whether an agent method hands its sign-in page to the client, rather than opening a browser here. */
-export function handsOverPage(def: AgentDefinition, methodId: string): boolean {
-  return methodId === DELEGATED_SIGN_IN || (def.pageSignIns?.includes(methodId) ?? false)
-}
+import { agentError, handsOverPage } from './errors'
+import { isNodeBinary, sameCommandPath, isNodeScriptArg } from './program'
+import { SIGN_IN_CHECK_MS } from './timings'
+import { accountMoved, processMoved } from './limits-owner'
 
 export class AgentSignIn {
   constructor(
@@ -41,7 +36,6 @@ export class AgentSignIn {
       AgentManagerDeps,
       | 'diagnostics'
       | 'env'
-      | 'envKeyIsSet'
       | 'launchEnv'
       | 'launcher'
       | 'platform'
@@ -54,106 +48,43 @@ export class AgentSignIn {
       AgentParts,
       | 'accounts'
       | 'antigravity'
-      | 'externalConfig'
-      | 'grok'
+      | 'configWatch'
       | 'idle'
       | 'launch'
-      | 'limits'
       | 'options'
       | 'processes'
+      | 'providers'
       | 'roster'
       | 'status'
+      | 'usageLimits'
     >,
   ) {}
 
-  /**
-   * Google Antigravity's sign-in from what agy showed and the key Kettu holds for it: agy writes
-   * its auth state file only when an ACP client calls `authenticate`, so a sign-in in its app or
-   * terminal leaves none.
-   */
-  decideSignIn(slot: Slot): string | null {
-    const key = slot.def.keySignIn
-    const method = antigravitySignIn({
-      answered: slot.answeredSignIn,
-      file: slot.signInFile,
-      key: !!key && this.deps.envKeyIsSet?.(slot.id, key.variable) === true,
-    })
-    if (method !== slot.signInMethod) {
-      slot.signInMethod = method
-      this.parts.status.emit(slot)
-    }
-    return method
-  }
-
-  /** 通过 CodeBuddy ACP 扩展方法 `_codebuddy.ai/getUserInfo` 读取当前登录账号信息。 */
-  async readCodebuddySignIn(slot: Slot, connection: AgentConnection): Promise<void> {
-    const request = connection.request?.bind(connection)
-    if (!request) return
-    let reply: unknown
-    try {
-      reply = await request<unknown>('_codebuddy.ai/getUserInfo', {})
-    } catch (error) {
-      // 旧版本 CodeBuddy 未实现 `_codebuddy.ai/getUserInfo` 时静默忽略。
-      if (this.parts.grok.isMethodNotFoundError(error)) return
-      throw error
-    }
-    const account = parseCodebuddyUserInfo(reply)
-    if (account) {
-      // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
-      // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
-      if (slot.credentialExpired) return
-      this.parts.accounts.setAccount(slot, account)
-      if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
-    } else if (!slot.apiKey && slot.account?.kind === 'account') {
-      if (slot.credentialExpired) {
-        slot.account = null
-        this.parts.status.emit(slot)
-        return
-      }
-      // Previously signed in via subscription with no API key, and getUserInfo is now empty.
-      this.signedOut(slot)
-    }
-  }
-
-  /** The agent says it is signed out: its account and the plan it read are gone. */
-  signedOut(slot: Slot): void {
-    const before = accountSnapshot(slot)
-    slot.signIn = 'required'
-    slot.credentialExpired = false
-    slot.account = null
-    slot.grokIdentityCache = null
-    slot.limits.clear()
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-    slot.agyOptionsAllowShrink = false
-    slot.agyStaleCatalogProbedSignature = null
-    slot.balances = []
-    slot.resets = null
-    slot.resetsError = null
-    this.parts.status.emit(slot)
-    if (accountIdentityChanged(before, accountSnapshot(slot))) {
-      void this.core.hooks.accountChanged(slot.id)
-    }
-  }
-
-  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
     const slot = this.core.slots.get(agentId)
     if (!slot || slot.signInCheck) return
-    const expired =
-      options?.credentialExpired === true ||
-      slot.signIn === 'signed-in' ||
-      (slot.account !== null && slot.account.kind !== 'none')
-    if (this.checksSavedSignIn(slot)) {
-      slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
-        slot.signInCheck = null
-      })
-      return
-    }
-    const nextExpired = slot.credentialExpired || expired
-    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
-    slot.signIn = 'required'
-    slot.credentialExpired = nextExpired
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-    this.parts.status.emit(slot)
+    this.parts.providers.guardAuthFlip(
+      slot,
+      () => {
+        const expired =
+          options?.credentialExpired === true ||
+          slot.signIn === 'signed-in' ||
+          (slot.account !== null && slot.account.kind !== 'none')
+        if (this.checksSavedSignIn(slot)) {
+          slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
+            slot.signInCheck = null
+          })
+          return
+        }
+        const nextExpired = slot.credentialExpired || expired
+        if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
+        slot.signIn = 'required'
+        slot.credentialExpired = nextExpired
+        this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
+        this.parts.status.emit(slot)
+      },
+      { error: options?.error },
+    )
   }
 
   /**
@@ -205,12 +136,12 @@ export class AgentSignIn {
         slot.signIn = 'signed-in'
         slot.credentialExpired = false
         slot.accountRefused = false
-        await this.parts.antigravity.syncAntigravityIdentity(slot)
+        await this.parts.usageLimits.syncAntigravityIdentity(slot)
         this.parts.status.emit(slot)
         await this.core.hooks.accountChanged(slot.id)
         this.core.hooks.signedIn(slot.id)
-        if (this.parts.limits.hasLimits(slot.id)) {
-          this.parts.limits.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
+        if (this.parts.usageLimits.hasLimits(slot.id)) {
+          this.parts.usageLimits.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
             log('warn', `the plan limits read failed: ${agentError(error).message}`)
           })
         }
@@ -224,12 +155,12 @@ export class AgentSignIn {
     if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
     slot.signIn = 'required'
     slot.credentialExpired = nextExpired
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+    this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
     this.parts.status.emit(slot)
   }
 
   /** The user's `agy acp` as the agent runs it, with its folder in `folder` instead. */
-  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent {
+  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent | Promise<LaunchedAgent> {
     const words = this.parts.roster.display(slot)
     const program = this.parts.roster.binaryProgram(slot)
     const flag = slot.def.configFlag!
@@ -244,7 +175,10 @@ export class AgentSignIn {
       shell: needsShell(program, this.deps.platform),
       display: { ...words, args },
     }
-    return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
+    const output = { stderr: () => {}, event: () => {} }
+    return this.deps.launcher.launchAsync
+      ? this.deps.launcher.launchAsync(slot.def, spec, env, output)
+      : this.deps.launcher.launch(slot.def, spec, env, output)
   }
 
   /**
@@ -267,6 +201,8 @@ export class AgentSignIn {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -317,9 +253,10 @@ export class AgentSignIn {
     const prevAgyEmail = slot.agyEmail
     const prevClearedKey = slot.agyClearedIdentityKey
     if (isAntigravity) {
+      void this.parts.usageLimits.cancelAntigravityUsage(slot)
       slot.agyStateEpoch++
       if (!this.core.ownHome(slot) && !slot.agyClearedIdentityKey) {
-        slot.agyClearedIdentityKey = await this.parts.antigravity.captureAgyIdentityKey(slot)
+        slot.agyClearedIdentityKey = await this.parts.usageLimits.captureAgyIdentityKey(slot)
       }
       slot.agyEmail = null
     }
@@ -344,19 +281,18 @@ export class AgentSignIn {
       }
     }
     if (isAntigravity) {
-      slot.limits.clear()
-      slot.limitsReadAt = 0
-      this.parts.limits.clearLimitsError(slot)
-      this.parts.limits.resetLimitsBackoff(slot)
-    } else {
-      slot.limitsReadAt = 0
-      this.parts.limits.resetLimitsBackoff(slot)
-    }
+      accountMoved(slot)
+      processMoved(slot, this.core.hooks)
+    } else slot.limitsReadAt = 0
+    this.parts.usageLimits.resetLimitsBackoff(slot)
     if (slot.account?.kind === 'none') slot.account = null
+    slot.authenticatedRun = slot.launched
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
-    await this.parts.antigravity.syncAntigravityIdentity(slot)
+    await this.parts.usageLimits.syncAntigravityIdentity(slot)
     if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
       await runtime.connection.readAuthStatus().catch((error: unknown) => {
         this.deps.diagnostics.log(
@@ -367,7 +303,7 @@ export class AgentSignIn {
     }
     if (slot.def.id === 'grok') {
       slot.grokIdentityCache = null
-      await this.parts.grok
+      await this.parts.usageLimits
         .readGrokSignIn(slot, runtime.connection, runtime.init, false)
         .catch((error: unknown) => {
           this.deps.diagnostics.log(
@@ -376,42 +312,42 @@ export class AgentSignIn {
           )
         })
     }
+    this.parts.usageLimits.acceptSharedAccount(slot)
     if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-      await this.readCodebuddySignIn(slot, runtime.connection).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: its user info read failed: ${(error as Error).message}`,
-        )
-      })
+      await this.parts.usageLimits
+        .readCodebuddySignIn(slot, runtime.connection)
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `${slot.name}: its user info read failed: ${(error as Error).message}`,
+          )
+        })
     }
     this.parts.status.emit(slot)
     await this.core.hooks.accountChanged(agentId)
     this.core.hooks.signedIn(agentId)
     // 浏览器或委托 OAuth 完成后在后台补刷一次套餐限额，避免 Settings 停留空配额或旧缓存。
     const shouldRefreshLimits =
-      this.parts.limits.hasLimits(agentId) &&
+      this.parts.usageLimits.hasLimits(agentId) &&
       (!isAntigravity ||
         (this.core.ownHome(slot)
           ? slot.agyTokenPresent
           : antigravityLimitsRead(slot.signInMethod ?? methodId) === 'read')) &&
       !(slot.def.id === 'cline' && slot.account?.kind === 'api_key')
     if (shouldRefreshLimits) {
-      this.parts.limits.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
+      this.parts.usageLimits.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',
           `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
         )
       })
     }
+    this.parts.configWatch.forgetOptionsFailures(slot)
     if (
       (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
       !slot.optionsRun &&
       runtime.connection.unpromptedSessions
     ) {
-      if (slot.def.id === 'devin') {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
-      }
       this.parts.options.scheduleOptionsRefresh(slot)
     }
   }
@@ -423,16 +359,80 @@ export class AgentSignIn {
 
   async logout(agentId: AgentId): Promise<void> {
     const slot = this.core.registeredSlot(agentId)
+    await this.parts.usageLimits.cancelAntigravityUsage(slot)
     const ownHome = slot.def.id === 'antigravity' ? this.core.ownHome(slot) : null
     if (ownHome) {
       this.parts.antigravity.cancelAntigravityLogin(agentId)
+      const prevSignIn = slot.signIn
+      const prevAccount = slot.account
+      const prevTokenPresent = slot.agyTokenPresent
+      const prevEmail = slot.agyEmail
+      let remoteLogoutSucceeded = false
+      let remoteLogoutError: unknown = null
       if (slot.runtime?.init.capabilities.logout) {
-        await slot.runtime.connection.logout().catch(() => {})
+        try {
+          await slot.runtime.connection.logout()
+          remoteLogoutSucceeded = true
+        } catch (error) {
+          remoteLogoutError = error
+        }
       }
-      await removeAgyLocalSignIn(ownHome, this.deps.platform)
-      if (slot.runtime && this.core.hooks.liveSessions(agentId) === 0) {
+      // Stop an idle runtime before removing local credentials so the child process does not
+      // hold token files open (especially on Windows without delete sharing).
+      if (
+        (slot.runtime || slot.launched || slot.starting) &&
+        this.core.hooks.liveSessions(agentId) === 0
+      ) {
         await this.parts.processes.stopProcess(slot)
       }
+      try {
+        await removeAgyLocalSignIn(ownHome, this.deps.platform)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: failed to remove local Antigravity sign-in files: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        const summary = await readAgyHomeTokenSummary(ownHome, this.deps.platform)
+        let changed = false
+        if (summary.usable) {
+          if (!slot.agyTokenPresent) {
+            slot.agyTokenPresent = true
+            changed = true
+          }
+          if (slot.signIn !== 'signed-in') {
+            slot.signIn = 'signed-in'
+            changed = true
+          }
+          if (summary.email && slot.agyEmail !== summary.email) {
+            slot.agyEmail = summary.email
+            changed = true
+          }
+          if (!slot.account) {
+            slot.account =
+              prevAccount ??
+              (summary.email || summary.tierDisplayName
+                ? {
+                    kind: 'account',
+                    label: summary.tierDisplayName ?? '',
+                    email: summary.email,
+                  }
+                : null)
+            if (slot.account) changed = true
+          }
+        } else if (slot.signIn === 'required' && prevSignIn === 'signed-in') {
+          slot.signIn = prevSignIn
+          slot.account = prevAccount
+          slot.agyTokenPresent = prevTokenPresent
+          slot.agyEmail = prevEmail
+          changed = true
+        }
+        if (changed) this.parts.status.emit(slot)
+        throw this.agyLocalLogoutError(slot, error, { remoteLogoutSucceeded, remoteLogoutError })
+      }
+      slot.proxyAuthGuardSeq++
+      slot.proxySuppressedAuth = false
       slot.signIn = 'required'
       slot.credentialExpired = false
       slot.account = null
@@ -440,16 +440,20 @@ export class AgentSignIn {
       slot.agyTokenPresent = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyLimitsReason = null
+      slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
       slot.signInFile = null
       slot.answeredSignIn = null
       slot.signInAnswered = false
-      slot.limits.clear()
-      slot.limitsReadAt = 0
-      this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+      accountMoved(slot)
+      this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
       this.parts.status.emit(slot)
       await this.core.hooks.accountChanged(agentId)
+      if (remoteLogoutError !== null) {
+        throw this.agyRemoteLogoutError(slot, remoteLogoutError)
+      }
       return
     }
     const runtime = await this.parts.launch.ensureReady(agentId)
@@ -464,26 +468,90 @@ export class AgentSignIn {
     } catch (error) {
       throw agentError(error)
     }
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
+    slot.authenticatedRun = null
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.claudeTokenIdentityAuthoritative = false
+    slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
-    slot.limits.clear()
-    slot.limitsReadAt = 0
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+    accountMoved(slot)
+    processMoved(slot, this.core.hooks)
+    this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.answeredSignIn = null
     slot.signInAnswered = false
     if (slot.def.id === 'antigravity') {
       slot.agyStateEpoch++
       slot.agyUsesFileStorage = false
       slot.agyEmail = null
+      slot.agyAcceptedEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyLimitsReason = null
+      slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
-      slot.agyClearedIdentityKey = await this.parts.antigravity.captureAgyIdentityKey(slot)
+      slot.agyClearedIdentityKey = await this.parts.usageLimits.captureAgyIdentityKey(slot)
     }
     this.parts.status.emit(slot)
     await this.core.hooks.accountChanged(agentId)
+  }
+
+  private agyLocalLogoutError(
+    slot: Slot,
+    error: unknown,
+    remote: { remoteLogoutSucceeded: boolean; remoteLogoutError: unknown },
+  ): HostError {
+    const failedPaths =
+      error instanceof AgyLocalSignInRemovalError
+        ? error.failures.map((failure) => failure.path)
+        : []
+    const detail =
+      error instanceof AgyLocalSignInRemovalError
+        ? error.failures
+            .map((failure) =>
+              failure.code
+                ? `${failure.path} (${failure.code})`
+                : `${failure.path} (${failure.message})`,
+            )
+            .join(', ')
+        : error instanceof Error
+          ? error.message
+          : String(error)
+    const data = {
+      ...(failedPaths.length > 0 ? { failedPaths } : {}),
+      remoteLogoutSucceeded: remote.remoteLogoutSucceeded,
+    }
+    if (remote.remoteLogoutSucceeded) {
+      return new HostError(
+        'agent_error',
+        t('agent.agyLocalLogoutFailedAfterRemote', { agent: slot.name, detail }),
+        data,
+      )
+    }
+    if (remote.remoteLogoutError !== null) {
+      const remoteError = agentError(remote.remoteLogoutError).message
+      return new HostError(
+        'agent_error',
+        t('agent.agyLocalLogoutFailedWithRemote', { agent: slot.name, remoteError, detail }),
+        data,
+      )
+    }
+    return new HostError(
+      'agent_error',
+      t('agent.agyLocalLogoutFailed', { agent: slot.name, detail }),
+      data,
+    )
+  }
+
+  private agyRemoteLogoutError(slot: Slot, error: unknown): HostError {
+    const remoteError = agentError(error).message
+    return new HostError(
+      'agent_error',
+      t('agent.agyRemoteLogoutFailedAfterLocal', { agent: slot.name, remoteError }),
+      { localRemoved: true, remoteLogoutSucceeded: false },
+    )
   }
 
   /** Whether Kettu supports explicit local credential cleanup for this slot right now. */
@@ -509,7 +577,7 @@ export class AgentSignIn {
       await this.parts.processes.stopProcess(slot)
     }
     const env = this.deps.env.agentEnv(agentId)
-    const home = this.parts.externalConfig.openCodeHome(env)
+    const home = this.parts.configWatch.openCodeHome(env)
     const { removed } = await clearCodebuddyLocalCredentials({
       env,
       home,
@@ -520,13 +588,14 @@ export class AgentSignIn {
       'credentials cleared',
       removed.length > 0 ? `${removed.length} file(s)` : 'already absent',
     )
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
     slot.accountRefused = false
-    slot.limits.clear()
-    slot.limitsReadAt = 0
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+    accountMoved(slot)
+    this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.answeredSignIn = null
     slot.signInAnswered = false
     this.parts.status.emit(slot)

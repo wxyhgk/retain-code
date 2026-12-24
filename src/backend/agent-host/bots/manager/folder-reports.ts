@@ -3,21 +3,33 @@
 import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import type { FromSession } from '@shared/thread'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-import { attemptNote } from './reports'
-import { updateTurnFailureError } from './approvals'
+import type { BotManagerDeps } from '../manager-deps'
+import { attemptNote } from '../work-notices'
+import { updateTurnFailureError } from '../resume-order'
+import type { BotHandoffRecord } from '../storage'
 
 export class BotFolderReports {
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
-  private readonly folderReported = new Set<string>()
+  readonly folderReported = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'deliveries' | 'handoffState' | 'queries' | 'queue' | 'records' | 'views' | 'workState'
+      | 'chats'
+      | 'deliveries'
+      | 'handoffState'
+      | 'handoffs'
+      | 'levels'
+      | 'queries'
+      | 'queue'
+      | 'reconcile'
+      | 'records'
+      | 'reports'
+      | 'views'
+      | 'workState'
     >,
   ) {}
 
@@ -43,6 +55,10 @@ export class BotFolderReports {
     const parent = this.core.requests.get(request.parentRequestId)
     if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
     this.folderReported.add(request.id)
+    if (request.source.reportPolicy === 'on_error' && request.status === 'delivered') {
+      await this.settleFolderWorkAfterDroppedReport(parent)
+      return
+    }
     const deliver = this.deps.sessions.deliverReport
     const priorParentTurnEndedAt =
       parent.targetHostId === null && parent.sessionId
@@ -83,6 +99,7 @@ export class BotFolderReports {
           stopReason: request.status === 'delivered' ? 'end_turn' : cancelled ? 'cancelled' : null,
           completedAt: this.core.now(),
         },
+        ...this.parts.levels.outsideMark(request),
       }
       try {
         delivered = (await deliver(parent.sessionId, text, from)) !== false
@@ -117,7 +134,7 @@ export class BotFolderReports {
   private async settleFolderWorkAfterDroppedReport(parent: BotRequest): Promise<void> {
     if (this.core.disposed) return
     if (parent.status !== 'running' && parent.status !== 'waiting_user') return
-    if (this.hasOpenFolderWork(parent.id)) return
+    if (this.parts.handoffState.hasOpenChildWork(parent)) return
     const bot = this.core.bots.get(parent.botId)
     if (!bot) return
     const state =
@@ -180,6 +197,12 @@ export class BotFolderReports {
       this.parts.queries.refreshReleaseForRequest(this.core.bots.get(parent.botId) ?? bot, parent)
       this.parts.queue.drainAfter(parent)
       return
+    } else if (this.parts.handoffState.didChildHandoffsAllFail(parent)) {
+      const childOutcome = this.parts.handoffState.synthesizeChildHandoffOutcome(parent)
+      parent.status = 'failed'
+      parent.error = childOutcome?.summary ?? 'Delegated Bot handoff failed.'
+      parent.summary = null
+      parent.endedAt = now
     } else {
       parent.status = 'delivered'
       parent.error = null
@@ -190,6 +213,138 @@ export class BotFolderReports {
     }
     parent.updatedAt = this.core.now()
     await this.parts.workState.finishRequest(bot, parent, prevStatus)
+  }
+
+  /**
+   * Finishes work waiting on a nested child hand-off when reporting back to its session was
+   * dropped and nothing else keeps it working, using the child outcome rather than stale text.
+   */
+  private async settleWorkAfterDroppedHandoff(parent: BotRequest): Promise<void> {
+    if (this.core.disposed) return
+    if (parent.status !== 'running' && parent.status !== 'waiting_user') return
+    if (this.parts.handoffState.hasOpenChildWork(parent)) return
+    const bot = this.core.bots.get(parent.botId)
+    if (!bot) return
+    const hasWorkState =
+      parent.sessionId !== null &&
+      parent.targetHostId === null &&
+      typeof this.deps.sessions.workState === 'function'
+    const state = hasWorkState ? (this.deps.sessions.workState!(parent.sessionId!) ?? null) : null
+    const archivedAt = parent.archivedAt ?? state?.archivedAt ?? null
+    if (archivedAt !== null) {
+      const now = this.core.now()
+      parent.archivedAt = archivedAt
+      parent.status = 'cancelled'
+      parent.endedAt = now
+      parent.updatedAt = now
+      delete parent.cutAt
+      delete parent.reconnectedAt
+      const hadChildOutcomes = this.parts.handoffs.requestChildHandoffs.delete(parent.id)
+      await this.parts.records.persistRequests()
+      if (hadChildOutcomes) await this.parts.handoffState.persistHandoffs()
+      this.parts.deliveries.syncMainDispatchCard(bot, parent)
+      this.parts.views.emitRequest(parent)
+      await this.parts.views.emitBotChanged(this.core.bots.get(parent.botId) ?? bot)
+      await this.parts.handoffState.reconcileHandoffsForRequest(parent, { allowSettle: true })
+      this.parts.queries.refreshReleaseForRequest(this.core.bots.get(parent.botId) ?? bot, parent)
+      this.parts.queue.drainAfter(parent)
+      return
+    }
+    if (hasWorkState && state === null) {
+      await this.parts.reconcile.failMissingWork(parent)
+      return
+    }
+    const stateFailure = state ? updateTurnFailureError(state) : null
+    if (
+      state
+        ? state.status === 'running' ||
+          state.status === 'starting' ||
+          state.status === 'awaiting_permission' ||
+          state.permissionCount > 0 ||
+          (stateFailure === null && state.workPending === true) ||
+          state.interrupted != null
+        : parent.sessionId !== null &&
+          (this.deps.sessions.isSessionRunning(parent.sessionId) ||
+            this.deps.sessions.isSessionWaiting?.(parent.sessionId) === true)
+    ) {
+      return
+    }
+    const prevStatus = parent.status
+    const now = this.core.now()
+    delete parent.cutAt
+    delete parent.reconnectedAt
+    const childOutcome = this.parts.handoffState.synthesizeChildHandoffOutcome(parent)
+    if (stateFailure !== null) {
+      parent.status = 'failed'
+      parent.error = stateFailure
+      parent.summary = null
+      parent.endedAt = now
+    } else if (state?.lastTurnReason === 'cancelled') {
+      parent.status = 'cancelled'
+      parent.error = null
+      parent.summary = null
+      parent.endedAt = now
+      parent.updatedAt = now
+      const hadChildOutcomes = this.parts.handoffs.requestChildHandoffs.delete(parent.id)
+      await this.parts.records.persistRequests()
+      if (hadChildOutcomes) await this.parts.handoffState.persistHandoffs()
+      this.parts.deliveries.syncMainDispatchCard(bot, parent)
+      this.parts.views.emitRequest(parent)
+      await this.parts.views.emitBotChanged(this.core.bots.get(parent.botId) ?? bot)
+      await this.parts.handoffState.reconcileHandoffsForRequest(parent, { allowSettle: true })
+      this.parts.queries.refreshReleaseForRequest(this.core.bots.get(parent.botId) ?? bot, parent)
+      this.parts.queue.drainAfter(parent)
+      return
+    } else if (childOutcome && childOutcome.status === 'failed') {
+      parent.status = 'failed'
+      parent.error = childOutcome.summary
+      parent.summary = null
+      parent.endedAt = now
+    } else if (childOutcome) {
+      parent.status = 'delivered'
+      parent.error = null
+      parent.summary = childOutcome.summary
+      parent.endedAt = now
+    } else {
+      parent.status = 'delivered'
+      parent.error = null
+      parent.endedAt = now
+      const summary = await this.parts.workState.readWorkReply(parent)
+      if (this.core.disposed || parent.status !== 'delivered') return
+      parent.summary = summary
+    }
+    parent.updatedAt = this.core.now()
+    await this.parts.workState.finishRequest(bot, parent, prevStatus)
+  }
+
+  async reconcileParentAfterChildHandoff(
+    handoff: BotHandoffRecord,
+    options: { delivered: boolean; report: boolean },
+  ): Promise<void> {
+    if (this.core.disposed) return
+    if (handoff.parentHandoffId) {
+      const parentHandoff = this.parts.handoffState.handoffs.get(handoff.parentHandoffId)
+      if (
+        parentHandoff &&
+        parentHandoff.phase === 'waiting_requests' &&
+        !this.parts.handoffState.hasActiveHandoffRequests(parentHandoff) &&
+        !this.parts.reports.hasPendingMainReportForHandoff(parentHandoff.botId, parentHandoff) &&
+        !this.parts.handoffState.hasActiveChildHandoffs(parentHandoff)
+      ) {
+        if (
+          !options.delivered ||
+          this.parts.chats.botIdOfChat(handoff.sourceSessionId) !== parentHandoff.botId
+        ) {
+          await this.parts.handoffState.settleHandoffFromRequests(parentHandoff)
+        }
+      }
+    }
+    if (!options.delivered && options.report) {
+      const parentRequest = this.parts.handoffState.parentWorkRequestOfHandoff(handoff)
+      if (parentRequest) {
+        await this.settleWorkAfterDroppedHandoff(parentRequest)
+      }
+    }
   }
 
   /** Whether the outcome of a request already went back to its folder's session. */

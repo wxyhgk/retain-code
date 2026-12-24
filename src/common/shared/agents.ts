@@ -37,6 +37,7 @@ export type HarnessId =
   | 'muse'
   | 'codewhale'
   | 'deepseek'
+  // Retired from the runtime catalog until upstream provides a chat entry point; kept in HarnessId so persisted history and settings parse cleanly.
   | 'harn'
   | 'kimchi'
   | 'antigravity'
@@ -54,6 +55,10 @@ export type HarnessId =
   | 'zcode'
   | 'kiro'
   | 'trae'
+  | 'deveco'
+  // What an agent a plugin adds runs on: each has a program of its own, so this id alone names no
+  // harness that starts. A plugin's questions to a model provider are recorded under it too.
+  | 'plugin'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -108,6 +113,8 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'zcode',
   'kiro',
   'trae',
+  'deveco',
+  'plugin',
   'fake-agent',
 ]
 
@@ -168,7 +175,7 @@ export const AUTO_AGENT_HARNESSES: readonly HarnessId[] = ['fake-agent']
  * Harnesses retired from the active catalog whose ids remain recognized so historical sessions,
  * threads and saved settings load without quarantine or crashes.
  */
-export const RETIRED_HARNESS_IDS: readonly HarnessId[] = ['agoragentic']
+export const RETIRED_HARNESS_IDS: readonly HarnessId[] = ['agoragentic', 'harn']
 
 export function isRetiredHarness(id: AgentId): boolean {
   return RETIRED_HARNESS_IDS.includes(harnessOf(id))
@@ -181,6 +188,8 @@ export function isRetiredHarness(id: AgentId): boolean {
 export type AgentId = HarnessId | `${HarnessId}~${string}`
 
 const ADDED_AGENT = /^([a-z][a-z0-9-]*)~([a-z0-9][a-z0-9-]{0,39})$/
+/** An agent a plugin adds: the plugin's id, then what the plugin calls it. */
+const PLUGIN_AGENT = /^plugin~(p[0-9a-f]{12})-([a-z0-9][a-z0-9-]{0,23})$/
 
 export function isHarnessId(value: unknown): value is HarnessId {
   return typeof value === 'string' && (HARNESS_IDS as readonly string[]).includes(value)
@@ -189,8 +198,15 @@ export function isHarnessId(value: unknown): value is HarnessId {
 export function isAgentId(value: unknown): value is AgentId {
   if (isHarnessId(value)) return true
   if (typeof value !== 'string') return false
+  if (PLUGIN_AGENT.test(value)) return true
   const harness = ADDED_AGENT.exec(value)?.[1]
   return harness !== undefined && (MULTI_AGENT_HARNESSES as readonly string[]).includes(harness)
+}
+
+/** The plugin an agent came with, and what the plugin calls it; null for one of the user's. */
+export function pluginAgent(id: string): { pluginId: string; name: string } | null {
+  const match = PLUGIN_AGENT.exec(id)
+  return match ? { pluginId: match[1]!, name: match[2]! } : null
 }
 
 export function harnessOf(id: AgentId): HarnessId {
@@ -263,6 +279,13 @@ export function isFullAccessMode(value: string | undefined): boolean {
   return value !== undefined && FULL_ACCESS_MODES.includes(value)
 }
 
+/** Permission modes that disable the sandbox while still asking for approval. */
+export const UNRESTRICTED_SANDBOX_MODES: readonly string[] = ['danger-full-access-ask']
+
+export function isUnrestrictedSandboxMode(value: string | undefined): boolean {
+  return value !== undefined && UNRESTRICTED_SANDBOX_MODES.includes(value)
+}
+
 /** The longest mode id a start mode may name. */
 export const START_MODE_CHARS = 64
 
@@ -311,6 +334,18 @@ export const canonicalClaudeModel = (id: string): string =>
     .replace(/-\d{8}$/, '')
     .toLowerCase()
 
+const SYNTHETIC_CLAUDE_GATEWAY_ALIAS_RE =
+  /^(?:(?:anthropic\/|mythos-|claude-)magpie-\d{10}|magpie-\d{10}\.anthropic\.\S+)$/
+
+/**
+ * Whether `id` is an opaque gateway-generated compatibility alias (such as Magpie's hashed
+ * Claude Desktop and Claude Science aliases written into `~/.claude/settings.json`'s
+ * `modelSettings`) rather than a user-facing Claude Code model identifier.
+ */
+export function isSyntheticClaudeGatewayAlias(id: string): boolean {
+  return SYNTHETIC_CLAUDE_GATEWAY_ALIAS_RE.test(canonicalClaudeModel(id.trim()))
+}
+
 /** Whether the agent's page edits Claude Code's common settings, which only its agents have. */
 export function takesClaudeSettings(id: AgentId): boolean {
   return harnessOf(id) === 'claude-code'
@@ -346,13 +381,87 @@ export const CODEBUDDY_SITE_VALUES: Record<CodebuddySite, string> = {
 export const CODEBUDDY_SHELL_OVERRIDES = ['CODEBUDDY_AUTH_TOKEN', 'WORKBUDDY_CONFIG_DIR'] as const
 export type CodebuddyShellOverride = (typeof CODEBUDDY_SHELL_OVERRIDES)[number]
 
-/** Agents in catalog order of their harness, each harness's default agent first. */
-export function sortAgentIds<T extends AgentId>(ids: Iterable<T>): T[] {
+/**
+ * Agents ordered by `preferredOrder` first (keeping each id's first occurrence), then any
+ * remaining agents in catalog order of their harness with each harness's default agent first.
+ */
+export function sortAgentIds<T extends AgentId>(
+  ids: Iterable<T>,
+  preferredOrder?: readonly AgentId[],
+): T[] {
+  const unique = [...new Set(ids)]
   const rank = (id: AgentId): number => HARNESS_IDS.indexOf(harnessOf(id))
-  return [...new Set(ids)].sort(
-    (a, b) =>
-      rank(a) - rank(b) ||
-      Number(!isDefaultAgent(a)) - Number(!isDefaultAgent(b)) ||
-      a.localeCompare(b),
+  const byCatalog = (a: T, b: T): number =>
+    rank(a) - rank(b) ||
+    Number(!isDefaultAgent(a)) - Number(!isDefaultAgent(b)) ||
+    a.localeCompare(b)
+  if (!preferredOrder || preferredOrder.length === 0) {
+    return unique.sort(byCatalog)
+  }
+  const customRank = new Map<AgentId, number>()
+  for (const id of preferredOrder) {
+    if (!customRank.has(id)) customRank.set(id, customRank.size)
+  }
+  return unique.sort((a, b) => {
+    const ra = customRank.get(a)
+    const rb = customRank.get(b)
+    if (ra !== undefined && rb !== undefined) return ra - rb
+    if (ra !== undefined) return -1
+    if (rb !== undefined) return 1
+    return byCatalog(a, b)
+  })
+}
+
+/**
+ * Computes the next persisted `agentOrder` after moving a row in the Settings > Agents list
+ * (where enabled agents stay above disabled agents). Clamps moves within the moved item's
+ * enabled/disabled partition and preserves the relative slots of items outside that partition.
+ * Returns null when the move is out of bounds or leaves the order unchanged.
+ */
+export function reorderAgentOrder(input: {
+  visible: readonly { id: AgentId; disabled?: boolean }[]
+  from: number
+  to: number
+  currentOrder?: readonly AgentId[]
+}): AgentId[] | null {
+  const { visible, from, to, currentOrder } = input
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    from < 0 ||
+    to < 0 ||
+    from >= visible.length ||
+    to >= visible.length ||
+    from === to
+  ) {
+    return null
+  }
+  const enabledCount = visible.reduce((count, item) => count + (item.disabled ? 0 : 1), 0)
+  const fromDisabled = visible[from]?.disabled === true
+  const groupStart = fromDisabled ? enabledCount : 0
+  const groupEnd = fromDisabled ? visible.length : enabledCount
+  const clampedTo = fromDisabled ? Math.max(to, enabledCount) : Math.min(to, enabledCount - 1)
+  if (clampedTo === from) return null
+
+  const groupIds = visible.slice(groupStart, groupEnd).map((item) => item.id)
+  const [moved] = groupIds.splice(from - groupStart, 1)
+  if (moved === undefined) return null
+  groupIds.splice(clampedTo - groupStart, 0, moved)
+
+  const baseOrder = sortAgentIds(
+    [...visible.map((item) => item.id), ...(currentOrder ?? [])],
+    currentOrder,
   )
+  const groupSet = new Set<AgentId>(groupIds)
+  let nextGroupIndex = 0
+  const nextOrder = baseOrder.map((id) => (groupSet.has(id) ? groupIds[nextGroupIndex++]! : id))
+
+  if (
+    currentOrder &&
+    currentOrder.length === nextOrder.length &&
+    currentOrder.every((id, index) => id === nextOrder[index])
+  ) {
+    return null
+  }
+  return nextOrder
 }

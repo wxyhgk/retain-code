@@ -1,10 +1,12 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { resolveAgentProviderState } from '@shared/agent-availability'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
-  supportsModelProviders,
+  isKettuManagedModelChoice,
 } from '@shared/agent-providers'
+import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import {
   canRunWorkflowSteps,
@@ -16,7 +18,11 @@ import {
 } from '@shared/workflow'
 import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import {
+  clearedBoundProvidersFor,
+  usableBoundProvidersFor,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostWorkflows } from '@renderer/stores/workflows'
@@ -37,9 +43,12 @@ export interface AgentPoolCatalog {
   allowed: boolean
   byDefault: boolean
   disabled: boolean
+  officialDisabled: boolean
   removed: boolean
   reading: boolean
   models: CandidateModelEntry[]
+  /** The bound providers whose models the user unticked. */
+  cleared?: ModelProvider[]
 }
 
 export interface AutoPoolPreflight {
@@ -61,7 +70,8 @@ export function useAutoPoolCatalog(hostId: string | null): {
   const { order, byId } = useAgentsStore(useShallow((s) => agentsOn(s, hostId)))
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
-  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const hostProviderState = useHostModelProviders(hostId)
+  const { providers: hostProviders, configs: hostProviderConfigs } = hostProviderState
   const customModels = scope.useSettingsStore(
     (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
   )
@@ -81,13 +91,12 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const perm = allowedMap.get(agent.id) ?? { allowed: !apiKey, byDefault: !apiKey }
       const entry = options[agent.id]
       const providerConfig = hostProviderConfigs[agent.id]
-      const officialDisabled =
-        supportsModelProviders(agent.harnessId) && providerConfig?.officialDisabled === true
+      const { officialDisabled } = resolveAgentProviderState(agent, hostProviderState)
       const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
       const discovered: CandidateModelEntry[] = officialDisabled
         ? []
         : (modelOpt?.choices ?? [])
-            .filter((choice) => !choice.value.startsWith('kettu_'))
+            .filter((choice) => !isKettuManagedModelChoice(choice))
             .map((choice) => ({
               value: choice.value,
               name: choice.name || choice.value,
@@ -99,9 +108,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
         providerConfig,
         hostProviders,
       )) {
-        const available = provider.models.filter((m) => !m.missingUpstream)
-        const enabled = available.filter((m) => m.enabled)
-        const candidates = enabled.length > 0 ? enabled : available
+        const candidates = offeredProviderModels(provider)
         const list =
           candidates.length > 0
             ? candidates
@@ -135,9 +142,11 @@ export function useAutoPoolCatalog(hostId: string | null): {
         allowed: perm.allowed,
         byDefault: perm.byDefault,
         disabled: agent.disabled === true,
+        officialDisabled,
         removed: false,
         reading: !officialDisabled && firstReads[agentKey(hostId, agent.id)]?.reading === true,
         models: [...customEntries, ...discovered, ...providerEntries],
+        cleared: clearedBoundProvidersFor(agent.harnessId, providerConfig, hostProviders),
       }
     })
   }, [
@@ -150,6 +159,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
     customModels,
     hostProviders,
     hostProviderConfigs,
+    hostProviderState,
   ])
 
   const statusOf = useMemo(() => {

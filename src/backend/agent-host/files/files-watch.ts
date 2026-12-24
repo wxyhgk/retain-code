@@ -2,17 +2,25 @@
 // Files pane lists or shows may have changed on disk: inside git or outside it, after an agent's
 // edit or another program's.
 
-import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { FileList } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import type { WatchFn } from '../git/watch'
 import { pathKey } from '../../../common/node/paths'
+import {
+  WatchedFolderGoneError,
+  watchUntilGone,
+  whenBack,
+} from '../../../common/node/watch-until-gone'
 
 export interface FilesWatchesOptions {
   platform: Platform
-  /** Tells a port that the project it named `projectPath` changed on disk. */
-  changed(portId: string, projectPath: string): void
+  /**
+   * Tells a port that the project it named `projectPath` changed on disk; `names` are the entries
+   * that did, by their paths from the project's root, or null when not all of them are known.
+   */
+  changed(portId: string, projectPath: string, names: readonly string[] | null): void
   log(level: 'warn', message: string): void
   /** One recursive watcher for the whole folder, else one per listed folder; by platform. */
   recursive?: boolean
@@ -29,6 +37,8 @@ const DEBOUNCE_MS = 150
 const INTERVAL_MS = 1000
 // Shallow first, well inside Linux's default inotify watch limit.
 const FOLDER_LIMIT = 2000
+// A change of more entries than this, as a checkout of another branch makes, names none.
+const CHANGED_NAMES = 1000
 
 interface Watched {
   root: string
@@ -88,7 +98,7 @@ export class FilesWatches {
   notify(root: string): void {
     const project = this.projects.get(pathKey(root, this.options.platform))
     if (!project) return
-    for (const [portId, named] of project.ports) this.options.changed(portId, named)
+    for (const [portId, named] of project.ports) this.options.changed(portId, named, null)
   }
 
   stop(): void {
@@ -104,14 +114,21 @@ export class FilesWatches {
       debounceMs: this.options.debounceMs ?? DEBOUNCE_MS,
       intervalMs: this.options.intervalMs ?? INTERVAL_MS,
       folderLimit: this.options.folderLimit ?? FOLDER_LIMIT,
-      watch: this.options.watch ?? (fsWatch as unknown as WatchFn),
-      onChange: () => {
+      watch: this.options.watch ?? watchUntilGone,
+      onChange: (names) => {
         const project = this.projects.get(key)
         if (!project) return
-        for (const [portId, named] of project.ports) this.options.changed(portId, named)
+        for (const [portId, named] of project.ports) this.options.changed(portId, named, names)
       },
       onError: (error) =>
         this.options.log('warn', `Watching the files of ${root} failed: ${error.message}`),
+      onBack: () => {
+        const project = this.projects.get(key)
+        if (project?.watch !== watch) return
+        watch.close()
+        project.watch = this.start(key, root, watch)
+        this.notify(root)
+      },
     })
     if (before) watch.takeFrom(before)
     return watch
@@ -125,8 +142,10 @@ interface FolderWatchOptions {
   intervalMs: number
   folderLimit: number
   watch: WatchFn
-  onChange(): void
+  onChange(names: readonly string[] | null): void
   onError(error: Error): void
+  /** The folder was deleted while it was watched, and exists again. */
+  onBack(): void
 }
 
 /** One project folder's watchers and the rules for which of their changes count. */
@@ -144,6 +163,8 @@ class FolderWatch {
   private listedFolders: Set<string> | null = null
   /** Folders read on their own, whose direct entries count wherever they are. */
   private readonly readFolders = new Set<string>()
+  /** What changed since the last report; null once an entry is not known or there are too many. */
+  private names: Set<string> | null = new Set()
 
   constructor(private readonly options: FolderWatchOptions) {
     this.recursive = options.recursive
@@ -188,6 +209,7 @@ class FolderWatch {
     for (const file of list.paths) addParents(file)
     for (const file of list.ignored ?? []) addParents(file)
     for (const folder of list.ignoredFolders ?? []) addParents(folder)
+    for (const folder of list.partialFolders ?? []) addParents(folder)
     for (const folder of list.folders) {
       folders.add(folder)
       addParents(folder)
@@ -267,13 +289,17 @@ class FolderWatch {
     const watcher = this.options.watch(at, { recursive, persistent: false }, (_event, name) => {
       const entry = name === null ? null : name.toString()
       if (entry === null || entry === '') return this.trigger()
-      if (this.counts(folder === '' ? entry : `${folder}/${entry}`)) this.trigger()
+      const changed = folder === '' ? entry : `${folder}/${entry}`
+      if (this.counts(changed)) this.trigger(changed)
     })
     watcher.on('error', (error: Error) => {
       watcher.close()
       if (this.watchers.get(folder) === watcher) this.watchers.delete(folder)
-      if (folder === '') this.fail(error)
-      else this.trigger()
+      if (folder !== '') return this.trigger()
+      this.fail(error)
+      if (error instanceof WatchedFolderGoneError) {
+        whenBack(this.options.root, () => !this.closed, this.options.onBack)
+      }
     })
     this.watchers.set(folder, watcher)
   }
@@ -287,8 +313,11 @@ class FolderWatch {
     this.trigger()
   }
 
-  private trigger(): void {
+  private trigger(changed?: string): void {
     if (this.closed) return
+    if (changed === undefined) this.names = null
+    else this.names?.add(path.sep === '\\' ? changed.replaceAll('\\', '/') : changed)
+    if (this.names && this.names.size > CHANGED_NAMES) this.names = null
     const now = Date.now()
     if (this.timer === null) this.burstStart = now
     else clearTimeout(this.timer)
@@ -305,6 +334,8 @@ class FolderWatch {
     this.timer = null
     if (this.closed) return
     this.lastFired = Date.now()
-    this.options.onChange()
+    const { names } = this
+    this.names = new Set()
+    this.options.onChange(names && [...names])
   }
 }

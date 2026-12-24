@@ -12,7 +12,7 @@ import {
   encodeExtensionFrames,
   packNativeFrame,
 } from './extension-framing'
-import { ExternalBrowserManager } from './external'
+import { ExternalBrowserManager, classifyExtensionDebuggerDetach } from './external'
 import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
 import { nativeMessagingTargets, registerNativeMessagingHosts } from './native-messaging'
 import type { BrowserViews } from './views'
@@ -40,7 +40,15 @@ class MockExtensionClient {
   readonly detachedTabs: number[] = []
   readonly protocolLog: { method: string; tabId: number; kind?: string }[] = []
   readonly receivedStates: unknown[] = []
+  readonly receivedWelcomes: Record<string, unknown>[] = []
+  readonly receivedPings: number[] = []
+  readonly receivedPongs: number[] = []
+  dropPings = false
+  pingDelayMs = 0
+  dropTabsList = false
+  socketClosed = false
   failNextAttachError: string | null = null
+  failNextIdleOverlayUpdates = 0
   readonly failNavigateUrls = new Map<string, string>()
   readonly redirectUrls = new Map<string, string>()
   onMouseReleased: ((tabId: number) => void) | null = null
@@ -75,7 +83,12 @@ class MockExtensionClient {
   hello(
     instanceId = 'profile-work',
     profileName = 'Work',
-    overrides?: { browserName?: string; browserId?: string },
+    overrides?: {
+      browserName?: string
+      browserId?: string
+      extensionVersion?: string
+      reconnect?: Record<string, unknown>
+    },
   ): void {
     this.send({
       type: 'hello',
@@ -84,8 +97,9 @@ class MockExtensionClient {
       browserName: overrides?.browserName ?? 'Google Chrome',
       ...(overrides?.browserId ? { browserId: overrides.browserId } : {}),
       browserVersion: '144.0.7500.12',
-      extensionVersion: '0.1.0',
+      extensionVersion: overrides?.extensionVersion ?? '0.1.0',
       extensionId: 'icabonnjfbldjdjdlidaagfclkhgakhe',
+      ...(overrides?.reconnect ? { reconnect: overrides.reconnect } : {}),
     })
   }
 
@@ -94,16 +108,38 @@ class MockExtensionClient {
   }
 
   private wireSocket(): void {
+    this.socket.on('close', () => {
+      this.socketClosed = true
+    })
     this.socket.on('data', (chunk: Buffer) => {
       for (const raw of this.decoder.push(chunk)) {
         const msg = this.reassembler.push(raw) as Record<string, unknown> | null
         if (!msg) continue
-        if (msg.type === 'stateSync' || msg.type === 'welcome') {
+        if (msg.type === 'welcome') {
+          this.receivedWelcomes.push(msg)
+          this.receivedStates.push(msg.state)
+          continue
+        }
+        if (msg.type === 'stateSync') {
           this.receivedStates.push(msg.state)
           continue
         }
         if (msg.type === 'ping') {
-          this.send({ type: 'pong', ts: msg.ts })
+          const ts = Number(msg.ts)
+          this.receivedPings.push(ts)
+          if (!this.dropPings) {
+            if (this.pingDelayMs > 0) {
+              setTimeout(() => {
+                if (!this.socket.destroyed) this.send({ type: 'pong', ts })
+              }, this.pingDelayMs)
+            } else {
+              this.send({ type: 'pong', ts })
+            }
+          }
+          continue
+        }
+        if (msg.type === 'pong') {
+          this.receivedPongs.push(Number(msg.ts))
           continue
         }
         if (msg.type === 'req') {
@@ -119,6 +155,7 @@ class MockExtensionClient {
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
     if (method === 'tabs.list') {
+      if (this.dropTabsList) return
       this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
       return
     }
@@ -184,6 +221,16 @@ class MockExtensionClient {
         kind,
       })
       this.protocolLog.push({ method: 'overlay.update', tabId, kind })
+      if (kind === 'idle' && this.failNextIdleOverlayUpdates > 0) {
+        this.failNextIdleOverlayUpdates -= 1
+        this.send({
+          type: 'reply',
+          id,
+          ok: false,
+          error: 'Could not establish connection. Receiving end does not exist.',
+        })
+        return
+      }
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
@@ -362,6 +409,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
     needsOriginApproval?: (sessionId: string, url: string) => boolean
     setStrictOrigins?: (sessionId: string, strict: boolean) => void
+    extensionOverlayRetryMs?: number
+    tabSwitchDetachReconcileMs?: number
   }) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-test-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -405,9 +454,11 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
       dialogOpened: (tabId, type, accepted) =>
         toolsRef.current!.dialogOpened(tabId, type, accepted),
-      userTakeOver: (sessionId) => toolsRef.current!.takeOver(sessionId),
-      userHandBack: (sessionId) => toolsRef.current!.handBack(sessionId),
-      userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
+      userTakeOver: (sessionId, tabId) => toolsRef.current!.takeOver(sessionId, tabId),
+      revertUserTakeOver: (sessionId, tabId) => toolsRef.current!.revertTakeOver(sessionId, tabId),
+      userHandBack: (sessionId, tabId) => toolsRef.current!.handBack(sessionId, tabId),
+      userAnswerAsk: (sessionId, outcome, tabId) =>
+        toolsRef.current!.answerAsk(sessionId, outcome, tabId),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       onExternalNotice,
@@ -422,15 +473,19 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
         socketPath: join(dir, 'browser.sock'),
         connectFilePath: join(dir, 'browser-host.txt'),
       },
+      extensionOverlayRetryMs: options?.extensionOverlayRetryMs,
+      tabSwitchDetachReconcileMs: options?.tabSwitchDetachReconcileMs,
     })
     await external.startExtensionHost()
     cleanups.push(() => external.shutdown())
 
     const opened = vi.fn()
+    const handedBack = vi.fn()
     const tools = new BrowserTools({
       views,
       external,
       controlChanged: vi.fn(),
+      handedBack,
       opened,
       log: vi.fn(),
     })
@@ -440,6 +495,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       tools,
       views,
       opened,
+      handedBack,
       onExternalNotice,
       server: external.getExtensionServer(),
     }
@@ -1450,17 +1506,27 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(idleIdx).toBeGreaterThanOrEqual(0)
     expect(detachIdx).toBeGreaterThan(idleIdx)
 
-    // Stale Page.frameNavigated and userAction(takeOver) from prof-a must not resurrect overlay or steal s1 control.
-    const updatesBeforeStale = extA.overlayUpdates.length
+    // Stale Page.frameNavigated from prof-a must not send any overlay update.
+    const updatesBeforeNav = extA.overlayUpdates.length
     extA.send({
       type: 'cdpEvent',
       tabId: tabANumeric,
       method: 'Page.frameNavigated',
       params: { frame: { id: 'main', url: 'http://localhost:5173/a-reloaded' } },
     })
-    extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
     await new Promise((r) => setTimeout(r, 40))
-    expect(extA.overlayUpdates.slice(updatesBeforeStale)).toEqual([])
+    expect(extA.overlayUpdates.slice(updatesBeforeNav)).toEqual([])
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // Stale userAction(takeOver) from prof-a must not resurrect a non-idle overlay or steal s1 control;
+    // instead it clears any lingering overlay on prof-a with idle.
+    const updatesBeforeStaleAction = extA.overlayUpdates.length
+    extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
+    await vi.waitFor(() => {
+      expect(extA.overlayUpdates.slice(updatesBeforeStaleAction)).toEqual([
+        { tabId: tabANumeric, kind: 'idle' },
+      ])
+    })
     expect(tools.control('s1').kind).toBe('agent')
 
     // s1 locks a tab in prof-b that idle s2 also shares; ending s1 sends idle to revoke s1's lock
@@ -1866,6 +1932,735 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(tools.control('s-legacy').kind).toBe('agent')
     expect(legacyExt.attached.has(55)).toBe(true)
   })
+
+  it('resyncs or clears stale extension overlays on handBack/takeOver drift, missing sessions, and detached DevTools transitions (#7588)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { idleDetach: 'immediate' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Workspace App',
+      url: 'https://app.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(56, {
+      tabId: 56,
+      windowId: 1,
+      title: 'Secondary Tab',
+      url: 'https://docs.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-7588', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. !targetSession: stale handBack or takeOver on an unowned tab must clear overlay to idle.
+    const updatesBeforeUnowned = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeUnowned)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+    const updatesBeforeUnownedTakeOver = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeUnownedTakeOver)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+
+    // 2. Normal handBack works, and repeated/drifted handBack while state is already 'agent'
+    //    resyncs the overlay back to 'agent' instead of silently doing nothing.
+    external.setSessionEngine('s1', 'extension')
+    await external.shareTab('s1', 'ext:prof-7588:55', { makeActive: true })
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const updatesBeforeNormalHandBack = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(ext.overlayUpdates.slice(updatesBeforeNormalHandBack)).toContainEqual({
+        tabId: 55,
+        kind: 'agent',
+      })
+    })
+
+    // State is now 'agent' (controls.handBack returns false): clicking a stale Hand back pill must resync to 'agent'.
+    const updatesBeforeAgentDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeAgentDrift)).toEqual([
+        { tabId: 55, kind: 'agent' },
+      ])
+    })
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 3. Stale takeOver while already in 'you' resyncs to 'you', and handBack on a non-agentTab
+    //    owned/shared by the same session clears only the stale tab without mutating s1's control.
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    const updatesBeforeYouDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeYouDrift)).toEqual([{ tabId: 55, kind: 'you' }])
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    await external.shareTab('s1', 'ext:prof-7588:56', { makeActive: true })
+    expect(external.agentTab('s1')).toBe('ext:prof-7588:56')
+    const updatesBeforeWrongTab = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeWrongTab)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    // 4. Turn ended -> control is 'idle' and debugger detached: clicking a stale Hand back pill
+    //    must still send idle to clear the tab's floating bar.
+    tools.turnEnded('s1')
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('idle')
+      expect(ext.attached.size).toBe(0)
+    })
+    const updatesBeforeIdleDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeIdleDrift)).toEqual([
+        { tabId: 56, kind: 'idle' },
+      ])
+    })
+
+    // 5. Detached debugger via replaced_with_devtools with no pending tool call:
+    //    takeOver -> you, handBack -> agent, and turnEnded -> idle all push overlay.update even while detached.
+    expect('result' in (await tools.call(2, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    expect(ext.attached.has(56)).toBe(true)
+
+    const updatesBeforeDevTools = ext.overlayUpdates.length
+    ext.attached.delete(56)
+    ext.send({ type: 'debuggerDetached', tabId: 56, reason: 'replaced_with_devtools' })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+      expect(ext.overlayUpdates.slice(updatesBeforeDevTools)).toContainEqual({
+        tabId: 56,
+        kind: 'you',
+      })
+    })
+    expect(ext.attached.has(56)).toBe(false)
+
+    const updatesBeforeDetachedHandBack = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedHandBack)).toContainEqual({
+        tabId: 56,
+        kind: 'agent',
+      })
+    })
+    expect(ext.attached.has(56)).toBe(false)
+
+    const updatesBeforeDetachedTurnEnd = ext.overlayUpdates.length
+    tools.turnEnded('s1')
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('idle')
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedTurnEnd)).toContainEqual({
+        tabId: 56,
+        kind: 'idle',
+      })
+    })
+
+    // 6. Desktop UI resyncOverlay also forces the real control state onto the active extension tab.
+    const updatesBeforeResync = ext.overlayUpdates.length
+    external.resyncOverlay('s1')
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeResync)).toEqual([{ tabId: 56, kind: 'idle' }])
+    })
+  })
+
+  it('retries transient extension overlay.update failures, recovers on tabUpdated, and clears stranded overlays on reconnect (#7588)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      extensionOverlayRetryMs: 25,
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-retry', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s-retry', 'extension')
+    await external.shareTab('s-retry', 'ext:prof-retry:70', { makeActive: true })
+    expect('result' in (await tools.call(1, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 70 })
+    await vi.waitFor(() => {
+      expect(tools.control('s-retry').kind).toBe('you')
+    })
+
+    // 1. Transient failure on idle overlay.update automatically retries once after extensionOverlayRetryMs.
+    ext.failNextIdleOverlayUpdates = 1
+    const updatesBeforeTransient = ext.overlayUpdates.length
+    tools.turnEnded('s-retry')
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeTransient)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(2)
+    })
+
+    // 2. If both initial send and single timer retry fail (e.g. long navigation), next tabUpdated heals it.
+    expect('result' in (await tools.call(2, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.failNextIdleOverlayUpdates = 2
+    const updatesBeforeNavHeal = ext.overlayUpdates.length
+    tools.turnEnded('s-retry')
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(2)
+    })
+    // Wait briefly to verify no unbounded retry timer loop fires.
+    await new Promise((r) => setTimeout(r, 60))
+    expect(
+      ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle').length,
+    ).toBe(2)
+
+    ext.send({
+      type: 'tabUpdated',
+      tab: { ...ext.tabs.get(70)!, url: 'https://dash.example.com/loaded' },
+    })
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(3)
+    })
+
+    // 3. Extension disconnect while tab 70 holds an active overlay -> reconnect sweeps tab 70 to idle.
+    expect('result' in (await tools.call(3, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 70 })
+    await vi.waitFor(() => {
+      expect(tools.control('s-retry').kind).toBe('you')
+    })
+
+    ext.close()
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(0)
+      expect(tools.control('s-retry').kind).toBe('idle')
+    })
+
+    const extReconnected = new MockExtensionClient()
+    extReconnected.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com/loaded',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await extReconnected.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extReconnected.close())
+    extReconnected.hello('prof-retry', 'Work')
+
+    await vi.waitFor(() => {
+      expect(extReconnected.overlayUpdates).toContainEqual({ tabId: 70, kind: 'idle' })
+    })
+  })
+
+  it('classifies extension debuggerDetached reasons accurately across foreground, background, DevTools, and legacy builds (#7001)', () => {
+    expect(classifyExtensionDebuggerDetach(10, 'replaced_with_devtools')).toBe('takeover_confirmed')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        devtoolsAttached: true,
+        windowFocused: false,
+      }),
+    ).toBe('takeover_confirmed')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        selfInitiated: true,
+        tabActive: true,
+        windowFocused: true,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'background_detach', {
+        rawReason: 'canceled_by_user',
+        tabActive: false,
+        windowFocused: false,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: false,
+        windowFocused: true,
+        activeTabId: 20,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: false,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: true,
+        activeTabId: 20,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: true,
+        activeTabId: 10,
+      }),
+    ).toBe('takeover_foreground_cancel')
+    expect(classifyExtensionDebuggerDetach(10, 'canceled_by_user')).toBe('verify_legacy_active')
+    expect(classifyExtensionDebuggerDetach(10, 'target_closed')).toBe('ignore')
+    expect(classifyExtensionDebuggerDetach(10, 'self_detached')).toBe('ignore')
+  })
+
+  it('keeps agent running when user switches to other tabs in Dia/Chrome across new and legacy extensions (#7001)', async () => {
+    const { external, tools, handedBack, server } = await setup({
+      transport: 'tcp',
+      tabSwitchDetachReconcileMs: 500,
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Controlled Tab',
+      url: 'https://app.example.com/compose',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(56, {
+      tabId: 56,
+      windowId: 1,
+      title: 'Secondary Shared Tab',
+      url: 'https://docs.example.com/guide',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(60, {
+      tabId: 60,
+      windowId: 1,
+      title: 'Personal Browsing Tab',
+      url: 'https://news.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('dia-work', 'Default', { browserId: 'dia', browserName: 'Dia' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s1', 'extension')
+    await external.shareTab('s1', 'ext:dia-work:56', { makeActive: false })
+    await external.shareTab('s1', 'ext:dia-work:55', { makeActive: true })
+
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    expect(external.agentTab('s1')).toBe('ext:dia-work:55')
+
+    // 1. New extension (v0.1.5): user switches to tab 60 and Dia detaches background tab 55.
+    ext.tabs.get(55)!.active = false
+    ext.tabs.get(60)!.active = true
+    ext.attached.delete(55)
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'background_detach',
+      rawReason: 'canceled_by_user',
+      tabActive: false,
+      windowFocused: false,
+      activeTabId: 60,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s1').kind).toBe('agent')
+    // Next agent tool call silently reattaches in background without user_has_control.
+    expect('result' in (await tools.call(2, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(ext.attached.has(55)).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 2. Raw canceled_by_user with windowFocused: false (another browser window or app focused) must not pause.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: false,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s1').kind).toBe('agent')
+    expect('result' in (await tools.call(3, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 3. Dia event-order race: canceled_by_user arrives moments before tabActivated(60) in the same window.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: true,
+      activeTabId: 55,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+    })
+    expect(handedBack).not.toHaveBeenCalled()
+    expect('result' in (await tools.call(4, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 4. Backward compatibility with legacy extension (<= 0.1.4): raw canceled_by_user with no metadata
+    //    while tab 55 is inactive must probe tabs.list and NOT pause the agent.
+    ext.tabs.get(55)!.active = false
+    ext.tabs.get(60)!.active = true
+    ext.attached.delete(55)
+    ext.send({ type: 'debuggerDetached', tabId: 55, reason: 'canceled_by_user' })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(tools.control('s1').kind).toBe('agent')
+    expect('result' in (await tools.call(5, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 5. Actions on other tabs (tabless takeOver, unrelated tab 60, secondary shared tab 56) never pause tab 55.
+    ext.send({ type: 'userAction', action: 'takeOver' })
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 60 })
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 56 })
+    ext.send({ type: 'userAction', action: 'detachTab', tabId: 56 })
+    ext.send({ type: 'debuggerDetached', tabId: 56, reason: 'replaced_with_devtools' })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 6. Legacy extension (<= 0.1.4) raw canceled_by_user while user IS actively on controlled tab 55 pauses tab 55.
+    ext.tabs.get(55)!.active = true
+    ext.tabs.get(60)!.active = false
+    ext.attached.delete(55)
+    ext.send({ type: 'debuggerDetached', tabId: 55, reason: 'canceled_by_user' })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+    })
+    expect('result' in (await tools.call(6, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 7. Chrome 130+ DevTools takeover (canceled_by_user + devtoolsAttached: true, even with unfocused window)
+    //    marks controlled tab 55 as taken over and is NOT reverted by switching tabs afterwards.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: false,
+      devtoolsAttached: true,
+      selfInitiated: false,
+    })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('s1').kind).toBe('you')
+  })
+
+  it('isolates per-tab control states in stateSync.tabControls across concurrent sessions and clears takeover on revoke (#7001)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(10, {
+      tabId: 10,
+      windowId: 1,
+      title: 'Session 1 Tab',
+      url: 'https://s1.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(11, {
+      tabId: 11,
+      windowId: 1,
+      title: 'Session 1 Idle Tab',
+      url: 'https://s1-idle.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(20, {
+      tabId: 20,
+      windowId: 1,
+      title: 'Session 2 Tab',
+      url: 'https://s2.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(30, {
+      tabId: 30,
+      windowId: 1,
+      title: 'User Private Tab',
+      url: 'https://private.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('dia-multi', 'Work', { browserId: 'dia', browserName: 'Dia' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s1', 'extension')
+    external.setSessionEngine('s2', 'extension')
+    await external.shareTab('s1', 'ext:dia-multi:11', { makeActive: false })
+    await external.shareTab('s1', 'ext:dia-multi:10', { makeActive: true })
+    await external.shareTab('s2', 'ext:dia-multi:20', { makeActive: true })
+
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect('result' in (await tools.call(2, 's2', 'browser_snapshot', {}))).toBe(true)
+
+    await vi.waitFor(() => {
+      const latest = ext.receivedStates.at(-1) as {
+        tabControls?: Array<{ tabId: number; sessionId: string; controlKind: string }>
+      }
+      expect(latest?.tabControls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: 10, sessionId: 's1', controlKind: 'agent' }),
+          expect.objectContaining({ tabId: 20, sessionId: 's2', controlKind: 'agent' }),
+        ]),
+      )
+      // Idle owned/shared tab 11 and private tab 30 must not appear in tabControls.
+      expect(latest?.tabControls?.map((c) => c.tabId)).not.toContain(11)
+      expect(latest?.tabControls?.map((c) => c.tabId)).not.toContain(30)
+    })
+
+    // Taking over tab 10 pauses ONLY s1; s2 continues operating tab 20 uninterrupted.
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 10 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+      expect(tools.control('s2').kind).toBe('agent')
+      const latest = ext.receivedStates.at(-1) as {
+        tabControls?: Array<{ tabId: number; sessionId: string; controlKind: string }>
+      }
+      expect(latest?.tabControls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: 10, sessionId: 's1', controlKind: 'you' }),
+          expect.objectContaining({ tabId: 20, sessionId: 's2', controlKind: 'agent' }),
+        ]),
+      )
+    })
+
+    expect('result' in (await tools.call(3, 's2', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('you')
+    expect(tools.control('s2').kind).toBe('agent')
+
+    // Revoking taken-over tab 10 clears takeover instead of leaking 'you' onto s1's remaining tab 11.
+    await external.revokeTab('s1', 'ext:dia-multi:10')
+    expect(tools.control('s1').kind).toBe('idle')
+    expect(external.agentTab('s1')).toBe('ext:dia-multi:11')
+    expect(tools.control('s2').kind).toBe('agent')
+  })
+
+  it('lists and navigates connected Edge extension with zero shared tabs and matches short UI names (#8276)', async () => {
+    const { external, tools, server, opened } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', isolateTabs: false },
+    })
+
+    const extEdge = new MockExtensionClient()
+    await extEdge.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extEdge.close())
+    extEdge.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.4',
+    })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. With defaultEngine='extension', isolateTabs=false, and zero shared tabs, browser_targets
+    // reports defaultEngine='extension' and exposes the connected Edge target.
+    const inspected = await tools.call(1, 's-edge-zero-tabs', 'browser_targets', {})
+    expect('result' in inspected).toBe(true)
+    if (!('result' in inspected)) return
+    expect(inspected.result.value).toMatchObject({
+      engine: 'extension',
+      defaultEngine: 'extension',
+      isolated: false,
+      currentTarget: {
+        id: 'edge-default',
+        engine: 'extension',
+        name: 'Microsoft Edge · Default',
+        profileName: 'Default',
+        browserId: 'edge',
+        browserName: 'Microsoft Edge',
+        mode: 'extension',
+        online: true,
+      },
+      targets: [
+        expect.objectContaining({
+          id: 'edge-default',
+          name: 'Microsoft Edge · Default',
+          profileName: 'Default',
+          browserId: 'edge',
+          browserName: 'Microsoft Edge',
+          mode: 'extension',
+          extensionVersion: '0.1.4',
+          online: true,
+          isDefault: true,
+          activeTabs: 0,
+          current: true,
+        }),
+      ],
+    })
+
+    // 2. browser_select_target accepts "default", short UI label "Edge · Default", and full label.
+    for (const [callId, query] of [
+      [2, 'default'],
+      [3, 'Edge · Default'],
+      [4, 'Edge Default'],
+      [5, 'Microsoft Edge · Default'],
+    ] as const) {
+      const selected = await tools.call(callId, 's-edge-zero-tabs', 'browser_select_target', {
+        target: query,
+      })
+      expect('result' in selected).toBe(true)
+      if ('result' in selected) {
+        expect(selected.result.value).toMatchObject({
+          switched: false,
+          engine: 'extension',
+          isolated: false,
+          currentTarget: { id: 'edge-default', browserId: 'edge' },
+        })
+      }
+    }
+
+    // 3. Switching away to builtin and back via short UI label "Edge · Default" works cleanly.
+    const toBuiltin = await tools.call(6, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'builtin',
+    })
+    expect('result' in toBuiltin && toBuiltin.result.value).toMatchObject({
+      switched: true,
+      engine: 'builtin',
+    })
+    const backViaShortName = await tools.call(7, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Edge · Default',
+    })
+    expect('result' in backViaShortName && backViaShortName.result.value).toMatchObject({
+      switched: true,
+      engine: 'extension',
+      currentTarget: { id: 'edge-default', name: 'Microsoft Edge · Default' },
+    })
+
+    // 4. Short names distinguish browsers sharing profile "Default" ("Edge · Default" vs "Chrome · Default").
+    const extChromeDefault = new MockExtensionClient()
+    await extChromeDefault.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extChromeDefault.close())
+    extChromeDefault.hello('chrome-default', 'Default', {
+      browserId: 'chrome',
+      browserName: 'Google Chrome',
+      extensionVersion: '0.1.4',
+    })
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(2)
+    })
+
+    const stillUnique = await tools.call(8, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Edge · Default',
+    })
+    expect('result' in stillUnique && stillUnique.result.value).toMatchObject({
+      switched: false,
+      engine: 'extension',
+      currentTarget: { id: 'edge-default' },
+    })
+    const chromeNeedsAllow = await tools.call(9, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Chrome · Default',
+    })
+    expect('error' in chromeNeedsAllow && chromeNeedsAllow.error).toMatchObject({
+      code: 'needs_allow',
+      target: { id: 'chrome-default', name: 'Google Chrome · Default' },
+    })
+
+    // 5. browser_navigate drives the connected Edge extension rather than the built-in browser.
+    const nav = await tools.call(10, 's-edge-zero-tabs', 'browser_navigate', {
+      url: 'https://edge-login.example.com/dashboard',
+    })
+    expect('result' in nav).toBe(true)
+    if ('result' in nav) {
+      expect(nav.result.value.url).toBe('https://edge-login.example.com/dashboard')
+    }
+    expect(opened).not.toHaveBeenCalled()
+    expect(external.sessionState('s-edge-zero-tabs')).toMatchObject({
+      engine: 'extension',
+      connected: true,
+      browserName: 'Microsoft Edge',
+      profileName: 'Default',
+      instanceId: 'edge-default',
+    })
+  })
 })
 
 describe('ExtensionServer multi-instance socket protection (#5593)', () => {
@@ -2173,5 +2968,417 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
       expect(ext.receivedStates.length).toBeGreaterThan(countBefore)
     })
     expect((ext.receivedStates.at(-1) as Record<string, unknown>).extensionUpdate).toBeNull()
+  })
+
+  it('logs a warning instead of silently swallowing errors when startExtensionHost registration throws (#7550)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-reg-warn-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const log = vi.fn()
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.85',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log,
+      registerHost: async () => {
+        throw new Error('EPERM: rename failed')
+      },
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+
+    expect(log).toHaveBeenCalledWith(
+      'warn',
+      expect.stringContaining('Could not register Native Messaging host: EPERM: rename failed'),
+    )
+    expect((await external.status()).nativeHostRegistered).toBe(false)
+  })
+
+  it('keeps idle connections warm with periodic heartbeats, echoes extension pings, and warns on slow pongs (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-hb-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const logs: Array<{ level: string; message: string; data?: Record<string, unknown> }> = []
+
+    const server = new ExtensionServer({
+      appVersion: '0.1.88',
+      transport: 'tcp',
+      connectFilePath: join(dir, 'browser-host.txt'),
+      heartbeatIntervalMs: 60,
+      heartbeatTimeoutMs: 250,
+      maxMissedHeartbeats: 2,
+      slowPingWarnMs: 50,
+      events: {
+        log: (level, message, data) => logs.push({ level, message, data }),
+      },
+    })
+    await server.start()
+    cleanups.push(() => server.close())
+
+    const ext = new MockExtensionClient()
+    ext.pingDelayMs = 65
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 43210 })
+    ext.hello('edge-idle', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(ext.receivedWelcomes).toHaveLength(1)
+      expect(ext.receivedPings.length).toBeGreaterThanOrEqual(2)
+    })
+    expect(ext.receivedWelcomes[0]!.heartbeatIntervalMs).toBe(60)
+    expect(server.listConnections()).toHaveLength(1)
+    expect(server.getConnection('edge-idle')?.hostPid).toBe(43210)
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message === 'Slow extension heartbeat ping' &&
+          entry.data?.instanceId === 'edge-idle',
+      ),
+    ).toBe(true)
+
+    // Bidirectional keepalive: extension-initiated ping receives a matching pong from desktop.
+    ext.send({ type: 'ping', ts: 987654 })
+    await vi.waitFor(() => {
+      expect(ext.receivedPongs).toContain(987654)
+    })
+
+    // Same-millisecond concurrent pings do not overwrite each other's waiters.
+    const conn = server.getConnection('edge-idle')!
+    ext.pingDelayMs = 0
+    const [p1, p2] = await Promise.all([conn.ping(500), conn.ping(500)])
+    expect(p1).toBeGreaterThanOrEqual(0)
+    expect(p2).toBeGreaterThanOrEqual(0)
+  })
+
+  it('evicts unresponsive half-open connections on missed heartbeats and rejects in-flight pings immediately on close (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-evict-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const onExtensionConnectionsChanged = vi.fn()
+    const logs: Array<{ level: string; message: string }> = []
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onExtensionConnectionsChanged,
+      onSessionState: vi.fn(),
+      log: (level, message) => logs.push({ level, message }),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 40,
+        heartbeatTimeoutMs: 60,
+        maxMissedHeartbeats: 2,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    const ext = new MockExtensionClient()
+    ext.dropPings = true
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('edge-frozen', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // Start an in-flight long ping (5s) and verify eviction rejects it immediately instead of
+    // hanging for 5 full seconds.
+    const conn = server.getConnection('edge-frozen')!
+    const startedAt = Date.now()
+    const pendingPing = conn.ping(5_000)
+
+    await expect(pendingPing).rejects.toThrow(/heartbeat timed out/i)
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+    expect(server.listConnections()).toHaveLength(0)
+    expect((await external.status()).extensionInstances).toHaveLength(0)
+    expect(onExtensionConnectionsChanged).toHaveBeenCalledWith('disconnect')
+    expect(server.getLastDisconnect('edge-frozen')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'heartbeat_timeout',
+      missedHeartbeats: 2,
+    })
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('initiator=desktop') &&
+          entry.message.includes('reason=heartbeat_timeout'),
+      ),
+    ).toBe(true)
+    await vi.waitFor(() => {
+      expect(ext.socketClosed).toBe(true)
+    })
+  })
+
+  it('evicts wedged connections on manual ping timeout and records browser hostClosing + reconnect gap diagnostics (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-diag-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const onExtensionConnectionsChanged = vi.fn()
+    const logs: Array<{ level: string; message: string }> = []
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onExtensionConnectionsChanged,
+      onSessionState: vi.fn(),
+      log: (level, message) => logs.push({ level, message }),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionPingTimeoutMs: 60,
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 0,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    // 1. Browser closes Native Messaging stdin -> kettu-browser-host sends hostClosing -> desktop
+    // attributes disconnect to browser with exact exitCode/pid and logs reconnectGapMs on return.
+    const firstClient = new MockExtensionClient()
+    await firstClient.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => firstClient.close())
+    firstClient.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 9693 })
+    firstClient.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.6',
+    })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    firstClient.send({
+      type: 'hostClosing',
+      hostVersion: '0.1.0',
+      initiator: 'browser',
+      reason: 'browser_stdin_eof',
+      exitCode: 0,
+      uptimeMs: 119_000,
+      pid: 9693,
+    })
+    firstClient.close()
+
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(0)
+    })
+    expect(server.getLastDisconnect('edge-default')?.info).toMatchObject({
+      initiator: 'browser',
+      reason: 'browser_stdin_eof',
+      exitCode: 0,
+      hostPid: 9693,
+      hostUptimeMs: 119_000,
+    })
+
+    // Reconnect with a new host PID and extension reconnect diagnostic report.
+    const secondClient = new MockExtensionClient()
+    secondClient.dropPings = true
+    await secondClient.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => secondClient.close())
+    secondClient.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 12872 })
+    secondClient.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.6',
+      reconnect: {
+        initiator: 'browser',
+        reason: 'service_worker_terminated',
+        gapMs: 250,
+        trigger: 'alarm',
+        swRestarted: true,
+      },
+    })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+    expect(
+      logs.some(
+        (entry) =>
+          entry.message.includes('Extension connected: Microsoft Edge · Default') &&
+          entry.message.includes('pid=12872') &&
+          entry.message.includes('reconnectGapMs=') &&
+          entry.message.includes('extReason=service_worker_terminated') &&
+          entry.message.includes('swRestarted=true'),
+      ),
+    ).toBe(true)
+
+    // 2. Manual ping timing out evicts the wedged connection immediately and updates status.
+    const pingRes = await external.pingExtensionInstance('edge-default')
+    expect(pingRes.ok).toBe(false)
+    expect(server.listConnections()).toHaveLength(0)
+    expect((await external.status()).extensionInstances).toHaveLength(0)
+    expect(onExtensionConnectionsChanged).toHaveBeenCalledWith('disconnect')
+    expect(server.getLastDisconnect('edge-default')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'manual_ping_timeout',
+    })
+  })
+
+  it('evicts a wedged connection when tabs.list times out and recovers seamlessly on fast reconnect (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-tabs-recover-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        browser: { ...DEFAULT_SETTINGS.browser, defaultEngine: 'extension' },
+      }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log: vi.fn(),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionTabsListTimeoutMs: 60,
+      extensionTimeoutProbeMs: 50,
+      extensionReconnectWaitMs: 600,
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 0,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    // Connect a healthy client first so initial refreshExtensionTabs succeeds, then wedge it.
+    const wedged = new MockExtensionClient()
+    await wedged.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => wedged.close())
+    wedged.hello('edge-recover', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    wedged.dropTabsList = true
+    wedged.dropPings = true
+
+    // Simulate the extension fast-reconnecting right after desktop evicts the wedged connection.
+    const recovered = new MockExtensionClient()
+    recovered.tabs.set(42, {
+      tabId: 42,
+      windowId: 1,
+      title: 'Recovered Edge Tab',
+      url: 'https://example.com',
+      active: true,
+      groupId: 77,
+      inKettuGroup: true,
+    })
+    cleanups.push(() => recovered.close())
+
+    const tabsPromise = external.tabs('s-recover', { action: 'list' })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(0)
+    })
+    await recovered.connectTcp(server.port!, server.authToken!)
+    recovered.hello('edge-recover', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    const res = await tabsPromise
+    expect(res.text).toContain('The browser’s tabs:')
+    expect(server.listConnections()).toHaveLength(1)
+    expect(server.getLastDisconnect('edge-recover')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'request_timeout_probe_failed',
+    })
   })
 })

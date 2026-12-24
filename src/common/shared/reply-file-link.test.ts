@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import type { Project } from './agent-host'
+import type { BotGrant } from './bots'
 import {
   buildNfcPathMap,
   classifyReplyProjectRef,
+  collectReplyFileCandidates,
   isBareFileWithLine,
+  isPlainLocalPath,
   lookupReplyPathCheck,
+  parseOutsideFileRef,
   parseReplyFileRef,
+  resolveBotGrantedFileRoots,
   safeDecodePercent,
   shouldPreserveFileLinkLabel,
   shouldVerifyReplyLink,
@@ -801,5 +807,304 @@ describe('shouldPreserveFileLinkLabel', () => {
         rawHref: './docs/',
       }),
     ).toBe(false)
+  })
+})
+
+describe('resolveBotGrantedFileRoots & collectReplyFileCandidates (#7893)', () => {
+  const HOST_B = 'b'.repeat(32)
+  const HOST_C = 'c'.repeat(32)
+  const BOT_WS = '/Users/dev/.kettu/bots/bot-1/workspace'
+  const PROJECT_A = '/Users/dev/ProjectA'
+  const PROJECT_A_EXTRA = '/Users/dev/ProjectA-shared'
+  const REPORTS_DIR = '/Users/dev/Reports'
+  const NESTED_REPORTS = '/Users/dev/Reports/Q4'
+
+  const localProjects: Pick<Project, 'path' | 'folders' | 'missing' | 'missingFolders'>[] = [
+    {
+      path: PROJECT_A,
+      folders: [PROJECT_A_EXTRA, '/Users/dev/ProjectA-missing'],
+      missing: false,
+      missingFolders: ['/Users/dev/ProjectA-missing'],
+    },
+    { path: '/Users/dev/ProjectB', missing: false },
+    { path: '/Users/dev/MissingProj', missing: true },
+    { path: `kettu-host:${HOST_B}:/srv/RemoteProj`, missing: false },
+  ]
+
+  it('resolves Bot project, extra folder, and computer grants on the matching host deepest-first', () => {
+    const grants: BotGrant[] = [
+      { kind: 'project', hostId: null, path: PROJECT_A, level: 'full' },
+      { kind: 'folder', hostId: null, path: REPORTS_DIR, level: 'read' },
+      { kind: 'folder', hostId: null, path: NESTED_REPORTS, level: 'write' },
+      // Mismatched remote host grant must be ignored on local host.
+      { kind: 'folder', hostId: HOST_B, path: '/Users/dev/RemoteOnly', level: 'full' },
+      { kind: 'project', hostId: HOST_B, path: '/srv/RemoteProj', level: 'full' },
+      // Non-place grants must be ignored.
+      { kind: 'ssh', serverId: 'srv-1', level: 'exec' },
+      { kind: 'mcp_tool', server: 'kettu', tool: 'list_targets' },
+    ]
+
+    const roots = resolveBotGrantedFileRoots({
+      sessionHostId: null,
+      botHomeHostId: null,
+      grants,
+      projects: localProjects,
+      platform: 'darwin',
+    })
+
+    expect(roots).toEqual([PROJECT_A_EXTRA, NESTED_REPORTS, PROJECT_A, REPORTS_DIR])
+    expect(roots).not.toContain('/Users/dev/RemoteOnly')
+    expect(roots).not.toContain('/srv/RemoteProj')
+    expect(roots).not.toContain('/Users/dev/ProjectA-missing')
+
+    // Computer grant on matching host expands all non-missing registered projects on that host only.
+    const computerRoots = resolveBotGrantedFileRoots({
+      sessionHostId: null,
+      botHomeHostId: null,
+      grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+      projects: localProjects,
+      platform: 'darwin',
+    })
+    expect(computerRoots).toContain(PROJECT_A)
+    expect(computerRoots).toContain(PROJECT_A_EXTRA)
+    expect(computerRoots).toContain('/Users/dev/ProjectB')
+    expect(computerRoots).not.toContain('/Users/dev/MissingProj')
+    expect(computerRoots).not.toContain(`kettu-host:${HOST_B}:/srv/RemoteProj`)
+  })
+
+  it('enforces strict hostId matching for remote Bots and cross-host sessions', () => {
+    const remoteGrants: BotGrant[] = [
+      // On HOST_B, hostId === null refers to HOST_B itself.
+      { kind: 'project', hostId: null, path: '/srv/RemoteProj', level: 'full' },
+      { kind: 'folder', hostId: null, path: '/srv/Reports', level: 'read' },
+      // A grant targeting another paired computer HOST_C must NOT match HOST_B.
+      { kind: 'folder', hostId: HOST_C, path: '/srv/OtherHost', level: 'full' },
+    ]
+
+    expect(
+      resolveBotGrantedFileRoots({
+        sessionHostId: HOST_B,
+        botHomeHostId: HOST_B,
+        grants: remoteGrants,
+        projects: localProjects,
+        platform: 'linux',
+      }),
+    ).toEqual([`kettu-host:${HOST_B}:/srv/RemoteProj`, `kettu-host:${HOST_B}:/srv/Reports`])
+
+    // Cross-host session (sessionHostId !== botHomeHostId) returns no Bot-granted roots.
+    expect(
+      resolveBotGrantedFileRoots({
+        sessionHostId: null,
+        botHomeHostId: HOST_B,
+        grants: remoteGrants,
+        projects: localProjects,
+        platform: 'darwin',
+      }),
+    ).toEqual([])
+    expect(
+      resolveBotGrantedFileRoots({
+        sessionHostId: HOST_B,
+        botHomeHostId: null,
+        grants: [{ kind: 'folder', hostId: HOST_B, path: '/srv/Reports', level: 'read' }],
+        projects: localProjects,
+        platform: 'linux',
+      }),
+    ).toEqual([])
+  })
+
+  it('rejects unsafe grant paths (root directories, traversal, relative paths, NUL bytes)', () => {
+    const badGrants: BotGrant[] = [
+      { kind: 'folder', hostId: null, path: '/', level: 'read' },
+      { kind: 'folder', hostId: null, path: 'C:\\', level: 'read' },
+      { kind: 'folder', hostId: null, path: 'relative/dir', level: 'read' },
+      { kind: 'folder', hostId: null, path: '/Users/dev/../etc', level: 'read' },
+      { kind: 'folder', hostId: null, path: '/Users/dev/bad\0dir', level: 'read' },
+    ]
+    expect(
+      resolveBotGrantedFileRoots({
+        sessionHostId: null,
+        botHomeHostId: null,
+        grants: badGrants,
+        projects: [],
+        platform: 'darwin',
+      }),
+    ).toEqual([])
+  })
+
+  it('resolves file:// and absolute links inside Bot grants while blocking outside, relative, traversal, and sibling prefix paths', () => {
+    const grantedRoots = [NESTED_REPORTS, PROJECT_A, REPORTS_DIR]
+    const collect = (text: string, link = true, roots = grantedRoots) =>
+      collectReplyFileCandidates({
+        text,
+        workspaceRoots: [BOT_WS],
+        grantedRoots: roots,
+        link,
+        platformForRoot: () => 'darwin',
+      })
+
+    // file:// URI inside granted project.
+    const projUri = collect(`file://${PROJECT_A}/outputs/%E7%BB%93%E6%9E%9C.xlsx`)
+    expect(projUri).toHaveLength(1)
+    expect(projUri[0]).toMatchObject({
+      root: PROJECT_A,
+      source: 'bot_grant',
+      ref: { path: 'outputs/结果.xlsx', absolute: true, line: null },
+    })
+
+    // Absolute path inside granted extra folder (nested deepest root wins).
+    const nested = collect(`${NESTED_REPORTS}/汇报.pptx`)
+    expect(nested[0]).toMatchObject({
+      root: NESTED_REPORTS,
+      source: 'bot_grant',
+      ref: { path: '汇报.pptx', absolute: true, line: null },
+    })
+
+    // Absolute path with line range inside granted project.
+    const withLines = collect(`${PROJECT_A}/src/index.ts#L12-L24`)
+    expect(withLines[0]).toMatchObject({
+      root: PROJECT_A,
+      source: 'bot_grant',
+      ref: { path: 'src/index.ts', line: 12, endLine: 24, absolute: true },
+    })
+
+    // Workspace file still resolves with source: 'workspace'.
+    const wsFile = collect(`${BOT_WS}/notes/summary.md`)
+    expect(wsFile).toHaveLength(1)
+    expect(wsFile[0]).toMatchObject({ root: BOT_WS, source: 'workspace' })
+
+    // Relative links NEVER bind to Bot-granted roots (only workspace root).
+    const rel = collect('outputs/结果.xlsx')
+    expect(rel).toHaveLength(1)
+    expect(rel[0]).toMatchObject({ root: BOT_WS, source: 'workspace' })
+
+    // Blocked paths: outside workspace & grants, sibling prefix, traversal, encoded traversal, remote file URI.
+    expect(collect('/tmp/secret.txt')).toEqual([])
+    expect(collect('file:///tmp/secret.txt')).toEqual([])
+    expect(collect('/Users/dev/Reports-2/secret.txt')).toEqual([])
+    expect(collect('file:///Users/dev/Reports-2/secret.txt')).toEqual([])
+    expect(collect(`${REPORTS_DIR}/../secret.txt`)).toEqual([])
+    expect(collect(`file://${REPORTS_DIR}/../secret.txt`)).toEqual([])
+    expect(collect(`file://${REPORTS_DIR}/%2e%2e/secret.txt`)).toEqual([])
+    expect(collect('file://evil.example/Users/dev/Reports/a.txt')).toEqual([])
+
+    // Regular (non-Bot) session with no grantedRoots remains strictly restricted to workspace.
+    expect(collect(`file://${PROJECT_A}/outputs/结果.xlsx`, true, [])).toEqual([])
+    expect(collect(`${REPORTS_DIR}/汇报.pptx`, true, [])).toEqual([])
+  })
+})
+
+describe('parseOutsideFileRef (#9048)', () => {
+  const DEMO = '/Users/alice/projects/demo'
+  const mac = (text: string, link = false) => parseOutsideFileRef(text, [DEMO], link, 'darwin')
+  const win = (text: string, link = false) => parseOutsideFileRef(text, [WIN_ROOT], link, 'win32')
+  const at = (path: string, line: number | null = null, endLine: number | null = null) => ({
+    path,
+    line,
+    endLine,
+  })
+
+  it('names outside files in inline code and links, and leaves the project its own', () => {
+    expect(mac(`${DEMO}/docs/月度报表.html`)).toBeNull()
+    expect(mac('/Users/alice/Downloads/月度报表.html')).toEqual(
+      at('/Users/alice/Downloads/月度报表.html'),
+    )
+    expect(mac('/Users/alice/Downloads/report.html')).toEqual(
+      at('/Users/alice/Downloads/report.html'),
+    )
+    expect(mac('~/Downloads/report.html')).toEqual(at('~/Downloads/report.html'))
+    expect(mac('/Users/alice/Downloads/月度报表.html', true)).toEqual(
+      at('/Users/alice/Downloads/月度报表.html'),
+    )
+    expect(mac('file:///Users/alice/Downloads/report.html', true)).toEqual(
+      at('/Users/alice/Downloads/report.html'),
+    )
+
+    for (const inside of [DEMO, `${DEMO}/`, `${DEMO}/a b.md`, '~/projects/demo/a b.md']) {
+      expect(mac(inside)).toBeNull()
+      expect(mac(inside, true)).toBeNull()
+    }
+    // The project's own parser still refuses them all.
+    expect(parseReplyFileRef('/Users/alice/Downloads/report.html', DEMO, true, 'darwin')).toBeNull()
+  })
+
+  it('reads spaces, parentheses, percent escapes and line suffixes', () => {
+    expect(mac('/Users/alice/My Files/报表 (1).html:12')).toEqual(
+      at('/Users/alice/My Files/报表 (1).html', 12),
+    )
+    expect(mac('/Users/alice/My%20Files/%E6%8A%A5%E8%A1%A8.html#L3-L9', true)).toEqual(
+      at('/Users/alice/My Files/报表.html', 3, 9),
+    )
+    expect(mac('file:///Users/alice/a%23b%3F.txt', true)).toEqual(at('/Users/alice/a#b?.txt'))
+    expect(mac('/Users/alice/100%.txt')).toEqual(at('/Users/alice/100%.txt'))
+    expect(win('D:\\Out put\\报表.xlsx:7')).toEqual(at('D:\\Out put\\报表.xlsx', 7))
+    expect(win('file:///D:/Out%20put/a.txt', true)).toEqual(at('D:/Out put/a.txt'))
+  })
+
+  it('never names a network share, another host, a device or a climbing path', () => {
+    for (const link of [false, true]) {
+      for (const text of [
+        '\\\\server\\share\\a.txt',
+        '//server/share/a.txt',
+        '/\\server\\share\\a.txt',
+        '\\\\?\\C:\\a.txt',
+        '\\\\?\\UNC\\server\\share\\a.txt',
+        '\\\\.\\PhysicalDrive0',
+        '\\??\\C:\\a.txt',
+        '\\Windows\\a.txt',
+        'file://server/share/a.txt',
+        'file:////server/share/a.txt',
+        'file:\\\\server\\share\\a.txt',
+        'https://example.com/a.txt',
+        '../a.txt',
+        'a.txt',
+        '~',
+        '~bob/a.txt',
+      ]) {
+        expect(mac(text, link)).toBeNull()
+        expect(win(text, link)).toBeNull()
+      }
+      for (const text of [
+        '/net/server/a.txt',
+        '/Network/Servers/a.txt',
+        '/System/Volumes/Data/net/server/a.txt',
+        '/System/Volumes/Data/home/bob/a.txt',
+        '/dev/disk0',
+        '/dev/fd/3',
+        `${DEMO}/../secret.txt`,
+        '~/../bob/a.txt',
+      ]) {
+        expect(mac(text, link)).toBeNull()
+      }
+      for (const text of [
+        'C:\\out\\NUL',
+        'C:\\out\\com1.txt',
+        'C:\\out\\a.txt:stream',
+        'C:\\out\\..\\a.txt',
+        'C:\\out\\a.txt.',
+        'C:\\',
+        '/Users/alice/a.txt',
+      ]) {
+        expect(win(text, link)).toBeNull()
+      }
+    }
+    // Encoded separators stay the plain characters of a local name.
+    expect(mac('file:///%5C%5Cserver/share/a.txt', true)).toEqual(at('/%5C%5Cserver/share/a.txt'))
+    expect(mac('/compact')).toBeNull()
+  })
+
+  it('takes the rules of a remote session from its host, or its folder until that is known', () => {
+    expect(parseOutsideFileRef('/srv/out/a.txt', [REMOTE_MAC_ROOT], false, 'darwin')).toEqual(
+      at('/srv/out/a.txt'),
+    )
+    const remoteWin = `kettu-host:${REMOTE_HOST_ID}:${WIN_ROOT}`
+    expect(parseOutsideFileRef('D:\\out\\a.txt', [remoteWin], false)).toEqual(at('D:\\out\\a.txt'))
+    expect(parseOutsideFileRef('/srv/out/a.txt', [remoteWin], false)).toBeNull()
+  })
+
+  it('checks a plain path the same way for the host', () => {
+    expect(isPlainLocalPath('/home/bob/a.txt', 'linux')).toBe(true)
+    expect(isPlainLocalPath('/home/bob/a.txt', 'darwin')).toBe(false)
+    expect(isPlainLocalPath('/tmp/a\nb', 'linux')).toBe(false)
+    expect(isPlainLocalPath('~/a.txt', 'linux')).toBe(false)
   })
 })

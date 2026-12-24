@@ -15,6 +15,7 @@ import {
   type SshStep,
 } from '@shared/remote/hosts'
 import type { ControlClient } from './control'
+import { canConfirm, type ConfirmTerminal } from './questions'
 
 export interface HostCliTerminal {
   write(text: string): void
@@ -25,17 +26,16 @@ const FAILURES: Record<HostPairingFailure, string> = {
   void: 'The pairing code expired or was cancelled.',
   rejected: 'The host owner turned down this computer.',
   unreachable: 'Could not reach the host.',
-  wrong_account: 'This computer is signed in to another Kettu account than the host.',
-  signed_out: 'Sign in with `kettu login` to reach this host through the Kettu relay.',
+  wrong_account: `This computer is signed in to another ${PRODUCT_NAME} account than the host.`,
+  signed_out: `Sign in with \`kettu login\` to reach this host through the ${PRODUCT_NAME} relay.`,
   update_client: `Update ${PRODUCT_NAME} on this computer to connect to this host.`,
   update_host: `Update ${PRODUCT_NAME} on that host to connect to it.`,
   busy: 'The host is answering another pairing request right now; try again shortly.',
   cooling_down: 'The host paused new account pairing requests after repeated rejections.',
   host_offline: 'The host is offline or not discoverable right now.',
-  other_account: 'The host is signed in to another Kettu account.',
+  other_account: `The host is signed in to another ${PRODUCT_NAME} account.`,
   other_host: 'That pairing link belongs to a different host.',
-  device_limit:
-    'Your Kettu plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.',
+  device_limit: `Your ${PRODUCT_NAME} plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.`,
   ssh_missing: 'No ssh command was found on this computer.',
   ssh_unreachable: 'Could not reach the SSH server.',
   ssh_auth: 'SSH authentication failed; load your key into ssh-agent or pass --identity.',
@@ -46,6 +46,13 @@ const FAILURES: Record<HostPairingFailure, string> = {
   ssh_install: `Installing or updating the ${PRODUCT_NAME} daemon over SSH failed.`,
   ssh_not_running: `${PRODUCT_NAME} is installed there, but the daemon is not running.`,
   ssh_failed: 'Adding the host over SSH failed.',
+  wsl_missing: 'wsl.exe is not available on this computer.',
+  wsl_unsupported_version: 'This WSL distribution uses WSL 1; upgrade it to WSL 2 first.',
+  wsl_uninitialized: 'This WSL distribution has not finished first-time Linux user setup.',
+  wsl_unsupported: `This WSL distribution is not supported by the ${PRODUCT_NAME} daemon.`,
+  wsl_install: `Installing or updating the ${PRODUCT_NAME} daemon inside WSL failed.`,
+  wsl_not_running: `${PRODUCT_NAME} is installed in this WSL distribution, but its daemon is not running.`,
+  wsl_failed: 'Adding the local WSL distribution failed.',
 }
 
 const REVERSE_NOTES: Record<ReverseOutcome, string> = {
@@ -122,7 +129,7 @@ export function hostsReport(hosts: RemoteHostStatus[]): string {
 export function discoveredHostsReport(result: DiscoveredHosts): string {
   if (result.state === 'signed_out') {
     return (
-      'Not signed in to a Kettu account and no self-hosted relay is configured.\n' +
+      `Not signed in to a ${PRODUCT_NAME} account and no self-hosted relay is configured.\n` +
       'Run `kettu login` or configure your own relay with `kettu relay use <link>` first.\n'
     )
   }
@@ -296,9 +303,18 @@ export function pairHostDiscovered(
   client: ControlClient,
   relayId: string,
   reverse: boolean,
-  terminal: HostCliTerminal,
+  terminal: HostCliTerminal & ConfirmTerminal,
   signal: AbortSignal,
 ): Promise<number> {
+  // Checked before the host hears of this computer, so no request is left waiting there.
+  if (!canConfirm(terminal)) {
+    client.close()
+    terminal.error(
+      'Pairing needs a person to compare a code. Run `kettu hosts pair` yourself in a terminal on this computer, ' +
+        `or add the computer from the ${PRODUCT_NAME} app in Settings > Computers > Add computer.`,
+    )
+    return Promise.resolve(1)
+  }
   return runHostPairing(
     client,
     terminal,

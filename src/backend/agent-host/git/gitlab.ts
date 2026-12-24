@@ -145,6 +145,9 @@ function effectiveGitlabTarget(
   for (const candidate of [baseEnv?.GITLAB_HOST, baseEnv?.GITLAB_URI]) {
     if (!candidate) continue
     const parsed = parseKnownGitlabHost(candidate)
+    // A port the remote names itself is another server than one on another port.
+    const ownPort = /:\d+$/.exec(remote.glabHost)?.[0]
+    if (ownPort && parsed?.hostPort !== `${remote.host}${ownPort}`) continue
     if (parsed && parsed.host === remote.host) {
       const trimmed = candidate.trim().replace(/\/+$/, '')
       const repoOrigin = parsed.webOrigin ?? `https://${parsed.host}`
@@ -185,6 +188,58 @@ export function listBranchMergeRequestsArgs(
   ]
 }
 
+/** Arguments for read-only `glab mr view` fetching full single-MR details for `iid` on `remote`. */
+export function viewMergeRequestArgs(
+  remote: GitLabRepository,
+  iid: number,
+  baseEnv?: NodeJS.ProcessEnv,
+): string[] {
+  if (!Number.isSafeInteger(iid) || iid < 1) {
+    throw new LocalizedError({ key: 'git.unexpected.mergeRequestObject' })
+  }
+  const { repoOrigin } = effectiveGitlabTarget(remote, baseEnv)
+  return ['mr', 'view', String(iid), '--output=json', `--repo=${repoOrigin}/${remote.projectPath}`]
+}
+
+/**
+ * Checks whether a single-MR JSON payload matches the expected `iid` and carries a safe GitLab MR
+ * URL when `web_url` is present.
+ */
+export function isMatchingMergeRequestPayload(raw: unknown, expectedIid: number): raw is Json {
+  if (!isObject(raw)) return false
+  const iid = positiveInt(raw.iid)
+  if (raw.iid !== undefined && raw.iid !== null && iid === null) return false
+  if (iid !== null && iid !== expectedIid) return false
+  const rawUrl = text(raw.web_url).trim()
+  if (rawUrl) {
+    const parts = parseMergeRequestUrl(rawUrl)
+    if (!parts || parts.number !== expectedIid) return false
+    return true
+  }
+  return iid === expectedIid
+}
+
+/** True when a GitLab MR payload explicitly includes a `head_pipeline` or `pipeline` field. */
+export function hasMergeRequestPipelineField(raw: Json): boolean {
+  return (
+    ('head_pipeline' in raw && raw.head_pipeline !== undefined) ||
+    ('pipeline' in raw && raw.pipeline !== undefined)
+  )
+}
+
+/** Merges a full single-MR payload from `glab mr view` onto its list entry from `glab mr list`. */
+export function mergeMergeRequestPayloads(listItem: Json, viewItem: Json): Json {
+  const merged: Json = { ...listItem }
+  if (hasMergeRequestPipelineField(viewItem)) {
+    delete merged.head_pipeline
+    delete merged.pipeline
+  }
+  for (const [key, value] of Object.entries(viewItem)) {
+    if (value !== undefined) merged[key] = value
+  }
+  return merged
+}
+
 /** Parses a GitLab merge request web URL, supporting custom ports and multi-level nested subgroups. */
 export function parseMergeRequestUrl(
   url: string,
@@ -208,6 +263,33 @@ export function parseMergeRequestUrl(
   return { owner, repo, number }
 }
 
+/**
+ * The project's path as the API takes it. On a server that lives below a path of its host the web
+ * URL starts with that path too, so GitLab's own reference (`group/app!5`) goes first.
+ */
+function referencedProject(
+  raw: Json,
+  parts: { owner: string; repo: string; number: number },
+): { owner: string; repo: string } {
+  const references = isObject(raw.references) ? raw.references : null
+  const match = /^(.+)\/([^/]+)!(\d+)$/.exec(references ? text(references.full) : '')
+  if (!match || Number(match[3]) !== parts.number) return parts
+  const [, owner, repo] = match as unknown as [string, string, string]
+  return `/${parts.owner}/${parts.repo}`.endsWith(`/${owner}/${repo}`) ? { owner, repo } : parts
+}
+
+/** Whether `pr` is a merge request of the project `remote` names. */
+export function isProjectOf(
+  remote: GitLabRepository,
+  pr: Pick<PullRequest, 'url' | 'owner' | 'repo'>,
+): boolean {
+  const path = remote.projectPath.toLowerCase()
+  // An HTTPS remote has the path its server lives below, as the web URL does.
+  return [pr, parseMergeRequestUrl(pr.url)].some(
+    (one) => one !== null && `${one.owner}/${one.repo}`.toLowerCase() === path,
+  )
+}
+
 function mergeRequestState(json: Json, title: string): PullRequestState {
   switch (text(json.state).toLowerCase()) {
     case 'merged':
@@ -224,49 +306,106 @@ function mergeRequestState(json: Json, title: string): PullRequestState {
   }
 }
 
-function summarizePipeline(raw: unknown): PullRequest['checks'] {
-  if (!isObject(raw)) {
-    return { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] }
-  }
-  const status = text(raw.status).toLowerCase()
-  let outcome: CheckRun['outcome'] | null
-  switch (status) {
-    case 'success':
-      outcome = 'passed'
-      break
-    case 'failed':
-    case 'canceled':
-    case 'cancelled':
-      outcome = 'failed'
-      break
-    case 'running':
-    case 'pending':
-    case 'created':
-    case 'waiting_for_resource':
-    case 'preparing':
-    case 'scheduled':
-      outcome = 'pending'
-      break
-    default:
-      outcome = null
-  }
-  if (!outcome) {
-    return { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] }
-  }
+function emptyChecks(unknown = false): PullRequest['checks'] {
+  return unknown
+    ? { state: 'none', unknown: true, passed: 0, failed: 0, pending: 0, runs: [] }
+    : { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] }
+}
+
+function pendingPipelineChecks(raw?: Json | null): PullRequest['checks'] {
   const run: CheckRun = {
     name: 'Pipeline',
-    outcome,
-    url: httpOrHttpsUrl(raw.web_url),
-    startedAt: timeOf(raw.started_at ?? raw.created_at),
-    completedAt: timeOf(raw.finished_at),
+    outcome: 'pending',
+    url: raw ? httpOrHttpsUrl(raw.web_url) : null,
+    startedAt: raw ? timeOf(raw.started_at ?? raw.created_at) : null,
+    completedAt: raw ? timeOf(raw.finished_at) : null,
   }
   return {
-    state: outcome === 'failed' ? 'failing' : outcome === 'pending' ? 'pending' : 'passing',
-    passed: outcome === 'passed' ? 1 : 0,
-    failed: outcome === 'failed' ? 1 : 0,
-    pending: outcome === 'pending' ? 1 : 0,
+    state: 'pending',
+    passed: 0,
+    failed: 0,
+    pending: 1,
     runs: [run],
   }
+}
+
+function pickPipelinePayload(raw: Json): Json | null {
+  const head = isObject(raw.head_pipeline) ? raw.head_pipeline : null
+  const legacy = isObject(raw.pipeline) ? raw.pipeline : null
+  if (head && text(head.status).trim() !== '') return head
+  if (legacy && text(legacy.status).trim() !== '') return legacy
+  return head ?? legacy
+}
+
+function summarizeMergeRequestChecks(
+  raw: Json,
+  state: PullRequestState,
+  pipelineConfirmed: boolean,
+): PullRequest['checks'] {
+  const live = state === 'open' || state === 'draft'
+  const detailed = text(raw.detailed_merge_status).trim().toLowerCase()
+  const pipeline = pickPipelinePayload(raw)
+
+  if (pipeline) {
+    const status = text(pipeline.status).trim().toLowerCase()
+    let outcome: CheckRun['outcome'] | null
+    switch (status) {
+      case 'success':
+        outcome = 'passed'
+        break
+      case 'failed':
+      case 'canceled':
+      case 'cancelled':
+        outcome = 'failed'
+        break
+      case 'running':
+      case 'pending':
+      case 'created':
+      case 'waiting_for_resource':
+      case 'waiting_for_callback':
+      case 'preparing':
+      case 'scheduled':
+      case 'canceling':
+      case 'cancelling':
+        outcome = 'pending'
+        break
+      case 'skipped':
+      case 'manual':
+        return detailed === 'ci_still_running'
+          ? pendingPipelineChecks(pipeline)
+          : emptyChecks(false)
+      default:
+        outcome = null
+    }
+    if (!outcome) {
+      if (detailed === 'ci_still_running') return pendingPipelineChecks(pipeline)
+      return emptyChecks(live)
+    }
+    const run: CheckRun = {
+      name: 'Pipeline',
+      outcome,
+      url: httpOrHttpsUrl(pipeline.web_url),
+      startedAt: timeOf(pipeline.started_at ?? pipeline.created_at),
+      completedAt: timeOf(pipeline.finished_at),
+    }
+    return {
+      state: outcome === 'failed' ? 'failing' : outcome === 'pending' ? 'pending' : 'passing',
+      passed: outcome === 'passed' ? 1 : 0,
+      failed: outcome === 'failed' ? 1 : 0,
+      pending: outcome === 'pending' ? 1 : 0,
+      runs: [run],
+    }
+  }
+
+  if (detailed === 'ci_still_running') {
+    return pendingPipelineChecks()
+  }
+
+  if (!pipelineConfirmed || !hasMergeRequestPipelineField(raw)) {
+    return emptyChecks(live)
+  }
+
+  return emptyChecks(false)
 }
 
 function mergeRequestReview(json: Json): PullRequest['review'] {
@@ -280,35 +419,53 @@ function mergeRequestReview(json: Json): PullRequest['review'] {
   }
 }
 
-function mergeRequestMergeable(json: Json): PullRequest['mergeable'] {
+function mergeRequestMergeable(json: Json, checksUnknown: boolean): PullRequest['mergeable'] {
   if (json.has_conflicts === true) return 'conflicting'
-  const detailed = text(json.detailed_merge_status).toLowerCase()
-  switch (detailed) {
-    case 'conflict':
-      return 'conflicting'
-    case 'mergeable':
-      return 'clean'
-    case 'draft_status':
-    case 'not_approved':
-    case 'ci_must_pass':
-    case 'ci_still_running':
-    case 'discussions_not_resolved':
-    case 'blocked_status':
-    case 'need_rebase':
-    case 'requested_changes':
-    case 'not_open':
-    case 'policies_denied':
-    case 'jira_association_missing':
-    case 'commits_status':
-    case 'approvals_syncing':
-    case 'external_status_checks':
-      return 'blocked'
+  const isDraft = json.draft === true || json.work_in_progress === true
+  const detailed = text(json.detailed_merge_status).trim().toLowerCase()
+  if (detailed) {
+    switch (detailed) {
+      case 'conflict':
+        return 'conflicting'
+      case 'mergeable':
+        return isDraft ? 'blocked' : checksUnknown ? 'unknown' : 'clean'
+      case 'checking':
+      case 'unchecked':
+      case 'preparing':
+      case 'merge_status_checking':
+        return 'unknown'
+      case 'draft_status':
+      case 'not_approved':
+      case 'ci_must_pass':
+      case 'ci_still_running':
+      case 'discussions_not_resolved':
+      case 'blocked_status':
+      case 'broken_status':
+      case 'need_rebase':
+      case 'requested_changes':
+      case 'not_open':
+      case 'policies_denied':
+      case 'jira_association_missing':
+      case 'commits_status':
+      case 'approvals_syncing':
+      case 'external_status_checks':
+      case 'status_checks_must_pass':
+      case 'title_regex':
+      case 'locked_paths':
+      case 'locked_lfs_files':
+      case 'merge_time':
+      case 'security_policy_violations':
+      case 'merge_request_blocked':
+        return 'blocked'
+      default:
+        return 'unknown'
+    }
   }
   switch (text(json.merge_status).toLowerCase()) {
     case 'cannot_be_merged':
       return 'conflicting'
     case 'can_be_merged':
-      return json.draft === true || json.work_in_progress === true ? 'blocked' : 'clean'
+      return isDraft ? 'blocked' : checksUnknown ? 'unknown' : 'clean'
     default:
       return 'unknown'
   }
@@ -325,8 +482,23 @@ function mergeRequestAuthor(value: unknown): PullRequestAuthor | null {
   }
 }
 
+export interface MapMergeRequestOptions {
+  /**
+   * Whether a `null` pipeline field came from an authoritative single-MR payload (`glab mr view`).
+   * Set to `false` when falling back to `glab mr list` so `head_pipeline: null` is not treated as
+   * confirmed no-CI.
+   */
+  pipelineConfirmed?: boolean
+  /** Takes only merge requests from another project, or only those of the project itself. */
+  crossProject?: boolean | null
+}
+
 /** Maps a GitLab REST/glab Merge Request JSON object to Kettu's shared PullRequest model. */
-export function mapMergeRequest(raw: unknown, remote?: GitLabRepository | null): PullRequest {
+export function mapMergeRequest(
+  raw: unknown,
+  remote?: GitLabRepository | null,
+  options?: MapMergeRequestOptions,
+): PullRequest {
   if (!isObject(raw)) {
     throw new LocalizedError({ key: 'git.unexpected.mergeRequestObject' })
   }
@@ -338,25 +510,28 @@ export function mapMergeRequest(raw: unknown, remote?: GitLabRepository | null):
       params: { url: url || '(none)' },
     })
   }
+  const project = referencedProject(raw, parts)
   const iid = positiveInt(raw.iid) ?? parts.number
   const title = text(raw.title)
+  const state = mergeRequestState(raw, title)
   const diffRefs = isObject(raw.diff_refs) ? raw.diff_refs : null
   const headOid = text(raw.sha) || (diffRefs ? text(diffRefs.head_sha) : '') || null
+  const checks = summarizeMergeRequestChecks(raw, state, options?.pipelineConfirmed ?? true)
 
   return {
     provider: 'gitlab',
     url,
-    owner: parts.owner || remote?.namespace || '',
-    repo: parts.repo || remote?.repo || '',
+    owner: project.owner || remote?.namespace || '',
+    repo: project.repo || remote?.repo || '',
     number: iid,
     title,
-    state: mergeRequestState(raw, title),
+    state,
     head: text(raw.source_branch),
     base: text(raw.target_branch),
     headOid,
-    checks: summarizePipeline(raw.head_pipeline ?? raw.pipeline),
+    checks,
     review: mergeRequestReview(raw),
-    mergeable: mergeRequestMergeable(raw),
+    mergeable: mergeRequestMergeable(raw, checks.unknown === true),
     updatedAt: timeOf(raw.updated_at) ?? 0,
     author: mergeRequestAuthor(raw.author),
     createdAt: timeOf(raw.created_at) ?? 0,
@@ -375,6 +550,63 @@ const MR_STATE_PRIORITY: Record<PullRequestState, number> = {
   closed: 0,
 }
 
+export interface BranchMergeRequestEntry {
+  raw: Json
+  mr: PullRequest
+}
+
+/**
+ * Picks the primary merge request entry associated with `branch` from the JSON array returned by
+ * `glab mr list --all --source-branch=... --output=json`, returning both the raw JSON item and
+ * its mapped PullRequest. Prefers open > draft > merged > closed, then most recently updated, then
+ * highest IID.
+ */
+export function pickBranchMergeRequestEntry(
+  raw: unknown,
+  branch: string,
+  remote?: GitLabRepository | null,
+  options?: MapMergeRequestOptions,
+): BranchMergeRequestEntry | null {
+  if (!Array.isArray(raw)) {
+    throw new LocalizedError({ key: 'git.unexpected.mergeRequestList' })
+  }
+  let best: BranchMergeRequestEntry | null = null
+  for (const item of raw) {
+    if (!isObject(item)) continue
+    const sourceBranch = text(item.source_branch)
+    if (sourceBranch && sourceBranch !== branch) continue
+    const [source, target] = [item.source_project_id, item.target_project_id]
+    if (
+      typeof options?.crossProject === 'boolean' &&
+      typeof source === 'number' &&
+      typeof target === 'number' &&
+      (source !== target) !== options.crossProject
+    ) {
+      continue
+    }
+    let candidate: PullRequest
+    try {
+      candidate = mapMergeRequest(item, remote, options)
+    } catch {
+      continue
+    }
+    if (!best) {
+      best = { raw: item, mr: candidate }
+      continue
+    }
+    const priorityDiff = MR_STATE_PRIORITY[candidate.state] - MR_STATE_PRIORITY[best.mr.state]
+    if (
+      priorityDiff > 0 ||
+      (priorityDiff === 0 &&
+        (candidate.updatedAt > best.mr.updatedAt ||
+          (candidate.updatedAt === best.mr.updatedAt && candidate.number > best.mr.number)))
+    ) {
+      best = { raw: item, mr: candidate }
+    }
+  }
+  return best
+}
+
 /**
  * Picks the primary merge request associated with `branch` from the JSON array returned by
  * `glab mr list --all --source-branch=... --output=json`. Prefers open > draft > merged > closed,
@@ -384,36 +616,9 @@ export function pickBranchMergeRequest(
   raw: unknown,
   branch: string,
   remote?: GitLabRepository | null,
+  options?: MapMergeRequestOptions,
 ): PullRequest | null {
-  if (!Array.isArray(raw)) {
-    throw new LocalizedError({ key: 'git.unexpected.mergeRequestList' })
-  }
-  let best: PullRequest | null = null
-  for (const item of raw) {
-    if (!isObject(item)) continue
-    const sourceBranch = text(item.source_branch)
-    if (sourceBranch && sourceBranch !== branch) continue
-    let candidate: PullRequest
-    try {
-      candidate = mapMergeRequest(item, remote)
-    } catch {
-      continue
-    }
-    if (!best) {
-      best = candidate
-      continue
-    }
-    const priorityDiff = MR_STATE_PRIORITY[candidate.state] - MR_STATE_PRIORITY[best.state]
-    if (
-      priorityDiff > 0 ||
-      (priorityDiff === 0 &&
-        (candidate.updatedAt > best.updatedAt ||
-          (candidate.updatedAt === best.updatedAt && candidate.number > best.number)))
-    ) {
-      best = candidate
-    }
-  }
-  return best
+  return pickBranchMergeRequestEntry(raw, branch, remote, options)?.mr ?? null
 }
 
 export type GlabFailureReason = 'not-installed' | 'signed-out' | 'transient' | 'failed'

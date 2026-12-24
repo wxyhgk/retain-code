@@ -11,6 +11,7 @@ import {
   isProviderProtocol,
   parseBalanceJsonPath,
   sanitizePresetIconSvg,
+  type ModelEdits,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
@@ -23,10 +24,21 @@ import {
   type ProviderPresetModel,
   type ProviderPresetRoute,
 } from '@shared/providers'
+import {
+  MODEL_EDIT_FIELDS,
+  fieldValues,
+  modelEdits,
+  sameField,
+  withField,
+  withModelEdits,
+} from '@shared/model-edits'
+import { ticksNewModel } from '@shared/provider-new-models'
+import { hostFetch } from '../network'
 import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
-import type { Fetch } from '../system/proxy-fetch'
+import type { Fetch } from '../../../common/node/proxy-fetch'
 import { readLimited } from '../install/registry'
+import { withPublicContext } from './model-facts'
 import bundledPresets from './presets.json'
 
 export const PROVIDERS_MANIFEST_URL = 'https://download.kettu.sh/providers.json'
@@ -359,6 +371,20 @@ function readPreset(value: unknown): ProviderPreset | null {
     preset.zhDescription = value.zhDescription.trim()
   }
   if (
+    typeof value.endpointHint === 'string' &&
+    value.endpointHint.trim().length > 0 &&
+    value.endpointHint.length <= 256
+  ) {
+    preset.endpointHint = value.endpointHint.trim()
+  }
+  if (
+    typeof value.zhEndpointHint === 'string' &&
+    value.zhEndpointHint.trim().length > 0 &&
+    value.zhEndpointHint.length <= 256
+  ) {
+    preset.zhEndpointHint = value.zhEndpointHint.trim()
+  }
+  if (
     typeof value.consoleName === 'string' &&
     value.consoleName.trim().length > 0 &&
     value.consoleName.length <= 128
@@ -510,7 +536,7 @@ export async function fetchProviderManifest(
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let response: Response
   try {
-    response = await (options.fetch ?? fetch)(url, {
+    response = await (options.fetch ?? hostFetch)(url, {
       signal,
       redirect: 'error',
       ...(options.userAgent ? { headers: { 'User-Agent': options.userAgent } } : {}),
@@ -537,6 +563,30 @@ export function loadBundledProviderManifest(): ProviderPresetManifest {
     return { sequence: 1, updatedAt: '', pricesAsOf: '', presets: [] }
   }
   return parsed
+}
+
+const UPDATED_AT_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
+
+/** When a list was made, or null for a text that is not an ISO 8601 date or time with its zone. */
+function manifestTime(manifest: ProviderPresetManifest): number | null {
+  const at = UPDATED_AT_RE.test(manifest.updatedAt) ? Date.parse(manifest.updatedAt) : NaN
+  return Number.isNaN(at) ? null : at
+}
+
+/**
+ * Whether the cached list is used over the bundled one: when its `updatedAt` is the same or later.
+ * Their sequences cannot tell, since served and bundled lists are counted differently. A cached
+ * list without a readable date cannot be shown to be as new and gives way; one with such a date is
+ * used over a bundled list without.
+ */
+export function cachedManifestWins(
+  cached: ProviderPresetManifest,
+  bundled: ProviderPresetManifest,
+): boolean {
+  const cachedAt = manifestTime(cached)
+  const bundledAt = manifestTime(bundled)
+  return cachedAt !== null && (bundledAt === null || cachedAt >= bundledAt)
 }
 
 export function presetModelsToProviderModels(
@@ -610,6 +660,20 @@ export function inferPresetRoute(
   return null
 }
 
+/** An edited model with what the preset says now about the fields the user did not edit. */
+function withPreset(current: ProviderModel, preset: ProviderPresetModel): ProviderModel {
+  const edits: ModelEdits = { ...modelEdits(current) }
+  let next = { ...current }
+  for (const field of MODEL_EDIT_FIELDS) {
+    if (edits[field] === 'maybe' && sameField(current, preset, field)) edits[field] = false
+    if (!edits[field]) next = withField(next, field, structuredClone(preset))
+    else next.reported = { ...next.reported, ...structuredClone(fieldValues(preset, field)) }
+  }
+  if (preset.maxOutputTokens !== undefined) next.maxOutputTokens = preset.maxOutputTokens
+  if (preset.protocols !== undefined) next.protocols = [...preset.protocols]
+  return withPublicContext(withModelEdits(next, edits))
+}
+
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
  * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
@@ -618,7 +682,7 @@ export function inferPresetRoute(
 export function mergePresetIntoProvider(
   provider: ModelProvider,
   preset: ProviderPreset,
-  options?: { endpointsModified?: boolean; modelsOnly?: boolean },
+  options?: { endpointsModified?: boolean; modelsOnly?: boolean; now?: number },
 ): {
   changed: boolean
   endpoints: ProviderEndpoints
@@ -640,10 +704,13 @@ export function mergePresetIntoProvider(
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
+  // Addresses of the user's own stay as they are: the preset's would point the rest elsewhere.
   const endpoints: ProviderEndpoints = options?.modelsOnly
     ? { ...provider.endpoints }
     : preserveExistingEndpoints
-      ? { ...targetBaseEndpoints, ...provider.endpoints }
+      ? options?.endpointsModified === true
+        ? { ...provider.endpoints }
+        : { ...targetBaseEndpoints, ...provider.endpoints }
       : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))
@@ -654,22 +721,31 @@ export function mergePresetIntoProvider(
     handled.add(presetModel.id)
     const current = existingById.get(presetModel.id)
     if (!current) {
-      merged.push({
-        ...presetModel,
-        enabled: false,
-        source: 'preset',
-      })
+      merged.push(
+        withPublicContext({
+          ...presetModel,
+          enabled: ticksNewModel(provider, presetModel.id),
+          source: 'preset',
+          isNew: true,
+          newSince: options?.now ?? Date.now(),
+        }),
+      )
     } else if (current.userModified) {
-      merged.push(current)
+      merged.push(withPreset(current, presetModel))
     } else {
-      merged.push({
-        ...presetModel,
-        enabled: current.enabled,
-        source: current.source,
-        ...(current.missingUpstream !== undefined
-          ? { missingUpstream: current.missingUpstream }
-          : {}),
-      })
+      const { isNew, newSince, missingUpstream, missingSince } = current
+      merged.push(
+        withPublicContext({
+          ...presetModel,
+          enabled: current.enabled,
+          source: current.source,
+          ...(current.priceCleared ? { price: null, priceCleared: true } : {}),
+          ...(isNew !== undefined ? { isNew } : {}),
+          ...(newSince !== undefined ? { newSince } : {}),
+          ...(missingUpstream !== undefined ? { missingUpstream } : {}),
+          ...(missingSince !== undefined ? { missingSince } : {}),
+        }),
+      )
     }
   }
   for (const model of provider.models) {

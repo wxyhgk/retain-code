@@ -2,6 +2,9 @@ import { writeLog } from '@shared/log/process-log'
 
 export type LogLevel = 'info' | 'warn' | 'error'
 
+/** What a part of the hosts takes to write to the log. */
+export type LogFn = (level: LogLevel, message: string) => void
+
 function write(level: LogLevel, source: string, message: string, data?: LogData): void {
   writeLog(level, source, message, data)
 }

@@ -22,10 +22,11 @@ import { QUIT_REASON } from '../system/process-tree'
 import { followsRegistry } from '../install/registry'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from '../install/uvx-install'
 import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
-import { sameVersion, unhashed } from './versions'
+import type { Harness } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { sameVersion } from './slot'
+import { unhashed } from './program'
 
 export class AutoUpdates {
   constructor(
@@ -41,7 +42,10 @@ export class AutoUpdates {
       | 'runProgram'
     >,
     private readonly core: AgentCore,
-    private readonly parts: Pick<AgentParts, 'detection' | 'status' | 'versions'>,
+    private readonly parts: Pick<
+      AgentParts,
+      'detection' | 'installs' | 'status' | 'updateChecks' | 'versions'
+    >,
   ) {}
 
   /**
@@ -78,7 +82,7 @@ export class AutoUpdates {
     try {
       const found = await (this.deps.fetchLatest ?? fetchLatest)({
         npm,
-        env: this.deps.env.agentEnv(),
+        env: await this.parts.installs.network.toolEnv(h.def.id),
         platform: this.deps.platform,
         cwd: os.homedir(),
         timeoutMs: this.core.timings.updateViewMs,
@@ -124,7 +128,8 @@ export class AutoUpdates {
             )
           }
         }
-        await this.learnTargetCli(h)
+        if (this.parts.versions.updateChecksOn() || this.parts.updateChecks.updateCheckAll)
+          await this.learnTargetCli(h)
         await this.parts.detection.detect(h)
         const after = this.parts.versions.ownVersion(h)
         if (before && after && before !== after && this.parts.versions.automatic(h)) {
@@ -252,7 +257,7 @@ export class AutoUpdates {
           npm: adapter.npm,
           nodeVersion: adapter.nodeVersion,
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.parts.installs.network.toolEnv(harnessId),
           timeoutMs,
           signal,
           onOutput,
@@ -274,7 +279,8 @@ export class AutoUpdates {
           ...(entry.args ? { args: entry.args } : {}),
           ...(entry.bare ? { bare: true as const } : {}),
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.parts.installs.network.toolEnv(harnessId),
+          fetch: this.parts.installs.network.fetchFor(harnessId),
           timeoutMs,
           signal,
           onOutput,
@@ -297,13 +303,13 @@ export class AutoUpdates {
       case 'uvx': {
         const uvx = h.detection?.state === 'available' ? h.detection.spec?.command : null
         if (!uvx || launch.kind !== 'uvx') throw invalidParams(t('agent.update.none', { agent }))
-        const args = uvxFetchArgs(launch.package, target.version)
+        const args = uvxFetchArgs(launch.package, target.version, launch.with)
         diagnostics.event(harnessId, 'update', formatCommand({ command: 'uvx', args }, platform))
         const result = await (this.deps.runProgram ?? runProgram)({
           program: uvx,
           args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
+          env: await this.parts.installs.network.toolEnv(harnessId),
           platform,
           timeoutMs,
           signal,

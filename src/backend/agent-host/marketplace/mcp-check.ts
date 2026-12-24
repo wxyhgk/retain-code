@@ -4,16 +4,22 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ErrorCode,
+  ListToolsResultSchema,
+  McpError,
+  ResultSchema,
+} from '@modelcontextprotocol/sdk/types.js'
 import { runOf, type MarketServer } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../../../common/node/find-command'
+import { hostFetch } from '../network'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
-import { resolveMcpReference } from './servers'
+import { resolveMcpValue } from './servers'
 
 interface CheckOptions {
   env: Env
@@ -24,6 +30,8 @@ interface CheckOptions {
   bearer?: string
   fetch?: typeof fetch
   publicFetch?: typeof fetch
+  /** The server is at the address on this computer that its plugin declares. */
+  declaredLocal?: boolean
   /** Every tool the server listed, once all pages were read. */
   listed?(tools: readonly unknown[]): void
 }
@@ -53,12 +61,15 @@ export async function checkMcp(
       sensitive.add(value)
       values[item.name] = (item.prefix ?? '') + value
     } else {
-      const resolved = resolveMcpReference(item.value, options.env, options.platform)
+      const resolved = resolveMcpValue(server, item.value, keys, options)
+      if (resolved.missingSecret) return resultError('missing-variable', resolved.missingSecret)
       if (resolved.missing) return resultError('missing-variable', resolved.missing)
       if (resolved.value !== item.value) sensitive.add(resolved.value)
       values[item.name] = resolved.value
     }
   }
+
+  for (const value of keys.values()) sensitive.add(value)
 
   let stderr = ''
   let httpStatus: number | undefined
@@ -107,8 +118,8 @@ export async function checkMcp(
       const address = new URL(spec.url)
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
-      const allowLocalFetch = allowsLocalMcpFetch(server)
-      const localFetch = options.fetch ?? fetch
+      const allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
+      const localFetch = options.fetch ?? hostFetch
       const publicFetch =
         options.publicFetch ??
         createPublicFetch({ env: () => options.env, platform: options.platform })
@@ -177,11 +188,15 @@ export async function checkMcp(
         let cursor: string | undefined
         const seen = new Set<string>()
         do {
-          const page = await client.listTools(cursor ? { cursor } : undefined, {
-            timeout: timeout + 1000,
-            signal,
-          })
-          listed.push(...page.tools)
+          const answer = await client.request(
+            { method: 'tools/list', ...(cursor ? { params: { cursor } } : {}) },
+            ResultSchema,
+            { timeout: timeout + 1000, signal },
+          )
+          const page = ListToolsResultSchema.parse(answer)
+          // As the server wrote them, which is what the router compares and hands to agents: the
+          // parsed ones lack a parameter named `__proto__`.
+          listed.push(...(answer.tools as unknown[]))
           cursor = page.nextCursor
           if (cursor && seen.has(cursor)) throw new Error('MCP tools pagination repeated a cursor')
           if (cursor) seen.add(cursor)

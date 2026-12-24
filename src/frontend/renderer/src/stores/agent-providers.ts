@@ -2,28 +2,49 @@
 
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, HostParams, HostResult } from '@shared/agent-host'
 import {
   hasUsableBoundProvider,
+  moveProviderRefs,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
   type AgentDefaultProviderChoice,
   type AgentProviderBinding,
+  type AgentProviderBindingUpdateInput,
+  type AgentProviderSelectionInput,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import {
+  HostMutationQueue,
+  applyAgentOfficialDisabled,
+  applyAgentProviderBindingPatch,
+  applyAgentProviderToggle,
+  mergeAgentProviderSelections,
+  planAgentProviderToggleRpc,
+} from '@shared/provider-mutation-queue'
+import {
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderBalance,
+  type ProviderProtocol,
+} from '@shared/providers'
 import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt, type HostRequest } from '@renderer/lib/host'
 import { openProviderSettings, openSettings } from './view'
 
 export interface HostProviderState {
   providers: ModelProvider[]
   configs: Partial<Record<AgentId, AgentProvidersConfig>>
+  /** The host sent both lists. Until then what they lack is unknown, not empty or off. */
   loaded: boolean
   loading: boolean
+  /** Why the last read failed. */
+  error?: string | null
+  /** The host runs a version from before it answered these reads. */
+  unsupported?: boolean
 }
 
 const EMPTY_CONFIG: AgentProvidersConfig = { bindings: [] }
@@ -33,10 +54,37 @@ const EMPTY_HOST_STATE: HostProviderState = {
   configs: {},
   loaded: false,
   loading: false,
+  error: null,
+  unsupported: false,
 }
 
+const LOCAL_HOST_KEY = '__local__'
+
+export const AGENT_OFFICIAL_ROW_ID = '__official__'
+
 function hostKey(hostId: string | null): string {
-  return hostId ?? '__local__'
+  return hostId ?? LOCAL_HOST_KEY
+}
+
+function hostIdFromKey(key: string): string | null {
+  return key === LOCAL_HOST_KEY ? null : key
+}
+
+export function providerMutationHostKey(hostId: string | null): string {
+  return hostKey(hostId)
+}
+
+/** Reads a host's provider state slice from `useAgentProvidersStore` without allocating. */
+export function hostProviderStateOf(
+  byHost: Record<string, HostProviderState>,
+  hostId: string | null,
+): HostProviderState | undefined {
+  return byHost[hostKey(hostId)]
+}
+
+/** Synchronously reads a host's current provider state slice for non-React store subscribers. */
+export function getHostProviderState(hostId: string | null): HostProviderState | undefined {
+  return hostProviderStateOf(useAgentProvidersStore.getState().byHost, hostId)
 }
 
 /** Whether `agent`'s official/native source is disabled via its status or loaded host configs. */
@@ -50,6 +98,18 @@ export function isAgentOfficialDisabled(
     supportsModelProviders(agent.harnessId) &&
     byHost[hostKey(hostId)]?.configs[agent.id]?.officialDisabled === true
   )
+}
+
+/**
+ * Whether the agent's official source is off as Settings shows it: by the host's provider
+ * settings once they were read, until then by what the agent's own status says.
+ */
+export function officialSourceOff(
+  state: Pick<HostProviderState, 'loaded'> & { config: AgentProvidersConfig },
+  agent: Pick<AgentStatus, 'harnessId' | 'officialDisabled'>,
+): boolean {
+  if (!supportsModelProviders(agent.harnessId)) return false
+  return state.loaded ? state.config.officialDisabled === true : agent.officialDisabled === true
 }
 
 /**
@@ -96,7 +156,10 @@ export function withOfficialDisabledAgents(
 interface AgentProvidersStore {
   byHost: Record<string, HostProviderState>
   recentByScope: Record<string, string[]>
+  pendingByScope: Record<string, Readonly<Record<string, number>>>
 }
+
+const EMPTY_PENDING: Readonly<Record<string, number>> = {}
 
 const RECENT_STORAGE_KEY = 'kettu.modelMenuRecent.v1'
 const MAX_RECENT_PER_AGENT = 24
@@ -131,10 +194,165 @@ function recentScopeKey(hostId: string | null, agentId: AgentId): string {
   return `${hostKey(hostId)}:${agentId}`
 }
 
+/** Keeps the order of recent models when one of the host's providers gets another id. */
+function moveRecentModels(
+  hostId: string | null,
+  { fromId, toId }: { fromId: string; toId: string },
+): void {
+  const { recentByScope: before } = useAgentProvidersStore.getState()
+  const own = Object.entries(before).filter(([scope]) => scope.startsWith(`${hostKey(hostId)}:`))
+  const moved = moveProviderRefs(Object.fromEntries(own), fromId, toId)
+  const recentByScope = { ...before, ...moved }
+  useAgentProvidersStore.setState({ recentByScope })
+  saveRecentMap(recentByScope)
+}
+
 export const useAgentProvidersStore = create<AgentProvidersStore>()(() => ({
   byHost: {},
   recentByScope: loadRecentMap(),
+  pendingByScope: {},
 }))
+
+interface ProvidersStoreBridge {
+  getProvider: (hostId: string | null, providerId: string) => ModelProvider | undefined
+  onProviderChange: (hostId: string | null, provider: ModelProvider) => void
+}
+
+let providersStoreBridge: ProvidersStoreBridge | null = null
+
+export function attachProvidersStoreBridge(bridge: ProvidersStoreBridge): void {
+  providersStoreBridge = bridge
+}
+
+function upsertModelProvider(list: readonly ModelProvider[], next: ModelProvider): ModelProvider[] {
+  const idx = list.findIndex((item) => item.id === next.id)
+  if (idx < 0) return [...list, next]
+  const copy = [...list]
+  copy[idx] = next
+  return copy
+}
+
+export function syncHostModelProviderRemoved(hostId: string | null, providerId: string): void {
+  const key = hostKey(hostId)
+  useAgentProvidersStore.setState((state) => {
+    const prev = state.byHost[key]
+    if (!prev || !prev.providers.some((item) => item.id === providerId)) return state
+    return {
+      byHost: {
+        ...state.byHost,
+        [key]: {
+          ...prev,
+          providers: prev.providers.filter((item) => item.id !== providerId),
+        },
+      },
+    }
+  })
+}
+
+export function syncHostModelProviderBalance(
+  hostId: string | null,
+  providerId: string,
+  balance: ProviderBalance | null,
+): void {
+  const key = hostKey(hostId)
+  useAgentProvidersStore.setState((state) => {
+    const prev = state.byHost[key]
+    if (!prev || !prev.providers.some((item) => item.id === providerId)) return state
+    return {
+      byHost: {
+        ...state.byHost,
+        [key]: {
+          ...prev,
+          providers: prev.providers.map((item) =>
+            item.id === providerId ? { ...item, balance } : item,
+          ),
+        },
+      },
+    }
+  })
+}
+
+/** Shared per-(host, provider) mutation queue coordinating `useProvidersStore` and `useAgentProvidersStore`. */
+export const providerMutationQueue = new HostMutationQueue<ModelProvider>({
+  getBaseline: (hKey, providerId) => {
+    const hostId = hostIdFromKey(hKey)
+    const fromLibrary = providersStoreBridge?.getProvider(hostId, providerId)
+    if (fromLibrary) return fromLibrary
+    return useAgentProvidersStore
+      .getState()
+      .byHost[hKey]?.providers.find((item) => item.id === providerId)
+  },
+  onStateChange: (hKey, _providerId, next) => {
+    const hostId = hostIdFromKey(hKey)
+    providersStoreBridge?.onProviderChange(hostId, next)
+    useAgentProvidersStore.setState((state) => {
+      const prev = state.byHost[hKey]
+      if (!prev || (!prev.loaded && !prev.providers.some((item) => item.id === next.id))) {
+        return state
+      }
+      return {
+        byHost: {
+          ...state.byHost,
+          [hKey]: {
+            ...prev,
+            providers: upsertModelProvider(prev.providers, next),
+          },
+        },
+      }
+    })
+  },
+})
+
+const agentConfigQueue = new HostMutationQueue<AgentProvidersConfig>({
+  // An agent missing from a host's answer has no settings; before the answer nothing is known.
+  getBaseline: (hKey, agentId) => {
+    const state = useAgentProvidersStore.getState().byHost[hKey]
+    return state?.configs[agentId as AgentId] ?? (state?.loaded ? EMPTY_CONFIG : undefined)
+  },
+  onStateChange: (hKey, agentId, next) => {
+    useAgentProvidersStore.setState((state) => {
+      const prev = state.byHost[hKey] ?? EMPTY_HOST_STATE
+      return {
+        byHost: {
+          ...state.byHost,
+          [hKey]: {
+            ...prev,
+            configs: { ...prev.configs, [agentId as AgentId]: next },
+          },
+        },
+      }
+    })
+  },
+  onPendingChange: (hKey, agentId, pendingCounts) => {
+    const scope = `${hKey}:${agentId}`
+    useAgentProvidersStore.setState((state) => {
+      const nextPending = { ...state.pendingByScope }
+      if (Object.keys(pendingCounts).length === 0) {
+        if (!(scope in nextPending)) return state
+        delete nextPending[scope]
+      } else {
+        nextPending[scope] = pendingCounts
+      }
+      return { pendingByScope: nextPending }
+    })
+  },
+})
+
+function hostRequestFor(hostId: string | null, requestFn?: HostRequest): HostRequest {
+  if (requestFn) return requestFn
+  return (method, params) => hostAt(hostId, method, params)
+}
+
+export function useAgentProviderPendingRows(
+  hostId: string | null,
+  agentId: AgentId | null | undefined,
+): Readonly<Record<string, number>> {
+  return useAgentProvidersStore((state) =>
+    agentId
+      ? (state.pendingByScope[recentScopeKey(hostId, agentId)] ?? EMPTY_PENDING)
+      : EMPTY_PENDING,
+  )
+}
 
 const EMPTY_RECENT: readonly string[] = []
 
@@ -175,8 +393,7 @@ export interface UsableBoundProvider {
   protocol: ProviderProtocol
 }
 
-/** Lists an agent's bound providers whose resolved route is usable (direct or converted). */
-export function usableBoundProvidersFor(
+function routableBoundProviders(
   agent: AgentId | HarnessId,
   config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
   providers: readonly ModelProvider[],
@@ -195,15 +412,111 @@ export function usableBoundProvidersFor(
   return out
 }
 
+/** Lists an agent's bound providers that offer models over a usable route (direct or converted). */
+export function usableBoundProvidersFor(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly ModelProvider[],
+): UsableBoundProvider[] {
+  return routableBoundProviders(agent, config, providers).filter(
+    ({ provider }) => !providerModelsCleared(provider),
+  )
+}
+
+/** Lists the bound providers whose models the user unticked, which menus link to instead. */
+export function clearedBoundProvidersFor(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly ModelProvider[],
+): ModelProvider[] {
+  return routableBoundProviders(agent, config, providers)
+    .map(({ provider }) => provider)
+    .filter((provider) => !provider.disabled && providerModelsCleared(provider))
+}
+
+/** Toggles a single provider binding serially against the latest confirmed agent config. */
+export function toggleAgentProvider(
+  hostId: string | null,
+  agentId: AgentId,
+  providerId: string,
+  enabled: boolean,
+  requestFn?: HostRequest,
+): Promise<AgentProvidersConfig> {
+  const call = hostRequestFor(hostId, requestFn)
+  return agentConfigQueue.enqueue(hostKey(hostId), agentId, {
+    itemKey: providerId,
+    initialBaseline: EMPTY_CONFIG,
+    applyOptimistic: (base) => applyAgentProviderToggle(base, providerId, enabled),
+    execute: (base) => {
+      const plan = planAgentProviderToggleRpc(base ?? EMPTY_CONFIG, providerId, enabled)
+      switch (plan.kind) {
+        case 'updateBinding':
+          return call('agentProviders.updateBinding', { agentId, binding: plan.binding })
+        case 'setSelected':
+          return call('agentProviders.setSelected', { agentId, selections: plan.selections })
+        case 'disconnect':
+          return call('agentProviders.disconnect', { agentId, providerId: plan.providerId })
+      }
+    },
+  })
+}
+
+/** Updates a single provider binding's fields serially against the latest confirmed agent config. */
+export function patchAgentProviderBinding(
+  hostId: string | null,
+  agentId: AgentId,
+  providerId: string,
+  patch: Omit<AgentProviderBindingUpdateInput, 'providerId'>,
+  requestFn?: HostRequest,
+): Promise<AgentProvidersConfig> {
+  const call = hostRequestFor(hostId, requestFn)
+  return agentConfigQueue.enqueue(hostKey(hostId), agentId, {
+    itemKey: providerId,
+    initialBaseline: EMPTY_CONFIG,
+    applyOptimistic: (base) => applyAgentProviderBindingPatch(base, providerId, patch),
+    execute: () =>
+      call('agentProviders.updateBinding', {
+        agentId,
+        binding: {
+          providerId,
+          ...patch,
+        },
+      }),
+  })
+}
+
+/** Merges requested selections onto the latest confirmed bindings and writes them serially. */
+export function bindAgentProvidersSelection(
+  hostId: string | null,
+  agentId: AgentId,
+  selections: readonly AgentProviderSelectionInput[],
+  requestFn?: HostRequest,
+): Promise<AgentProvidersConfig> {
+  const call = hostRequestFor(hostId, requestFn)
+  return agentConfigQueue.enqueue(hostKey(hostId), agentId, {
+    initialBaseline: EMPTY_CONFIG,
+    execute: (base) =>
+      call('agentProviders.setSelected', {
+        agentId,
+        selections: mergeAgentProviderSelections((base ?? EMPTY_CONFIG).bindings, selections),
+      }),
+  })
+}
+
 /** Toggles whether an agent's official/native source is disabled and updates local store state. */
-export async function setAgentOfficialDisabled(
+export function setAgentOfficialDisabled(
   hostId: string | null,
   agentId: AgentId,
   disabled: boolean,
+  requestFn?: HostRequest,
 ): Promise<AgentProvidersConfig> {
-  const next = await hostAt(hostId, 'agentProviders.setOfficialDisabled', { agentId, disabled })
-  setAgentProviderConfig(hostId, agentId, next)
-  return next
+  const call = hostRequestFor(hostId, requestFn)
+  return agentConfigQueue.enqueue(hostKey(hostId), agentId, {
+    itemKey: AGENT_OFFICIAL_ROW_ID,
+    initialBaseline: EMPTY_CONFIG,
+    applyOptimistic: (base) => applyAgentOfficialDisabled(base, disabled),
+    execute: () => call('agentProviders.setOfficialDisabled', { agentId, disabled }),
+  })
 }
 
 /** Remembers the last picked provider/official model per agent so new sessions reuse it. */
@@ -213,8 +526,18 @@ export async function rememberAgentModelSelection(
   choice: AgentDefaultProviderChoice,
 ): Promise<void> {
   try {
-    const next = await hostAt(hostId, 'agentProviders.setDefault', { agentId, choice })
-    setAgentProviderConfig(hostId, agentId, next)
+    await agentConfigQueue.enqueue(hostKey(hostId), agentId, {
+      applyOptimistic: (base) => {
+        if (
+          choice.kind === 'provider' &&
+          !base.bindings.some((binding) => binding.providerId === choice.providerId)
+        ) {
+          return base
+        }
+        return { ...base, defaultSelection: choice }
+      },
+      execute: () => hostAt(hostId, 'agentProviders.setDefault', { agentId, choice }),
+    })
   } catch {
     // Ignore transient errors or older hosts.
   }
@@ -233,38 +556,100 @@ function updateHostState(
   }))
 }
 
-/** 加载主机的全部静态模型服务商与各智能体绑定配置。 */
-export async function loadHostModelProviders(hostId: string | null): Promise<void> {
+/** Asks the host for one of its lists; an answer of another shape counts as a failed read. */
+async function readShaped<M extends 'providers.list' | 'agentProviders.listAll'>(
+  hostId: string | null,
+  method: M,
+  shaped: (answer: unknown) => boolean,
+): Promise<HostResult<M>> {
+  const answer = await hostAt(hostId, method, undefined as HostParams<M>)
+  if (!shaped(answer)) throw new Error(`Unexpected answer to ${method}`)
+  return answer
+}
+
+const hostReads = new Map<string, Promise<void>>()
+
+/**
+ * Reads a host's model providers and each agent's bindings. A read under way is shared; `force`
+ * replaces it, as after a reconnect, and its late reply is dropped.
+ */
+export function loadHostModelProviders(
+  hostId: string | null,
+  options?: { force?: boolean },
+): Promise<void> {
   const key = hostKey(hostId)
-  if (useAgentProvidersStore.getState().byHost[key]?.loading) return
+  const existing = hostReads.get(key)
+  if (existing && !options?.force) return existing
+  const providersToken = providerMutationQueue.beginHostRead(key, 'agent-providers')
+  const configsToken = agentConfigQueue.beginHostRead(key)
   updateHostState(hostId, (prev) => ({ ...prev, loading: true }))
-  try {
-    const [providersRes, configsRes] = await Promise.allSettled([
-      hostAt(hostId, 'providers.list', undefined),
-      hostAt(hostId, 'agentProviders.listAll', undefined),
-    ])
+  const run: Promise<void> = Promise.allSettled([
+    readShaped(hostId, 'providers.list', Array.isArray),
+    readShaped(
+      hostId,
+      'agentProviders.listAll',
+      (answer) => typeof answer === 'object' && answer !== null,
+    ),
+  ]).then(([providersRes, configsRes]) => {
+    if (hostReads.get(key) !== run) return
+    hostReads.delete(key)
+    const failures = [providersRes, configsRes].flatMap((res) =>
+      res.status === 'rejected' ? [res.reason as unknown] : [],
+    )
     updateHostState(hostId, (prev) => ({
-      providers: providersRes.status === 'fulfilled' ? providersRes.value : prev.providers,
-      configs: configsRes.status === 'fulfilled' ? configsRes.value : prev.configs,
-      loaded: true,
+      providers:
+        providersRes.status === 'fulfilled'
+          ? (providerMutationQueue.mergeHostReadList(
+              key,
+              providersToken,
+              prev.providers,
+              providersRes.value,
+              (p) => p.id,
+            ) ?? prev.providers)
+          : prev.providers,
+      configs:
+        configsRes.status === 'fulfilled'
+          ? (agentConfigQueue.mergeHostReadMap(key, configsToken, prev.configs, configsRes.value) ??
+            prev.configs)
+          : prev.configs,
+      loaded: prev.loaded || failures.length === 0,
       loading: false,
+      error: failures.length > 0 ? errorMessage(failures[0]) : null,
+      unsupported: failures.some((failure) => errorCode(failure) === 'unknown_method'),
     }))
-  } catch {
-    updateHostState(hostId, (prev) => ({ ...prev, loaded: true, loading: false }))
-  }
+  })
+  hostReads.set(key, run)
+  return run
 }
 
 export function ensureHostModelProviders(hostId: string | null): void {
   const current = useAgentProvidersStore.getState().byHost[hostKey(hostId)]
-  if (!current || (!current.loaded && !current.loading)) {
+  if (!current || (!current.loaded && !current.loading && !current.unsupported)) {
     void loadHostModelProviders(hostId)
   }
 }
 
+/** A connection to the host opened: what was read before it, or failed to be, is read again. */
+export async function agentProvidersHostOpened(hostId: string): Promise<void> {
+  if (!getHostProviderState(hostId)) return
+  await loadHostModelProviders(hostId, { force: true })
+}
+
 export async function reloadHostProvidersList(hostId: string | null): Promise<void> {
+  const key = hostKey(hostId)
+  const token = providerMutationQueue.beginHostRead(key, 'agent-providers')
   try {
     const providers = await hostAt(hostId, 'providers.list', undefined)
-    updateHostState(hostId, (prev) => ({ ...prev, providers, loaded: true }))
+    updateHostState(hostId, (prev) => {
+      const merged = providerMutationQueue.mergeHostReadList(
+        key,
+        token,
+        prev.providers,
+        providers,
+        (p) => p.id,
+      )
+      return merged ? { ...prev, providers: merged } : prev
+    })
   } catch {
     // 兼容旧版未实现模型服务商接口的远端主机。
   }
@@ -290,13 +675,32 @@ export async function refreshHostProviderModels(
   }
 }
 
+/**
+ * Asks the host to read the balances that are due. The host limits how often and tells every client
+ * of a change, so nothing waits for this.
+ */
+export function refreshHostProviderBalances(
+  hostId: string | null,
+  providerIds?: readonly string[],
+): void {
+  hostAt(
+    hostId,
+    'providers.refreshBalances',
+    providerIds ? { providerIds: [...providerIds] } : undefined,
+  ).catch(() => {
+    // An older host does not know the request, and one that is away is asked at the next opening.
+  })
+}
+
 export async function reloadAgentProviderConfig(
   hostId: string | null,
   agentId: AgentId,
 ): Promise<void> {
+  const key = hostKey(hostId)
+  const token = agentConfigQueue.beginRead(key, agentId)
   try {
     const config = await hostAt(hostId, 'agentProviders.get', { agentId })
-    setAgentProviderConfig(hostId, agentId, config)
+    agentConfigQueue.applyRead(key, agentId, token, config)
   } catch {
     // 忽略瞬时异常，下一次完整加载会自动收敛。
   }
@@ -307,16 +711,13 @@ export function setAgentProviderConfig(
   agentId: AgentId,
   config: AgentProvidersConfig,
 ): void {
-  updateHostState(hostId, (prev) => ({
-    ...prev,
-    configs: { ...prev.configs, [agentId]: config },
-    loaded: true,
-  }))
+  agentConfigQueue.recordConfirmed(hostKey(hostId), agentId, config)
 }
 
 export function receiveAgentProviderHostEvent(hostId: string | null, event: HostEvent): void {
   switch (event.type) {
     case 'providers.changed':
+      if (event.moved) moveRecentModels(hostId, event.moved)
       if (hostId === null || useAgentProvidersStore.getState().byHost[hostKey(hostId)]?.loaded) {
         void reloadHostProvidersList(hostId)
       }

@@ -4,7 +4,7 @@
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
 import { writeLog } from '@shared/log/process-log'
-import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
+import { isNonLimitTurnError, limitsHoldingModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
@@ -14,12 +14,8 @@ import type { RequestFacts } from '../plugin-runtime/hooks'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
-
-/** How long a used-up window's notice waits for the turn it stopped to fail. */
-const LIMIT_MERGE_MS = 2_000
-
-/** A turn that failed this long before its window was used up counts as stopped by it. */
-const LIMIT_FAILED_WITHIN_MS = 15_000
+import { needsYouBody } from '../workflow/ask-user'
+import { LIMIT_MERGE_MS, LIMIT_FAILED_WITHIN_MS } from './timings'
 
 export class HostNotices {
   private readonly limitNotices = new LimitNotices()
@@ -40,7 +36,9 @@ export class HostNotices {
    */
   taskAttention(task: TaskSummary, kind: 'needs-you' | 'ended'): void {
     const steps = [...task.steps].reverse()
-    const step = steps.find((s) => s.state === 'needs_you' || s.state === 'error')
+    const step =
+      steps.find((s) => s.question) ??
+      steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
     const title =
       kind === 'needs-you'
@@ -52,7 +50,7 @@ export class HostNotices {
             : t('tasks.dropped', { title: task.title })
     const body =
       kind === 'needs-you'
-        ? t('tasks.needsYouBody', { step: step?.name ?? '', workflow: task.workflowName })
+        ? needsYouBody(task, step)
         : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
     this.attend({
       type: 'host:attention',
@@ -83,10 +81,14 @@ export class HostNotices {
   }
 
   /** Tells main, which shows the notice and pushes it to devices, then the plugin channels. */
-  attend(message: Extract<HostToMain, { type: 'host:attention' }>, facts?: RequestFacts): void {
+  attend(
+    message: Extract<HostToMain, { type: 'host:attention' }>,
+    facts?: RequestFacts | null,
+    full?: string,
+  ): void {
     this.options.send(message)
     try {
-      this.parts.plugins.pluginChannels.notice(message, facts)
+      this.parts.plugins.pluginChannels.notice(message, facts, full)
     } catch (error) {
       writeLog(
         'warn',
@@ -126,7 +128,9 @@ export class HostNotices {
               lastTurn.continuesAt === undefined &&
               notice.limit.resetsAt !== null)) &&
           !isNonLimitTurnError(lastTurn.error) &&
-          limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
+          limitsHoldingModel(candidates, model).some(
+            (limit) => limit.window === notice.limit.window,
+          )
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)

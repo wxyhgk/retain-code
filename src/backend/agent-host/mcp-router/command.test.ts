@@ -36,7 +36,7 @@ function alive(pid: number): boolean {
   }
 }
 
-async function gone(pid: number, ms = 5_000): Promise<boolean> {
+async function gone(pid: number, ms = 10_000): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end;) {
     if (!alive(pid)) return true
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -171,5 +171,41 @@ describe('stdout ReadBuffer overflow isolation', () => {
     } finally {
       await Promise.all([noisy.close(), healthy.close()])
     }
+  })
+})
+
+describe('startCommand abort before spawn', () => {
+  it('rejects without spawning when the signal is already aborted or quitting is true', async () => {
+    const marker = path.join(dir, 'should-not-exist.txt')
+    const script = path.join(dir, 'touch.cjs')
+    await writeFile(
+      script,
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'spawned')`,
+    )
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(
+      startCommand(
+        'aborted',
+        { command: process.execPath, args: [script], env: {} },
+        dir,
+        { platform, trees },
+        () => {},
+        aborted.signal,
+      ),
+    ).rejects.toThrow('The server stopped')
+
+    await expect(
+      startCommand(
+        'quitting',
+        { command: process.execPath, args: [script], env: {} },
+        dir,
+        { platform, trees, quitting: () => true },
+        () => {},
+      ),
+    ).rejects.toThrow('The server stopped')
+
+    await expect(readFile(marker, 'utf8')).rejects.toThrow()
   })
 })

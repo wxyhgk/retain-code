@@ -14,7 +14,8 @@ import { communityScopeKey } from '@renderer/stores/marketplace'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { backLabelForTab } from './item-page-model'
-import { CommunityDiscoverCard, MarketCardSkeleton, VerifiedBadge } from './market-card'
+import { CommunityDiscoverCard, MarketCardSkeleton } from './market-card'
+import { VerifiedBadge } from './verified-badge'
 import { ListingFrame } from './parts'
 import { usePublishedStore } from './published-hooks'
 import { QuietNote } from './rows'
@@ -26,7 +27,7 @@ function filterMatchesKind(filter: PublisherKindFilter, kind: PublishKind): bool
   if (filter === 'plugins') return kind === 'agent-plugin'
   if (filter === 'skills') return kind === 'skill'
   if (filter === 'mcp') return kind === 'mcp-server'
-  if (filter === 'themes') return kind === 'theme'
+  if (filter === 'themes') return kind === 'theme' || kind === 'avatar-pack'
   return kind === 'workflow'
 }
 
@@ -65,9 +66,8 @@ export function PublisherPage({
     () => (page?.items ?? []).filter((item) => item.kind !== 'plugin'),
     [page?.items],
   )
-  const isOfficial =
-    handle === 'kettu-labs' || items.some((item) => item.official && item.handle === handle)
-  const displayName = formatPublisherLabel(handle, isOfficial)
+  const isVerified = items.some((item) => item.official && item.handle === handle)
+  const displayName = formatPublisherLabel(handle, isVerified)
   const totalInstalls = useMemo(
     () => items.reduce((sum, item) => sum + (item.installs ?? 0), 0),
     [items],
@@ -80,7 +80,7 @@ export function PublisherPage({
       else if (item.kind === 'skill') out.skills++
       else if (item.kind === 'mcp-server') out.mcp++
       else if (item.kind === 'workflow') out.workflow++
-      else if (item.kind === 'theme') out.themes++
+      else if (item.kind === 'theme' || item.kind === 'avatar-pack') out.themes++
     }
     return out
   }, [items])
@@ -108,7 +108,7 @@ export function PublisherPage({
     (visibleItems.length > 0 && visibleItems.every((entry) => entry.kind === 'theme'))
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={displayName} rise>
       <header className="mx-profile">
         <span className="mx-av" data-size="lg" aria-hidden="true">
           {handle.charAt(0).toUpperCase() || '?'}
@@ -116,11 +116,11 @@ export function PublisherPage({
         <div className="mx-profile__text">
           <h1>
             <span>{displayName}</span>
-            {isOfficial && <VerifiedBadge />}
+            {isVerified && <VerifiedBadge />}
           </h1>
           <p>
             <span className="mx-mono">@{handle}</span>
-            {isOfficial && ` · ${t('redesign.publisher.kettuOfficialTagline')}`}
+            {isVerified && ` · ${t('itemPage.verifiedPublisher')}`}
           </p>
         </div>
       </header>

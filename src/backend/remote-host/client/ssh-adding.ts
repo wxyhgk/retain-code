@@ -279,6 +279,7 @@ export class SshAdding {
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
       ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(effectiveWelcome.host.deviceId ? { deviceId: effectiveWelcome.host.deviceId } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,

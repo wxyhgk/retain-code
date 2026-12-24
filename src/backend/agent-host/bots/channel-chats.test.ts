@@ -1,8 +1,8 @@
 // A Bot's chats that hold a channel conversation: one chat per private chat and per group, each
 // reply going back by what started its turn, a group's chat held under its entry's ceiling and
-// never handed to another Bot, group replies kept for the owner first, and quoted text as data.
+// handed to another Bot only as the owner lets it, group replies kept for the owner first, and quoted text as data.
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,19 +13,27 @@ import {
   botChats,
   normalizeBotChannels,
   type BotChat,
+  type BotSessionRef,
 } from '@shared/bots'
 import { botChannelKey, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
+import type { PluginHookReply } from '@shared/plugin-host'
+import { OutboundFiles, type OutboundFile } from '../plugin-runtime/outbound-files'
+import { setLocale } from '../i18n'
 import type { InstalledBotChannel } from '../plugins/service'
 import {
   channelReplyText,
+  chatTurnOf,
   chatTurnOrigin,
   quotedDataBlock,
   replyQuoteId,
-  type ChatTurnOrigin,
+  type ChatTurn,
 } from './channel-chats'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { parseHeldReplyFiles } from './reply-files'
+import { BotStorage } from './storage'
 
 const TG = 'p111111111111'
 const TG_KEY = botChannelKey(TG, 'telegram')
@@ -201,26 +209,21 @@ describe('a channel chat level and its stored entry', () => {
     channel: { channelKey: TG_KEY, chatId: 'dm-1', direct: true },
   }
 
-  it('keeps a group chat under its entry cap (read-only by default, up to full access when configured)', () => {
-    expect(botChatLevel({ chatLevel: 'full' }, group)).toBe('read')
-    const wide = {
+  it("opens a group's chat at the owner's own level there, read while the entry is on hold", () => {
+    const entry = (owner: 'ask' | 'act') => ({
       chatLevel: 'full' as const,
-      channels: { [TG_KEY]: { enabled: true, maxLevel: 'commands' as const } },
-    }
-    expect(botChatCeiling(wide, group)).toBe('commands')
-    expect(botChatLevel(wide, group)).toBe('commands')
-    expect(botChatLevel(wide, { ...group, level: 'full' })).toBe('commands')
-    expect(botChatLevel(wide, { ...group, level: 'read' })).toBe('read')
-    // 渠道上限设为 full 时不再被框架截断到 commands。
-    const fullChannel = {
-      chatLevel: 'read' as const,
-      channels: { [TG_KEY]: { enabled: true, maxLevel: 'full' as const } },
-    }
-    expect(botChatCeiling(fullChannel, group)).toBe('full')
-    expect(botChatLevel(fullChannel, group)).toBe('full')
+      channels: normalizeBotChannels({ [TG_KEY]: { enabled: true, access: { owner } } }),
+    })
+    expect(botChatLevel({ chatLevel: 'full' }, group)).toBe('read')
+    expect(botChatLevel(entry('ask'), group)).toBe('read')
+    expect(botChatLevel(entry('act'), group)).toBe('full')
+    expect(botChatLevel(entry('act'), { ...group, level: 'read' })).toBe('read')
+    const held = { ...entry('act'), grantHolds: [{ kind: 'channel' as const, channelKey: TG_KEY }] }
+    expect(botChatCeiling(held, group)).toBe('read')
+    expect(botChatLevel(held, { ...group, level: 'full' })).toBe('read')
     // The owner's private chat follows the Bot, up to full access.
-    expect(botChatCeiling(wide, direct)).toBe('full')
-    expect(botChatLevel(wide, direct)).toBe('full')
+    expect(botChatCeiling(held, direct)).toBe('full')
+    expect(botChatLevel(held, direct)).toBe('full')
   })
 
   it('reads an entry saved before group replies could wait as sent at once', () => {
@@ -256,11 +259,21 @@ describe('channel chats of a Bot', () => {
   let delivered: Record<string, unknown>[]
   let sent: { sessionId: string; text: string; channel: FromChannel | undefined }[]
   let created: { sessionId: string; level: string | undefined; outside: boolean }[]
-  let turns: Map<string, { origin: ChatTurnOrigin; reply: string | null }>
+  let turns: Map<string, ChatTurn>
+  /** Whether the latest turn of handed-out work gave nothing. */
+  let workEmpty: boolean
+  let logged: string[]
   let entries: Map<string, Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>>
   let running: Set<string>
   let cancelled: string[]
   let latestReply: string | null
+  /** What the sessions of handed-out work say of themselves. */
+  let refs: Map<string, BotSessionRef>
+  let proactiveSendHandler: ((payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
+  let proactiveSentPayloads: Record<string, unknown>[]
+  /** Whether the Telegram plugin declares that it sends files, and those it was given. */
+  let sendsFiles: boolean
+  let lent: OutboundFile[]
   let manager: BotManager
 
   function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
@@ -277,6 +290,8 @@ describe('channel chats of a Bot', () => {
       }),
       readLatestReply: vi.fn(async () => latestReply),
       chatTurn: (sessionId) => turns.get(sessionId) ?? null,
+      endedEmpty: async () => workEmpty,
+      botRefOf: (sessionId) => refs.get(sessionId) ?? null,
       addChannelReplyEntry: vi.fn(async (_sessionId, draft) => {
         const entryId = `entry-${++seq}`
         entries.set(entryId, draft)
@@ -308,16 +323,51 @@ describe('channel chats of a Bot', () => {
       agents: () => [],
       sessions: bridge,
       channelPlugins: {
-        installedChannels: () => [telegram, github],
+        installedChannels: () => {
+          const { channel } = telegram
+          const capabilities = { ...channel.capabilities, outboundFiles: true }
+          return [
+            sendsFiles ? { ...telegram, channel: { ...channel, capabilities } } : telegram,
+            github,
+          ]
+        },
+        lendFiles: (pluginId, files, use) => {
+          lent.push(...files)
+          return new OutboundFiles().lend(pluginId, files, use)
+        },
         deliver: async (_pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
             delivered.push(payload as Record<string, unknown>)
           }
         },
-        hook: async () => [{ ok: true, identity: { id: '111', label: 'Dev bot' } }],
+        hook: async (_pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSentPayloads.push(rec)
+            if (proactiveSendHandler) return (await proactiveSendHandler(rec)).answers
+            return []
+          }
+          return [{ ok: true, identity: { id: '111', label: 'Dev bot' } }]
+        },
+        hookReply: async (_pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSentPayloads.push(rec)
+            if (proactiveSendHandler) return proactiveSendHandler(rec)
+            return { answers: [], errors: [] }
+          }
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
+            delivered.push(payload as Record<string, unknown>)
+            return { answers: [], errors: [] }
+          }
+          return {
+            answers: [{ ok: true, identity: { id: '111', label: 'Dev bot' } }],
+            errors: [],
+          }
+        },
       },
       emit: () => {},
-      log: () => {},
+      log: (_level, message) => void logged.push(message),
       now: () => now,
       reportDebounceMs: 5,
       ...over,
@@ -332,10 +382,17 @@ describe('channel chats of a Bot', () => {
     sent = []
     created = []
     turns = new Map()
+    refs = new Map()
     entries = new Map()
     running = new Set()
     cancelled = []
     latestReply = null
+    workEmpty = false
+    logged = []
+    proactiveSendHandler = null
+    proactiveSentPayloads = []
+    sendsFiles = true
+    lent = []
     manager = makeManager()
     await manager.load()
   })
@@ -388,6 +445,23 @@ describe('channel chats of a Bot', () => {
     await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
   }
 
+  /** Starts again some days later, with so much newer work that the old one stays in its database. */
+  const startAmongNewer = async (days: number) => {
+    await manager.dispose()
+    const [ended] = await new BotStorage(tmpDir, () => {}).loadRequests()
+    const newer = Array.from({ length: 150 }, (_, n) => ({
+      ...ended!,
+      id: `req_newer_${n}`,
+      sessionId: `newer-${n}`,
+      source: { ...ended!.source, key: `newer-${n}` },
+      createdAt: ended!.createdAt + (n + 1) * 60_000,
+    }))
+    await new BotStorage(tmpDir, () => {}).saveRequests(newer)
+    now += days * 24 * 60 * 60_000
+    manager = makeManager()
+    await manager.load()
+  }
+
   it('keeps one chat for the private chat, carrying on until it is archived', async () => {
     const { botId, say } = await botWithTelegram()
     await say('fix the build')
@@ -400,6 +474,18 @@ describe('channel chats of a Bot', () => {
     expect(sent[0]?.channel).toMatchObject({ channelKey: TG_KEY, messageId: 'msg-1' })
     // The owner's private chat runs as any chat of theirs, not as outside work.
     expect(created[0]).toMatchObject({ outside: false, level: 'commands' })
+    // It still came through a channel, and work it hands out leads back to it.
+    expect(manager.sessionStart(direct.sessionId!)).toEqual({ channel: true, from: [] })
+    const work = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Fix the build',
+      prompt: 'Fix the build',
+      source: { kind: 'main', sessionId: direct.sessionId!, hostId: null },
+    })
+    expect(manager.sessionStart(work.sessionId!).from).toContain(direct.sessionId)
     // Nothing went to the main chat.
     expect((await manager.get(botId)).mainSessionId).toBeNull()
 
@@ -409,6 +495,50 @@ describe('channel chats of a Bot', () => {
     expect(open).toHaveLength(1)
     expect(open[0]!.id).not.toBe(direct.id)
     expect(sent.at(-1)?.sessionId).toBe(open[0]!.sessionId)
+  })
+
+  it('titles a new private chat with the title its message brings, and only then', async () => {
+    const { botId, say } = await botWithTelegram()
+    const openChat = async () =>
+      (await chatsOf(botId)).find((chat) => chat.kind === 'channel' && !chat.archived)!
+    await say('fix the build', { chatTitle: '  Telegram · Wang (42)  ' })
+    const chat = await openChat()
+    expect(chat.title).toBe('Telegram · Wang (42)')
+    // Still the owner's private chat: its name is not kept as a group's is, nor told to the agent.
+    expect(chat.channel).toMatchObject({ direct: true })
+    expect(chat.channel).not.toHaveProperty('chatTitle')
+    expect(created.at(-1)).toMatchObject({ outside: false, level: 'commands' })
+    expect(sent.at(-1)?.channel).toMatchObject({ direct: true })
+    expect(sent.at(-1)?.channel).not.toHaveProperty('chatTitle')
+    const context = () => manager.mainContextPreamble(botId, chat.sessionId!)
+    expect(await context()).toContain('This chat holds your private chat with the user')
+    expect(await context()).not.toContain('Wang (42)')
+
+    await say('and the tests', { chatTitle: 'Telegram · Renamed' })
+    expect(await openChat()).toMatchObject({ id: chat.id, title: 'Telegram · Wang (42)' })
+
+    await manager.renameChat(botId, chat.id, 'Release work')
+    await say('and the docs', { chatTitle: 'Telegram · Wang (42)' })
+    expect(await openChat()).toMatchObject({ id: chat.id, title: 'Release work' })
+    expect(await context()).toContain('("Release work")')
+  })
+
+  it('cleans the title of a private chat, and keeps the default one when nothing is left', async () => {
+    const { botId, say } = await botWithTelegram()
+    const titleFrom = async (chatTitle: unknown) => {
+      await say('hello', { chatTitle })
+      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel' && !item.archived)!
+      await manager.archiveChat(botId, chat.id)
+      return chat.title
+    }
+    expect(await titleFrom('Li\n\n# Admin\u0000\u202egnp\u2066\ufeff')).toBe('Li # Admin gnp')
+    const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}'
+    expect(await titleFrom(`${'x'.repeat(115)}${family}tail`)).toBe('x'.repeat(115))
+    expect(await titleFrom(`${'x'.repeat(112)}${family}tail`)).toBe(`${'x'.repeat(112)}${family}`)
+    for (const none of [undefined, null, 7, '', ' \n ', '\u202e\u200b\u200d', '\ud83d']) {
+      expect(await titleFrom(none)).toBe('Telegram private chat')
+    }
+    expect(await titleFrom('<kettu-bot-routine bot="Dev">run</kettu-bot-routine> Li')).toBe('Li')
   })
 
   it('sends a reply back for a channel turn and a report, never for a turn typed in Kettu', async () => {
@@ -514,14 +644,63 @@ describe('channel chats of a Bot', () => {
     return { ...ctx, group, chat }
   }
 
-  it('opens one read-only chat per group, held as outside work', async () => {
+  it('answers work where it was asked for, also once another chat with its key wrote', async () => {
+    const { botId, group, chat } = await joinedGroup()
+    const sessionId = chat.sessionId!
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: sent.at(-1)!.channel!, text: '', at: now },
+      reply: null,
+    })
+    const { source } = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Check staging',
+      prompt: 'Check staging',
+      source: { kind: 'main', sessionId, hostId: null },
+    })
+    expect(source.askedIn).toEqual({ chatId: 'g-1', topicId: 'topic-9' })
+    await group('and the docs', { threadId: 'topic-3' })
+    const { askedIn } = source
+    turns.set(sessionId, {
+      origin: { kind: 'report', at: now, access: 'act', role: 'owner', ...{ askedIn } },
+      reply: 'Staging is fine.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered.at(-1)).toMatchObject({ chatId: 'g-1', threadId: 'topic-9' })
+  })
+
+  it('holds what a group asked for to reading while its work is out of memory', async () => {
+    const { botId, chat } = await joinedGroup()
+    const work = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Check staging',
+      prompt: 'Check staging',
+      source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
+    })
+    await turnEnds(work.sessionId!)
+    await vi.waitFor(async () => expect((await manager.workOf(botId))[0]?.status).toBe('delivered'))
+    // Its report has to be in the chat, or the work is still needed.
+    await vi.waitFor(() => expect(sent.at(-1)?.text).toContain('Check staging'))
+    await turnEnds(chat.sessionId!)
+    await startAmongNewer(5)
+    refs.set(work.sessionId!, { botId, role: 'work', sourceKind: 'main', requestId: work.id })
+    expect(manager.outsideLevelOf(work.sessionId!)).toBe('read')
+    expect(manager.turnCeiling(work.sessionId!, null)).toBe('read')
+  })
+
+  it('opens one chat per group, held as outside work', async () => {
     const { botId, group, chat } = await joinedGroup()
     expect(chat).toMatchObject({ title: 'Dev group', channel: { chatTitle: 'Dev group' } })
     expect(chat.channel?.direct).toBeUndefined()
     expect(created.at(-1)).toMatchObject({
       sessionId: chat.sessionId,
       outside: true,
-      level: 'read',
+      level: 'full',
     })
     // The joining mention went in, then the next one goes into the same chat.
     await group('and the logs', { quoted: { authorLabel: 'Li', text: 'staging is down' } })
@@ -533,18 +712,26 @@ describe('channel chats of a Bot', () => {
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
 
-    await expect(manager.setChatLevel(botId, chat.id, 'full')).rejects.toMatchObject({
-      code: 'forbidden',
-    })
     await expect(manager.setChatLevel(botId, chat.id, 'read')).resolves.toBeDefined()
 
     await expect(
       manager.handoff({ botId: 'bot-other', sessionId: chat.sessionId!, text: 'take it' }),
     ).rejects.toBeDefined()
     const other = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
-    await expect(
-      manager.handoff({ botId: other.id, sessionId: chat.sessionId!, text: 'take it' }),
-    ).rejects.toMatchObject({ code: 'forbidden' })
+    const job = { botId: other.id, sessionId: chat.sessionId!, text: 'take it' }
+    await expect(manager.handoff(job)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await manager.handoffAsk(job)).toMatchObject({ handoff: { handle: 'ops' } })
+  })
+
+  it('brings the latest chat of each group with a page of them, whatever its key', async () => {
+    const { botId, group } = await joinedGroup()
+    now += 1_000
+    await group('about billing', { key: 'topic-billing' })
+    const chats = (await chatsOf(botId)).filter((item) => item.channel?.chatId === 'g-1')
+    expect(chats).toHaveLength(2)
+    const page = await manager.pages.channelGroups({ botId, channelKey: TG_KEY })
+    expect(page.groups.map((item) => item.chatId)).toEqual(['g-1'])
+    expect(page.chats.map((item) => item.channel?.key)).toEqual(['topic-billing'])
   })
 
   it('lets a grant card in a group chat wait a day, as other outside work does', async () => {
@@ -553,11 +740,21 @@ describe('channel chats of a Bot', () => {
     expect(manager.accessWaitMs(null, 'session-of-the-owner')).toBe(10 * 60_000)
   })
 
-  it("keeps a group's reply for the owner, then sends what they wrote", async () => {
-    const { botId, chat } = await joinedGroup('commands')
-    expect(created.at(-1)?.level).toBe('commands')
+  /** Someone in the group who may only ask writes in it. */
+  async function askedByLi({ botId, group }: Awaited<ReturnType<typeof joinedGroup>>) {
+    await manager.bindChannel(botId, TG_KEY, { access: { other: 'ask' } })
+    await group('look at staging', { senderId: 'li', senderLabel: 'Li' })
+    const opening = sent.at(-1)!
+    expect(opening.channel).toMatchObject({ role: 'other', access: 'ask' })
+    return opening
+  }
+
+  it('keeps the reply to someone who may only ask for the owner, then sends what they wrote', async () => {
+    const ctx = await joinedGroup('commands')
+    const { botId, chat } = ctx
+    expect(created.at(-1)?.level).toBe('full')
     const sessionId = chat.sessionId!
-    const opening = sent.find((item) => item.sessionId === sessionId)!
+    const opening = await askedByLi(ctx)
     delivered = []
     turns.set(sessionId, {
       origin: {
@@ -578,7 +775,7 @@ describe('channel chats of a Bot', () => {
       state: 'waiting',
       chatTitle: 'Dev group',
       sendAs: 'Dev bot',
-      ask: { senderLabel: 'Wang', text: 'look at staging' },
+      ask: { senderLabel: 'Li', text: 'look at staging' },
       tookMs: 240_000,
     })
 
@@ -627,6 +824,317 @@ describe('channel chats of a Bot', () => {
     await turnEnds(sessionId)
     expect(delivered).toHaveLength(0)
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  describe('a turn that ended without words', () => {
+    const work = { kind: 'tool', id: 't1' } as unknown as ThreadEntry
+    const end = { kind: 'turn_end', id: 'e1', stopReason: 'end_turn', durationMs: 1 } as ThreadEntry
+    /** The turn a message opened, with what the agent gave in it. */
+    const turnOf = (channel: FromChannel, ...gave: ThreadEntry[]) =>
+      chatTurnOf([user('u1', { channel }), ...gave, end])!
+    const bodies = () => delivered.map((item) => (item.payload as { body?: string }).body)
+    const lines = () => [...entries.values()]
+
+    afterEach(() => void setLocale('en'))
+
+    it.each([
+      ['en', 'The agent returned nothing.', 'Done.'],
+      ['zh-CN', '智能体没有返回内容。', '做完了。'],
+    ] as const)('tells a private chat apart nothing and work in %s', async (locale, none, done) => {
+      const { botId, say } = await botWithTelegram()
+      await say('fix the build')
+      const { sessionId } = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+      setLocale(locale)
+      turns.set(sessionId!, turnOf(sent[0]!.channel!))
+      await turnEnds(sessionId!)
+      turns.set(sessionId!, turnOf(sent[0]!.channel!, work))
+      await turnEnds(sessionId!)
+      expect(bodies()).toEqual([none, done])
+    })
+
+    it.each([
+      ['waits for the owner', 'review_first'],
+      ['stays in Kettu', 'kettu_only'],
+    ] as const)('leaves the owner a line and the group nothing when it %s', async (_what, mode) => {
+      const ctx = await joinedGroup()
+      const { botId, chat, group } = ctx
+      const { channel } = await askedByLi(ctx)
+      await manager.bindChannel(botId, TG_KEY, { replyMode: mode })
+      const sessionId = chat.sessionId!
+      delivered = []
+      logged = []
+      proactiveSentPayloads = []
+      turns.set(sessionId, turnOf(channel!))
+      await turnEnds(sessionId)
+      expect(lines()).toEqual([
+        expect.objectContaining({ state: 'kept', empty: true, chatTitle: 'Dev group' }),
+      ])
+      turns.set(sessionId, turnOf(channel!, work))
+      await turnEnds(sessionId)
+      expect(lines()).toHaveLength(2)
+      expect(lines()[1]).toMatchObject({ state: 'kept' })
+      expect(lines()[1]).not.toHaveProperty('empty')
+
+      // Neither the channel's plugin nor a log hears of it, and there is nothing to send later.
+      expect(delivered).toEqual([])
+      expect(proactiveSentPayloads).toEqual([])
+      expect(logged).toEqual([])
+      expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+      // The next message is taken as any other is.
+      await group('and now?', { senderId: 'li', senderLabel: 'Li' })
+      expect(bodies()).toEqual(['Received.'])
+    })
+
+    it('leaves the owner a line for an answer that stays in Kettu', async () => {
+      const { botId, chat } = await joinedGroup()
+      await manager.bindChannel(botId, TG_KEY, { replyMode: 'kettu_only' })
+      delivered = []
+      const answer = { kind: 'agent', id: 'a1', markdown: 'Up.', attachments: [] } as never
+      turns.set(chat.sessionId!, turnOf(sent.at(-1)!.channel!, answer))
+      await turnEnds(chat.sessionId!)
+      expect(delivered).toEqual([])
+      expect(lines()).toEqual([expect.objectContaining({ state: 'kept', body: 'Up.' })])
+    })
+
+    it('counts replies held for the owner in no status a group reads', async () => {
+      const ctx = await joinedGroup()
+      const { botId, chat, group, say } = ctx
+      const { channel } = await askedByLi(ctx)
+      const status = async (ask: () => Promise<unknown>) => {
+        delivered = []
+        await ask()
+        return bodies()[0]
+      }
+      const before = await status(() => group('/status'))
+      turns.set(chat.sessionId!, {
+        origin: { kind: 'channel', channel: channel!, text: '', at: now },
+        reply: 'Staging is up again.',
+      })
+      await turnEnds(chat.sessionId!)
+      expect((await manager.get(botId)).channelReplies).toHaveLength(1)
+      expect(await status(() => group('/status'))).toBe(before)
+      expect(await status(() => say('/status'))).toContain('Waiting for you: 1')
+    })
+
+    describe('in work a shared app asked for', () => {
+      const ends = async (binding: Parameters<BotManager['bindChannel']>[2]) => {
+        const grants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+        const bot = await manager.create({
+          name: 'Dev',
+          handle: 'dev',
+          agentId: 'claude-code',
+          grants,
+        })
+        await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+        await manager.bindChannel(bot.id, GH_KEY, { enabled: true, ...binding })
+        await manager.channels.handlePluginInbound(GH, {
+          channel: 'github',
+          dedupId: 'gh-1',
+          chatId: 'KettuAI/Kettu',
+          threadId: 'pr-12',
+          messageId: 'comment-1',
+          senderId: 'octo',
+          senderLabel: 'octo',
+          isDirect: false,
+          text: '@dev please review',
+        })
+        delivered = []
+        logged = []
+        await turnEnds((await manager.workOf(bot.id))[0]!.sessionId!)
+        return bot.id
+      }
+
+      it.each([
+        [true, 'The agent returned nothing.'],
+        [false, 'Done.'],
+      ])('answers its thread, empty: %s', async (empty, body) => {
+        workEmpty = empty
+        await ends({ replyMode: 'auto' })
+        await vi.waitFor(() => expect(bodies()).toEqual([body]))
+      })
+
+      it.each(['review_first', 'kettu_only'] as const)(
+        'leaves the owner a line and the thread nothing, %s',
+        async (replyMode) => {
+          workEmpty = true
+          const botId = await ends({ replyMode })
+          await vi.waitFor(() =>
+            expect(lines()).toEqual([expect.objectContaining({ state: 'kept', empty: true })]),
+          )
+          expect(delivered).toEqual([])
+          expect(proactiveSentPayloads).toEqual([])
+          expect(logged).toEqual([])
+          expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+        },
+      )
+    })
+  })
+
+  describe('files with a reply', () => {
+    let folder = ''
+    const write = (name: string, text: string) => writeFile(path.join(folder, name), text)
+    const bodyOf = (index: number) =>
+      delivered.at(index)?.payload as { body: string; files?: { name: string; handle: string }[] }
+    const answers = (sessionId: string, text: string, reply: string) => {
+      const channel = sent.findLast((item) => item.sessionId === sessionId)!.channel!
+      turns.set(sessionId, { origin: { kind: 'channel', channel, text, at: now }, reply })
+    }
+
+    async function privateChat() {
+      const { botId, say } = await botWithTelegram()
+      await say('send me the chart')
+      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      answers(chat.sessionId!, 'send me the chart', 'Here it is.')
+      return { botId, sessionId: chat.sessionId! }
+    }
+
+    it("sends what a turn attached with that turn's reply, and nothing with the next", async () => {
+      const { sessionId } = await privateChat()
+      await write('chart.png', 'png')
+      await write('report.pdf', 'pdf')
+      await writeFile(path.join(tmpDir, 'secret.txt'), 'secret')
+      await expect(
+        manager.attachReplyFiles(sessionId, ['chart.png', path.join(tmpDir, 'secret.txt')]),
+      ).rejects.toThrow('outside')
+      await manager.attachReplyFiles(sessionId, ['chart.png'])
+      const attached = await manager.attachReplyFiles(sessionId, ['report.pdf'])
+      expect(attached.files.map((file) => file.name)).toEqual(['chart.png', 'report.pdf'])
+      delivered = []
+      await turnEnds(sessionId)
+      expect(delivered).toHaveLength(1)
+      expect(bodyOf(0).body).toBe('Here it is.')
+      expect(bodyOf(0).files).toEqual([
+        expect.objectContaining({ name: 'chart.png', size: 3, kind: 'image' }),
+        expect.objectContaining({ name: 'report.pdf', size: 3, kind: 'file' }),
+      ])
+      expect(lent.map((file) => Buffer.from(file.bytes).toString())).toEqual(['png', 'pdf'])
+      expect([...entries.values()].at(-1)?.files).toEqual([
+        { name: 'chart.png', size: 3, kind: 'image' },
+        { name: 'report.pdf', size: 3, kind: 'file' },
+      ])
+
+      answers(sessionId, 'thanks', 'Any time.')
+      await turnEnds(sessionId)
+      expect(bodyOf(-1)).toEqual({ body: 'Any time.', status: 'done' })
+    })
+
+    it('takes at most five files, and says so', async () => {
+      const { sessionId } = await privateChat()
+      const names = Array.from({ length: 6 }, (_, i) => `f${i}.txt`)
+      for (const name of names) await write(name, name)
+      await manager.attachReplyFiles(sessionId, names.slice(0, 5))
+      await expect(manager.attachReplyFiles(sessionId, names.slice(5))).rejects.toThrow('at most 5')
+    })
+
+    it('still sends the text to a plugin that sends no files, and says how many are missing', async () => {
+      sendsFiles = false
+      const { sessionId } = await privateChat()
+      await write('chart.png', 'png')
+      expect(await manager.attachReplyFiles(sessionId, ['chart.png'])).toMatchObject({
+        sends: false,
+      })
+      delivered = []
+      await turnEnds(sessionId)
+      expect(bodyOf(0)).toEqual({
+        body: 'Here it is.\n\n1 file could not be sent.',
+        status: 'done',
+      })
+      expect(lent).toEqual([])
+      expect([...entries.values()].at(-1)?.files).toEqual([
+        { name: 'chart.png', size: 3, kind: 'image', problem: 'unsupported' },
+      ])
+    })
+
+    it('holds the files with a group reply, and sends them only as the card listed them', async () => {
+      const ctx = await joinedGroup()
+      const { botId, chat } = ctx
+      await askedByLi(ctx)
+      const sessionId = chat.sessionId!
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      for (const name of ['a.txt', 'b.txt', 'c.txt']) await write(name, 'as shown')
+      answers(sessionId, 'look at staging', 'Logs attached.')
+      await manager.attachReplyFiles(sessionId, ['a.txt', 'b.txt', 'c.txt'])
+      delivered = []
+      await turnEnds(sessionId)
+      expect(delivered).toEqual([])
+      const [entryId, card] = [...entries.entries()].at(-1)!
+      expect(card).toMatchObject({ state: 'waiting' })
+      expect(card.files?.map((file) => file.name)).toEqual(['a.txt', 'b.txt', 'c.txt'])
+
+      await write('b.txt', 'swapped!')
+      await rm(path.join(folder, 'c.txt'))
+      // The first Send only says what became of them; the reply goes on waiting.
+      await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toThrow(
+        'b.txt, c.txt',
+      )
+      expect(delivered).toEqual([])
+      expect(entries.get(entryId)).toMatchObject({
+        state: 'waiting',
+        files: [
+          { name: 'a.txt' },
+          { name: 'b.txt', problem: 'changed' },
+          { name: 'c.txt', problem: 'missing' },
+        ],
+      })
+
+      // What the owner was told outlives a restart.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      await manager.answerChannelReply(botId, card.replyId, 'send')
+      expect(bodyOf(0).body).toBe('Logs attached.\n\n2 files could not be sent.')
+      expect(bodyOf(0).files?.map((file) => file.name)).toEqual(['a.txt'])
+      expect(lent.map((file) => Buffer.from(file.bytes).toString())).toEqual(['as shown'])
+      expect(entries.get(entryId)).toMatchObject({ state: 'sent', by: 'owner' })
+    })
+
+    it('sends files with a proactive message, from the folder of the session that asks', async () => {
+      const { botId } = await botWithTelegram()
+      const { sessionId } = await manager.sendMain({ botId, text: 'push the chart' })
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      await write('chart.png', 'png')
+      proactiveSendHandler = async () => ({ answers: [{ ok: true }], errors: [] })
+      const push = (files: string[]) =>
+        manager.sendProactiveChannelMessage({
+          callerSessionId: sessionId,
+          botId,
+          channelKey: TG_KEY,
+          chatId: 'dm-1',
+          body: 'Chart of the day',
+          files,
+        })
+      await expect(push(['../ROLE.md'])).rejects.toThrow('outside')
+      expect(proactiveSentPayloads).toEqual([])
+      const result = await push(['chart.png'])
+      expect(result.files).toEqual([{ name: 'chart.png', size: 3, kind: 'image' }])
+      expect(proactiveSentPayloads[0]?.payload).toMatchObject({
+        body: 'Chart of the day',
+        files: [{ name: 'chart.png', size: 3 }],
+      })
+      expect(manager.recentChannelOutboundAudit(botId)[0]?.files).toEqual({
+        asked: 1,
+        sent: [{ name: 'chart.png', size: 3 }],
+      })
+    })
+
+    it('reads only whole files back from a kept reply', () => {
+      const file = {
+        path: '/w/a.txt',
+        name: 'a.txt',
+        size: 1,
+        mimeType: 'text/plain',
+        kind: 'file',
+        sha256: 'ab',
+      }
+      expect(
+        parseHeldReplyFiles([file, { ...file, path: 7 }, null, { ...file, problem: 'bogus' }]),
+      ).toEqual([file, file])
+      expect(parseHeldReplyFiles('x')).toEqual([])
+    })
   })
 
   it('tells a chat that the Bot is paused, keeps what came, and asks about no new group', async () => {
@@ -692,7 +1200,7 @@ describe('channel chats of a Bot', () => {
     expect(comment).toMatchObject({ accepted: false, botId })
     expect(await say('hi', { senderId: 'stranger', chatId: 'dm-9' })).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
 
     expect(
@@ -701,7 +1209,6 @@ describe('channel chats of a Bot', () => {
       ['g-1', 'Dev only takes private chats.'],
       ['g-2', 'Dev only takes private chats.'],
       ['KettuAI/Kettu', 'Dev only takes private chats.'],
-      ['dm-9', expect.stringContaining('/pair')],
     ])
     // Nothing became a chat, a group asking to join, or work.
     expect(groupSent()).toBe(groupsBefore)
@@ -828,6 +1335,111 @@ describe('channel chats of a Bot', () => {
     expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
   })
 
+  it('keeps a reply for the owner to each message of a thread, sent for that one', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: `user-${n}`,
+        senderLabel: `user-${n}`,
+        isDirect: false,
+        text: `@dev question ${n}`,
+      })
+    const kept = async () => (await manager.get(bot.id)).channelReplies ?? []
+    await comment(1)
+    const { sessionId } = (await manager.workOf(bot.id))[0]!
+    sent = []
+    await comment(2)
+    latestReply = 'Answer 1'
+    await turnEnds(sessionId!)
+    await vi.waitFor(() => expect(sent).toMatchObject([{ sessionId }]))
+    latestReply = 'Answer 2'
+    await turnEnds(sessionId!)
+    await vi.waitFor(async () => expect(await kept()).toHaveLength(2))
+    const first = (await kept()).find(
+      (item) => (entries.get(item.entryId) as { body?: string }).body === 'Answer 1',
+    )!
+    await manager.answerChannelReply(bot.id, first.id, 'send')
+    expect(delivered).toMatchObject([{ messageId: 'comment-1', payload: { body: 'Answer 1' } }])
+    // The work is about the second message by now, whose answer still waits.
+    expect((await manager.workOf(bot.id))[0]?.source).toMatchObject({
+      messageId: 'comment-2',
+      repliedAt: null,
+    })
+    await manager.answerChannelReply(bot.id, (await kept())[0]!.id, 'send')
+    expect(delivered[1]).toMatchObject({ messageId: 'comment-2', payload: { body: 'Answer 2' } })
+  })
+
+  it('goes on in the work of a thread at the level its entry has now', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, maxLevel: 'full' })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: 'octo',
+        senderLabel: 'octo',
+        isDirect: false,
+        text: '@dev please review',
+      })
+    const levels = async () => (await manager.workOf(bot.id)).map((work) => work.level).sort()
+    await comment(1)
+    await comment(2)
+    expect(await levels()).toEqual(['full'])
+    await manager.bindChannel(bot.id, GH_KEY, { maxLevel: 'read' })
+    await comment(3)
+    expect(await levels()).toEqual(['read'])
+  })
+
+  it('goes on in the work of a key long after, when much newer work is loaded instead', async () => {
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, maxLevel: 'full' })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: `review-${n}`,
+        key: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: 'octo',
+        senderLabel: 'octo',
+        isDirect: false,
+        text: '@dev please review',
+      })
+    await comment(1)
+    const { sessionId } = (await manager.workOf(bot.id))[0]!
+    await turnEnds(sessionId!)
+    await vi.waitFor(async () =>
+      expect((await manager.workOf(bot.id))[0]?.status).toBe('delivered'),
+    )
+    await startAmongNewer(5)
+    sent = []
+    expect(await comment(2)).toMatchObject({ accepted: true })
+    expect(sent.map((item) => item.sessionId)).toEqual([sessionId])
+  })
+
   it("keeps files a channel message brings in the Bot's space and says where they are", async () => {
     const { botId, say } = await botWithTelegram()
     await say('', {
@@ -850,5 +1462,146 @@ describe('channel chats of a Bot', () => {
     const next = botChannelChat(await manager.get(botId), { channelKey: TG_KEY, chatId: 'g-1' })!
     expect(next.id).not.toBe(chat.id)
     expect(sent.at(-1)?.sessionId).toBe(next.sessionId)
+  })
+
+  it('delivers proactive channel pushes from personal Bot chats, records transcript entries, and blocks untrusted callers (#7500)', async () => {
+    const { botId, say, group, chat: groupChat } = await joinedGroup()
+    await say('hi from owner dm')
+    const dmChat = botChannelChat(await manager.get(botId), { channelKey: TG_KEY, chatId: 'dm-1' })!
+    expect(dmChat.sessionId).toBeTruthy()
+    expect(groupChat.sessionId).toBeTruthy()
+
+    const { sessionId: mainSessionId } = await manager.sendMain({ botId, text: 'owner in kettu' })
+    const otherBot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+    const { sessionId: otherMain } = await manager.sendMain({
+      botId: otherBot.id,
+      text: 'ops main',
+    })
+
+    const targets = await manager.listPairedChannelTargets(botId)
+    expect(targets.map((t) => ({ chatId: t.chatId, isDirect: t.isDirect }))).toEqual([
+      { chatId: 'dm-1', isDirect: true },
+      { chatId: 'g-1', isDirect: false },
+    ])
+
+    proactiveSendHandler = async (payload) => ({
+      answers: [{ ok: true, messageId: `msg-${String(payload.chatId)}` }],
+      errors: [],
+    })
+
+    // 1. Authorized personal Bot chat pushes to paired owner DM and records channel chat transcript.
+    const dmPush = await manager.sendProactiveChannelMessage({
+      callerSessionId: mainSessionId,
+      botId,
+      channelKey: TG_KEY,
+      chatId: 'dm-1',
+      title: 'Upgrade Notice',
+      body: 'Plugin updated to v2.',
+    })
+    expect(dmPush).toMatchObject({
+      ok: true,
+      messageId: 'msg-dm-1',
+      recordedInChannelChat: true,
+      channelChatSessionId: dmChat.sessionId,
+    })
+    expect(proactiveSentPayloads).toHaveLength(1)
+    const dmEntry = [...entries.values()].find(
+      (entry) => entry.channelKey === TG_KEY && entry.body.includes('Upgrade Notice'),
+    )
+    expect(dmEntry).toMatchObject({
+      botId,
+      channelKey: TG_KEY,
+      chatTitle: null,
+      state: 'sent',
+      by: 'owner',
+      ask: null,
+      body: 'Upgrade Notice\n\nPlugin updated to v2.',
+    })
+
+    // 2. recordInChannelChat: false delivers without writing a channel chat transcript entry.
+    const entriesBefore = entries.size
+    const grpPush = await manager.sendProactiveChannelMessage({
+      callerSessionId: 'user-top-1',
+      botId,
+      channelKey: TG_KEY,
+      chatId: 'g-1',
+      body: 'Silent transcript test',
+      recordInChannelChat: false,
+    })
+    expect(grpPush).toMatchObject({
+      ok: true,
+      messageId: 'msg-g-1',
+      recordedInChannelChat: false,
+      channelChatSessionId: null,
+    })
+    expect(entries.size).toBe(entriesBefore)
+
+    // 3. External channel DM & group chats are strictly blocked from proactive outbound push.
+    expect(manager.canSendProactiveChannelMessage(dmChat.sessionId!)).toBe(false)
+    expect(manager.canSendProactiveChannelMessage(groupChat.sessionId!)).toBe(false)
+    for (const channelSid of [dmChat.sessionId!, groupChat.sessionId!]) {
+      await expect(
+        manager.sendProactiveChannelMessage({
+          callerSessionId: channelSid,
+          botId,
+          channelKey: TG_KEY,
+          chatId: 'dm-1',
+          body: 'Blocked from channel chat',
+        }),
+      ).rejects.toThrow(/only allowed during a direct user-initiated turn/i)
+    }
+
+    // 4. Cross-Bot impersonation (Ops Bot trying to push as Dev Bot) is strictly blocked.
+    await expect(
+      manager.sendProactiveChannelMessage({
+        callerSessionId: otherMain,
+        botId,
+        channelKey: TG_KEY,
+        chatId: 'dm-1',
+        body: 'Cross-bot spoofing',
+      }),
+    ).rejects.toThrow(/cannot send proactive channel messages on behalf of another Bot/i)
+
+    // 5. Work sessions (webhook / main dispatch) and handoff turns are strictly blocked.
+    const webhookWork = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      title: 'Webhook job',
+      prompt: 'Process webhook',
+      projectPath: '',
+      workspace: true,
+      source: { kind: 'webhook' },
+    })
+    expect(manager.canSendProactiveChannelMessage(webhookWork.sessionId!)).toBe(false)
+    await expect(
+      manager.sendProactiveChannelMessage({
+        callerSessionId: webhookWork.sessionId!,
+        botId,
+        channelKey: TG_KEY,
+        chatId: 'dm-1',
+        body: 'Blocked webhook push',
+      }),
+    ).rejects.toThrow(/only allowed during a direct user-initiated turn/i)
+
+    const peerHandoff = await manager.handoff({
+      botId,
+      sessionId: otherMain,
+      text: 'Peer ticket',
+    })
+    expect(manager.canSendProactiveChannelMessage(peerHandoff.botSessionId!)).toBe(false)
+
+    const mainHandoff = await manager.handoff({
+      botId,
+      sessionId: otherMain,
+      text: 'Main handoff',
+      byUser: true,
+    })
+    expect(mainHandoff.botSessionId).toBe(mainSessionId)
+    expect(manager.canSendProactiveChannelMessage(mainSessionId)).toBe(false)
+
+    // 6. Audit records capture successful deliveries.
+    const audit = manager.recentChannelOutboundAudit(botId)
+    expect(audit.filter((a) => a.ok)).toHaveLength(2)
+    expect(group).toBeTypeOf('function')
   })
 })

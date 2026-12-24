@@ -212,6 +212,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
  */
 async function answersHere(base: string, computerKey: string): Promise<boolean> {
   const signal = AbortSignal.timeout(5000)
+  // eslint-disable-next-line kettu/one-way-out -- this service's own address on this computer.
   const response = await fetch(`${base}/api/v1/server`, { signal }).catch(() => null)
   const server = (await response?.json().catch(() => null)) as { computer?: unknown } | null
   return server?.computer === computerKey

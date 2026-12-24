@@ -13,8 +13,18 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
+import type { ProjectOpenCheck } from '@shared/project-move'
+import {
+  findProjectForPath as findCanonicalProjectForPath,
+  findProjectForSession as findCanonicalProjectForSession,
+  ownedProjectFolders,
+  projectFoldersList,
+  projectHasConfiguredFolder,
+  sameProjectPath,
+} from '@shared/project-ownership'
+import type { ProjectFolderLink } from '@shared/files'
 import { reorderPinnedProjectOrder } from '@shared/session-pin'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { mergeStructural } from './settings-store'
 
@@ -25,19 +35,23 @@ export interface ProjectUpdatePatch {
   ignoreRepositories?: string[]
   scripts?: ProjectScript[]
   groupId?: string | null
+  /** The link its one new folder was found through, as `projects.update` checks it. */
+  folderLink?: ProjectFolderLink
 }
 
 /** All source folders associated with a project, primary folder first. */
 export function projectFolders(project: Pick<Project, 'path' | 'folders'>): string[] {
-  return project.folders && project.folders.length > 0 ? project.folders : [project.path]
+  return projectFoldersList(project)
 }
+
+export { ownedProjectFolders }
 
 /** Whether `folderPath` is the project's primary path or one of its additional source folders. */
 export function projectOwnsPath(
   project: Pick<Project, 'path' | 'folders'>,
   folderPath: string,
 ): boolean {
-  return project.path === folderPath || (project.folders?.includes(folderPath) ?? false)
+  return projectHasConfiguredFolder(project, folderPath)
 }
 
 /** Whether a specific source folder of `project` is currently missing on disk. */
@@ -45,33 +59,8 @@ export function isFolderMissing(
   project: Pick<Project, 'path' | 'missing' | 'missingFolders'>,
   folderPath: string,
 ): boolean {
-  if (folderPath === project.path) return project.missing
-  return project.missingFolders?.includes(folderPath) ?? false
-}
-
-interface ProjectPathIndex {
-  byPrimary: Map<string, Project>
-  byFolder: Map<string, Project>
-}
-
-const projectPathIndexes = new WeakMap<readonly Project[], ProjectPathIndex>()
-
-function projectPathIndexOf(projects: readonly Project[]): ProjectPathIndex {
-  let index = projectPathIndexes.get(projects)
-  if (index) return index
-  const byPrimary = new Map<string, Project>()
-  const byFolder = new Map<string, Project>()
-  for (const p of projects) {
-    if (!byPrimary.has(p.path)) byPrimary.set(p.path, p)
-    if (p.folders) {
-      for (const folder of p.folders) {
-        if (!byFolder.has(folder)) byFolder.set(folder, p)
-      }
-    }
-  }
-  index = { byPrimary, byFolder }
-  projectPathIndexes.set(projects, index)
-  return index
+  if (sameProjectPath(folderPath, project.path)) return project.missing
+  return project.missingFolders?.some((missing) => sameProjectPath(missing, folderPath)) ?? false
 }
 
 /** Finds the project that directly owns `folderPath` (primary path preferred, then additional). */
@@ -79,23 +68,15 @@ export function findProjectForPath(
   projects: readonly Project[],
   folderPath: string,
 ): Project | undefined {
-  if (projects.length === 0) return undefined
-  const { byPrimary, byFolder } = projectPathIndexOf(projects)
-  return byPrimary.get(folderPath) ?? byFolder.get(folderPath)
+  return findCanonicalProjectForPath(projects, folderPath)
 }
 
 /** Finds the project a session belongs to, preserving association after secondary folder removal. */
 export function findProjectForSession(
   projects: readonly Project[],
-  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'> & { scratch?: boolean },
 ): Project | undefined {
-  if (projects.length === 0) return undefined
-  const { byPrimary, byFolder } = projectPathIndexOf(projects)
-  return (
-    byPrimary.get(session.projectPath) ??
-    byFolder.get(session.projectPath) ??
-    (session.projectOwner ? byPrimary.get(session.projectOwner) : undefined)
-  )
+  return findCanonicalProjectForSession(projects, session)
 }
 
 /** Whether a project is currently archived (hidden from the sidebar, history kept). */
@@ -156,7 +137,10 @@ interface ProjectsStore {
   /** Sets one host's named project groups, or forgets them with `undefined`. */
   setProjectGroups(hostId: string | null, groups: ProjectGroup[] | undefined): void
   refresh(): Promise<void>
-  add(path: string): Promise<Project>
+  /** The project without its own folder that has this one as an extra folder, to ask about. */
+  lostOwner(path: string): Promise<ProjectOpenCheck['lost']>
+  /** `asNew` opens an extra folder of a project without its own folder as one of its own. */
+  add(path: string, asNew?: boolean): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
   rescan(path: string): Promise<Project>
   deepScan(path: string, scanId?: string): Promise<ProjectDeepScanResult>
@@ -427,6 +411,9 @@ export function pinnedSessionOrder(
   return noProjects[noProjectKey(null)]?.pinnedSessionOrder
 }
 
+/** Each host's latest project move by `noProjectKey`; an earlier one's failure leaves it alone. */
+const latestMoves = new Map<string, number>()
+
 export const useProjectsStore = create<ProjectsStore>()((set) => ({
   projects: [],
   noProjects: {},
@@ -489,8 +476,17 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       throw error
     }
   },
-  async add(path) {
-    const project = await host('projects.add', { path })
+  async lostOwner(path) {
+    try {
+      return (await host('projects.checkOpen', { path })).lost
+    } catch (error) {
+      // An older host cannot tell, and opens the folder as it always did.
+      if (errorCode(error) === 'unknown_method') return null
+      throw error
+    }
+  },
+  async add(path, asNew = false) {
+    const project = await host('projects.add', { path, ...(asNew ? { asNew } : {}) })
     set((state) => {
       // A host that keeps the user's order puts a new project last; its list follows.
       const listed = state.projects.some((p) => p.path === project.path)
@@ -560,6 +556,10 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     pruneRemotePinnedOrder(path)
   },
   async move(path, before, groupId) {
+    const hostId = hostOfPath(path)
+    const key = noProjectKey(hostId)
+    const request = (latestMoves.get(key) ?? 0) + 1
+    latestMoves.set(key, request)
     const moved = withProjectMoved(useProjectsStore.getState().projects, path, before, groupId)
     set({ projects: moved })
     try {
@@ -569,11 +569,13 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
         ...(groupId !== undefined ? { groupId } : {}),
       })
     } catch (error) {
-      // Its host's list comes again unless another change already replaced this one.
-      if (useProjectsStore.getState().projects === moved) {
-        const hostId = hostOfPath(path)
+      // Its host's list comes again unless a later move on the same host replaced this one.
+      if (latestMoves.get(key) === request) {
         void hostAt(hostId, 'projects.list', undefined)
-          .then((projects) => useProjectsStore.getState().setAll(projects, hostId))
+          .then((projects) => {
+            if (latestMoves.get(key) !== request) return
+            useProjectsStore.getState().setAll(projects, hostId)
+          })
           .catch(() => {})
       }
       throw error
@@ -621,8 +623,19 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     try {
       await hostAt(hostId, 'projects.deleteGroup', { id })
     } catch (error) {
-      if (useProjectsStore.getState().projectGroups === nextGroups) {
-        set({ projects: prevState.projects, projectGroups: prevState.projectGroups })
+      // Only what this request took away comes back; other hosts and newer changes stay.
+      if (useProjectsStore.getState().projectGroups[key] === dissolved.groups) {
+        const members = new Set(
+          hostProjects.filter((project) => project.groupId === id).map((project) => project.path),
+        )
+        set((state) => ({
+          projects: state.projects.map((project) =>
+            members.has(project.path) && project.groupId === undefined
+              ? { ...project, groupId: id }
+              : project,
+          ),
+        }))
+        useProjectsStore.getState().setProjectGroups(hostId, prevState.projectGroups[key])
       }
       throw error
     }
@@ -632,16 +645,16 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     const prevGroups = useProjectsStore.getState().projectGroups
     const current = prevGroups[key] ?? []
     const reordered = normalizeReorderedGroups(current, ids)
-    const optimistic = { ...prevGroups, [key]: reordered }
-    set({ projectGroups: optimistic })
+    set({ projectGroups: { ...prevGroups, [key]: reordered } })
     try {
       const saved = await hostAt(hostId, 'projects.reorderGroups', { ids: [...ids] })
-      set((state) => ({
-        projectGroups: { ...state.projectGroups, [key]: saved },
-      }))
+      // Groups that changed meanwhile are newer than this reply, and the host sends its own list.
+      if (useProjectsStore.getState().projectGroups[key] === reordered) {
+        useProjectsStore.getState().setProjectGroups(hostId, saved)
+      }
     } catch (error) {
-      if (useProjectsStore.getState().projectGroups === optimistic) {
-        set({ projectGroups: prevGroups })
+      if (useProjectsStore.getState().projectGroups[key] === reordered) {
+        useProjectsStore.getState().setProjectGroups(hostId, prevGroups[key])
       }
       throw error
     }

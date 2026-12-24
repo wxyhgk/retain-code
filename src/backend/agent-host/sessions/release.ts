@@ -4,59 +4,54 @@
 // session open or wrote to it since.
 
 import type { SessionUsageItem } from '@shared/agent-host'
-import { harnessOf, type SessionUsageCost } from '@shared/thread'
+import { harnessOf, type SessionUsageCost, type SessionUsage, type HarnessId } from '@shared/thread'
 import {
   estimateSessionCostFromTurns,
   hasValidSessionCost,
   resolveSessionUsageCost,
   type TurnCostSample,
-  type TurnUsage,
+  hasReportedSessionCost,
+  hasKnownSessionTokens,
 } from '@shared/turn-usage'
 import { missedCache } from '../lifecycle/idle-release'
 import type { RequestCache } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { MINUTE, workDir } from './records'
-import { isEmptyStoredThread } from './thread-entries'
-import { ACCOUNT_CHANGED_REASON } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { isPlaceholderSessionCost, hasReportedSessionCost } from '@shared/turn-usage'
-
-/** Harnesses that keep one full CLI process per live session and share the idle process budget. */
-const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
-  'claude-code',
-  'antigravity',
-  'codebuddy',
-])
-
-/** How long a prompt cache lasts when the agent's own records do not say. */
-const CACHE_TTL_MS = 5 * MINUTE
-
-/** When the session's prompt cache expires, from its main thread's latest request, if any. */
-function cacheExpiresAt(live: Live): number | null {
-  const cache = live.thread.session.usage?.cache
-  return cache ? cache.lastRequestAt + (cache.ttl ?? CACHE_TTL_MS) : null
-}
-
-/** 非 claude-code 会话仅在显式携带正数 `usage.cache.ttl` 时才返回缓存过期时间，避免无显式 TTL 的会话被默认 5 分钟兜底拖住空闲释放。 */
-function explicitCacheExpiresAt(live: Live): number | null {
-  const cache = live.thread.session.usage?.cache
-  return cache && cache.ttl !== null && cache.ttl > 0 ? cache.lastRequestAt + cache.ttl : null
-}
+import {
+  MINUTE,
+  ACCOUNT_CHANGED_REASON,
+  PER_SESSION_IDLE_HARNESSES,
+  BRIDGE_ORIGIN_CHANGED_REASON,
+  PROVIDER_LEVELS_CHANGED_REASON,
+} from './constants'
+import { workDir } from './worktree-records'
+import { isEmptyStoredThread } from './stored-entries'
+import type { ThreadHead, PositionedEntry } from '../threads/model'
+import { logText } from '../localized-error'
+import { repriceTurnUsage } from '../usage/record'
+import { explicitCacheExpiresAt, cacheExpiresAt } from './usage-values'
+import { pathKey } from '../../../common/node/paths'
 
 export class SessionRelease {
   /** Sessions being brought back from their stored threads, by id. */
-  private readonly reviving = new Map<string, Promise<Live>>()
+  readonly reviving = new Map<string, Promise<Live>>()
   /** Idle sessions being let go, by id. */
-  private readonly releasing = new Map<string, Promise<void>>()
+  readonly releasing = new Map<string, Promise<void>>()
+
+  /** The process a restart ended, by session, until it is gone; the next attach waits for it. */
+  readonly exiting = new Map<string, Promise<void>>()
   /** A look at the idle limit is due once the current work is done. */
   private limitCheck = false
   /** Sessions let go for idleness since this host started, whose resume the cache guard checks. */
-  private readonly idleReleased = new Set<string>()
+  readonly idleReleased = new Set<string>()
   /** Sessions cleanly released while idle (`holdReason === null`), consumed on next attach/resume. */
-  private readonly cleanIdleReleased = new Set<string>()
+  readonly cleanIdleReleased = new Set<string>()
+
+  /** Sessions looked at for such a compaction right now, their agent attaching perhaps. */
+  readonly idleCompactChecks = new Set<string>()
 
   constructor(
     private readonly deps: Pick<
@@ -67,6 +62,7 @@ export class SessionRelease {
       | 'diagnostics'
       | 'idleRelease'
       | 'outside'
+      | 'platform'
       | 'threads'
       | 'usage'
       | 'workflowStepActive'
@@ -81,9 +77,18 @@ export class SessionRelease {
       | 'connection'
       | 'context'
       | 'decisions'
+      | 'idleCompacts'
+      | 'outsideTurns'
+      | 'providerEfforts'
+      | 'refresh'
       | 'removal'
+      | 'replays'
+      | 'reports'
       | 'rewind'
+      | 'runningTurns'
       | 'sideChat'
+      | 'switching'
+      | 'userActions'
       | 'viewers'
       | 'worktrees'
     >,
@@ -104,6 +109,7 @@ export class SessionRelease {
     }
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
+    if (live.restart) return 'restart'
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
     if (live.rewinding || this.parts.rewind.isEditingHistory(live.id)) return 'rewind'
     if (live.handoff) return 'handoff'
@@ -116,6 +122,7 @@ export class SessionRelease {
     // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
     if (this.parts.activity.hasOpenProblemReport(live)) return 'problem report'
     if (this.parts.context.isReading(live.id)) return 'context'
+    if (live.proactiveCompact) return 'compact'
     if (this.parts.sideChat.hasSideQuestions(live.id)) return 'side question'
     const [first] = this.parts.activity.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
@@ -123,12 +130,14 @@ export class SessionRelease {
     if (live.record.origin === 'bot_work' && this.deps.botWorkHasActiveRequest?.(live.id)) {
       return 'bot work'
     }
+    if (this.parts.activity.workPending(live.record, status)) return 'bot work'
+    if (this.parts.reports.reportsOwed.has(live.id)) return 'report'
     if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
 
   private holdsAgent(live: Live): boolean {
-    return this.holdReason(live) !== null
+    return this.holdReason(live) !== null || this.parts.userActions.has(live.id)
   }
 
   /**
@@ -194,17 +203,138 @@ export class SessionRelease {
     }
     const stored =
       storedIds.length > 0 && this.deps.threads ? await this.deps.threads.usages(storedIds) : {}
-    const turnUsageReader = this.deps.usage?.sessionTurnUsage
+
+    const enrichAntigravityUsage = async (
+      record: SessionRecord | undefined,
+      base: SessionUsage | null,
+      estimated: SessionUsageCost | null,
+      waitingBackground: boolean,
+    ): Promise<{ base: SessionUsage | null; estimated: SessionUsageCost | null }> => {
+      if (!record || harnessOf(record.agentId) !== 'antigravity' || !record.acpSessionId) {
+        return { base, estimated }
+      }
+      const agentId = record.agentId
+      let nextBase = base
+      let nextEstimated = estimated
+      const hasReported = hasReportedSessionCost(nextBase?.cost, agentId)
+
+      // 1. Antigravity subagents write rows under `ob-sub:<agentId>:<acpSessionId>:` rather than `ob:<kettuSessionId>:`.
+      if (
+        record.origin === 'subagent' &&
+        !hasReported &&
+        !nextEstimated &&
+        this.deps.usage?.subagentTurnUsage
+      ) {
+        const subUsage = await this.parts.checkpoints.readSubagentTurnUsage(
+          agentId,
+          record.acpSessionId,
+        )
+        if (subUsage) {
+          nextEstimated = estimateSessionCostFromTurns([subUsage])
+        }
+      }
+
+      // 2. Backfill cumulative tokens & estimated cost from on-disk trajectory when:
+      //    - an Antigravity parent is in `waitingBackground` (mid-turn while subagents run) or missing tokens, or
+      //    - an Antigravity subagent still has missing tokens or missing estimated cost.
+      const needsSnapshot =
+        record.origin === 'subagent'
+          ? !nextBase?.tokens || (!hasReported && !nextEstimated)
+          : waitingBackground || !nextBase?.tokens
+      if (needsSnapshot && this.deps.usage?.readAntigravitySessionSnapshot) {
+        const configDir =
+          record.configDir ??
+          this.deps.agents.runningConfig?.(agentId)?.chosen ??
+          this.deps.agents.environmentConfig?.(agentId) ??
+          null
+        const snapshot = await this.parts.checkpoints.readAntigravitySessionSnapshot({
+          agentId,
+          configDir,
+          acpSessionId: record.acpSessionId,
+          project: record.projectPath,
+        })
+        if (snapshot) {
+          const prevTotal = nextBase?.tokens?.total ?? 0
+          const grew = snapshot.totals.total > prevTotal
+          if (!nextBase?.tokens || grew) {
+            nextBase = {
+              used: nextBase?.used ?? 0,
+              size: nextBase?.size ?? 0,
+              cost: nextBase?.cost ?? null,
+              tokens: snapshot.totals,
+              ...(nextBase?.cache ? { cache: nextBase.cache } : {}),
+              ...(nextBase?.pending ? { pending: true } : {}),
+            }
+          }
+          if (!hasReported && snapshot.costUsd !== null && (grew || !nextEstimated)) {
+            nextEstimated = {
+              amount: snapshot.costUsd,
+              currency: 'USD',
+              source: 'estimated',
+            }
+          }
+        }
+      }
+      return { base: nextBase, estimated: nextEstimated }
+    }
+
+    const estimateStoredTurnEnds = async (
+      sessionId: string,
+      liveThread?: Live['thread'],
+    ): Promise<{ estimated: SessionUsageCost | null; hasLegacyTurnEnd: boolean } | null> => {
+      const threads = this.deps.threads
+      if (!threads?.byKind) return null
+      let loaded: { head: ThreadHead; entries: PositionedEntry[] } | null
+      try {
+        loaded = await threads.byKind(sessionId, 'turn_end')
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not read turn_end entries for session ${sessionId}: ${logText(error)}`,
+        )
+        return null
+      }
+      if (!loaded) return null
+      const samples: TurnCostSample[] = []
+      const seenIds = new Set<string>()
+      let hasLegacyTurnEnd = false
+      for (const item of loaded.entries) {
+        if (item.entry.kind !== 'turn_end') continue
+        seenIds.add(item.entry.id)
+        if (item.entry.usage) samples.push(repriceTurnUsage(item.entry.usage))
+        else hasLegacyTurnEnd = true
+      }
+      if (liveThread) {
+        for (const entryId of liveThread.order) {
+          if (seenIds.has(entryId)) continue
+          const entry = liveThread.byId[entryId]
+          if (entry?.kind !== 'turn_end') continue
+          if (entry.usage) samples.push(repriceTurnUsage(entry.usage))
+          else hasLegacyTurnEnd = true
+        }
+      }
+      return {
+        estimated: estimateSessionCostFromTurns(samples),
+        hasLegacyTurnEnd,
+      }
+    }
+
     return await Promise.all(
       unique.map(async (sessionId) => {
         const live = this.core.live.get(sessionId)
         if (live) {
           const agentId = live.record.agentId
           const raw = live.thread.session.usage
+          const waitingBackground = live.thread.session.waitingBackground === true
           if (raw && hasReportedSessionCost(raw.cost, agentId)) {
-            return { sessionId, usage: resolveSessionUsageCost(raw, null, { agentId }) }
+            const enriched = await enrichAntigravityUsage(live.record, raw, null, waitingBackground)
+            return {
+              sessionId,
+              usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+            }
           }
           let estimated: SessionUsageCost | null = null
+          let fallbackEstimated: SessionUsageCost | null = null
           if (live.partial) {
             const storedCost = stored[sessionId]?.cost
             if (
@@ -212,7 +342,21 @@ export class SessionRelease {
               hasValidSessionCost(storedCost) &&
               storedCost.source === 'estimated'
             ) {
-              estimated = storedCost
+              if (storedCost.partial !== true) {
+                estimated = storedCost
+              } else {
+                fallbackEstimated = storedCost
+              }
+            }
+            if (!estimated) {
+              const fromStored = await estimateStoredTurnEnds(sessionId, live.thread)
+              if (fromStored?.estimated) {
+                estimated = fromStored.estimated
+              } else if (fallbackEstimated && !fromStored && this.deps.usage?.sessionTurnUsage) {
+                const byTurn = await this.parts.checkpoints.readSessionTurnUsage(sessionId)
+                const fromUsageDb = estimateSessionCostFromTurns(Object.values(byTurn))
+                if (fromUsageDb) estimated = fromUsageDb
+              }
             }
           }
           if (!estimated) {
@@ -221,36 +365,86 @@ export class SessionRelease {
             for (const entryId of live.thread.order) {
               const entry = live.thread.byId[entryId]
               if (entry?.kind !== 'turn_end') continue
-              if (entry.usage) samples.push(entry.usage)
+              if (entry.usage) samples.push(repriceTurnUsage(entry.usage))
               else hasLegacyTurnEnd = true
             }
             estimated = estimateSessionCostFromTurns(samples)
-            if (!estimated && (hasLegacyTurnEnd || live.partial) && turnUsageReader) {
-              const byTurn = await turnUsageReader(sessionId).catch(
-                () => ({}) as Record<string, TurnUsage>,
-              )
+            if (
+              !estimated &&
+              (hasLegacyTurnEnd ||
+                live.partial ||
+                (samples.length === 0 && hasKnownSessionTokens(raw))) &&
+              this.deps.usage?.sessionTurnUsage
+            ) {
+              const byTurn = await this.parts.checkpoints.readSessionTurnUsage(sessionId)
               estimated = estimateSessionCostFromTurns(Object.values(byTurn))
             }
           }
-          return { sessionId, usage: resolveSessionUsageCost(raw, estimated, { agentId }) }
+          estimated ??= fallbackEstimated
+          const enriched = await enrichAntigravityUsage(
+            live.record,
+            raw,
+            estimated,
+            waitingBackground,
+          )
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
         }
-        const agentId = this.core.records.get(sessionId)?.agentId ?? null
+        const record = this.core.records.get(sessionId)
+        const agentId = record?.agentId ?? null
         const storedUsage = stored[sessionId] ?? null
+        if (storedUsage && hasReportedSessionCost(storedUsage.cost, agentId)) {
+          const enriched = await enrichAntigravityUsage(record, storedUsage, null, false)
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
+        }
         if (
           storedUsage &&
           hasValidSessionCost(storedUsage.cost) &&
-          !isPlaceholderSessionCost(storedUsage.cost, agentId)
+          storedUsage.cost.source === 'estimated' &&
+          storedUsage.cost.partial !== true
         ) {
-          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null, { agentId }) }
+          const enriched = await enrichAntigravityUsage(record, storedUsage, null, false)
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
         }
+        const fallbackEstimated: SessionUsageCost | null =
+          storedUsage &&
+          hasValidSessionCost(storedUsage.cost) &&
+          storedUsage.cost.source === 'estimated'
+            ? storedUsage.cost
+            : null
         let estimated: SessionUsageCost | null = null
-        if (turnUsageReader) {
-          const byTurn = await turnUsageReader(sessionId).catch(
-            () => ({}) as Record<string, TurnUsage>,
-          )
-          estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+        let fromStored: { estimated: SessionUsageCost | null; hasLegacyTurnEnd: boolean } | null =
+          null
+        if (storedUsage !== null) {
+          fromStored = await estimateStoredTurnEnds(sessionId)
+          if (fromStored?.estimated) estimated = fromStored.estimated
         }
-        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated, { agentId }) }
+        if (this.deps.usage?.sessionTurnUsage && (!estimated || fromStored?.hasLegacyTurnEnd)) {
+          const byTurn = await this.parts.checkpoints.readSessionTurnUsage(sessionId)
+          const fromUsageDb = estimateSessionCostFromTurns(Object.values(byTurn))
+          if (
+            fromUsageDb &&
+            (!estimated ||
+              (fromStored?.hasLegacyTurnEnd &&
+                (!fromUsageDb.partial || fromUsageDb.amount > estimated.amount)))
+          ) {
+            estimated = fromUsageDb
+          }
+        }
+        estimated ??= fallbackEstimated
+        const enriched = await enrichAntigravityUsage(record, storedUsage, estimated, false)
+        return {
+          sessionId,
+          usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+        }
       }),
     )
   }
@@ -260,6 +454,8 @@ export class SessionRelease {
     this.deps.agents.sessionActivityChanged?.(from.record.agentId)
     const live = this.core.rootOf(from)
     if (!live) return
+    this.parts.outsideTurns.settle(live)
+    this.parts.refresh.restartSoon(live)
     this.parts.activity.showStillRunning(live)
     if (live.releaseTimer) {
       clearTimeout(live.releaseTimer)
@@ -267,8 +463,10 @@ export class SessionRelease {
     }
     if (this.core.stopped || live.closing || !live.saved || live.record.origin === 'subagent')
       return
-    const held = this.holdReason(live)
+    const held =
+      this.holdReason(live) ?? (this.parts.userActions.has(live.id) ? 'user action' : null)
     if (held !== null) {
+      this.parts.idleCompacts.hold(live.id)
       live.idleSince = null
       // A turn is no news; what keeps an idle session's agent is.
       if (held !== live.held && held !== 'turn' && held !== 'running') {
@@ -278,6 +476,7 @@ export class SessionRelease {
       return
     }
     live.held = null
+    this.parts.compact.scheduleIdleCompact(live)
     const now = this.core.now()
     live.idleSince ??= now
     const plan = this.releaseAt(live, now)
@@ -301,8 +500,10 @@ export class SessionRelease {
 
   /**
    * When an idle session lets its agent go, and why; null while nothing ends it for idleness.
-   * Claude Code's follow the idle rule; per-session CLI harnesses also tighten under memory
-   * pressure, while the rest follow `timings`.
+   * When an `IdleRelease` policy is wired, every harness honors its rule (including `null` under
+   * `release === 'never'`); Claude Code additionally applies its prompt-cache guard and cache-TTL
+   * cap, while other harnesses extend past `due` to any explicit positive `usage.cache.ttl`.
+   * Without `IdleRelease`, all harnesses fall back to `timings`.
    */
   private releaseAt(live: Live, now: number): { due: number; why: string } | null {
     if (live.releaseAfterIdle !== null) {
@@ -315,69 +516,67 @@ export class SessionRelease {
     const hiddenFrom = Math.max(idleSince, live.hiddenSince ?? now)
     const idle = this.deps.idleRelease
     const harness = harnessOf(live.record.agentId)
-    if (!idle || harness !== 'claude-code') {
-      const rule = idle?.rule()
-      const critical = rule?.now === true || idle?.memoryState() === 'critical'
+    if (!idle) {
       const expiry = explicitCacheExpiresAt(live)
-      if (harness === 'antigravity' || harness === 'codebuddy') {
-        if (critical) return { due: now, why: 'memory critical' }
-        const tight = idle?.memoryState() === 'tight' && rule
-        const shownMs = tight ? Math.min(releaseShownMs, rule.inView * MINUTE) : releaseShownMs
-        const hiddenMs = tight
-          ? Math.min(releaseHiddenMs, rule.outOfView * MINUTE)
-          : releaseHiddenMs
-        let due = front ? idleSince + shownMs : hiddenFrom + hiddenMs
-        let why = front
-          ? tight && shownMs < releaseShownMs
-            ? 'memory tight'
-            : 'idle in view'
-          : 'out of view'
-        // 非 critical 内存压力下，携带有效 usage.cache 时延后至缓存过期后再释放，避免切页提前击穿缓存。
-        if (expiry !== null && expiry > now && expiry > due) {
-          due = expiry
-          why = 'cache expired'
-        }
-        // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
-        // the session stays open in the UI and resumes in a clean process on the next prompt.
-        if (
-          harness === 'antigravity' &&
-          live.agyCompletedSubagentIds.size >= this.core.timings.agyRecycleSubagents
-        ) {
-          const recycleDue = idleSince + this.core.timings.releaseAgySubagentMs
-          if (recycleDue < due) {
-            due = recycleDue
-            why = 'subagent recycle'
-          }
-        }
-        return { due, why }
-      }
       let due = front ? idleSince + releaseShownMs : hiddenFrom + releaseHiddenMs
       let why = front ? 'idle in view' : 'out of view'
-      // 非 critical 内存压力下，对所有携带有效 usage.cache 的 harness 统一等待缓存过期后再回收。
-      if (!critical && expiry !== null && expiry > now && expiry > due) {
+      if (expiry !== null && expiry > now && expiry > due) {
         due = expiry
         why = 'cache expired'
+      }
+      if (
+        harness === 'antigravity' &&
+        live.agyCompletedSubagentIds.size >= this.core.timings.agyRecycleSubagents
+      ) {
+        const recycleDue = idleSince + this.core.timings.releaseAgySubagentMs
+        if (recycleDue < due) {
+          due = recycleDue
+          why = 'subagent recycle'
+        }
       }
       return { due, why }
     }
     const rule = idle.rule()
     if (!rule) return null
     if (rule.now) return { due: now, why: 'memory critical' }
-    const expiry = cacheExpiresAt(live)
-    // Never sooner than the shortest wait, as when an attach sent nothing to renew the cache.
-    const floor = idleSince + releaseUnusedMs
-    // On a version whose resumes lost the cache, a released session would write it all again.
-    if (expiry !== null && this.cacheGuarded(live)) {
-      return { due: Math.max(expiry, floor), why: 'cache expired' }
+    if (harness === 'claude-code') {
+      const expiry = cacheExpiresAt(live)
+      // Never sooner than the shortest wait, as when an attach sent nothing to renew the cache.
+      const floor = idleSince + releaseUnusedMs
+      // On a version whose resumes lost the cache, a released session would write it all again.
+      if (expiry !== null && this.cacheGuarded(live)) {
+        return { due: Math.max(expiry, floor), why: 'cache expired' }
+      }
+      let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
+      let why = front ? 'idle in view' : 'out of view'
+      // Past it the next turn writes the whole context again anyway, and the process saves little.
+      if (expiry !== null && expiry < due) {
+        due = expiry
+        why = 'cache expired'
+      }
+      return { due: Math.max(due, floor), why }
     }
+    const expiry = explicitCacheExpiresAt(live)
     let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
     let why = front ? 'idle in view' : 'out of view'
-    // Past it the next turn writes the whole context again anyway, and the process saves little.
-    if (expiry !== null && expiry < due) {
+    // 非 critical 内存压力下，对携带有效显式 TTL 的会话延后至缓存过期后再释放，避免切页提前击穿缓存。
+    if (expiry !== null && expiry > now && expiry > due) {
       due = expiry
       why = 'cache expired'
     }
-    return { due: Math.max(due, floor), why }
+    // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
+    // the session stays open in the UI and resumes in a clean process on the next prompt.
+    if (
+      harness === 'antigravity' &&
+      live.agyCompletedSubagentIds.size >= this.core.timings.agyRecycleSubagents
+    ) {
+      const recycleDue = idleSince + this.core.timings.releaseAgySubagentMs
+      if (recycleDue < due) {
+        due = recycleDue
+        why = 'subagent recycle'
+      }
+    }
+    return { due, why }
   }
 
   /** Its version lost the cache on resumes, so it keeps its agent until the cache expires. */
@@ -398,7 +597,7 @@ export class SessionRelease {
       !this.releasing.has(live.id) &&
       live.connection !== null &&
       live.thread.session.status === 'ready' &&
-      this.holdReason(live) === null
+      !this.holdsAgent(live)
     )
   }
 
@@ -449,6 +648,10 @@ export class SessionRelease {
   idleRulesChanged(): void {
     for (const live of this.core.live.values()) {
       if (live.record.origin !== 'subagent') this.refreshRelease(live)
+    }
+    // One whose agent was let go keeps the time it had.
+    for (const id of this.parts.idleCompacts.ids()) {
+      if (!this.core.live.has(id)) this.parts.idleCompacts.schedule(id)
     }
   }
 
@@ -511,6 +714,12 @@ export class SessionRelease {
         `after the last request, read ${cache.read} and wrote ${cache.written} tokens of ` +
         `${check.before} before`,
     )
+    idle.guard.noteRead(
+      live.record.agentId,
+      live.record.provider?.providerId ?? null,
+      version,
+      missed,
+    )
     if (!idle.guard.resumed(version, missed)) return
     this.deps.diagnostics.log(
       'warn',
@@ -525,7 +734,12 @@ export class SessionRelease {
     if (this.releasing.has(live.id)) return
     const cleanIdle = this.holdReason(live) === null
     live.releaseAfterIdle = null
-    if (harnessOf(live.record.agentId) === 'claude-code' && why !== ACCOUNT_CHANGED_REASON) {
+    if (
+      harnessOf(live.record.agentId) === 'claude-code' &&
+      why !== ACCOUNT_CHANGED_REASON &&
+      why !== BRIDGE_ORIGIN_CHANGED_REASON &&
+      why !== PROVIDER_LEVELS_CHANGED_REASON
+    ) {
       this.idleReleased.add(live.id)
     }
     if (cleanIdle) {
@@ -533,6 +747,7 @@ export class SessionRelease {
     }
     const reason = why === 'unused' && live.typed ? 'typed, nothing sent' : why
     this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${reason}`)
+    this.parts.providerEfforts.keep(live)
     const run = this.parts.removal
       .closeAll([...this.core.descendants(live.id, 'subagent'), live.record], true)
       .catch((error: unknown) => {
@@ -624,6 +839,9 @@ export class SessionRelease {
    */
   private async runRevive(sessionId: string): Promise<Live> {
     const rootRecord = this.core.recordOf(sessionId)
+    // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
+    const folder = rootRecord.worktree?.path
+    if (folder) await this.parts.worktrees.worktreeRemovals.get(pathKey(folder, this.deps.platform))
     // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
     const tree = [rootRecord]
     const threads = await Promise.all(
@@ -648,7 +866,11 @@ export class SessionRelease {
       // Keep a removed agent's uncached session closed so operations such as switching agents can
       // still take over instead of failing in an unrecoverable replay. Likewise, a gone-worktree
       // session stays closed until a user message explicitly triggers worktree recreation.
-      if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
+      if (
+        !this.deps.agents.has(record.agentId) ||
+        this.deps.agents.isDisabled?.(record.agentId) === true ||
+        record.worktree?.removed === 'branch'
+      ) {
         const live = this.parts.attach.makeLive(record, true, 'closed')
         if (stored && stored.session.config.length > 0) {
           live.thread.session.config = this.deps.agents.restoreConfig(
@@ -677,13 +899,16 @@ export class SessionRelease {
         )
       }
       await this.parts.connection.runOpening(live)
+      this.parts.replays.refuseStopped(live)
       return live
     }
     const outside = await this.outsideState(record)
     tree.forEach((item, i) => {
       const stored = threads[i]
       if (stored && !this.core.live.has(item.id) && this.core.records.has(item.id)) {
-        this.parts.connection.fill(this.parts.attach.makeLive(item, true, 'closed'), stored)
+        const filled = this.parts.attach.makeLive(item, true, 'closed')
+        this.parts.connection.fill(filled, stored)
+        this.parts.runningTurns.takeBack(filled)
       }
     })
     const live = this.core.live.get(sessionId)!
@@ -692,16 +917,22 @@ export class SessionRelease {
     } else if (outside === 'written') {
       // The stored thread lacks what the outside program wrote: the agent's history replaces it.
       await this.parts.connection.runOpening(live)
+      this.parts.replays.refuseStopped(live)
     }
     return live
   }
 
-  /** Whether a program outside Kettu may share the session: a user's Claude Code or Pi session. */
+  /** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */
+  usesTailBaseline(harness: HarnessId): boolean {
+    return harness === 'pi' || harness === 'codex'
+  }
+
+  /** Whether a program outside Kettu may share the session: a user's Claude Code, Codex, or Pi session. */
   sharedOutside(record: SessionRecord): boolean {
     const harness = harnessOf(record.agentId)
     return (
       this.deps.outside !== undefined &&
-      (harness === 'claude-code' || harness === 'pi') &&
+      (harness === 'claude-code' || harness === 'codex' || harness === 'pi') &&
       record.origin === 'user' &&
       record.acpSessionId !== '' &&
       this.deps.agents.has(record.agentId)
@@ -720,13 +951,15 @@ export class SessionRelease {
   /** Whether a program outside Kettu wrote to the session since its thread last took that. */
   async writtenOutside(record: SessionRecord): Promise<boolean> {
     if (!this.sharedOutside(record)) return false
+    const pendingNote = this.parts.viewers.notingTail.get(record.id)
+    if (pendingNote) await pendingNote.catch(() => {})
     const tail = await this.deps
       .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
     if (!tail?.outside) return false
-    if (harnessOf(record.agentId) === 'pi') {
-      // 对升级前已缓存但尚未记录基线的 Pi 会话，仅当 JSONL 文件修改时间晚于最后记录时间时重放，
-      // 否则直接补记当前尾部 id 作为基线，避免无意义的重复重放。
+    if (this.usesTailBaseline(harnessOf(record.agentId))) {
+      // For pre-existing cached Codex/Pi sessions without a recorded baseline, replay only when
+      // the transcript file mtime is newer than the session's last updatedAt; otherwise backfill.
       if (record.outsideTail === undefined) {
         if (tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt) return true
         record.outsideTail = tail.uuid
@@ -739,24 +972,133 @@ export class SessionRelease {
   }
 
   /**
-   * Where a Claude Code or Pi session stands against a program outside Kettu: `held` while one has
-   * it open, `written` once one wrote what the stored thread lacks, else `current`. A held session
-   * is not read, since its writer is not done.
+   * Where a shared session stands against a program outside Kettu: `held` while one has it open,
+   * `written` once one wrote what the stored thread lacks, else `current`. A held session is not
+   * read, since its writer is not done.
    */
   async outsideState(record: SessionRecord): Promise<'held' | 'written' | 'current'> {
     if (await this.heldBy(record)) return 'held'
     return (await this.writtenOutside(record)) ? 'written' : 'current'
   }
 
-  /** Keeps the last message an outside program wrote that the thread now holds, after a replay. */
-  async noteOutsideTail(record: SessionRecord): Promise<void> {
+  /** Keeps the last message an outside program wrote that the thread now holds, after a replay or turn. */
+  noteOutsideTail(record: SessionRecord): Promise<void> {
     const harness = harnessOf(record.agentId)
-    if (!this.deps.outside || (harness !== 'claude-code' && harness !== 'pi')) return
-    const tail = await this.deps.outside
-      .tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
-      .catch(() => null)
-    if (!tail?.outside || tail.uuid === record.outsideTail) return
-    record.outsideTail = tail.uuid
-    this.core.saveIndex(record.id)
+    if (
+      !this.deps.outside ||
+      (harness !== 'claude-code' && !this.usesTailBaseline(harness)) ||
+      record.acpSessionId === ''
+    ) {
+      return Promise.resolve()
+    }
+    const prev = this.parts.viewers.notingTail.get(record.id)
+    const run = (async () => {
+      if (prev) await prev.catch(() => {})
+      if (this.core.stopped || !this.core.has(record.id) || record.acpSessionId === '') return
+      const tail = await this.deps
+        .outside!.tail(
+          record.agentId,
+          workDir(record),
+          record.acpSessionId,
+          record.configDir ?? null,
+        )
+        .catch(() => null)
+      if (!tail?.outside || tail.uuid === record.outsideTail) return
+      record.outsideTail = tail.uuid
+      this.core.saveIndex(record.id)
+    })().finally(() => {
+      if (this.parts.viewers.notingTail.get(record.id) === run)
+        this.parts.viewers.notingTail.delete(record.id)
+    })
+    this.parts.viewers.notingTail.set(record.id, run)
+    return run
+  }
+
+  /**
+   * Deduplicated outside-write resync for a session: when idle and new external transcript lines
+   * exist, releases the live handle without advancing `outsideTail` and revives so `runOpening`
+   * replays the full updated history.
+   */
+  syncLiveOutside(sessionId: string): Promise<Live | null> {
+    const existing = this.parts.viewers.outsideSyncing.get(sessionId)
+    if (existing) return existing
+    const run = this.runSyncLiveOutside(sessionId).finally(() => {
+      if (this.parts.viewers.outsideSyncing.get(sessionId) === run)
+        this.parts.viewers.outsideSyncing.delete(sessionId)
+    })
+    this.parts.viewers.outsideSyncing.set(sessionId, run)
+    return run
+  }
+
+  private async runSyncLiveOutside(sessionId: string): Promise<Live | null> {
+    if (this.core.stopped || !this.core.has(sessionId)) return null
+    const record = this.core.records.get(sessionId)
+    if (!record || !this.sharedOutside(record)) return this.core.live.get(sessionId) ?? null
+    const current = this.core.live.get(sessionId)
+    if (!current) {
+      if (!(await this.writtenOutside(record))) return null
+      if (this.core.stopped || !this.core.has(sessionId)) return null
+      return this.revive(sessionId)
+    }
+    if (current.opening) {
+      await current.opening
+      this.parts.replays.refuseStopped(current)
+      return this.core.live.get(sessionId) ?? current
+    }
+    if (
+      current.thread.session.heldOutside === true ||
+      current.closing ||
+      current.removing ||
+      this.releasing.has(sessionId) ||
+      this.parts.removal.closing.has(sessionId) ||
+      this.holdReason(current, { ignorePromptSubmitHold: true }) !== null
+    ) {
+      return current
+    }
+    if (!(await this.writtenOutside(current.record))) {
+      return this.core.live.get(sessionId) ?? current
+    }
+    const latest = this.core.live.get(sessionId)
+    if (
+      latest !== current ||
+      current.closing ||
+      current.removing ||
+      this.releasing.has(sessionId) ||
+      this.parts.removal.closing.has(sessionId) ||
+      this.holdReason(current, { ignorePromptSubmitHold: true }) !== null
+    ) {
+      return latest ?? null
+    }
+    await this.parts.removal.closeAll(
+      [...this.core.descendants(current.id, 'subagent'), current.record],
+      true,
+      {
+        preserveOutsideTail: true,
+      },
+    )
+    if (this.core.stopped || !this.core.has(sessionId)) return null
+    return this.revive(sessionId)
+  }
+
+  /** Revives a session for sending and resyncs any external transcript writes before dispatch. */
+  async reviveForSend(sessionId: string): Promise<Live> {
+    const inFlightSync = this.parts.viewers.outsideSyncing.get(sessionId)
+    if (inFlightSync) await inFlightSync.catch(() => null)
+    const wasLive = this.core.live.has(sessionId)
+    const revived = await this.revive(sessionId)
+    if (!wasLive || inFlightSync) return revived
+    const synced = (await this.syncLiveOutside(sessionId)) ?? revived
+    if (
+      this.core.stopped ||
+      this.parts.switching.isLiveCurrent(sessionId, synced) ||
+      this.parts.switching.isTeardownPending(sessionId) ||
+      !this.core.has(sessionId) ||
+      this.core.isArchived(this.core.recordOf(sessionId))
+    ) {
+      return synced
+    }
+    // The transcript check reads files with nothing holding the session yet, so an account change
+    // may have let it go meanwhile: the message waits and goes to the agent's next process.
+    return this.revive(sessionId)
   }
 }

@@ -1,20 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
+import {
+  botRoutineRunSessionPath,
+  botRoutineWorkspaces,
+  botRoutineWorkspaceValue,
+} from '@shared/bot-routine-workspace'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
+import { resolveRoutineBot, routineBotHostsToLoad } from '@shared/routine-bot'
 import {
   agentInboxHost,
   artifactHost,
   artifactRefOf,
   botHost,
   botKey,
+  botRequestHost,
   botWorkspaceHost,
+  dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
+  forgetSessionHost,
   fromHost,
   fromHostEvent,
   fromLocalHost,
@@ -24,12 +33,16 @@ import {
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
+  learnAttachmentHost,
   learnBotHost,
+  learnBotRequestHost,
   learnBotWorkspaceHost,
-  learnRoutineHost,
+  learnSessionHosts,
   rawBotId,
+  retargetSessionSummary,
   routeOf,
   routineHost,
+  routineKey,
   sessionHost,
   toHost,
 } from './host'
@@ -44,10 +57,26 @@ import {
   useAgentsStore,
 } from '@renderer/stores/agents'
 import { withOfficialDisabledAgents } from '@renderer/stores/agent-providers'
-import { accountAgents, limitWays, newestLimits, resetsOf } from '@renderer/lib/plan-readings'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import {
+  accountAgents,
+  focusUnidentifiedAccounts,
+  limitWays,
+  newestLimits,
+  newestReadings,
+  resetsOf,
+} from '@renderer/lib/plan-readings'
+import { planTier } from '@renderer/lib/plan-tier'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
-import type { AgentStatus } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  HostMethod,
+  HostParams,
+  HostResult,
+  SessionSummary,
+} from '@shared/agent-host'
+import { pairedHostTargets } from '@renderer/features/session/composer/cross-host-delegation'
 import {
   botByHandle,
   botsHostClosed,
@@ -203,28 +232,26 @@ describe('the host a routine request goes to', () => {
   })
 
   it('is the host that keeps the routine, for every request that names it', () => {
-    learnRoutineHost(routine(1), HOST_A)
-    expect(routeOf('routines.runNow', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.delete', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.update', { routineId: routine(1), changes: {} })).toBe(HOST_A)
+    const routineId = routineKey(HOST_A, routine(1))
+    expect(routeOf('routines.runNow', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.delete', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.update', { routineId, changes: {} })).toBe(HOST_A)
+    expect(toHost('routines.runNow', { routineId }, 0)).toEqual({ routineId: routine(1) })
   })
 
   it('creates a routine on the host of its project', () => {
     expect(routeOf('routines.create', { projectPath: onHost(HOST_A, '/work/app') })).toBe(HOST_A)
   })
 
-  it('never leaves this computer for a routine it keeps, whatever another host claims', () => {
-    learnRoutineHost(routine(2), null)
-    expect(learnRoutineHost(routine(2), HOST_A)).toBe(false)
+  it('never leaves this computer for a routine it keeps, whatever another host lists', () => {
+    const [listed] = (
+      fromHost(HOST_A, 'routines.list', {
+        routines: [{ id: routine(2), prompt: 'Check', projectPath: null }],
+        problem: null,
+      }) as { routines: { id: string }[] }
+    ).routines
+    expect(routineHost(listed!.id)).toBe(HOST_A)
     expect(routeOf('routines.runNow', { routineId: routine(2) })).toBeNull()
-  })
-
-  it('forgets the routines of a host this computer no longer connects to, and no others', () => {
-    learnRoutineHost(routine(3), HOST_A)
-    learnRoutineHost(routine(4), HOST_B)
-    forgetHostSessions(HOST_A)
-    expect(routineHost(routine(3))).toBeNull()
-    expect(routineHost(routine(4))).toBe(HOST_B)
   })
 })
 
@@ -547,6 +574,31 @@ describe('project update and multi-folder host path qualification', () => {
       cancelled: false,
     })
 
+    const openParams = { path: onHost(HOST_A, '/work/extra') }
+    expect(routeOf('projects.checkOpen', openParams)).toBe(HOST_A)
+    expect(toHost('projects.checkOpen', openParams, 0)).toEqual({ path: '/work/extra' })
+    const lost = { name: 'App', archived: false, others: [] }
+    expect(
+      fromHost(HOST_A, 'projects.checkOpen', {
+        lost: {
+          ...lost,
+          path: '/work/app',
+          check: { to: '/work/extra', refusal: { reason: 'missing' }, counts: null },
+        },
+      }),
+    ).toEqual({
+      lost: {
+        ...lost,
+        path: onHost(HOST_A, '/work/app'),
+        check: {
+          to: onHost(HOST_A, '/work/extra'),
+          refusal: { reason: 'missing' },
+          counts: null,
+        },
+      },
+    })
+    expect(fromHost(HOST_A, 'projects.checkOpen', { lost: null })).toEqual({ lost: null })
+
     const addRepoParams = {
       path: onHost(HOST_A, '/work/app'),
       repositoryPath: onHost(HOST_A, '/work/app/packages/nested/too-deep'),
@@ -641,6 +693,18 @@ describe('project update and multi-folder host path qualification', () => {
         base: 'main',
         repositories: ['/work/ws/a', '/work/ws/b'],
       },
+    })
+
+    const existingWorktreeParams = {
+      agentId: 'codex' as const,
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: { path: onHost(HOST_A, '/work/ws-worktrees/ws-feat') },
+    }
+    expect(routeOf('sessions.create', existingWorktreeParams)).toBe(HOST_A)
+    expect(toHost('sessions.create', existingWorktreeParams, 0)).toEqual({
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: { path: '/work/ws-worktrees/ws-feat' },
     })
 
     const created = fromHost(HOST_A, 'sessions.create', {
@@ -763,6 +827,16 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
     expect(
+      toHost(
+        'projects.updateWorktreeSettings',
+        {
+          path: onHost(HOST_A, '/work/ws'),
+          changes: { repositories: [onHost(HOST_A, '/work/ws/a')] },
+        },
+        0,
+      ),
+    ).toEqual({ path: '/work/ws', changes: { repositories: ['/work/ws/a'] } })
+    expect(
       fromHost(HOST_A, 'projects.worktreeSettings', {
         branchTemplate: 'kettu/{slug}',
         copy: [],
@@ -777,6 +851,39 @@ describe('project update and multi-folder host path qualification', () => {
       waitForSetup: true,
       repositories: [onHost(HOST_A, '/work/ws/a')],
     })
+    expect(
+      fromHost(HOST_A, 'projects.list', [
+        {
+          path: '/work/ws',
+          name: 'ws',
+          missing: false,
+          lastOpenedAt: 1,
+          worktreeRepositories: ['/work/ws/a'],
+        },
+        {
+          path: '/work/all',
+          name: 'all',
+          missing: false,
+          lastOpenedAt: 2,
+          worktreeRepositories: 'all',
+        },
+      ]),
+    ).toEqual([
+      {
+        path: onHost(HOST_A, '/work/ws'),
+        name: 'ws',
+        missing: false,
+        lastOpenedAt: 1,
+        worktreeRepositories: [onHost(HOST_A, '/work/ws/a')],
+      },
+      {
+        path: onHost(HOST_A, '/work/all'),
+        name: 'all',
+        missing: false,
+        lastOpenedAt: 2,
+        worktreeRepositories: 'all',
+      },
+    ])
   })
 
   it('fast-paths append patches in fromHostEvent while still qualifying path-bearing patches', () => {
@@ -938,7 +1045,21 @@ describe('remote Bot memory and workspace routing', () => {
       expect(routeOf('files.unwatch', { projectPath: target })).toBe(HOST_B)
       expect(routeOf('files.listFolder', { projectPath: target, path: 'drafts' })).toBe(HOST_B)
       expect(routeOf('files.stat', { projectPath: target, path: 'docs/报告.md' })).toBe(HOST_B)
+      expect(
+        routeOf('files.stat', {
+          projectPath: target,
+          path: 'docs/报告.md',
+          sessionId: 'unseen-remote-bot-session',
+        }),
+      ).toBe(HOST_B)
       expect(routeOf('files.read', { projectPath: target, path: 'notes.md' })).toBe(HOST_B)
+      expect(
+        routeOf('files.read', {
+          projectPath: target,
+          path: 'notes.md',
+          sessionId: 'unseen-remote-bot-session',
+        }),
+      ).toBe(HOST_B)
       expect(
         routeOf('files.write', {
           projectPath: target,
@@ -952,6 +1073,9 @@ describe('remote Bot memory and workspace routing', () => {
         HOST_B,
       )
       expect(routeOf('files.rename', { projectPath: target, from: 'a.md', to: 'b.md' })).toBe(
+        HOST_B,
+      )
+      expect(routeOf('files.move', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
         HOST_B,
       )
       expect(routeOf('files.copy', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
@@ -1079,6 +1203,20 @@ describe('remote Bot memory and workspace routing', () => {
       }),
     ).toBe(HOST_B)
     expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
+
+  it('routes restored remote attachment preview, update, and remove calls after learnAttachmentHost', () => {
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBeNull()
+    learnAttachmentHost('att-restored-remote-1', HOST_B)
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBe(HOST_B)
+    expect(
+      routeOf('attachments.update', {
+        id: 'att-restored-remote-1',
+        thumb: null,
+        scaled: null,
+      }),
+    ).toBe(HOST_B)
+    expect(routeOf('attachments.remove', { id: 'att-restored-remote-1' })).toBe(HOST_B)
   })
 })
 
@@ -1633,7 +1771,44 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(list.channels[0]?.config.defaultBotId).toBe(remoteKeyB)
       expect(list.channels[0]?.connections?.[0]?.botId).toBe(remoteKeyB)
       expect(sessionHost('sess-remote-main-2')).toBe(HOST_B)
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
       expect(routeOf('bots.cancelRequest', { requestId: 'req-remote-2' })).toBe(HOST_B)
+
+      // Thread bot_dispatch / bot_delivery cards also register requestId -> hostId for routing.
+      fromHost(HOST_B, 'sessions.open', {
+        session: {
+          id: 'sess-remote-cards-2',
+          agentId: 'codex',
+          projectPath: '/remote/ws',
+          origin: 'bot_main',
+          bot: { botId: sharedId, role: 'main', homeHostId: null },
+        },
+        entries: [
+          {
+            kind: 'bot_dispatch',
+            id: 'bd-1',
+            requestId: 'req-card-dispatch-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+          {
+            kind: 'bot_delivery',
+            id: 'bdl-1',
+            requestId: 'req-card-delivery-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+        ],
+        seq: 1,
+      })
+      expect(botRequestHost('req-card-dispatch-2')).toBe(HOST_B)
+      expect(botRequestHost('req-card-delivery-2')).toBe(HOST_B)
+      expect(routeOf('bots.retryPending', { requestId: 'req-card-dispatch-2' })).toBe(HOST_B)
+      expect(
+        routeOf('bots.deliveryAction', { requestId: 'req-card-delivery-2', action: 'hold' }),
+      ).toBe(HOST_B)
 
       // Bot events qualify their botId in place.
       const removedEvt = fromHostEvent(HOST_B, { type: 'bot.removed', botId: sharedId })
@@ -1718,6 +1893,69 @@ describe('synced Bots sharing botId across hosts', () => {
     }
   })
 
+  it('points local work at the Bot of the host behind the sending device (#8634)', () => {
+    const DEVICE_B = 'd'.repeat(32)
+    const DEVICE_X = 'e'.repeat(32)
+    const botId = 'bot-device-home'
+    const work = (id: string, requestId: string, device = DEVICE_B): SessionSummary =>
+      ({
+        id,
+        agentId: 'codex',
+        projectPath: '/local/repo',
+        origin: 'bot_work',
+        archivedAt: null,
+        bot: { botId, role: 'work', requestId, homeHostId: device },
+      }) as unknown as SessionSummary
+    const arrive = (summary: SessionSummary): SessionSummary =>
+      (fromLocalHost('sessions.list', [summary]) as SessionSummary[])[0]!
+    const botOf = (id: string) => useSessionsStore.getState().byId[id]?.bot
+    const connects = (id: string): boolean => id === HOST_A || id === HOST_B
+    followRemoteHosts(connects)
+    followBotHosts(connects)
+    try {
+      // The sessions arrive first: only the device that sent them is known.
+      useSessionsStore
+        .getState()
+        .upsertMany([
+          arrive(work('sent-1', 'req-sent-1')),
+          arrive(work('sent-old', 'req-pruned')),
+          arrive(work('sent-other', 'req-unknown', DEVICE_X)),
+        ])
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      // Another host with the same synced Bot, but not the request, proves nothing.
+      const bots = [makeBotView({ id: botId, name: 'Dev', handle: 'dev' })]
+      useBotsStore.getState().receiveBotList({ bots, requests: [], channels: [] }, HOST_A)
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      useBotsStore
+        .getState()
+        .receiveBotList(
+          { bots, requests: [makeBotRequest({ id: 'req-sent-1', botId })], channels: [] },
+          HOST_B,
+        )
+      const key = botKey(HOST_B, botId)
+      expect(useBotsStore.getState().byId[key]).toBeDefined()
+      // Delivery is authorized by the device ID, which stays as the session's host stored it.
+      expect(botOf('sent-1')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-old')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-other')?.botId).toBe(botKey(DEVICE_X, botId))
+
+      // A session that arrives after the list resolves at once.
+      expect(arrive(work('sent-2', 'req-sent-2')).bot?.botId).toBe(key)
+    } finally {
+      for (const id of ['sent-1', 'sent-old', 'sent-other']) {
+        useSessionsStore.getState().remove(id)
+        forgetSessionHost(id)
+      }
+      forgetSessionHost('sent-2')
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
   it('keeps duplicate synced Bot entries, requests, proposals, and channels isolated in useBotsStore', () => {
     const sharedId = 'bot-synced-store-01'
     const remoteKeyB = botKey(HOST_B, sharedId)
@@ -1727,6 +1965,8 @@ describe('synced Bots sharing botId across hosts', () => {
       homes: {},
       requestsById: {},
       syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
       memoryProposals: {},
       channels: [],
       remoteChannels: {},
@@ -1828,6 +2068,25 @@ describe('synced Bots sharing botId across hosts', () => {
         makeBotRequest({ id: 'req-remote-2', botId: sharedId, title: 'Remote task 2' }),
         HOST_B,
       )
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
+      // Even without an explicit hostId, an update for an already-tracked remote request keeps HOST_B.
+      store.receiveRequest(
+        makeBotRequest({
+          id: 'req-remote-2',
+          botId: sharedId,
+          title: 'Remote task 2 updated',
+          targetHostId: null,
+        }),
+      )
+      expect(useBotsStore.getState().requestsById['req-remote-2']).toMatchObject({
+        botId: remoteKeyB,
+        targetHostId: HOST_B,
+        title: 'Remote task 2 updated',
+      })
+      // Clearing a local request id via learnBotRequestHost keeps it routed locally.
+      learnBotRequestHost('req-local-1', HOST_B)
+      store.receiveRequest(makeBotRequest({ id: 'req-local-1', botId: sharedId }), null)
+      expect(botRequestHost('req-local-1')).toBeNull()
       store.receiveMemoryProposals(
         sharedId,
         [
@@ -1899,6 +2158,7 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(state.byId[sharedId]?.name).toBe('Local Dev')
       expect(state.remoteChannels[HOST_B]).toBeUndefined()
       expect(state.syncedAt[HOST_B]).toBeUndefined()
+      expect(state.loadedHosts[HOST_B]).toBeUndefined()
     } finally {
       followBotHosts(() => true)
       forgetBotHost(sharedId, null)
@@ -1909,6 +2169,8 @@ describe('synced Bots sharing botId across hosts', () => {
         homes: {},
         requestsById: {},
         syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
         memoryProposals: {},
         channels: [],
         remoteChannels: {},
@@ -2694,6 +2956,22 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(accountAgents([{ hostId: null, agents: [disabledCodex] }], readings)).toEqual([])
     expect(limitWays([{ hostId: null, agents: [disabledCodex] }], () => true).size).toBe(0)
 
+    // Only a refresh the user asked for reads an account its administrator manages (#8829).
+    const managed = baseAgent({
+      officialDisabled: undefined,
+      limits: [],
+      limitsReason: 'administrator-managed',
+      capabilities: { ...disabledCodex.capabilities, reports: false },
+    })
+    const unsupported = { ...managed, limitsReason: 'not-yet-supported' as const }
+    const waysOf = (agent: AgentStatus, options?: { force?: boolean }) =>
+      limitWays([{ hostId: null, agents: [agent] }], () => true, options)
+    expect(waysOf(managed).size).toBe(0)
+    expect([...waysOf(managed, { force: true }).values()]).toEqual([
+      [{ hostId: null, agentId: 'codex' }],
+    ])
+    expect(waysOf(unsupported, { force: true }).size).toBe(0)
+
     const { cards, unreported, limitsOff } = usageCards(
       [{ hostId: null, agents: [disabledCodex] }],
       readings,
@@ -2728,5 +3006,1055 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
         providersByHost,
       ).size,
     ).toBe(0)
+  })
+
+  it('deduplicates multi-host Antigravity AI Ultra across missing/differing tiers and labels mixed unidentified host cards (#7316)', () => {
+    const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+    const olderLimit = {
+      window: 'seven_day_gemini',
+      label: 'Weekly · Gemini',
+      usedPercent: 30,
+      resetsAt: now + 86_400_000,
+      state: 'ok' as const,
+      observedAt: now - 120_000,
+    }
+    const newerLimit = {
+      window: 'seven_day_gemini',
+      label: 'Weekly · Gemini',
+      usedPercent: 45,
+      resetsAt: now + 86_400_000,
+      state: 'ok' as const,
+      observedAt: now - 10_000,
+    }
+
+    const agyAgent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+      ({
+        id: 'antigravity',
+        harnessId: 'antigravity',
+        harnessName: 'Google Antigravity',
+        name: 'Google Antigravity',
+        state: 'ready',
+        signIn: 'signed-in',
+        authMethods: [],
+        canLogout: true,
+        account: {
+          kind: 'account',
+          label: 'Google AI Ultra',
+          email: 'a@example.test',
+          tier: '5x',
+        },
+        limits: [olderLimit],
+        detail: null,
+        installUrl: null,
+        progress: [],
+        launchCommand: 'agy',
+        binaryOverride: null,
+        binaryCommand: null,
+        update: null,
+        updateCheckedAt: null,
+        updateSkipped: false,
+        task: null,
+        installMethods: [],
+        cli: null,
+        configDir: null,
+        kettuServer: { runs: true, active: true },
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          steering: false,
+          reports: true,
+          context: false,
+          liveContext: false,
+          account: true,
+          mcpHttp: null,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const hostA = agyAgent()
+
+    // 1. Same email & plan on both hosts, Host B missing `tier` -> merged into 1 card using B's newer reading.
+    const hostBMissingTier = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'a@example.test' },
+      limits: [newerLimit],
+    })
+    const hostsMissingTier = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBMissingTier] },
+    ]
+    const mergedMissingTier = focusUnidentifiedAccounts(
+      accountAgents(hostsMissingTier, newestReadings(hostsMissingTier)),
+      null,
+    )
+    expect(mergedMissingTier).toHaveLength(1)
+    expect(mergedMissingTier[0]?.hostIds).toEqual([null, HOST_A])
+    expect(mergedMissingTier[0]?.limits[0]?.usedPercent).toBe(45)
+    expect(planTier(mergedMissingTier[0]!.agent.account)).toBe('AI Ultra')
+
+    // 2. Same email & plan on both hosts, Host B has a different multiplier (`20x`) -> merged into 1 card.
+    const hostBDifferentTier = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'a@example.test', tier: '20x' },
+      limits: [newerLimit],
+    })
+    const hostsDifferentTier = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBDifferentTier] },
+    ]
+    const mergedDifferentTier = focusUnidentifiedAccounts(
+      accountAgents(hostsDifferentTier, newestReadings(hostsDifferentTier)),
+      null,
+    )
+    expect(mergedDifferentTier).toHaveLength(1)
+    expect(mergedDifferentTier[0]?.hostIds).toEqual([null, HOST_A])
+    expect(mergedDifferentTier[0]?.limits[0]?.usedPercent).toBe(45)
+
+    // 3. Host A has email, Host B lacks email -> kept separate (never merged by quota/reset time),
+    //    and Host B's unidentified card is marked hostScoped / showHostLabel so its host is shown.
+    const hostBNoEmail = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: null, tier: '5x' },
+      limits: [newerLimit],
+    })
+    const hostsMixedIdentity = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBNoEmail] },
+    ]
+    const mixedReadings = newestReadings(hostsMixedIdentity)
+    const mixedFocused = focusUnidentifiedAccounts(
+      accountAgents(hostsMixedIdentity, mixedReadings),
+      null,
+    )
+    expect(mixedFocused).toHaveLength(2)
+    expect(mixedFocused[0]?.hostId).toBeNull()
+    expect(mixedFocused[0]?.hostScoped).toBeUndefined()
+    expect(mixedFocused[1]?.hostId).toBe(HOST_A)
+    expect(mixedFocused[1]?.hostScoped).toBe(true)
+
+    const mixedUsage = usageCards(hostsMixedIdentity, mixedReadings, {}, {}, now)
+    expect(mixedUsage.cards).toHaveLength(2)
+    expect(mixedUsage.cards[0]?.showHostLabel).toBe(false)
+    expect(mixedUsage.cards[1]?.showHostLabel).toBe(true)
+
+    // 4. Independent accounts (different emails, same or different plans) stay separate and unscoped.
+    const hostBOtherAccount = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'b@example.test', tier: '5x' },
+      limits: [newerLimit],
+    })
+    const hostAProAccount = agyAgent({
+      id: 'antigravity~pro',
+      name: 'Google Antigravity Pro',
+      account: { kind: 'account', label: 'Google AI Pro', email: 'c@example.test' },
+      limits: [olderLimit],
+    })
+    const hostsDistinct = [
+      { hostId: null, agents: [hostA, hostAProAccount] },
+      { hostId: HOST_A, agents: [hostBOtherAccount] },
+    ]
+    const distinctFocused = focusUnidentifiedAccounts(
+      accountAgents(hostsDistinct, newestReadings(hostsDistinct)),
+      null,
+    )
+    expect(distinctFocused).toHaveLength(3)
+    expect(distinctFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
+
+    // 5. Mixed identified + unidentified on a single host does not add redundant host labels.
+    const singleHostMixed = [
+      {
+        hostId: null,
+        agents: [
+          hostA,
+          agyAgent({
+            id: 'antigravity~2',
+            account: hostBNoEmail.account,
+            limits: hostBNoEmail.limits,
+          }),
+        ],
+      },
+    ]
+    const singleReadings = newestReadings(singleHostMixed)
+    const singleFocused = focusUnidentifiedAccounts(
+      accountAgents(singleHostMixed, singleReadings),
+      null,
+    )
+    expect(singleFocused).toHaveLength(2)
+    expect(singleFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
+    const singleUsage = usageCards(singleHostMixed, singleReadings, {}, {}, now)
+    expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
+  })
+
+  describe('OpenCode workspaces and own balances on the Usage page', () => {
+    const now = 1_800_000_000_000
+    const limit = (usedPercent: number, ago: number) => ({
+      window: 'rolling',
+      label: 'Rolling',
+      usedPercent,
+      resetsAt: now + 3_600_000,
+      state: 'ok' as const,
+      observedAt: now - ago,
+    })
+    const agentOf = (overrides: Partial<AgentStatus>): AgentStatus =>
+      ({
+        id: 'opencode',
+        harnessId: 'opencode',
+        harnessName: 'OpenCode',
+        name: 'OpenCode',
+        state: 'available',
+        signIn: 'signed-in',
+        account: { kind: 'external', label: 'OpenCode Console', email: null },
+        limits: [],
+        capabilities: { reports: true },
+        ...overrides,
+      }) as AgentStatus
+    const openCode = (
+      workspace: string | undefined,
+      usedPercent: number,
+      ago: number,
+      state: 'ready' | 'error' = 'ready',
+    ) =>
+      agentOf({
+        providers: [
+          {
+            id: 'opencode',
+            name: 'OpenCode Console',
+            methods: [],
+            accounts: [],
+            loginCommand: '',
+            usage: {
+              state,
+              limits: [limit(usedPercent, ago)],
+              balances: [],
+              observedAt: now - ago,
+              error: state === 'error' ? 'Usage could not be read.' : null,
+              ...(workspace ? { workspace } : {}),
+            },
+          },
+        ],
+      })
+    const cardsOf = (hosts: { hostId: string | null; agents: AgentStatus[] }[]) =>
+      usageCards(hosts, newestReadings(hosts), {}, {}, now).cards
+
+    it('is one card for one workspace, at its newest reading, with every computer (#9867)', () => {
+      const hosts = [
+        { hostId: null, agents: [openCode('hash-1', 20, 60_000)] },
+        { hostId: HOST_A, agents: [openCode('hash-1', 35, 1_000)] },
+      ]
+      const cards = cardsOf(hosts)
+      expect(cards).toHaveLength(1)
+      expect(cards[0]?.rings.map((ring) => ring.percent)).toEqual([35])
+      expect(cards[0]?.places.map((place) => place.hostId)).toEqual([null, HOST_A])
+      // The key is saved with the cards' order, so it names no workspace.
+      expect(cards[0]?.key).toBe('/opencode:opencode')
+
+      // A failed read keeps an older number, which the other computer's newer one replaces.
+      const failed = cardsOf([
+        { hostId: null, agents: [openCode('hash-1', 20, 60_000, 'error')] },
+        { hostId: HOST_A, agents: [openCode('hash-1', 35, 1_000)] },
+      ])
+      expect(failed.map((card) => [card.state, card.rings[0]?.percent])).toEqual([['ready', 35]])
+
+      // With the first computer away, the card is read through the other.
+      expect(limitWays(hosts, (hostId) => hostId === HOST_A).get('/opencode')).toEqual([
+        { hostId: HOST_A, agentId: 'opencode' },
+      ])
+      expect(limitWays(hosts, () => true).get('/opencode')).toEqual([
+        { hostId: null, agentId: 'opencode' },
+      ])
+    })
+
+    it('stays a card per computer when the workspace is another or not known (#9867)', () => {
+      for (const [mine, other] of [
+        ['hash-1', 'hash-2'],
+        ['hash-1', undefined],
+        [undefined, undefined],
+      ]) {
+        const cards = cardsOf([
+          { hostId: null, agents: [openCode(mine, 20, 60_000)] },
+          { hostId: HOST_A, agents: [openCode(other, 35, 1_000)] },
+        ])
+        expect(cards.map((card) => card.rings[0]?.percent)).toEqual([20, 35])
+      }
+    })
+
+    it('has a card for a DeepSeek Harness balance, and says a failed read (#10393)', () => {
+      const deepSeek = (balance: AgentStatus['balance'], signIn: AgentStatus['signIn']) =>
+        agentOf({
+          id: 'deepseek',
+          harnessId: 'deepseek',
+          name: 'DeepSeek Harness',
+          account: { kind: 'account', label: 'DeepSeek account', email: null },
+          capabilities: { reports: false } as AgentStatus['capabilities'],
+          signIn,
+          balance,
+        })
+      const wallets = [
+        { label: 'Recharge balance', amount: 88.5, currency: 'CNY' },
+        { label: 'Bonus balance', amount: 10, currency: 'CNY' },
+      ]
+      const usage = { limits: [], observedAt: now, error: null }
+      const ready = { ...usage, state: 'ready' as const, balances: wallets }
+      const only = (agent: AgentStatus) => cardsOf([{ hostId: null, agents: [agent] }])
+
+      expect(only(deepSeek(ready, 'signed-in'))).toMatchObject([
+        { state: 'ready', balances: wallets, totals: [{ amount: 98.5, currency: 'CNY' }] },
+      ])
+      expect(only(deepSeek({ ...ready, balances: [wallets[0]!] }, 'signed-in'))).toMatchObject([
+        { state: 'ready', balances: [wallets[0]], totals: [] },
+      ])
+      expect(
+        only(
+          deepSeek(
+            { ...usage, state: 'error', balances: [], error: 'Sign in again.' },
+            'signed-in',
+          ),
+        ),
+      ).toMatchObject([{ state: 'failed', limitsError: 'Sign in again.', readAt: null }])
+      expect(only(deepSeek(ready, 'required'))).toEqual([])
+
+      // It is read when the page opens, not only from Settings.
+      const hosts = [{ hostId: null, agents: [deepSeek(null, 'signed-in')] }]
+      expect([...limitWays(hosts, () => true).keys()]).toEqual(['/deepseek'])
+    })
+  })
+
+  it('never merges quotas across uncertain-identity Claude Code agents even when observedAt differs (#8060)', () => {
+    const now = 1_800_000_000_000
+    const makeClaude = (overrides: Partial<AgentStatus>): AgentStatus =>
+      ({
+        id: 'claude-code',
+        harnessId: 'claude-code',
+        harnessName: 'Claude Code',
+        name: 'Claude Code',
+        isDefault: true,
+        state: 'ready',
+        signIn: 'signed-in',
+        account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+        limits: [],
+        balances: [],
+        capabilities: {
+          reports: true,
+          sessions: true,
+          resume: true,
+          fork: false,
+          mcp: true,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const accountA = makeClaude({
+      id: 'claude-code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 19,
+          resetsAt: now + 3 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 10_000,
+        },
+      ],
+    })
+    const tokenB = makeClaude({
+      id: 'claude-code~token-b',
+      name: 'Claude Token B',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 87,
+          resetsAt: now + 5 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 60_000,
+        },
+      ],
+    })
+    const tokenC = makeClaude({
+      id: 'claude-code~token-c',
+      name: 'Claude Token C',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 42,
+          resetsAt: now + 2 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 1_000,
+        },
+      ],
+    })
+
+    const hosts = [{ hostId: null, agents: [accountA, tokenB, tokenC] }]
+    const readings = newestReadings(hosts)
+
+    expect(newestLimits(readings, accountA).map((limit) => limit.usedPercent)).toEqual([19])
+    expect(newestLimits(readings, tokenB).map((limit) => limit.usedPercent)).toEqual([87])
+    expect(newestLimits(readings, tokenC).map((limit) => limit.usedPercent)).toEqual([42])
+
+    const entries = focusUnidentifiedAccounts(accountAgents(hosts, readings), null)
+    expect(entries).toHaveLength(3)
+    expect(entries.map((entry) => [entry.agent.id, entry.limits[0]?.usedPercent])).toEqual([
+      ['claude-code', 19],
+      ['claude-code~token-b', 87],
+      ['claude-code~token-c', 42],
+    ])
+
+    const cards = usageCards(hosts, readings, {}, {}, now).cards
+    expect(cards).toHaveLength(3)
+    expect(cards.map((card) => [card.agentId, card.email, card.rings[0]?.percent])).toEqual([
+      ['claude-code', 'alice@example.com', 19],
+      ['claude-code~token-b', null, 87],
+      ['claude-code~token-c', null, 42],
+    ])
+  })
+})
+
+describe('ssh.revokeLease host routing contract', () => {
+  it('does not infer a remote host from leaseId alone and preserves payload/result via hostAt helpers', () => {
+    expect(routeOf('ssh.revokeLease', { leaseId: 'lease-remote-1' })).toBeNull()
+    expect(toHost('ssh.revokeLease', { leaseId: 'lease-remote-1' }, 0)).toEqual({
+      leaseId: 'lease-remote-1',
+    })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 1 })).toEqual({ revoked: 1 })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 0 })).toEqual({ revoked: 0 })
+  })
+})
+
+describe('remote Bot routine workspace and run-session host-path alignment', () => {
+  it('aligns fromHost remote bots, projects, routines, and run sessions without losing grants or double-prefixing', () => {
+    const remoteProjects = fromHost(HOST_A, 'projects.list', [
+      { path: '/srv/app', name: 'Remote App', lastOpenedAt: 100, missing: false },
+      { path: '/srv/extra', name: 'Remote Extra', lastOpenedAt: 90, missing: false },
+    ]) as Array<{ path: string; name: string; lastOpenedAt: number; missing: boolean }>
+    const localProjects = [
+      { path: '/srv/app', name: 'Local Shadow', lastOpenedAt: 200, missing: false },
+    ]
+    const [remoteBot] = fromHost(HOST_A, 'bots.list', [
+      {
+        id: 'bot-remote-1',
+        handle: 'ops',
+        name: 'Ops Bot',
+        grants: [
+          { kind: 'project', hostId: null, path: '/srv/app', level: 'commands' },
+          { kind: 'folder', hostId: null, path: '/srv/notes', name: 'Notes', level: 'read' },
+          {
+            kind: 'project',
+            hostId: HOST_B,
+            path: '/peer/repo',
+            name: 'Peer Repo',
+            level: 'write',
+          },
+        ],
+      },
+    ]) as [Pick<BotView, 'grants'>]
+    const routineList = fromHost(HOST_A, 'routines.list', {
+      routines: [
+        {
+          id: 'r-remote-1',
+          botId: 'bot-remote-1',
+          projectPath: '/srv/app',
+        },
+      ],
+      problem: null,
+    }) as { routines: Array<{ id: string; botId: string; projectPath: string | null }> }
+    const runsPage = fromHost(HOST_A, 'routines.runs', {
+      runs: [
+        {
+          id: 'run-remote-1',
+          routineId: 'r-remote-1',
+          session: {
+            id: 'sess-remote-run-1',
+            agentId: 'codex',
+            projectPath: '/srv/app',
+          },
+        },
+      ],
+      older: null,
+    }) as {
+      runs: Array<{
+        id: string
+        session: { id: string; agentId: string; projectPath: string } | null
+      }>
+    }
+
+    const routinePath = routineList.routines[0]!.projectPath
+    expect(routinePath).toBe(onHost(HOST_A, '/srv/app'))
+
+    const choices = botRoutineWorkspaces(
+      remoteBot,
+      [...localProjects, ...remoteProjects],
+      HOST_A,
+      routinePath,
+    )
+    expect(choices).toEqual([
+      { path: '/srv/app', name: 'Remote App' },
+      { path: '/srv/notes', name: 'Notes' },
+    ])
+    expect(botRoutineWorkspaceValue(routinePath)).toBe('/srv/app')
+    expect(choices.some((c) => c.path === botRoutineWorkspaceValue(routinePath))).toBe(true)
+
+    const runSession = runsPage.runs[0]!.session!
+    expect(runSession.projectPath).toBe(onHost(HOST_A, '/srv/app'))
+    expect(botRoutineRunSessionPath(HOST_A, runSession.projectPath)).toBe(
+      onHost(HOST_A, '/srv/app'),
+    )
+  })
+})
+
+describe('cross-host manual delegation routing and summary normalization (#7686)', () => {
+  const SELF_HOST = '1'.repeat(32)
+
+  function sampleTargetSummary(id: string): SessionSummary {
+    return {
+      id,
+      agentId: 'codex',
+      projectPath: '/target/app/sub',
+      projectOwner: '/target/app',
+      folders: ['/target/app', '/target/app/sub', '/target/docs'],
+      scratch: false,
+      title: 'Delegated work',
+      status: 'running',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 100,
+      updatedAt: 100,
+      parentId: null,
+      origin: 'user',
+      routine: null,
+      description: null,
+      missing: false,
+      branch: 'kettu/wt-1',
+      pr: null,
+      cache: null,
+      model: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: null,
+      worktree: {
+        path: '/target/.worktrees/wt-1',
+        cwd: '/target/.worktrees/wt-1/sub',
+        branch: 'kettu/wt-1',
+        base: 'HEAD',
+        baseOid: 'deadbeef',
+        repositories: [
+          {
+            repo: '/target/app',
+            path: '/target/.worktrees/wt-1/app',
+            base: 'HEAD',
+            baseOid: 'deadbeef',
+          },
+        ],
+        kept: [
+          {
+            repo: '/target/docs',
+            path: '/target/.worktrees/wt-1/docs',
+            reason: 'dirty',
+          },
+        ],
+        state: 'ready',
+      },
+      agentWorktree: {
+        path: '/target/.worktrees/agent-wt',
+        branch: 'agent/wt',
+      },
+    }
+  }
+
+  it('does not pollute sessionHosts or summary paths in fromHost for sessions.dispatchRemote', () => {
+    const raw = {
+      delegationId: 'rdel-1',
+      summary: sampleTargetSummary('sess-remote-to-local-raw'),
+    }
+    const result = fromHost(HOST_A, 'sessions.dispatchRemote', raw) as typeof raw
+    expect(sessionHost('sess-remote-to-local-raw')).toBeNull()
+    expect(result.summary.projectPath).toBe('/target/app/sub')
+    expect(result.summary.projectOwner).toBe('/target/app')
+    expect(result.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(result.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(result.summary.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(result.summary.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(result.summary.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(result.summary.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(result.summary.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(result.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('retargets every summary path field cleanly for both another remote host and local host', () => {
+    // Even if a summary arrived pre-polluted with HOST_A prefixes, retargetSessionSummary rewrites
+    // every path field without mutating the input.
+    const polluted = fromHost(
+      HOST_A,
+      'sessions.create',
+      structuredClone(sampleTargetSummary('sess-polluted')),
+    ) as SessionSummary
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    expect(polluted.worktree?.path).toBe(onHost(HOST_A, '/target/.worktrees/wt-1'))
+
+    const forHostB = retargetSessionSummary(HOST_B, polluted)
+    expect(forHostB.projectPath).toBe(onHost(HOST_B, '/target/app/sub'))
+    expect(forHostB.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.folders).toEqual([
+      onHost(HOST_B, '/target/app'),
+      onHost(HOST_B, '/target/app/sub'),
+      onHost(HOST_B, '/target/docs'),
+    ])
+    expect(forHostB.worktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1'))
+    expect(forHostB.worktree?.cwd).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/sub'))
+    expect(forHostB.worktree?.repositories?.[0]?.repo).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.worktree?.repositories?.[0]?.path).toBe(
+      onHost(HOST_B, '/target/.worktrees/wt-1/app'),
+    )
+    expect(forHostB.worktree?.kept?.[0]?.repo).toBe(onHost(HOST_B, '/target/docs'))
+    expect(forHostB.worktree?.kept?.[0]?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/docs'))
+    expect(forHostB.agentWorktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/agent-wt'))
+
+    // Re-targeting to local (null) strips every kettu-host prefix back to local paths.
+    const forLocal = retargetSessionSummary(null, polluted)
+    expect(forLocal.projectPath).toBe('/target/app/sub')
+    expect(forLocal.projectOwner).toBe('/target/app')
+    expect(forLocal.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(forLocal.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(forLocal.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(forLocal.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(forLocal.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(forLocal.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(forLocal.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(forLocal.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+
+    // Preserves empty worktree sentinels and does not mutate the input.
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    const unreadable = retargetSessionSummary(HOST_B, {
+      ...sampleTargetSummary('sess-unreadable-wt'),
+      worktree: { path: '', branch: '', base: 'HEAD', baseOid: '', state: 'missing' },
+    })
+    expect(unreadable.worktree?.path).toBe('')
+    forgetSessionHost('sess-polluted')
+  })
+
+  it('exposes self remoteHostId in pairedHostTargets and marks local offline when Remote access is off', () => {
+    const accountStatus = {
+      state: 'signed-in' as const,
+      account: { id: 'acct-1', email: 'dev@example.com' },
+      plan: null,
+      subscription: null,
+      usage: null,
+      points: null,
+    }
+    const baseHostsStatus = {
+      self: {
+        name: 'My Mac',
+        hostId: SELF_HOST,
+        platform: 'darwin' as const,
+        version: '0.1.86',
+        model: 'Mac16,1',
+      },
+      hosts: [
+        {
+          id: HOST_A,
+          publicKey: 'pk-a',
+          name: 'Host A',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+        {
+          id: HOST_B,
+          publicKey: 'pk-b',
+          name: 'Host B',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+      ],
+      plainTextKey: false,
+      keyFailed: false,
+    }
+
+    const withRemoteOn = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: baseHostsStatus,
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOn = withRemoteOn.find((t) => t.hostId === null)
+    expect(localWithOn).toEqual({
+      hostId: null,
+      remoteHostId: SELF_HOST,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'online',
+      selectable: true,
+    })
+
+    const withRemoteOff = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: {
+        ...baseHostsStatus,
+        self: {
+          name: 'My Mac',
+          platform: 'darwin' as const,
+          version: '0.1.86',
+          model: 'Mac16,1',
+        },
+      },
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOff = withRemoteOff.find((t) => t.hostId === null)
+    expect(localWithOff).toEqual({
+      hostId: null,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'offline',
+      selectable: false,
+    })
+  })
+
+  it('sends selfHostId (never null) for remote-to-local delegation and clears origin-host routing pollution', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+    // Pre-seed a stale HOST_A routing entry to prove local delegation forgets it.
+    learnSessionHosts(HOST_A, ['sess-del-local'])
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: null,
+        selfHostId: SELF_HOST,
+        targetHostName: 'My Mac',
+        targetHostPlatform: 'darwin',
+        targetProjectPath: '/target/app/sub',
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run local verification',
+        promptText: 'Run local verification',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-local',
+            summary: sampleTargetSummary('sess-del-local'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect(calls[0]!.method).toBe('sessions.dispatchRemote')
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(SELF_HOST)
+
+    // Routed locally: sessionHosts must NOT point at HOST_A, and every path field must be local.
+    expect(sessionHost('sess-del-local')).toBeNull()
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-local' })).toBeNull()
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBeNull()
+    expect(routeOf('git.status', { projectPath: res.summary.folders![1]! })).toBeNull()
+    expect(upserted).toEqual([res.summary])
+    expect(res.summary.projectPath).toBe('/target/app/sub')
+    expect(res.summary.projectOwner).toBe('/target/app')
+    expect(res.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(res.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(res.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('rejects remote-to-local delegation before calling origin host when selfHostId is unavailable', async () => {
+    const requestAt = vi.fn()
+    await expect(
+      dispatchManualCrossHostDelegation(
+        {
+          originSessionId: 'origin-on-a',
+          originHostId: HOST_A,
+          targetHostId: null,
+          targetHostName: 'My Mac',
+          targetProjectPath: '/target/app',
+          targetProjectName: 'App',
+          targetAgentId: 'codex',
+          targetAgentName: 'Codex',
+          taskText: 'Run local verification',
+          promptText: 'Run local verification',
+        },
+        {
+          requestAt: requestAt as never,
+          getSelfHostId: () => null,
+          upsertSession: () => {},
+          language: () => 'en',
+        },
+      ),
+    ).rejects.toThrow()
+    expect(requestAt).not.toHaveBeenCalled()
+  })
+
+  it('rewrites all worktree/folders/owner paths and sessionHosts to targetHostB on remote-to-remote delegation', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: HOST_B,
+        targetHostName: 'Host B',
+        targetHostPlatform: 'linux',
+        targetProjectPath: onHost(HOST_B, '/target/app/sub'),
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run on host B',
+        promptText: 'Run on host B',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-b',
+            summary: sampleTargetSummary('sess-del-b'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(HOST_B)
+    expect((calls[0]!.params as { targetProjectPath: string | null }).targetProjectPath).toBe(
+      '/target/app/sub',
+    )
+
+    expect(sessionHost('sess-del-b')).toBe(HOST_B)
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-b' })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.cwd! })).toBe(HOST_B)
+    expect(
+      routeOf('git.status', { projectPath: res.summary.worktree!.repositories![0]!.path }),
+    ).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.folders![2]! })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.agentWorktree!.path })).toBe(HOST_B)
+    expect(res.summary.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(upserted).toEqual([res.summary])
+    forgetSessionHost('sess-del-b')
+  })
+})
+
+describe('remote routine Bot resolution with host qualification and store sync (#7376)', () => {
+  it('keeps remote routine Bot loading until bots.list arrives even if bot.request touched syncedAt, then resolves strictly per host', () => {
+    const sharedRawBotId = 'bot-shared-7376'
+    const remoteOnlyRawBotId = 'bot-wsl-only-7376'
+    const localOnlyRawBotId = 'bot-local-only-7376'
+    const remoteRoutineId = 'r-wsl-7376-1'
+    const missingRemoteRoutineId = 'r-wsl-7376-2'
+    const localRoutineId = 'r-local-7376-1'
+
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
+      memoryProposals: {},
+      channels: [],
+      remoteChannels: {},
+      channelGrace: {},
+      pendingMain: {},
+      pendingChat: {},
+      emptyStart: {},
+      chatShown: {},
+      loaded: false,
+      error: null,
+      remoteErrors: {},
+    })
+    followBotHosts(() => true)
+
+    try {
+      // Local computer has both sharedRawBotId and localOnlyRawBotId.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Local Shared', handle: 'local-shared' }),
+            makeBotView({ id: localOnlyRawBotId, name: 'Local Only', handle: 'local-only' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        null,
+      )
+
+      // Remote host sends its routines list before its bots.list finishes.
+      const qualifiedList = fromHost(HOST_B, 'routines.list', {
+        routines: [
+          { id: remoteRoutineId, botId: remoteOnlyRawBotId, projectPath: '/srv/app' },
+          { id: missingRemoteRoutineId, botId: localOnlyRawBotId, projectPath: '/srv/app' },
+        ],
+      }) as { routines: Array<{ id: string; botId: string }> }
+
+      const wslRoutine = qualifiedList.routines[0]!
+      const missingRoutine = qualifiedList.routines[1]!
+      expect(wslRoutine.botId).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+      expect(routineHost(wslRoutine.id)).toBe(HOST_B)
+
+      // Simulate a bot_main session learning sharedRawBotId on HOST_B and a bot.request event
+      // arriving BEFORE bots.list completes: syncedAt[HOST_B] is set, but loadedHosts[HOST_B] must stay unset.
+      learnBotHost(botKey(HOST_B, sharedRawBotId), HOST_B)
+      useBotsStore
+        .getState()
+        .receiveRequest(
+          makeBotRequest({ id: 'req-early-7376', botId: sharedRawBotId, title: 'Early work' }),
+          HOST_B,
+        )
+
+      let state = useBotsStore.getState()
+      expect(HOST_B in state.syncedAt).toBe(true)
+      expect(HOST_B in state.loadedHosts).toBe(false)
+
+      // Before HOST_B's bots.list finishes, RoutinesPage must still request HOST_B's Bot list
+      // and must NOT show "Removed Bot" for the remote routine.
+      expect(
+        routineBotHostsToLoad({
+          windowHostId: undefined,
+          windowHostAway: false,
+          routines: [wslRoutine, missingRoutine],
+          hostOfRoutine: routineHost,
+          loadedHosts: state.loadedHosts,
+          loadingHosts: state.loadingHosts,
+        }),
+      ).toEqual([HOST_B])
+
+      expect(
+        resolveRoutineBot({
+          hostId: routineHost(wslRoutine.id),
+          botId: wslRoutine.botId,
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_B in state.loadedHosts,
+          botsLoading: HOST_B in state.loadingHosts,
+          botsError: HOST_B in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', bot: null, missingBot: false })
+
+      // Once HOST_B's bots.list arrives, wslRoutine resolves its remote Bot while missingRoutine
+      // (whose raw botId only exists locally) is flagged missing without matching the local Bot.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Remote Shared', handle: 'remote-shared' }),
+            makeBotView({ id: remoteOnlyRawBotId, name: 'WSL Bot', handle: 'wsl-bot' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        HOST_B,
+      )
+      state = useBotsStore.getState()
+      expect(HOST_B in state.loadedHosts).toBe(true)
+
+      const resolvedRemote = resolveRoutineBot({
+        hostId: routineHost(wslRoutine.id),
+        botId: wslRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedRemote.status).toBe('resolved')
+      expect(resolvedRemote.missingBot).toBe(false)
+      expect(resolvedRemote.bot?.name).toBe('WSL Bot')
+      expect(resolvedRemote.bot?.id).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+
+      const resolvedMissing = resolveRoutineBot({
+        hostId: routineHost(missingRoutine.id),
+        botId: missingRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedMissing).toEqual({
+        status: 'missing',
+        bot: null,
+        scopedBotId: botKey(HOST_B, localOnlyRawBotId),
+        missingBot: true,
+      })
+
+      const resolvedLocal = resolveRoutineBot({
+        hostId: routineHost(localRoutineId),
+        botId: sharedRawBotId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: '' in state.loadedHosts,
+      })
+      expect(resolvedLocal.status).toBe('resolved')
+      expect(resolvedLocal.bot?.name).toBe('Local Shared')
+      expect(resolvedLocal.missingBot).toBe(false)
+    } finally {
+      followBotHosts(() => true)
+      forgetBotHost(sharedRawBotId, null)
+      forgetBotHost(localOnlyRawBotId, null)
+      forgetHostSessions(HOST_B)
+      useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
+        memoryProposals: {},
+        channels: [],
+        remoteChannels: {},
+        channelGrace: {},
+        pendingMain: {},
+        pendingChat: {},
+        emptyStart: {},
+        chatShown: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+    }
   })
 })

@@ -1,46 +1,65 @@
 // The hand-offs in flight, kept across restarts: linked to their requests, reported back, and
 // settled into history.
 
-import { CoalescedWriter } from './coalesced-writer'
-import { type Bot, BOT_TERMINAL_STATUSES, type BotHandoffView, type BotRequest } from '@shared/bots'
+import { CoalescedWriter } from '../manager-state'
+import {
+  type Bot,
+  BOT_TERMINAL_STATUSES,
+  type BotHandoffView,
+  type BotRequest,
+  type BotRequestSource,
+  botChatOfSession,
+} from '@shared/bots'
 import { PRODUCT_NAME } from '@shared/product'
 import {
   type BotHandoffDispatchRef,
   FROM_HANDOFF_MAX_FILES,
   type FromSession,
 } from '@shared/thread'
-import { type BotHandoffRecord, MAX_HANDOFF_HISTORY } from '../storage'
+import {
+  type BotHandoffRecord,
+  MAX_HANDOFF_HISTORY,
+  type BotChildHandoffOutcome,
+  BOT_HANDOFF_RESULT_CHARS,
+} from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { cleanText } from './helpers'
 import type { BotParts } from './parts'
-import type { MainTurnSlot } from './reports'
-
-/** The most characters of a hand-off's result its report card carries. */
-const BOT_HANDOFF_RESULT_CHARS = 20_000
-
-/** How far back a Bot's view lists hand-offs that ended. */
-const BOT_HANDOFF_VIEW_DAYS = 7
-
-/** The most hand-offs a Bot's view lists. */
-const BOT_HANDOFF_VIEW_MAX = 100
+import type { BotManagerDeps } from '../manager-deps'
+import { cleanText } from '../chat-text'
+import type { MainTurnSlot } from '../manager-state'
+import { BOT_HANDOFF_VIEW_DAYS, BOT_HANDOFF_VIEW_MAX } from '../manager-timings'
+import { cutText } from '@shared/whole-text'
+import { outsideWorkError } from '../outside-reasons'
 
 export class BotHandoffState {
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
   readonly handoffs = new Map<string, BotHandoffRecord>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
   handoffHistory: BotHandoffView[] = []
+
+  loadedAt = 0
+
+  /** Dropped webhook calls that are not listed yet, by delivery id, with the work they joined. */
+  readonly unlistedDrops = new Map<string, BotRequest>()
   /** Coalesces and serializes atomic writes to bots-handoffs.json. */
-  private readonly handoffsWriter = new CoalescedWriter(() =>
-    this.core.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory),
-  )
+  private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'platform' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'chats' | 'folderReports' | 'handoffs' | 'reports' | 'views'
+      | 'chats'
+      | 'folderReports'
+      | 'handoffs'
+      | 'mainTurns'
+      | 'queries'
+      | 'queue'
+      | 'records'
+      | 'reports'
+      | 'stops'
+      | 'views'
+      | 'workState'
     >,
   ) {}
 
@@ -71,7 +90,7 @@ export class BotHandoffState {
     if (record) {
       return {
         handoffChain: [...record.chain],
-        ...(record.origin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+        ...(record.origin === 'owner' ? {} : { handoffOrigin: record.origin }),
       }
     }
     if (parent?.handoffChain) {
@@ -83,11 +102,20 @@ export class BotHandoffState {
     return {}
   }
 
-  /** The hand-off a Bot's main chat is answering in its running turn, if any. */
-  activeHandoffOfMain(botId: string, sessionId: string): BotHandoffRecord | undefined {
-    if (this.core.bots.get(botId)?.mainSessionId !== sessionId) return undefined
-    const slot = this.parts.reports.activeMainTurn(botId)
-    return slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
+  /** The hand-off a Bot's chat is answering in its running turn, if any. */
+  activeHandoffOf(sessionId: string): BotHandoffRecord | undefined {
+    return this.handoffs.get(this.parts.mainTurns.handoffOf(sessionId) ?? '')
+  }
+
+  /** Whether `sessionId` is a Bot's chat currently running a hand-off turn. */
+  isMainServingHandoff(sessionId: string): boolean {
+    return this.activeHandoffOf(sessionId) !== undefined
+  }
+
+  /** What the turn answers that `source` asks from: its own chat's, or else the main chat's. */
+  mainTurnOf(bot: Bot, source: BotRequestSource | undefined): MainTurnSlot | null {
+    const own = botChatOfSession(bot, source?.sessionId)
+    return this.parts.mainTurns.active(own ? own.sessionId : bot.mainSessionId)
   }
 
   /** The hand-off in flight that a request was dispatched for. */
@@ -146,18 +174,6 @@ export class BotHandoffState {
     return this.handoffsWriter.request()
   }
 
-  attachRequestIdToActiveHandoff(botId: string, requestId: string): BotHandoffRecord | null {
-    const slot = this.parts.reports.activeMainTurn(botId)
-    if (!slot || slot.kind === 'other') return null
-    const handoff = this.handoffs.get(slot.handoffId)
-    if (!handoff) return null
-    if (!handoff.requestIds.includes(requestId)) {
-      handoff.requestIds.push(requestId)
-      handoff.updatedAt = this.core.now()
-    }
-    return handoff
-  }
-
   private resolveHandoffRequests(handoff: BotHandoffRecord): BotRequest[] {
     const linked: BotRequest[] = []
     for (const id of handoff.requestIds) {
@@ -196,21 +212,158 @@ export class BotHandoffState {
     }))
   }
 
+  isChildHandoffOfRequest(handoff: BotHandoffRecord, request: BotRequest): boolean {
+    if (handoff.sourceRequestId !== undefined) return handoff.sourceRequestId === request.id
+    return (
+      !request.supersededBy &&
+      request.archivedAt === null &&
+      request.targetHostId === null &&
+      request.sessionId !== null &&
+      handoff.sourceSessionId === request.sessionId
+    )
+  }
+
+  parentWorkRequestOfHandoff(handoff: BotHandoffRecord): BotRequest | undefined {
+    if (handoff.sourceRequestId) return this.core.requests.get(handoff.sourceRequestId)
+    if (handoff.parentHandoffId) return undefined
+    if (this.parts.chats.botIdOfChat(handoff.sourceSessionId) !== null) return undefined
+    return this.parts.queries.findRequestBySession(handoff.sourceSessionId)
+  }
+
+  private hasOpenOutgoingHandoff(request: BotRequest): boolean {
+    for (const handoff of this.handoffs.values()) {
+      if (this.isChildHandoffOfRequest(handoff, request)) return true
+    }
+    for (const handoff of this.parts.handoffs.settlingHandoffs.values()) {
+      if (this.isChildHandoffOfRequest(handoff, request)) return true
+    }
+    return false
+  }
+
+  /** Whether child folder work or an outgoing nested hand-off started from this request is still open. */
+  hasOpenChildWork(request: BotRequest): boolean {
+    return (
+      this.parts.folderReports.hasOpenFolderWork(request.id) || this.hasOpenOutgoingHandoff(request)
+    )
+  }
+
+  hasActiveChildHandoffs(handoff: BotHandoffRecord, excludeId?: string): boolean {
+    for (const child of this.handoffs.values()) {
+      if (child.id !== excludeId && child.parentHandoffId === handoff.id) return true
+    }
+    for (const child of this.parts.handoffs.settlingHandoffs.values()) {
+      if (child.id !== excludeId && child.parentHandoffId === handoff.id) return true
+    }
+    return false
+  }
+
+  private hasTrackedChildHandoffs(handoff: BotHandoffRecord): boolean {
+    return (handoff.childHandoffs?.length ?? 0) > 0 || this.hasActiveChildHandoffs(handoff)
+  }
+
+  private recordChildHandoffOutcome(
+    handoff: BotHandoffRecord,
+    status: 'completed' | 'failed',
+    summary: string | null,
+  ): void {
+    const outcome: BotChildHandoffOutcome = {
+      id: handoff.id,
+      botId: handoff.botId,
+      title: handoff.title,
+      status,
+      summary: summary ? cutText(summary, BOT_HANDOFF_RESULT_CHARS) : null,
+    }
+    if (handoff.parentHandoffId) {
+      const parentHandoff = this.handoffs.get(handoff.parentHandoffId)
+      if (parentHandoff) {
+        const existing = parentHandoff.childHandoffs ?? []
+        if (!existing.some((item) => item.id === outcome.id)) {
+          parentHandoff.childHandoffs = [...existing, outcome]
+          parentHandoff.updatedAt = this.core.now()
+        }
+      }
+    }
+    const parentRequest = this.parentWorkRequestOfHandoff(handoff)
+    if (
+      parentRequest &&
+      !BOT_TERMINAL_STATUSES.has(parentRequest.status) &&
+      parentRequest.archivedAt === null
+    ) {
+      const existing = this.parts.handoffs.requestChildHandoffs.get(parentRequest.id) ?? []
+      if (!existing.some((item) => item.id === outcome.id)) {
+        this.parts.handoffs.requestChildHandoffs.set(parentRequest.id, [...existing, outcome])
+      }
+    }
+  }
+
+  didChildHandoffsAllFail(request: BotRequest): boolean {
+    const children = this.parts.handoffs.requestChildHandoffs.get(request.id)
+    if (!children || children.length === 0) return false
+    if (children.some((child) => child.status === 'completed')) return false
+    for (const candidate of this.core.requests.values()) {
+      if (
+        candidate.parentRequestId === request.id &&
+        !candidate.supersededBy &&
+        candidate.status === 'delivered'
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  synthesizeChildHandoffOutcome(
+    request: BotRequest,
+  ): { status: 'completed' | 'failed'; summary: string } | null {
+    const children = this.parts.handoffs.requestChildHandoffs.get(request.id)
+    if (!children || children.length === 0) return null
+    const status: 'completed' | 'failed' = this.didChildHandoffsAllFail(request)
+      ? 'failed'
+      : 'completed'
+    if (children.length === 1) {
+      const child = children[0]!
+      return {
+        status,
+        summary:
+          cleanText(child.summary) ??
+          (child.status === 'completed'
+            ? `Completed "${child.title}".`
+            : `Delegated handoff "${child.title}" failed.`),
+      }
+    }
+    const lines = children.map((child) =>
+      child.status === 'completed'
+        ? `- ${child.title}: ${cleanText(child.summary) ?? 'Completed.'}`
+        : `- ${child.title} (failed): ${cleanText(child.summary) ?? 'Failed.'}`,
+    )
+    return { status, summary: lines.join('\n') }
+  }
+
+  /** Why handed-off work failed; what began outside may end up in the answer that goes there. */
+  private handoffErrorOf(request: BotRequest): string | null {
+    return this.parts.queue.isRequestFromOutside(request)
+      ? outsideWorkError(request)
+      : request.error
+  }
+
   private synthesizeHandoffOutcome(handoff: BotHandoffRecord): {
     status: 'completed' | 'failed'
     summary: string
   } {
     const linked = this.resolveHandoffRequests(handoff)
-    if (linked.length === 0) {
+    const childHandoffs = handoff.childHandoffs ?? []
+    if (linked.length === 0 && childHandoffs.length === 0) {
       return {
         status: 'failed',
         summary: 'Dispatched work records are no longer available.',
       }
     }
-    const deliveredCount = linked.filter((r) => r.status === 'delivered').length
+    const deliveredCount =
+      linked.filter((r) => r.status === 'delivered').length +
+      childHandoffs.filter((child) => child.status === 'completed').length
     const status: 'completed' | 'failed' = deliveredCount > 0 ? 'completed' : 'failed'
 
-    if (linked.length === 1) {
+    if (linked.length === 1 && childHandoffs.length === 0) {
       const req = linked[0]!
       if (req.status === 'delivered') {
         return {
@@ -226,22 +379,47 @@ export class BotHandoffState {
       }
       return {
         status,
-        summary: cleanText(req.error) ?? cleanText(req.summary) ?? `Task "${req.title}" failed.`,
+        summary:
+          cleanText(this.handoffErrorOf(req)) ??
+          cleanText(req.summary) ??
+          `Task "${req.title}" failed.`,
       }
     }
 
-    const lines = linked.map((req) => {
-      if (req.status === 'delivered') {
-        return `- ${req.title}: ${cleanText(req.summary) ?? 'Completed.'}`
+    if (linked.length === 0 && childHandoffs.length === 1) {
+      const child = childHandoffs[0]!
+      if (child.status === 'completed') {
+        return {
+          status,
+          summary: cleanText(child.summary) ?? `Completed "${child.title}".`,
+        }
       }
-      if (req.status === 'cancelled') {
-        return `- ${req.title} (cancelled)`
+      return {
+        status,
+        summary: cleanText(child.summary) ?? `Delegated handoff "${child.title}" failed.`,
       }
-      if (req.status === 'expired') {
-        return `- ${req.title} (expired)`
-      }
-      return `- ${req.title} (failed): ${cleanText(req.error) ?? cleanText(req.summary) ?? 'Failed.'}`
-    })
+    }
+
+    const lines = [
+      ...linked.map((req) => {
+        if (req.status === 'delivered') {
+          return `- ${req.title}: ${cleanText(req.summary) ?? 'Completed.'}`
+        }
+        if (req.status === 'cancelled') {
+          return `- ${req.title} (cancelled)`
+        }
+        if (req.status === 'expired') {
+          return `- ${req.title} (expired)`
+        }
+        return `- ${req.title} (failed): ${cleanText(this.handoffErrorOf(req)) ?? cleanText(req.summary) ?? 'Failed.'}`
+      }),
+      ...childHandoffs.map((child) => {
+        if (child.status === 'completed') {
+          return `- ${child.title}: ${cleanText(child.summary) ?? 'Completed.'}`
+        }
+        return `- ${child.title} (failed): ${cleanText(child.summary) ?? 'Failed.'}`
+      }),
+    ]
     return { status, summary: lines.join('\n') }
   }
 
@@ -283,26 +461,42 @@ export class BotHandoffState {
     report = true,
   ): Promise<void> {
     if (!this.handoffs.has(handoff.id)) return
+    this.parts.handoffs.settlingHandoffs.set(handoff.id, handoff)
     this.handoffs.delete(handoff.id)
-    this.parts.reports.removeHandoffFromMainQueue(handoff.botId, handoff.id)
-    const dispatches = this.buildHandoffDispatches(handoff)
-    const endedAt = this.core.now()
-    this.handoffHistory = [
-      { ...this.handoffView(handoff), status, endedAt },
-      ...this.handoffHistory.filter((item) => item.id !== handoff.id),
-    ].slice(0, MAX_HANDOFF_HISTORY)
-    if (persist) {
-      await this.persistHandoffs()
+    this.parts.mainTurns.removeHandoff(handoff.id)
+    if (report) {
+      this.recordChildHandoffOutcome(handoff, status, summary)
     }
-    await this.applyHandoffEntryUpdate(handoff, {
-      status,
-      summary,
-      endedAt,
-      ...(dispatches.length > 0 ? { dispatches } : {}),
-    })
-    if (report) await this.reportHandoff(handoff, status, summary, endedAt)
-    this.deps.sessions.refreshRelease?.(handoff.sourceSessionId)
-    await this.emitHandoffBots(handoff)
+    try {
+      const dispatches = this.buildHandoffDispatches(handoff)
+      const endedAt = this.core.now()
+      this.handoffHistory = [
+        { ...this.handoffView(handoff), status, endedAt },
+        ...this.handoffHistory.filter((item) => item.id !== handoff.id),
+      ].slice(0, MAX_HANDOFF_HISTORY)
+      if (persist) {
+        await this.persistHandoffs()
+      }
+      await this.applyHandoffEntryUpdate(handoff, {
+        status,
+        summary,
+        endedAt,
+        ...(dispatches.length > 0 ? { dispatches } : {}),
+      })
+      if (report) {
+        await this.reportHandoff(handoff, status, summary, endedAt)
+      } else {
+        this.parts.handoffs.settlingHandoffs.delete(handoff.id)
+        await this.parts.folderReports.reconcileParentAfterChildHandoff(handoff, {
+          delivered: false,
+          report: false,
+        })
+      }
+      this.deps.sessions.refreshRelease?.(handoff.sourceSessionId)
+      await this.emitHandoffBots(handoff)
+    } finally {
+      this.parts.handoffs.settlingHandoffs.delete(handoff.id)
+    }
   }
 
   /** Sends the outcome back to the session that handed the work over, which it wakes. */
@@ -313,7 +507,23 @@ export class BotHandoffState {
     endedAt = this.core.now(),
   ): Promise<void> {
     const deliver = this.deps.sessions.deliverReport
-    if (!deliver) return
+    const parentRequest = this.parentWorkRequestOfHandoff(handoff)
+    const parentRequestStopped =
+      parentRequest !== undefined &&
+      (BOT_TERMINAL_STATUSES.has(parentRequest.status) ||
+        parentRequest.archivedAt !== null ||
+        (parentRequest.sessionId !== null &&
+          this.parts.stops.isStoppingSession(parentRequest.targetHostId, parentRequest.sessionId)))
+    if (!deliver || parentRequestStopped) {
+      this.parts.handoffs.settlingHandoffs.delete(handoff.id)
+      if (!parentRequestStopped) {
+        await this.parts.folderReports.reconcileParentAfterChildHandoff(handoff, {
+          delivered: false,
+          report: true,
+        })
+      }
+      return
+    }
     const bot = this.core.bots.get(handoff.botId)
     const name = bot?.name ?? 'Bot'
     const who = bot ? `Bot "${bot.name}" (@${bot.handle})` : 'the Bot'
@@ -341,6 +551,7 @@ export class BotHandoffState {
         stopReason: status === 'completed' ? 'end_turn' : null,
         completedAt: endedAt,
       },
+      ...(handoff.origin === 'outside' ? { outside: true as const } : {}),
       handoff: {
         id: handoff.id,
         botId: handoff.botId,
@@ -348,7 +559,7 @@ export class BotHandoffState {
         ...(bot ? { avatar: bot.avatar } : {}),
         title: handoff.title,
         status,
-        result: summary ? summary.slice(0, BOT_HANDOFF_RESULT_CHARS) : null,
+        result: summary ? cutText(summary, BOT_HANDOFF_RESULT_CHARS) : null,
         tookMs: Math.max(0, endedAt - handoff.createdAt),
         ...(files.length > 0
           ? {
@@ -361,31 +572,104 @@ export class BotHandoffState {
           : {}),
       },
     }
-    const sourceMainBotId = this.parts.chats.botIdOfMainSession(handoff.sourceSessionId)
-    if (sourceMainBotId) {
-      this.parts.reports.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, {
-        kind: 'other',
-      })
-      this.parts.reports.armMainTurn(sourceMainBotId)
+
+    const { sourceSessionId } = handoff
+    const fromMain = this.parts.chats.botIdOfMainSession(sourceSessionId) !== null
+    const parentHandoff = handoff.parentHandoffId
+      ? this.handoffs.get(handoff.parentHandoffId)
+      : undefined
+    const wakeParentMainSummary =
+      parentHandoff !== undefined &&
+      this.parts.chats.botIdOfChat(sourceSessionId) === parentHandoff.botId &&
+      parentHandoff.phase === 'waiting_requests' &&
+      !this.hasActiveHandoffRequests(parentHandoff) &&
+      !this.parts.reports.hasPendingMainReportForHandoff(parentHandoff.botId, parentHandoff) &&
+      !this.hasActiveChildHandoffs(parentHandoff, handoff.id)
+
+    if (wakeParentMainSummary && parentHandoff) {
+      parentHandoff.phase = 'awaiting_summary'
+      parentHandoff.updatedAt = this.core.now()
+      await this.persistHandoffs()
     }
+
+    // Release the settling guard immediately before waking the caller, while synchronously arming
+    // the parent's wake boundary or main summary turn so stale pre-wake snapshots cannot settle it.
+    this.parts.handoffs.settlingHandoffs.delete(handoff.id)
+
+    let wakeBoundary: { wokeAt: number; priorTurnEndedAt: number | null } | null = null
+    if (
+      parentRequest &&
+      parentRequest.status === 'running' &&
+      parentRequest.archivedAt === null &&
+      !BOT_TERMINAL_STATUSES.has(parentRequest.status)
+    ) {
+      const priorParentTurnEndedAt =
+        parentRequest.targetHostId === null && parentRequest.sessionId
+          ? (this.deps.sessions.workState?.(parentRequest.sessionId)?.lastTurnEndedAt ??
+            this.parts.workState.lastWorkTurnEndedAt.get(parentRequest.id) ??
+            null)
+          : null
+      wakeBoundary = { wokeAt: this.core.now(), priorTurnEndedAt: priorParentTurnEndedAt }
+      this.parts.workState.wakeBoundaries.set(parentRequest.id, wakeBoundary)
+    }
+
+    if (wakeParentMainSummary && parentHandoff) {
+      this.parts.mainTurns.enqueue(handoff.sourceSessionId, {
+        kind: 'handoff_summary',
+        handoffId: parentHandoff.id,
+      })
+      this.parts.mainTurns.arm(sourceSessionId)
+    } else if (fromMain) {
+      this.parts.mainTurns.enqueue(handoff.sourceSessionId, { kind: 'other' })
+      this.parts.mainTurns.arm(sourceSessionId)
+    }
+
+    let delivered: boolean
     try {
-      const delivered = await deliver(handoff.sourceSessionId, text, from)
-      if (delivered === false) {
+      const res = await deliver(handoff.sourceSessionId, text, from)
+      delivered = res !== false
+      if (!delivered) {
         // Reports paused there still show the result to the user, without waking the agent.
         await this.deps.sessions.showReport?.(handoff.sourceSessionId, text, from)
       }
-      if (sourceMainBotId && delivered === false) {
-        this.parts.reports.dropLastOtherTurn(sourceMainBotId)
-      }
     } catch (error) {
-      if (sourceMainBotId) {
-        this.parts.reports.dropLastOtherTurn(sourceMainBotId)
-      }
+      delivered = false
       this.deps.log(
         'warn',
         `Could not report hand-off ${handoff.id} to session ${handoff.sourceSessionId}: ${String(error)}`,
       )
     }
+
+    if (!delivered) {
+      if (wakeParentMainSummary && parentHandoff) {
+        this.parts.mainTurns.removeHandoff(parentHandoff.id)
+        this.parts.mainTurns.disarmIdle(sourceSessionId)
+        parentHandoff.phase = 'waiting_requests'
+        parentHandoff.updatedAt = this.core.now()
+      } else if (fromMain) {
+        this.parts.mainTurns.takeBackOther(sourceSessionId, true)
+      }
+      if (
+        parentRequest &&
+        wakeBoundary &&
+        this.parts.workState.wakeBoundaries.get(parentRequest.id) === wakeBoundary
+      ) {
+        this.parts.workState.wakeBoundaries.delete(parentRequest.id)
+      }
+    } else if (
+      parentRequest &&
+      parentRequest.cutAt !== undefined &&
+      !BOT_TERMINAL_STATUSES.has(parentRequest.status)
+    ) {
+      delete parentRequest.cutAt
+      parentRequest.updatedAt = this.core.now()
+      await this.parts.records.persistRequests()
+    }
+
+    await this.parts.folderReports.reconcileParentAfterChildHandoff(handoff, {
+      delivered,
+      report: true,
+    })
   }
 
   async settleHandoffFromRequests(
@@ -408,8 +692,8 @@ export class BotHandoffState {
     if (!handoff) return
 
     if (slot.kind === 'handoff_initial') {
-      // Direct reply without dispatching any work session: settle immediately as before.
-      if (handoff.requestIds.length === 0) {
+      // Direct reply without dispatching any work session or child hand-off: settle immediately.
+      if (handoff.requestIds.length === 0 && !this.hasTrackedChildHandoffs(handoff)) {
         // A failed turn reports its own error, never a reply left from an earlier turn.
         if (turnStatus === 'failed') {
           await this.settleHandoff(handoff, 'failed', cleanText(error) ?? 'The Bot’s turn failed.')
@@ -419,11 +703,12 @@ export class BotHandoffState {
         return
       }
 
-      // Dispatched work is still active or waiting on a coalesced main report: stay in progress
-      // and never write the initial "dispatched" acknowledgment as the final handoff summary.
+      // Dispatched work or nested hand-offs are still active or waiting on a coalesced main report:
+      // stay in progress and never write the initial acknowledgment as the final handoff summary.
       if (
         this.hasActiveHandoffRequests(handoff) ||
-        this.parts.reports.hasPendingMainReportForHandoff(bot.id, handoff)
+        this.parts.reports.hasPendingMainReportForHandoff(bot.id, handoff) ||
+        this.hasActiveChildHandoffs(handoff)
       ) {
         handoff.phase = 'waiting_requests'
         handoff.updatedAt = this.core.now()
@@ -432,8 +717,8 @@ export class BotHandoffState {
         return
       }
 
-      // All dispatched requests already reached terminal states before the initial turn ended
-      // (e.g. synchronous launch failure or instant completion whose report already flushed).
+      // All dispatched requests and child hand-offs already reached terminal states before the
+      // initial turn ended (e.g. synchronous launch failure or instant completion).
       await this.settleHandoffFromRequests(handoff)
       return
     }
@@ -441,9 +726,10 @@ export class BotHandoffState {
     // slot.kind === 'handoff_summary': final summary turn after dispatched work finished.
     if (
       this.hasActiveHandoffRequests(handoff) ||
-      this.parts.reports.hasPendingMainReportForHandoff(bot.id, handoff)
+      this.parts.reports.hasPendingMainReportForHandoff(bot.id, handoff) ||
+      this.hasActiveChildHandoffs(handoff)
     ) {
-      // The Bot dispatched follow-up work during its summary turn; keep waiting until it completes.
+      // The Bot dispatched follow-up work or another hand-off during its summary turn; keep waiting.
       handoff.phase = 'waiting_requests'
       handoff.updatedAt = this.core.now()
       await this.persistHandoffs()
@@ -469,7 +755,8 @@ export class BotHandoffState {
         options.allowSettle &&
         handoff.phase === 'waiting_requests' &&
         !this.hasActiveHandoffRequests(handoff) &&
-        !this.parts.reports.hasPendingMainReportForHandoff(request.botId, handoff)
+        !this.parts.reports.hasPendingMainReportForHandoff(request.botId, handoff) &&
+        !this.hasActiveChildHandoffs(handoff)
       ) {
         await this.settleHandoffFromRequests(handoff)
       } else {
@@ -478,16 +765,23 @@ export class BotHandoffState {
     }
   }
 
-  async handleMainSessionResetForHandoffs(botId: string): Promise<void> {
-    this.parts.reports.forgetMainTurnsOf(botId)
+  /** Settles what the turns of a chat that is gone were to answer; other chats keep theirs. */
+  async handleMainSessionResetForHandoffs(botId: string, sessionId: string | null): Promise<void> {
+    if (sessionId) this.parts.mainTurns.drop(sessionId)
     // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
     const matching = [...this.handoffs.values()].filter(
-      (h) => h.botId === botId && !this.parts.handoffs.isWorkHandoff(h),
+      (h) =>
+        h.botId === botId &&
+        !this.parts.handoffs.isWorkHandoff(h) &&
+        !this.parts.mainTurns.answering(h.id),
     )
     let dirty = false
     for (const handoff of matching) {
+      const hasActive =
+        this.hasActiveHandoffRequests(handoff) || this.hasActiveChildHandoffs(handoff)
+      const hasWork = handoff.requestIds.length > 0 || this.hasTrackedChildHandoffs(handoff)
       if (handoff.phase === 'awaiting_main') {
-        if (handoff.requestIds.length === 0) {
+        if (!hasWork) {
           await this.settleHandoff(
             handoff,
             'failed',
@@ -495,7 +789,7 @@ export class BotHandoffState {
             false,
           )
           dirty = true
-        } else if (this.hasActiveHandoffRequests(handoff)) {
+        } else if (hasActive) {
           handoff.phase = 'waiting_requests'
           handoff.updatedAt = this.core.now()
           dirty = true
@@ -505,7 +799,7 @@ export class BotHandoffState {
           dirty = true
         }
       } else if (handoff.phase === 'awaiting_summary') {
-        if (this.hasActiveHandoffRequests(handoff)) {
+        if (hasActive) {
           handoff.phase = 'waiting_requests'
           handoff.updatedAt = this.core.now()
           dirty = true
@@ -514,7 +808,7 @@ export class BotHandoffState {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
         }
-      } else if (!this.hasActiveHandoffRequests(handoff)) {
+      } else if (!hasActive) {
         await this.settleHandoffFromRequests(handoff, { persist: false })
         dirty = true
       }
@@ -525,19 +819,61 @@ export class BotHandoffState {
   }
 
   async reconcileLoadedHandoffs(): Promise<void> {
-    const ordered = [...this.handoffs.values()].sort((a, b) => a.createdAt - b.createdAt)
     let dirty = false
+    for (const reqId of [...this.parts.handoffs.requestChildHandoffs.keys()]) {
+      const req = this.core.requests.get(reqId)
+      if (
+        !req ||
+        req.archivedAt !== null ||
+        req.supersededBy ||
+        BOT_TERMINAL_STATUSES.has(req.status)
+      ) {
+        this.parts.handoffs.requestChildHandoffs.delete(reqId)
+        dirty = true
+      }
+    }
+    // Reconcile deeper nested child hand-offs before their parents so parent settlement observes
+    // any child that already terminated or whose target Bot disappeared before restart.
+    const depthOf = (handoff: BotHandoffRecord): number => {
+      let depth = 0
+      let cur: BotHandoffRecord | undefined = handoff
+      const seen = new Set<string>()
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id)
+        if (cur.parentHandoffId) {
+          const parent = this.handoffs.get(cur.parentHandoffId)
+          if (!parent) break
+          depth++
+          cur = parent
+          continue
+        }
+        const parentReq = this.parentWorkRequestOfHandoff(cur)
+        const parentHandoff = parentReq ? this.handoffServing(parentReq.id) : undefined
+        if (!parentHandoff) break
+        depth++
+        cur = parentHandoff
+      }
+      return depth
+    }
+    const ordered = [...this.handoffs.values()].sort(
+      (a, b) => depthOf(b) - depthOf(a) || a.createdAt - b.createdAt,
+    )
     for (const handoff of ordered) {
-      if (this.parts.handoffs.startingHandoffs.has(handoff.id)) continue
+      if (!this.handoffs.has(handoff.id) || this.parts.handoffs.startingHandoffs.has(handoff.id))
+        continue
       const bot = this.core.bots.get(handoff.botId)
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)
         dirty = true
         continue
       }
-      const mainRunning =
-        bot.mainSessionId !== null && this.deps.sessions.isSessionRunning(bot.mainSessionId)
-      const hasActive = this.hasActiveHandoffRequests(handoff)
+      // The chat whose turn was to answer it, whichever is the main one by now.
+      const noted = this.parts.mainTurns.answering(handoff.id)
+      const answering = noted ?? bot.mainSessionId
+      const mainRunning = answering !== null && this.deps.sessions.isSessionRunning(answering)
+      const hasActive =
+        this.hasActiveHandoffRequests(handoff) || this.hasActiveChildHandoffs(handoff)
+      const hasWork = handoff.requestIds.length > 0 || this.hasTrackedChildHandoffs(handoff)
 
       if (handoff.phase === 'waiting_requests') {
         if (!hasActive) {
@@ -555,12 +891,14 @@ export class BotHandoffState {
           handoff.updatedAt = this.core.now()
           dirty = true
           await this.syncHandoffEntry(handoff)
-        } else if (mainRunning) {
-          this.parts.reports.enqueueMainTurn(bot.id, null, {
-            kind: 'handoff_summary',
-            handoffId: handoff.id,
-          })
-          this.parts.reports.armMainTurn(bot.id)
+        } else if (answering !== null && mainRunning) {
+          if (!noted) {
+            this.parts.mainTurns.enqueue(answering, {
+              kind: 'handoff_summary',
+              handoffId: handoff.id,
+            })
+          }
+          this.parts.mainTurns.arm(answering)
         } else {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
@@ -569,7 +907,7 @@ export class BotHandoffState {
       }
 
       // handoff.phase === 'awaiting_main'
-      if (handoff.requestIds.length > 0) {
+      if (hasWork) {
         if (hasActive) {
           handoff.phase = 'waiting_requests'
           handoff.updatedAt = this.core.now()
@@ -579,12 +917,14 @@ export class BotHandoffState {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
         }
-      } else if (mainRunning) {
-        this.parts.reports.enqueueMainTurn(bot.id, null, {
-          kind: 'handoff_initial',
-          handoffId: handoff.id,
-        })
-        this.parts.reports.armMainTurn(bot.id)
+      } else if (answering !== null && mainRunning) {
+        if (!noted) {
+          this.parts.mainTurns.enqueue(answering, {
+            kind: 'handoff_initial',
+            handoffId: handoff.id,
+          })
+        }
+        this.parts.mainTurns.arm(answering)
       } else {
         await this.settleHandoff(
           handoff,
@@ -598,11 +938,6 @@ export class BotHandoffState {
     if (dirty) {
       await this.persistHandoffs()
     }
-  }
-
-  /** The write of the hand-offs in flight, for shutdown to wait for. */
-  writes(): Promise<void>[] {
-    return [this.handoffsWriter.settled]
   }
 
   /** Takes back the hand-offs that ended, as the ledger kept them. */
@@ -634,5 +969,26 @@ export class BotHandoffState {
   /** Starts tracking a hand-off that was just made. */
   track(record: BotHandoffRecord): void {
     this.handoffs.set(record.id, record)
+  }
+
+  private writeHandoffsToStorage(): Promise<void> {
+    if (this.parts.handoffs.requestChildHandoffs.size === 0) {
+      return this.core.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory)
+    }
+    return this.core.storage.saveHandoffs(
+      [...this.handoffs.values()],
+      this.handoffHistory,
+      Object.fromEntries(this.parts.handoffs.requestChildHandoffs.entries()),
+    )
+  }
+
+  /** Whether a write of the hand-offs waits or runs. */
+  get pendingWrites(): boolean {
+    return this.handoffsWriter.hasPending
+  }
+
+  /** Waits until the hand-offs queued for writing are on disk. */
+  drain(): Promise<void> {
+    return this.handoffsWriter.drain()
   }
 }

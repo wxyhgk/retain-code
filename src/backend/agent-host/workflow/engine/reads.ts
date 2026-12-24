@@ -16,6 +16,7 @@ import type { RoundRecord, TaskRecord } from '../model'
 import { summaryOf, viewOf } from '../views'
 import type { TaskCore } from './core'
 import { workflowStepFallbackTitle } from '@shared/workflow-step-title'
+import type { SessionStart } from '../../turn-origin'
 
 export class TaskReads {
   constructor(private readonly core: TaskCore) {}
@@ -92,7 +93,20 @@ export class TaskReads {
       ...(step ? { stepMode: stepModeOf(step) } : {}),
       generatedTitle: round.generatedTitle ?? null,
       ...(round.titleLocked ? { titleLocked: true } : {}),
+      ...(task.outside ? { outside: true as const } : {}),
     }
+  }
+
+  /** Whether the turn that started the task was set off by someone else's text. */
+  fromOutside(taskId: string): boolean {
+    return this.core.tasks.get(taskId)?.outside === true
+  }
+
+  /** Where the task was started: a channel, or the session whose card did; null if unknown here. */
+  startOf(taskId: string): SessionStart | null {
+    const task = this.core.tasks.get(taskId)
+    if (!task) return null
+    return { channel: task.channel === true, from: task.from ? [task.from.sessionId] : [] }
   }
 
   /** Human-readable fallback title for a workflow step session from task/workflow and step name. */

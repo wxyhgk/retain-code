@@ -1,7 +1,3 @@
-// What the agent manager is given (the catalog, the stores, the settings and how to start a
-// process) and what it tells the session layer.
-
-import os from 'node:os'
 import type { AgentAccount, AgentStatus, LimitsReason, PlanLimit } from '@shared/agent-host'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
@@ -14,13 +10,20 @@ import type {
   ProgramOptions,
   ProgramRun,
 } from '../install/adapter-install'
-import { type AgentRun, type ExitInfo, spawnAgent, type StopTimings } from '../system/agent-process'
+import {
+  type AgentRun,
+  type ExitInfo,
+  spawnAgent,
+  type StopTimings,
+  spawnAgentWithRetry,
+  type SpawnRetryOptions,
+} from '../system/agent-process'
 import type { AgentTrees } from '../system/agent-trees'
 import type { LatestFound, LatestOptions, ProgramLatestOptions } from '../install/agent-updates'
 import type { ArchiveInstallOptions, InstalledArchive } from '../install/archive-install'
 import type { AgentDefinition, DetectContext, Detection, LaunchSpec } from '../catalog'
 import { neutralCodexCwd } from '../codex/neutral-cwd'
-import type { AgentConnection, AgentInit } from '../connection'
+import type { AgentConnection, AgentInit, CollectedTurn } from '../connection'
 import type { Diagnostics } from '../agent-config/diagnostics'
 import type { AgentTransport } from '../driver'
 import type { DriverOverrides } from '../drivers'
@@ -39,6 +42,15 @@ import type {
   HarnessManifestFile,
   RegistryListingFile,
 } from '../storage'
+// What the agent manager is given, and how it starts a process.
+
+import os from 'node:os'
+import { DEFAULT_AGY_USAGE_RETRY_DELAYS_MS } from '../antigravity/antigravity-usage'
+import type { ProxyHealthMonitor } from '../proxy-health'
+import { QUIT_AGENT_STOP_MS } from '../quit'
+import type { HostNetwork } from '../network'
+import { DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS } from '../spawn-retry'
+import type { ResolveWindowsNvmProxyOptions } from '../windows-nvm-proxy'
 
 /** The process a process driver speaks over. */
 export interface LaunchedAgent extends AgentRun {
@@ -52,6 +64,14 @@ export interface LaunchOutput {
 
 export interface AgentLauncher {
   launch(def: AgentDefinition, spec: LaunchSpec, env: Env, output: LaunchOutput): LaunchedAgent
+  /** Optional async launch path supporting bounded startup retries (e.g. transient `spawn EBUSY`). */
+  launchAsync?(
+    def: AgentDefinition,
+    spec: LaunchSpec,
+    env: Env,
+    output: LaunchOutput,
+    signal?: AbortSignal,
+  ): Promise<LaunchedAgent>
 }
 
 /**
@@ -59,16 +79,34 @@ export interface AgentLauncher {
  * Code and Cursor read a folder's own settings, hooks and MCP servers from their process's folder,
  * so it must never be a session's.
  */
-export function processLauncher(platform: Platform, timings?: StopTimings): AgentLauncher {
+export function processLauncher(
+  platform: Platform,
+  timings?: StopTimings,
+  retry?: Pick<SpawnRetryOptions, 'retryDelaysMs' | 'sleep' | 'spawnImpl'>,
+): AgentLauncher {
+  const cwdFor = (def: AgentDefinition): string =>
+    def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
   return {
     launch: (def, spec, env, output) =>
       spawnAgent(spec, {
         platform,
         env,
-        cwd: def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir(),
+        cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
         ...(timings ? { timings } : {}),
+        ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
+      }),
+    launchAsync: (def, spec, env, output, signal) =>
+      spawnAgentWithRetry(spec, {
+        platform,
+        env,
+        cwd: cwdFor(def),
+        onStderr: output.stderr,
+        onEvent: output.event,
+        ...(timings ? { timings } : {}),
+        ...(signal ? { signal } : {}),
+        ...(retry ?? {}),
       }),
   }
 }
@@ -76,6 +114,11 @@ export function processLauncher(platform: Platform, timings?: StopTimings): Agen
 export interface AgentTimings {
   idleMs: number
   initializeMs: number
+  /**
+   * How long one read of the account during a start may go unanswered before the agent is checked:
+   * one that no longer answers is ended, one that does starts without its account.
+   */
+  accountReadMs: number
   /** How long an adapter install may take, download included. */
   installMs: number
   failureWindowMs: number
@@ -91,6 +134,8 @@ export interface AgentTimings {
   optionsMs: number
   /** How old a non-running agent's cached options may be before refreshing on demand. */
   optionsStaleMs: number
+  /** How often cached options are looked at in the background for being stale. */
+  optionsWatchMs: number
   /** Cooldown before retrying a failed or empty stale-options refresh for the same binary. */
   optionsStaleRetryMs: number
   /** How long a read of a per-session agent's own waits for its sessions that are opening. */
@@ -104,15 +149,21 @@ export interface AgentTimings {
   /** How often the ACP Registry's listing is read while the host runs. */
   registryIntervalMs: number
   /**
-   * How long a quit waits for the agents to stop before it kills what still runs and writes its
-   * state: main kills the host 6 s after `host:shutdown`, and the longest quit adds up to 5.25 s.
+   * How long a quit waits for the agents to stop before it kills what still runs, within the
+   * limit of its stage in `QUIT_LIMITS`.
    */
   quitStopMs: number
+  /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
+  spawnRetryDelaysMs: readonly number[]
+  /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
+  antigravityUsageRetryDelaysMs: readonly number[]
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
   idleMs: 5 * 60_000,
   initializeMs: 30_000,
+  // A silent agent gets as long as it does for `initialize`, which it has just answered.
+  accountReadMs: 30_000,
   installMs: 15 * 60_000,
   failureWindowMs: 5 * 60_000,
   maxFailures: 5,
@@ -122,13 +173,16 @@ export const AGENT_TIMINGS: AgentTimings = {
   limitsReadMs: 90_000,
   optionsMs: 30_000,
   optionsStaleMs: 6 * 60 * 60_000,
+  optionsWatchMs: 30 * 60_000,
   optionsStaleRetryMs: 5 * 60_000,
   openingWaitMs: 30_000,
   updateViewMs: 20_000,
   updateDelayMs: 60_000,
   updateIntervalMs: 24 * 60 * 60_000,
   registryIntervalMs: 6 * 60 * 60_000,
-  quitStopMs: 3_500,
+  quitStopMs: QUIT_AGENT_STOP_MS,
+  spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
 }
 
 export interface AgentRuntime {
@@ -137,6 +191,10 @@ export interface AgentRuntime {
   readonly init: AgentInit
   /** Whether Kettu's MCP server is on for this process, from the settings as it started. */
   readonly kettu: boolean
+  /** Counts what a hidden session of Kettu's own used, for a caller that does not itself. */
+  used?(turn: CollectedTurn, sessionId: string): void
+  /** Its models refused to the account signed in now, for lightweight tasks to leave out. */
+  refusedModels?(): Set<string>
 }
 
 /** What the session layer tells the agents, and hears back. */
@@ -166,11 +224,15 @@ export interface AgentSessionHooks {
   optionsMeta?(agentId: AgentId): {
     observedAt: number
     configFingerprint: string | null
+    /** The program the options were read from; null when not noted, undefined when not kept. */
+    program?: string | null
     hasModelOption?: boolean
     config?: readonly ConfigOption[]
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
+  /** Persists the program `agentId`'s cached options were read from. */
+  optionsProgramSeen?(agentId: AgentId, program: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
   optionsSeen(
     agentId: AgentId,
@@ -178,8 +240,10 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
+    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean; keepChoices?: boolean },
   ): void
+  /** The ids of all models the agent's program names, while the kept options are a session's. */
+  modelsNamed?(agentId: AgentId, ids: readonly string[]): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
@@ -198,11 +262,17 @@ export interface AgentManagerDeps extends DriverOverrides {
   nodeRuntime: NodeRuntime
   appVersion: string
   env: EnvironmentService
+  /** The host's way out to the internet; without one, only the environment's proxies are known. */
+  network?: HostNetwork
   diagnostics: Diagnostics
   /** Keeps an ACP agent's messages by session, for the Requests pane. */
   acpMessages?: { add(agentId: AgentId, direction: 'in' | 'out', message: unknown): void }
+  /** Records what one of Kettu's own hidden sessions used, such as a commit message's. */
+  hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
   launcher: AgentLauncher
   settings(): HostSettings
+  /** Whether a plugin looks at tools before they run; a test may leave it out. */
+  toolPlugins?(): boolean
   /** The folder hidden sessions run in: the reports' and the one that reads the options. */
   reportsDir: string
   /** `<userData>/agents`, where package agents are installed. */
@@ -213,6 +283,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes. */
   claudeSettingsDir?: string
+  /** Where the files of a session on a model provider are written, one folder per run. */
+  providerRunsDir?: string
   /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
   homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>
@@ -241,6 +313,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   probeCli?: CliProbe
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
+  /** Optional filesystem/registry overrides for Windows NVM 2.0 proxy resolution (used in tests). */
+  windowsNvmProxy?: Pick<ResolveWindowsNvmProxyOptions, 'fs' | 'readRegistry'>
   /** Where the versions of the user's CLIs are asked and kept; one of its own by default. */
   cliVersions?: CliVersions
   timings?: Partial<AgentTimings>
@@ -266,6 +340,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   isOfficialDisabled?(agentId: AgentId): boolean
   /** True when the agent has at least one routable bound Model API provider. */
   hasUsableBoundProvider?(agentId: AgentId): boolean
+  /** Optional host-wide proxy reachability monitor guarding against false sign-out prompts. */
+  proxyHealth?: ProxyHealthMonitor
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */

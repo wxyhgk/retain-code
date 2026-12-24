@@ -2,9 +2,10 @@
 // address of a local network, such as a router's or a NAS's, which gets http; a scheme the
 // browser never opens is refused.
 
-import { browseRoute } from '@shared/browse-route'
+import { isLocalBrowserHost, normalizeBrowserAddress } from '@shared/browser-address'
 
-const NEVER = /^(file|javascript|data|blob|chrome|devtools|view-source|about):/i
+const NEVER =
+  /^(?:file|javascript|data|blob|chrome|chrome-extension|devtools|view-source|about|kettu-[a-z0-9+.-]*):/i
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
 const NON_PORT_SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d{1,5}(?:[/?#]|$))/i
 const IPV4_HOST = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/
@@ -12,14 +13,7 @@ const DOMAIN_TLD = /^(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$/i
 
 /** Hosts a project's dev server runs on, which the pane opens over plain http. */
 export function isLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '[::1]' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.test')
-  )
+  return isLocalBrowserHost(hostname)
 }
 
 function hostOf(address: string): string {
@@ -32,15 +26,8 @@ function hostOf(address: string): string {
 }
 
 /** The address to load for what the user typed, or null when it is not an address. */
-export function normalizeAddress(input: string): string | null {
-  const text = input.trim()
-  if (!text) return null
-  if (NEVER.test(text)) return null
-  const explicit = SCHEME.test(text)
-  if (explicit) return parse(text)
-  const host = hostOf(text)
-  const scheme = isLocalHost(host) || browseRoute(host).via === 'host' ? 'http://' : 'https://'
-  return parse(scheme + text)
+export function normalizeAddress(input: string, currentUrl?: string | null): string | null {
+  return normalizeBrowserAddress(input, currentUrl)
 }
 
 function parseHttpUrl(url: string | null): URL | null {
@@ -53,10 +40,6 @@ function parseHttpUrl(url: string | null): URL | null {
   } catch {
     return null
   }
-}
-
-function parse(url: string): string | null {
-  return parseHttpUrl(url)?.href ?? null
 }
 
 /** The address as the field shows it, without its scheme: "example.com/a?b=1". */

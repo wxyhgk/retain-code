@@ -16,6 +16,7 @@ import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
+import type { BotRecordCall, BotRecordCallName, BotRecordCalls } from '../bots/records/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -37,6 +38,7 @@ import type {
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
+import type { SentRefsPage } from './sent-refs'
 import type {
   EncodedThreadLoad,
   ThreadDbStatus,
@@ -100,6 +102,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Starts the reader with the first read that would wait for the writer, which reads till then. */
   readerOnDemand?: boolean
+  /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
+  deferSearchIndex?: boolean
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -229,6 +233,8 @@ export class ThreadStore {
   private readonly readerNormalQueue: QueuedRead[] = []
   /** Active `rebuildSearchIndex` calls; while > 0, queued search-DB reads wait until rebuild finishes. */
   private searchRebuildDepth = 0
+  /** Remembered search exclusion set so writer restarts preserve archived bot_work exclusions. */
+  private searchExcluded: Set<string> | null = null
   /** Counts the reader's starts, so only the latest becomes the reader. */
   private readerStarts = 0
   /** Whether the reader was asked for, which starting on demand puts off. */
@@ -262,10 +268,18 @@ export class ThreadStore {
     const ready = new Promise<ThreadDbStatus>((resolve) => {
       settleReady = resolve
     })
-    const { file, contentDir } = this.options
+    const { file, contentDir, deferSearchIndex } = this.options
     const worker = this.options.createWorker(
       kind === 'writer'
-        ? { file, contentDir: contentDir ?? null }
+        ? {
+            file,
+            contentDir: contentDir ?? null,
+            ...(this.searchExcluded !== null
+              ? { excludedSearchSessions: [...this.searchExcluded] }
+              : deferSearchIndex
+                ? { deferSearchIndex: true }
+                : {}),
+          }
         : { file, contentDir: null, reader: true },
     )
     const slot: Slot = { kind, worker, pending: new Map(), ready, retired: false }
@@ -662,8 +676,17 @@ export class ThreadStore {
     return this.sessionWrite({ op: 'write', sessionId, change }, [sessionId])
   }
 
-  remove(sessionIds: readonly string[]): Promise<void> {
+  /** Drops the sessions' threads; answers the sent copies of attachments they referred to. */
+  remove(sessionIds: readonly string[]): Promise<string[] | void> {
+    if (this.searchExcluded) {
+      for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
+    }
     return this.sessionWrite({ op: 'remove', sessionIds: [...sessionIds] }, sessionIds)
+  }
+
+  /** The sent copies of attachments the sessions after `after` refer to, a page at a time. */
+  sentRefs(after: string | null): Promise<SentRefsPage> {
+    return this.readAll({ op: 'sentRefs', after })
   }
 
   /** The bytes a session keeps under this hash; null when it keeps none. */
@@ -681,9 +704,26 @@ export class ThreadStore {
     return this.readAll({ op: 'search', words: [...words] })
   }
 
-  /** The messages of one session that hold every word, oldest first, newest `limit` at most. */
-  find(sessionId: string, words: readonly string[], limit: number): Promise<FindAnswer> {
-    return this.read({ op: 'find', sessionId, words: [...words], limit }, sessionId)
+  /**
+   * The messages of one session that hold every word, oldest first, newest `limit` at most;
+   * `messagesOnly` leaves out tool calls, thoughts and cards before they are counted.
+   */
+  find(
+    sessionId: string,
+    words: readonly string[],
+    limit: number,
+    messagesOnly = false,
+  ): Promise<FindAnswer> {
+    return this.read(
+      {
+        op: 'find',
+        sessionId,
+        words: [...words],
+        limit,
+        ...(messagesOnly ? { messagesOnly } : {}),
+      },
+      sessionId,
+    )
   }
 
   /** The text around the first word in each message picked. */
@@ -788,22 +828,70 @@ export class ThreadStore {
       : this.domainWrite('autofix', request)
   }
 
+  /** A call on the Bots' chats, requests and webhook calls, in a database of their own. */
+  bots<K extends BotRecordCallName>(
+    name: K,
+    params: BotRecordCalls[K]['params'],
+  ): Promise<BotRecordCalls[K]['result']> {
+    return this.request({ op: 'bots', call: { name, params } as BotRecordCall })
+  }
+
   /** Settles once every request made so far is answered, whatever the answer. */
   async flush(): Promise<void> {
     await Promise.allSettled([...this.inflight])
   }
 
   /**
+   * Sets the authoritative list of session IDs excluded from the derived search index (such as
+   * archived `bot_work` sessions) and starts a deferred search indexer on first sync.
+   */
+  setSearchExcludedSessions(sessionIds: readonly string[]): Promise<void> {
+    this.searchExcluded = new Set(sessionIds)
+    return this.request<null>({
+      op: 'setSearchExcluded',
+      sessionIds: [...this.searchExcluded],
+    }).then(() => undefined)
+  }
+
+  /** Marks sessions as excluded from the derived search index and removes their indexed rows. */
+  excludeSearchSessions(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0) return Promise.resolve()
+    this.searchExcluded ??= new Set()
+    for (const sessionId of sessionIds) this.searchExcluded.add(sessionId)
+    return this.request<null>({ op: 'excludeSearchSessions', sessionIds: [...sessionIds] }).then(
+      () => undefined,
+    )
+  }
+
+  /** Re-includes previously excluded sessions so they are indexed again in the background. */
+  includeSearchSessions(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0) return Promise.resolve()
+    if (this.searchExcluded) {
+      for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
+    }
+    return this.request<null>({ op: 'includeSearchSessions', sessionIds: [...sessionIds] }).then(
+      () => undefined,
+    )
+  }
+
+  /**
    * Rebuilds and compacts the derived search index online without modifying threads.db.
    * Closes the reader worker's read-only search handle first so Windows can unlink the old file.
    */
-  async rebuildSearchIndex(): Promise<void> {
+  async rebuildSearchIndex(excludedSessionIds?: readonly string[]): Promise<void> {
+    if (excludedSessionIds !== undefined) {
+      this.searchExcluded = new Set(excludedSessionIds)
+    }
+    const excluded = this.searchExcluded ? [...this.searchExcluded] : undefined
     this.searchRebuildDepth++
     try {
       if (this.reader) {
         await this.sendReader<null>({ op: 'closeSearchReader' }).catch(() => undefined)
       }
-      await this.request<null>({ op: 'rebuildSearchIndex' })
+      await this.request<null>({
+        op: 'rebuildSearchIndex',
+        ...(excluded !== undefined ? { excludedSessionIds: excluded } : {}),
+      })
     } finally {
       this.searchRebuildDepth--
       if (this.searchRebuildDepth === 0) this.drainReaderQueue()

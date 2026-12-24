@@ -9,6 +9,7 @@ import { parseMarketKeys } from '../marketplace/servers'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
+import type { SessionStart } from '../turn-origin'
 
 export class HostSecrets {
   private agentEnvKeys: Record<string, Record<string, string>> = {}
@@ -29,7 +30,7 @@ export class HostSecrets {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'bots' | 'mcpLibrary' | 'mcpRouter' | 'plugins' | 'providers'
+      'bots' | 'mcpLibrary' | 'mcpRouter' | 'plugins' | 'providers' | 'workflows'
     >,
   ) {}
 
@@ -47,6 +48,7 @@ export class HostSecrets {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
+    providerKeyAddresses?: unknown,
   ): void {
     if (sealKey !== undefined) this.parts.mcpLibrary.backupKeyPushed(sealKey)
     if (providerKeys !== undefined) {
@@ -58,7 +60,20 @@ export class HostSecrets {
               ),
             )
           : {}
-      this.parts.providers.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+      const addresses =
+        typeof providerKeyAddresses === 'object' && providerKeyAddresses !== null
+          ? Object.fromEntries(
+              Object.entries(providerKeyAddresses).filter(
+                (entry): entry is [string, string[]] =>
+                  Array.isArray(entry[1]) && entry[1].every((each) => typeof each === 'string'),
+              ),
+            )
+          : {}
+      this.parts.providers.providerLibrary.setSecretKeys(
+        clean,
+        providerKeysPlainText === true,
+        addresses,
+      )
     } else {
       this.parts.providers.providerLibrary.setSecretKeys({}, false)
     }
@@ -82,7 +97,7 @@ export class HostSecrets {
       this.core.diagnostics.log('warn', 'host:market-keys was not a map of values; ignored')
       return
     }
-    const previous = this.parts.mcpRouter.replaceMarketKeys(keys)
+    this.parts.mcpRouter.marketInputs = keys
     const previousAgentEnv = this.agentEnvKeys
     if (typeof agentEnv === 'object' && agentEnv !== null && !Array.isArray(agentEnv)) {
       this.agentEnvKeys = Object.fromEntries(
@@ -118,7 +133,7 @@ export class HostSecrets {
         })
       }
     }
-    this.parts.mcpRouter.marketChanged(this.core.settings.marketplace.mcp, previous)
+    this.parts.mcpRouter.marketKeysChanged()
     if (signIns) this.parts.mcpRouter.signInsPushed(signIns)
     this.core.hub.broadcast({ type: 'market.keysChanged' })
     this.parts.plugins.secretsPushed(pluginSecrets)
@@ -167,6 +182,17 @@ export class HostSecrets {
     this.botChannelSecrets = next
   }
 
+  /** What the Bots and the workflow tasks know of where a session was started. */
+  sessionStart(sessionId: string): SessionStart {
+    const start = this.parts.bots.bots.sessionStart(sessionId)
+    const step = this.core.sessions.sessionTask(sessionId)
+    if (!step) return start
+    const task = this.parts.workflows.tasks.startOf(step.taskId)
+    // A step whose task is gone no longer tells which session started it.
+    if (!task) return { ...start, channel: true }
+    return { channel: start.channel || task.channel, from: [...start.from, ...task.from] }
+  }
+
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */
   botChannelSecretResult(callId: number, error: string | null): void {
     const resolve = this.botChannelSecretCalls.get(callId)
@@ -176,11 +202,21 @@ export class HostSecrets {
   }
 
   /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  async askProviderKey(providerId: string, value: string | null): Promise<void> {
+  async askProviderKey(
+    providerId: string,
+    value: string | null,
+    addresses?: readonly string[],
+  ): Promise<void> {
     const callId = this.nextProviderKeyCall++
     const error = await new Promise<string | null>((resolve) => {
       this.providerKeyCalls.set(callId, resolve)
-      this.options.send({ type: 'host:provider-key', callId, providerId, value })
+      this.options.send({
+        type: 'host:provider-key',
+        callId,
+        providerId,
+        value,
+        ...(addresses ? { addresses: [...addresses] } : {}),
+      })
     })
     if (error !== null) throw new HostError('unavailable', error)
   }

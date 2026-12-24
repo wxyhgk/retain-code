@@ -1,11 +1,8 @@
 import type { PlanLimit } from '@shared/agent-host'
-import {
-  formatCountdown,
-  formatPlanReset,
-  formatPlanResetShort,
-  type CountdownTextCatalog,
-} from '@shared/plan-limits'
-import { i18n } from '@renderer/lib/i18n'
+import { formatPlanReset, formatPlanResetShort } from '@shared/plan-limits'
+import { COUNTDOWN_CATALOG, countdown } from '@renderer/lib/plan-countdown'
+
+export { countdown }
 
 export type UsageTone = 'low' | 'medium' | 'high' | 'critical'
 
@@ -28,20 +25,6 @@ export const USAGE_TONE_TEXT: Record<UsageTone, string> = {
   medium: 'text-tertiary',
   high: 'text-warning',
   critical: 'text-danger',
-}
-
-const COUNTDOWN_CATALOG: CountdownTextCatalog & { resetsIn: (time: string) => string } = {
-  minutes: (count) => i18n.t('sidebar:countdown.minutes', { count }),
-  hours: (count) => i18n.t('sidebar:countdown.hours', { count }),
-  hoursMinutes: (hours, minutes) => i18n.t('sidebar:countdown.hoursMinutes', { hours, minutes }),
-  days: (count) => i18n.t('sidebar:countdown.days', { count }),
-  daysHours: (days, hours) => i18n.t('sidebar:countdown.daysHours', { days, hours }),
-  resetsIn: (time) => i18n.t('planReset.in', { time }),
-}
-
-/** Time left in its two largest units: "42m", "4h 46m", "5d 19h"; null once it has passed. */
-export function countdown(ms: number): string | null {
-  return formatCountdown(ms, COUNTDOWN_CATALOG)
 }
 
 /**

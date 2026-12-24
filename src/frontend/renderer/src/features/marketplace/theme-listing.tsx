@@ -1,52 +1,40 @@
-// Theme listing detail page: large preview with light/dark & screen switcher, parts list,
-// amber contrast warning, custom CSS note, and install/use/update/remove actions.
+// Theme listing detail page: the big preview first (light / dark, a few typical views, the
+// package's picture for the mode when it has one), then the header, the facts grid, contrast and
+// custom CSS notes, what installing changes and the description.
 
+import { useListingText } from './use-item-text'
 import { useMemo, useState, type CSSProperties } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
-  CodeIcon,
   Copy01Icon,
   Delete02Icon,
   FileExportIcon,
   Flag02Icon,
-  Folder01Icon,
   FolderOpenIcon,
-  Image01Icon,
   InformationCircleIcon,
   MoreHorizontalIcon,
   PaintBoardIcon,
-  Settings02Icon,
+  RefreshIcon,
   Shield01Icon,
   SourceCodeIcon,
   Tick02Icon,
-  VolumeHighIcon,
 } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  resolveCommunityAbout,
-} from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
-import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@shared/themes'
+import {
+  parseStandaloneThemeFile,
+  THEME_MODES,
+  themeNeedsPackageExport,
+  themeVariant,
+  type ThemeColors,
+  type ThemeMode,
+} from '@shared/themes'
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -54,91 +42,77 @@ import {
   themeFile,
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { useReason } from '@renderer/features/settings/theme-reason'
 import { useDark } from '@renderer/hooks/use-dark'
-import { basename, dirname, mediumAgo } from '@renderer/lib/format'
+import { basename, dirname } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { receiveThemes } from '@renderer/stores/themes'
-import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
-import { useInstallsLabel } from './hooks'
-import { itemKey } from './model'
 import type { NeedItem } from './item-page-model'
+import { ItemFactsStrip, ItemHero, type FactItem } from './item-page-parts'
 import {
-  BeforeYouInstallBox,
-  ItemFactsStrip,
-  ItemHero,
-  ItemHostsSection,
-  PublisherBox,
-  type FactItem,
-} from './item-page-parts'
-import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
-import { publisherItem } from './published-keys'
+  linkFacts,
+  listingFacts,
+  listingLinks,
+  listingReadme,
+  listingTextLanguages,
+} from './item-page-facts'
+import { ListingReadme, ScreenshotsSection, WhatHappensSection } from './item-page-sections'
+import { publisherItem } from '@renderer/stores/published-keys'
 import { ReportDialog } from './report-dialog'
-import { summaryContrastTotal, themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
-
-type PreviewScreen = 'session' | 'files' | 'settings' | 'image'
-
-const PART_ICON: Record<MarketThemePart, IconSvgElement> = {
-  colors: PaintBoardIcon,
-  fonts: SourceCodeIcon,
-  shape: Settings02Icon,
-  type: SourceCodeIcon,
-  density: Settings02Icon,
-  components: Settings02Icon,
-  background: Image01Icon,
-  icons: Folder01Icon,
-  sounds: VolumeHighIcon,
-  code: CodeIcon,
-  css: SourceCodeIcon,
-}
+import { useInstalledLine, useNeededKettu } from './share-hooks'
+import { CopyLinkButton, UpdateKettuButton } from './share-link'
+import { SaveThemeDialog } from './save-theme-dialog'
+import {
+  summaryContrastTotal,
+  themePartsOf,
+  uninstallMarketplaceTheme,
+  useMarketplaceThemeAction,
+} from './theme-hooks'
+import { useThemePreviewImages } from './theme-preview-image'
+import { RemoteThemeActions } from './theme-use-here'
+import { ThemeStage } from './theme-stage'
 
 const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2)
 
 export function ThemeListingPage({
   listing,
   themeImage,
+  screenshots = [],
   tab,
   back,
   preview = false,
 }: {
   listing: MarketListing
   themeImage: string | null
+  /** The listing's screenshots as the host's data URLs. */
+  screenshots?: readonly string[]
   tab: MarketplaceTab
   back: () => void
   preview?: boolean
 }) {
-  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const { t } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
-  const locale = i18n.language
+  const formatReason = useReason()
   const appDark = useDark()
-  const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
-  const [removeOpen, setRemoveOpen] = useState(false)
+  const [savePackageOpen, setSavePackageOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [batchBusy, setBatchBusy] = useState(false)
-  const showMultiHost = !preview && isMultiHost
-  const multi = useMultiHostThemeStatus(listing.id, showMultiHost)
 
-  const localizedName = communityName(listing, locale)
-  const localizedDescription = communityDescription(listing, locale)
-  const resolvedAbout = resolveCommunityAbout(listing, locale)
+  const { name: localizedName, description: localizedDescription } = useListingText(listing, {
+    preview,
+  })
   const publisherName = formatPublisherLabel(listing.handle, listing.official)
-  const installsText =
-    listing.visibility === 'private'
-      ? null
-      : listing.installs > 0
-        ? installsLabel(listing.installs)
-        : null
   const updated = Date.parse(listing.updatedAt)
 
   const action = useMarketplaceThemeAction(listing.id, localizedName)
   const installed = preview ? undefined : action.installed
   const summary = listing.theme
+  const installedLine = useInstalledLine()
+  const needsKettu = useNeededKettu(listing, !preview && !installed)
 
   const supportedModes: ThemeMode[] = useMemo(() => {
     if (summary?.modes && summary.modes.length > 0) return [...summary.modes]
@@ -154,9 +128,9 @@ export function ThemeListingPage({
       ? 'dark'
       : 'light'
     : supportedModes[0]!
-  const [selectedMode, setSelectedMode] = useState<ThemeMode>(defaultMode)
-  const activeMode: ThemeMode = supportedModes.includes(selectedMode) ? selectedMode : defaultMode
-  const [screen, setScreen] = useState<PreviewScreen>('session')
+  const [pickedMode, setPickedMode] = useState<ThemeMode | null>(null)
+  const activeMode: ThemeMode =
+    pickedMode && supportedModes.includes(pickedMode) ? pickedMode : defaultMode
 
   const parts: MarketThemePart[] = useMemo(() => {
     if (summary?.parts && summary.parts.length > 0) return [...summary.parts]
@@ -180,62 +154,104 @@ export function ThemeListingPage({
   const darkPreview =
     summary?.preview.dark ?? (installed ? themeVariant(installed.theme, 'dark')?.colors : undefined)
 
-  const stageStyle = useMemo(() => {
+  const resolvedColors = useMemo(() => {
     const resolved: Record<string, string> = installed
       ? themeColors(installed.theme, activeMode)
       : resolvePreviewStageColors(
           summary?.preview[activeMode] as ThemeColors | undefined,
           BUILTIN_COLORS[activeMode],
         )
-    return Object.fromEntries(
-      Object.entries(resolved).map(([token, value]) => [`--${token}`, value]),
-    ) as CSSProperties
+    return resolved
   }, [installed, summary, activeMode])
+
+  const stageStyle = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(resolvedColors).map(([token, value]) => [`--${token}`, value]),
+      ) as CSSProperties,
+    [resolvedColors],
+  )
+
+  const swatches = useMemo(() => {
+    const keys = [
+      'bg-app',
+      'bg-sidebar',
+      'text-primary',
+      'control-on',
+      'success',
+      'warning',
+    ] as const
+    return keys.map((k) => resolvedColors[k]).filter((color): color is string => Boolean(color))
+  }, [resolvedColors])
 
   const modesFact =
     supportedModes.length === 2
       ? t('marketplace:themes.modesBoth')
       : t(`marketplace:themes.modeOnly.${supportedModes[0]!}`)
 
-  const facts: FactItem[] = [
-    { label: t('marketplace:themes.facts.modes'), value: modesFact },
+  const hasCustomFonts = parts.includes('fonts')
+  const changeParts = parts.filter((part) => part !== 'fonts')
+
+  const facts: FactItem[] = listingFacts(
     {
-      label: t('marketplace:themes.facts.includes'),
-      value: parts
-        .slice(0, 3)
-        .map((part) => t(`marketplace:themes.parts.${part}`))
-        .join(', '),
+      version: listing.version,
+      updated: Number.isNaN(updated) ? null : updated,
+      installs: listing.visibility === 'private' ? null : listing.installs,
+      languages: listingTextLanguages(listing),
+      license: listing.license ?? installed?.theme.license ?? null,
+      swap: {
+        size: { label: t('marketplace:themes.facts.modes'), value: modesFact },
+        source: {
+          label: t('marketplace:itemPage.facts.changes'),
+          value: (changeParts.length > 0 ? changeParts : parts)
+            .map((part) => t(`marketplace:themes.parts.${part}`))
+            .join(' · '),
+        },
+      },
     },
+    t,
+  )
+  facts.push(
     {
-      label: t('marketplace:listing.facts.version'),
-      value: <span className="mx-mono">{listing.version}</span>,
+      label: t('marketplace:itemPage.facts.fonts'),
+      value: hasCustomFonts
+        ? t('marketplace:itemPage.theme.fontsCustom')
+        : t('marketplace:itemPage.theme.fontsKeepsYours'),
     },
-    ...(!Number.isNaN(updated)
-      ? [{ label: t('marketplace:listing.facts.updated'), value: mediumAgo(updated) }]
-      : []),
-  ]
+    ...linkFacts(listingLinks(listing), t),
+  )
+  const readme = listingReadme(listing)
+  const previewImages = useThemePreviewImages(
+    installed?.id ?? null,
+    installed?.theme,
+    themeImage,
+    activeMode,
+  )
 
   const needs: NeedItem[] = [
-    {
-      icon: Tick02Icon,
-      title: t('marketplace:themes.before.checkedTitle'),
-      detail: t('marketplace:themes.before.checkedDetail'),
-      tone: 'ok',
-    },
+    hasCss
+      ? {
+          group: 'adds',
+          icon: SourceCodeIcon,
+          title: t('marketplace:themes.before.cssTitle'),
+          detail: t('marketplace:themes.before.cssDetail'),
+        }
+      : {
+          group: 'adds',
+          icon: PaintBoardIcon,
+          title: t('marketplace:itemPage.theme.colorsOnlyTitle'),
+          detail: t('marketplace:itemPage.theme.colorsOnlyDetail'),
+        },
     {
       icon: Shield01Icon,
-      title: t('marketplace:themes.before.protectedTitle'),
-      detail: t('marketplace:themes.before.protectedDetail'),
+      title: t('marketplace:itemPage.theme.warningsTitle'),
+      detail: t('marketplace:itemPage.theme.warningsDetail'),
     },
-    ...(hasCss
-      ? [
-          {
-            icon: SourceCodeIcon,
-            title: t('marketplace:themes.before.cssTitle'),
-            detail: t('marketplace:themes.before.cssDetail'),
-          },
-        ]
-      : []),
+    {
+      icon: RefreshIcon,
+      title: t('marketplace:itemPage.theme.staysOnTitle'),
+      detail: t('marketplace:itemPage.theme.staysOnDetail'),
+    },
     ...(hasContrastWarning
       ? [
           {
@@ -248,10 +264,26 @@ export function ThemeListingPage({
       : []),
   ]
 
+  const localInstalled = scope.hostId === null ? installed : undefined
+  const needsPackageExport = useMemo(
+    () => (localInstalled ? themeNeedsPackageExport(localInstalled) : false),
+    [localInstalled],
+  )
+
   const exportInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
+    if (needsPackageExport) {
+      setSavePackageOpen(true)
+      return
+    }
+    const text = themeFile(localInstalled.theme)
+    const checked = parseStandaloneThemeFile(text)
+    if (!checked.ok && checked.error.code === 'missing-asset') {
+      setSavePackageOpen(true)
+      return
+    }
     try {
-      const saved = await window.kettu.themes.export(themeFile(installed.theme))
+      const saved = await window.kettu.themes.export(text)
       if (saved) {
         toast(
           t('settings:appearance.theme.exported', {
@@ -266,9 +298,9 @@ export function ThemeListingPage({
   }
 
   const revealInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
     try {
-      await window.kettu.themes.reveal(installed.id)
+      await window.kettu.themes.reveal(localInstalled.id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -290,8 +322,6 @@ export function ThemeListingPage({
     }
   }
 
-  const localInstalled = !showMultiHost && scope.hostId === null ? installed : undefined
-
   const overflowItems: MenuItem[] = [
     ...(localInstalled
       ? [
@@ -304,7 +334,9 @@ export function ThemeListingPage({
             onSelect: () => void handleCheckUpdates(),
           },
           {
-            label: t('settings:appearance.theme.export'),
+            label: needsPackageExport
+              ? t('marketplace:themes.home.export.savePackage')
+              : t('settings:appearance.theme.export'),
             icon: FileExportIcon,
             onSelect: () => void exportInstalled(),
           },
@@ -316,11 +348,23 @@ export function ThemeListingPage({
             onSelect: () => void revealInstalled(),
           },
           {
-            label: t('settings:appearance.theme.remove'),
+            label: t('settings:appearance.theme.removeImmediate'),
             icon: Delete02Icon,
             danger: true,
             divider: true,
-            onSelect: () => setRemoveOpen(true),
+            onSelect: () => {
+              if (!localInstalled) return
+              void uninstallMarketplaceTheme({
+                id: localInstalled.id,
+                name: localInstalled.theme.name,
+                listingId: listing.id,
+                formatReason,
+                onRemoved: () => {
+                  setSavePackageOpen(false)
+                  if (tab === 'installed') back()
+                },
+              })
+            },
           },
         ]
       : []),
@@ -337,24 +381,19 @@ export function ThemeListingPage({
       : []),
   ]
 
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    if (batchBusy) return
-    setBatchBusy(true)
-    void runBatchHostInstall(localizedName, targetHosts, hostIds, async (targetScope) => {
-      const res = await installMarketplaceThemeOnHost(targetScope.hostId, listing.id, {
-        use: targetScope.hostId === null,
-      })
-      if (res.status === 'installed') {
-        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-        return true
-      }
-      return false
-    }).finally(() => setBatchBusy(false))
-  }
-
   return (
     <>
+      <ThemeStage
+        name={localizedName}
+        modes={supportedModes}
+        mode={activeMode}
+        onMode={setPickedMode}
+        images={previewImages}
+        colorsStyle={stageStyle}
+      />
+
       <ItemHero
+        kind="theme"
         tile={
           <ThemePreview
             light={lightPreview}
@@ -367,105 +406,68 @@ export function ThemeListingPage({
         publisher={publisherName}
         verified={listing.official}
         kindLabel={t('marketplace:kind.theme')}
-        installs={installsText}
         description={localizedDescription}
+        note={
+          needsKettu
+            ? t('marketplace:share.needsKettu', {
+                needed: needsKettu.kettu,
+                current: needsKettu.current,
+              })
+            : action.hostName === null
+              ? installedLine(installed?.marketplace?.version, action.updateVersion)
+              : null
+        }
+        onPublisher={
+          preview ? undefined : () => openMarketplace({ item: publisherItem(listing.handle), tab })
+        }
         actions={
           <>
             {preview ? (
-              <Button disabled>{t('marketplace:themes.installAndUse')}</Button>
-            ) : showMultiHost ? (
-              <MultiHostInstallAction
-                itemName={localizedName}
-                hosts={targetHosts}
-                summary={multi.summary}
-                busy={batchBusy || action.busy !== null}
-                size="md"
-                heroPrimary
-                allowInstallAllOnline={!action.cloudOff}
-                onInstallHost={(targetHostId) =>
-                  void action.installOnHost(targetHostId, { use: targetHostId === null })
-                }
-                onInstallAllOnline={handleMultiInstallAll}
-              />
+              <Button disabled>{t('marketplace:get.verb.use')}</Button>
+            ) : action.hostName !== null ? (
+              <RemoteThemeActions action={action} installable={needsKettu === null} />
             ) : installed ? (
-              scope.hostId === null ? (
-                <>
-                  {action.updateVersion && (
-                    <Button
-                      size="md"
-                      variant="primary"
-                      loading={action.busy === 'update'}
-                      onClick={() => void action.install({ update: true })}
-                    >
-                      {t('marketplace:community.update', { version: action.updateVersion })}
-                    </Button>
-                  )}
-                  {action.inUse ? (
-                    <span className="mx-done mx-done--hero">
-                      <Icon icon={Tick02Icon} size={14} />
-                      {t('marketplace:themes.inUse')}
-                    </span>
-                  ) : (
-                    <Button
-                      size="md"
-                      variant={action.updateVersion ? 'secondary' : 'primary'}
-                      loading={action.busy === 'use'}
-                      onClick={() => void action.useTheme()}
-                    >
-                      {t('marketplace:themes.use')}
-                    </Button>
-                  )}
+              <>
+                {action.updateVersion && (
                   <Button
                     size="md"
-                    variant="secondary"
-                    onClick={() =>
-                      openMarketplace({
-                        item: itemKey({ kind: 'theme', id: installed.id }),
-                        tab: 'installed',
-                        subtab: 'themes',
-                      })
-                    }
+                    variant="primary"
+                    loading={action.busy === 'update'}
+                    onClick={() => void action.install({ update: true })}
                   >
-                    {t('marketplace:themes.configure')}
+                    {t('marketplace:community.update', { version: action.updateVersion })}
                   </Button>
-                </>
-              ) : (
-                <span className="mx-done mx-done--hero">
-                  <Icon icon={Tick02Icon} size={14} />
-                  {t('marketplace:listing.installed')}
-                </span>
-              )
-            ) : scope.hostId === null ? (
-              <>
-                <Button
-                  size="md"
-                  variant="primary"
-                  disabled={action.cloudOff}
-                  loading={action.busy === 'install'}
-                  onClick={() => void action.install({ use: true })}
-                >
-                  {t('marketplace:themes.installAndUse')}
-                </Button>
-                <Button
-                  size="md"
-                  variant="secondary"
-                  disabled={action.cloudOff || action.busy !== null}
-                  onClick={() => void action.install({ use: false })}
-                >
-                  {t('marketplace:row.install')}
-                </Button>
+                )}
+                {action.inUse ? (
+                  <span className="mx-done mx-done--hero">
+                    <Icon icon={Tick02Icon} size={14} />
+                    {t('marketplace:themes.inUse')}
+                  </span>
+                ) : (
+                  <Button
+                    size="md"
+                    variant={action.updateVersion ? 'secondary' : 'primary'}
+                    loading={action.busy === 'use'}
+                    onClick={() => void action.useTheme()}
+                  >
+                    {t('marketplace:get.verb.use')}
+                  </Button>
+                )}
               </>
+            ) : needsKettu ? (
+              <UpdateKettuButton />
             ) : (
               <Button
                 size="md"
-                variant="primary"
+                variant="secondary"
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
-                onClick={() => void action.install({ use: false })}
+                onClick={() => void action.install()}
               >
-                {t('marketplace:row.install')}
+                {t('marketplace:get.verb.use')}
               </Button>
             )}
+            <CopyLinkButton url={listing.shareUrl} />
             {overflowItems.length > 0 && (
               <Dropdown
                 align="end"
@@ -487,378 +489,99 @@ export function ThemeListingPage({
         }
       />
 
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={() => batchBusy || action.busy !== null}
-          installedSubtitle={(hostId) =>
-            hostId === null && multi.localInUse
-              ? t('marketplace:multiHost.detail.installedInUse')
-              : t('marketplace:multiHost.detail.installedSimple')
-          }
-          onInstallHost={(targetHostId) =>
-            void action.installOnHost(targetHostId, { use: targetHostId === null })
-          }
-          onManageHost={(targetHostId) => {
-            const themeId = multi.themeIdForHost(targetHostId)
-            if (targetHostId === null && themeId) {
-              openMarketplace({
-                item: itemKey({ kind: 'theme', id: themeId }),
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: null,
-              })
-            } else {
-              openMarketplace({
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: targetHostId,
-              })
-            }
-          }}
-        />
-      )}
-
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
-        <div className="mx-main">
-          {hasContrastWarning && (
-            <Alert variant="warning" className="mx-theme-alert">
-              <Icon icon={Alert02Icon} size={16} />
-              <AlertTitle>{t('marketplace:themes.contrastWarningTitle')}</AlertTitle>
-              <AlertDescription>
-                {installedContrast ? (
-                  <>
-                    <p>
-                      {t('marketplace:themes.contrastWarningInstalled', {
-                        count: installedContrast.length,
-                      })}
-                    </p>
-                    <div className="mx-theme-contrast-list">
-                      {[...installedContrast]
-                        .sort((a, b) => a.ratio - b.ratio)
-                        .slice(0, 4)
-                        .map((issue) => (
-                          <span key={`${issue.mode}-${issue.fg}-${issue.bg}`}>
-                            {t('settings:appearance.theme.contrastPair', {
-                              mode: t(`settings:appearance.colorMode.${issue.mode}`),
-                              fg: issue.fg,
-                              bg: issue.bg,
-                              ratio: formatRatio(issue.ratio),
-                            })}
-                          </span>
-                        ))}
-                    </div>
-                  </>
-                ) : (
+        {hasContrastWarning && (
+          <Alert variant="warning" className="mx-theme-alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <AlertTitle>{t('marketplace:themes.contrastWarningTitle')}</AlertTitle>
+            <AlertDescription>
+              {installedContrast ? (
+                <>
                   <p>
-                    {t('marketplace:themes.contrastWarningSummary', {
-                      count: summaryContrastCount,
+                    {t('marketplace:themes.contrastWarningInstalled', {
+                      count: installedContrast.length,
                     })}
                   </p>
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-
-          <section className="mx-theme-stage-wrap">
-            <div className="mx-theme-stage-bar">
-              <div
-                className="mx-theme-seg"
-                role="group"
-                aria-label={t('marketplace:themes.preview.screenLabel')}
-              >
-                {(['session', 'files', 'settings'] as const).map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="mx-theme-seg__btn"
-                    aria-pressed={screen === id}
-                    onClick={() => setScreen(id)}
-                  >
-                    {t(`marketplace:themes.preview.screens.${id}`)}
-                  </button>
-                ))}
-                {themeImage && (
-                  <button
-                    type="button"
-                    className="mx-theme-seg__btn"
-                    aria-pressed={screen === 'image'}
-                    onClick={() => setScreen('image')}
-                  >
-                    {t('marketplace:themes.preview.screens.image')}
-                  </button>
-                )}
-              </div>
-
-              {screen !== 'image' && (
-                <div
-                  className="mx-theme-seg"
-                  role="group"
-                  aria-label={t('settings:appearance.colorMode.name')}
-                >
-                  {THEME_MODES.map((mode) => {
-                    const supported = supportedModes.includes(mode)
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        className="mx-theme-seg__btn"
-                        disabled={!supported}
-                        aria-pressed={activeMode === mode}
-                        onClick={() => setSelectedMode(mode)}
-                      >
-                        {t(`settings:appearance.colorMode.${mode}`)}
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-
-            {screen === 'image' && themeImage ? (
-              <div className="mx-theme-stage mx-theme-stage--image">
-                <img
-                  src={themeImage}
-                  alt={localizedName}
-                  decoding="async"
-                  className="mx-theme-stage__photo"
-                />
-              </div>
-            ) : (
-              <div className="mx-theme-stage" data-theme={activeMode} style={stageStyle}>
-                <ThemeMockScreen screen={screen === 'image' ? 'session' : screen} />
-              </div>
-            )}
-          </section>
-
-          <section className="mx-theme-section">
-            <h2>{t('marketplace:themes.whatItIncludes')}</h2>
-            <div className="mx-theme-includes">
-              {parts.map((part) => (
-                <div key={part} className="mx-theme-include-row">
-                  <span className="mx-theme-include-row__icon" aria-hidden>
-                    <Icon icon={PART_ICON[part]} size={15} />
-                  </span>
-                  <div className="mx-theme-include-row__body">
-                    <b>{t(`marketplace:themes.parts.${part}`)}</b>
-                    <small>{t(`marketplace:themes.partDetails.${part}`)}</small>
+                  <div className="mx-theme-contrast-list">
+                    {[...installedContrast]
+                      .sort((a, b) => a.ratio - b.ratio)
+                      .slice(0, 4)
+                      .map((issue) => (
+                        <span key={`${issue.mode}-${issue.fg}-${issue.bg}`}>
+                          {t('settings:appearance.theme.contrastPair', {
+                            mode: t(`settings:appearance.colorMode.${issue.mode}`),
+                            fg: issue.fg,
+                            bg: issue.bg,
+                            ratio: formatRatio(issue.ratio),
+                          })}
+                        </span>
+                      ))}
                   </div>
-                </div>
-              ))}
-            </div>
-          </section>
+                </>
+              ) : (
+                <p>
+                  {t('marketplace:themes.contrastWarningSummary', {
+                    count: summaryContrastCount,
+                  })}
+                </p>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
 
-          {hasCss && (
-            <Alert variant="info" className="mx-theme-alert">
-              <Icon icon={InformationCircleIcon} size={16} />
-              <AlertTitle>{t('marketplace:themes.cssNote.title')}</AlertTitle>
-              <AlertDescription>{t('marketplace:themes.cssNote.description')}</AlertDescription>
-            </Alert>
-          )}
+        {hasCss && (
+          <Alert variant="info" className="mx-theme-alert">
+            <Icon icon={InformationCircleIcon} size={16} />
+            <AlertTitle>{t('marketplace:themes.cssNote.title')}</AlertTitle>
+            <AlertDescription>{t('marketplace:themes.cssNote.description')}</AlertDescription>
+          </Alert>
+        )}
 
-          {resolvedAbout && (
-            <section className="mx-theme-section">
-              <div className="mx-about-head">
-                <h2>{t('marketplace:redesign.item.about')}</h2>
-                {resolvedAbout.englishFallback && (
-                  <span
-                    className="mx-pill"
-                    title={t('marketplace:redesign.item.originalLanguageHint')}
-                  >
-                    {t('marketplace:redesign.item.originalEnglish')}
-                  </span>
-                )}
-              </div>
-              <p
-                className="mx-prose mx-prose--pre"
-                lang={resolvedAbout.englishFallback ? 'en' : undefined}
-              >
-                {resolvedAbout.text}
-              </p>
-            </section>
-          )}
-        </div>
-
-        <aside className="mx-side">
-          <BeforeYouInstallBox items={needs} />
-          <PublisherBox
-            name={publisherName}
-            verified={listing.official}
-            subtitle={`@${listing.handle}`}
-            onOpenPublisher={() =>
-              openMarketplace({
-                item: publisherItem(listing.handle),
-                tab,
-              })
-            }
+        {screenshots.length > 0 && (
+          <ScreenshotsSection
+            images={screenshots.map((src, index) => ({
+              src,
+              alt: t('marketplace:itemPage.v5.screenshotAlt', {
+                name: localizedName,
+                count: index + 1,
+              }),
+            }))}
           />
-        </aside>
+        )}
+
+        <WhatHappensSection items={needs} />
+
+        {readme && <ListingReadme original={readme.original} versions={readme.versions} />}
+
+        <section>
+          <div className="mx-tprev-foot">
+            {swatches.length > 0 && (
+              <span className="mx-swatches" aria-hidden="true">
+                {swatches.map((color, idx) => (
+                  <i key={`${color}-${idx}`} style={{ background: color }} />
+                ))}
+              </span>
+            )}
+            <span className="mx-tprev-note">{t('marketplace:itemPage.theme.previewNote')}</span>
+          </div>
+        </section>
       </div>
 
       {action.conflictDialog}
 
-      <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-        <AlertDialogContent className={CONFIRM}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('settings:appearance.theme.removeTitle', { name: installed?.theme.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('settings:appearance.theme.removeDescription')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setRemoveOpen(false)
-                if (!installed) return
-                const { id, theme } = installed
-                void window.kettu.themes
-                  .remove(id)
-                  .then(async () => {
-                    receiveThemes(await window.kettu.themes.get())
-                    toast(t('settings:appearance.theme.removed', { name: theme.name }))
-                    if (tab === 'installed') back()
-                  })
-                  .catch((error: unknown) => {
-                    toast(errorMessage(error), undefined, { tone: 'warning' })
-                  })
-              }}
-            >
-              {t('settings:appearance.theme.removeConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {localInstalled && (
+        <SaveThemeDialog
+          key={localInstalled.id}
+          open={savePackageOpen}
+          onOpenChange={setSavePackageOpen}
+          themeId={localInstalled.id}
+          baseTheme={localInstalled.theme}
+        />
+      )}
 
       <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />
     </>
-  )
-}
-
-/** Miniature app screen rendered exclusively with the theme's scoped CSS variables. */
-function ThemeMockScreen({ screen }: { screen: 'session' | 'files' | 'settings' }) {
-  const { t } = useTranslation('marketplace')
-
-  if (screen === 'files') {
-    return (
-      <div className="mx-mock" aria-hidden>
-        <div className="mx-mock__sidebar">
-          <div className="mx-mock__sb-title">{t('themes.preview.mock.explorer')}</div>
-          <div className="mx-mock__sb-item mx-mock__sb-item--active">theme.json</div>
-          <div className="mx-mock__sb-item">palette.ts</div>
-          <div className="mx-mock__sb-item">tokens.css</div>
-          <div className="mx-mock__sb-item">README.md</div>
-        </div>
-        <div className="mx-mock__main">
-          <div className="mx-mock__topbar">
-            <span className="mx-mock__tab">theme.json</span>
-            <span className="mx-mock__badge mx-mock__badge--ok">+14</span>
-            <span className="mx-mock__badge mx-mock__badge--warn">~2</span>
-          </div>
-          <div className="mx-mock__code">
-            <div className="mx-mock__code-line">
-              <span className="mx-mock__ln">1</span>
-              <span className="mx-mock__tok-punct">{'{'}</span>
-            </div>
-            <div className="mx-mock__code-line">
-              <span className="mx-mock__ln">2</span>
-              <span>
-                {'  '}
-                <span className="mx-mock__tok-key">&quot;kettuTheme&quot;</span>
-                <span className="mx-mock__tok-punct">: </span>
-                <span className="mx-mock__tok-num">2</span>
-                <span className="mx-mock__tok-punct">,</span>
-              </span>
-            </div>
-            <div className="mx-mock__code-line">
-              <span className="mx-mock__ln">3</span>
-              <span>
-                {'  '}
-                <span className="mx-mock__tok-key">&quot;name&quot;</span>
-                <span className="mx-mock__tok-punct">: </span>
-                <span className="mx-mock__tok-str">&quot;Preview&quot;</span>
-                <span className="mx-mock__tok-punct">,</span>
-              </span>
-            </div>
-            <div className="mx-mock__code-line">
-              <span className="mx-mock__ln">4</span>
-              <span>
-                {'  '}
-                <span className="mx-mock__tok-comment">{'// Scoped palette tokens'}</span>
-              </span>
-            </div>
-            <div className="mx-mock__code-line">
-              <span className="mx-mock__ln">5</span>
-              <span className="mx-mock__tok-punct">{'}'}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  if (screen === 'settings') {
-    return (
-      <div className="mx-mock" aria-hidden>
-        <div className="mx-mock__sidebar">
-          <div className="mx-mock__sb-title">{t('themes.preview.mock.settings')}</div>
-          <div className="mx-mock__sb-item">{t('themes.preview.mock.general')}</div>
-          <div className="mx-mock__sb-item mx-mock__sb-item--active">
-            {t('themes.preview.mock.appearance')}
-          </div>
-          <div className="mx-mock__sb-item">{t('themes.preview.mock.shortcuts')}</div>
-        </div>
-        <div className="mx-mock__main">
-          <div className="mx-mock__card">
-            <div className="mx-mock__row">
-              <div>
-                <div className="mx-mock__row-title">{t('themes.preview.mock.appearance')}</div>
-                <div className="mx-mock__row-sub">{t('themes.preview.mock.appearanceSub')}</div>
-              </div>
-              <span className="mx-mock__switch">
-                <span className="mx-mock__switch-thumb" />
-              </span>
-            </div>
-            <div className="mx-mock__row">
-              <div>
-                <div className="mx-mock__row-title">{t('themes.preview.mock.accent')}</div>
-                <div className="mx-mock__row-sub">{t('themes.preview.mock.accentSub')}</div>
-              </div>
-              <span className="mx-mock__cta">{t('themes.preview.mock.apply')}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="mx-mock" aria-hidden>
-      <div className="mx-mock__sidebar">
-        <div className="mx-mock__sb-title">{t('themes.preview.mock.sessions')}</div>
-        <div className="mx-mock__sb-item mx-mock__sb-item--active">
-          {t('themes.preview.mock.sessionOne')}
-        </div>
-        <div className="mx-mock__sb-item">{t('themes.preview.mock.sessionTwo')}</div>
-        <div className="mx-mock__sb-item">{t('themes.preview.mock.sessionThree')}</div>
-      </div>
-      <div className="mx-mock__main">
-        <div className="mx-mock__bubble-user">{t('themes.preview.mock.userMsg')}</div>
-        <div className="mx-mock__reply">
-          <div className="mx-mock__reply-text">{t('themes.preview.mock.assistantMsg')}</div>
-          <div className="mx-mock__inline-code">pnpm test:unit</div>
-        </div>
-        <div className="mx-mock__composer">
-          <span className="mx-mock__placeholder">{t('themes.preview.mock.askPlaceholder')}</span>
-          <span className="mx-mock__send" />
-        </div>
-      </div>
-    </div>
   )
 }

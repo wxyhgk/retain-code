@@ -70,7 +70,7 @@ describe('placeWindow', () => {
     expect(placed.bounds).toEqual({ x: -1600, y: 37, width: 1280, height: 820 })
   })
 
-  it('falls back safely to the primary display when the saved side monitor is disconnected', () => {
+  it('centers the window on the current display when its own is disconnected', () => {
     const leftSaved = {
       bounds: { x: -1760, y: 120, width: 1400, height: 900 },
       maximized: false,
@@ -83,10 +83,49 @@ describe('placeWindow', () => {
       MIN_WINDOW_SIZE,
     )
     expect(placed).toEqual({
-      bounds: { width: 1400, height: 900 },
+      bounds: { x: 580, y: 283, width: 1400, height: 900 },
       maximized: false,
     })
+
+    // The user is at the smaller right monitor: the window fits it whole, and stays maximized.
+    const small: Rect = { x: 2560, y: 0, width: 1200, height: 800 }
+    expect(
+      placeWindow(
+        { ...leftSaved, maximized: true },
+        [MIDDLE_PRIMARY, small],
+        MIDDLE_PRIMARY,
+        DEFAULT_WINDOW_SIZE,
+        MIN_WINDOW_SIZE,
+        small,
+      ),
+    ).toEqual({ bounds: small, maximized: true })
   })
+
+  it.each([
+    ['left', { x: -1600, y: 40, width: 2000, height: 750 }, { x: 0, y: 40 }],
+    ['lower', { x: 40, y: 790, width: 1200, height: 1000 }, { x: 40, y: 25 }],
+  ])(
+    'moves a shrunk window fully onto the remaining display after the %s one is disconnected',
+    (_side, bounds, position) => {
+      const primary: Rect = { x: 0, y: 25, width: 1280, height: 800 }
+      const placed = placeWindow(
+        { bounds, maximized: false },
+        [primary],
+        primary,
+        DEFAULT_WINDOW_SIZE,
+        MIN_WINDOW_SIZE,
+      )
+      expect(placed.bounds).toEqual({
+        ...position,
+        width: Math.min(bounds.width, primary.width),
+        height: Math.min(bounds.height, primary.height),
+      })
+      const rect = placed.bounds as Rect
+      expect(matchingWorkArea(rect, [primary])).toBe(primary)
+      expect(rect.x + rect.width).toBeLessThanOrEqual(primary.x + primary.width)
+      expect(rect.y + rect.height).toBeLessThanOrEqual(primary.y + primary.height)
+    },
+  )
 })
 
 describe('captureWindowState', () => {

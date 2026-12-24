@@ -1,10 +1,10 @@
-// Routines and agent timers.
+// Checks the parameters of the Routine calls.
 
-import { AGENT_TIMER_ID } from '@shared/agent-timers'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
+  isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
   isKeptRunSessions,
@@ -15,34 +15,44 @@ import {
   ROUTINE_OPTION_LIMIT,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_REPORT_POLICIES,
   PROMPT_CHARS,
   type RoutineChanges,
   type RoutineDraft,
   type RoutineOption,
+  type RoutineReportPolicy,
 } from '@shared/routines'
+import type { RoutineChat } from '@shared/routine-delivery'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { isAbsolutePath } from '../../../common/node/paths'
 import {
-  ID_CHARS,
-  absolutePath,
-  agentId,
-  fields,
-  flag,
-  isRecord,
-  none,
-  optionalFlag,
-  position,
-  sessionId,
-  string,
   type Fields,
-  type Validators,
-} from './shared'
+  string,
+  ID_CHARS,
+  isRecord,
+  fields,
+  absolutePath,
+  optionalFlag,
+  agentId,
+  flag,
+} from './fields'
 
-function routineId(o: Fields, key = 'routineId'): string {
+export function routineId(o: Fields, key = 'routineId'): string {
   const value = string(o, key, ID_CHARS)
   if (!ROUTINE_ID.test(value)) throw invalidParams(`${key} is not a routine id`)
   return value
+}
+
+/** The chat a routine's results go to, by its ids alone; null for none. */
+export function routineChat(value: unknown): RoutineChat | null {
+  if (value === null) return null
+  const o = fields(value)
+  return {
+    botId: string(o, 'botId', ID_CHARS),
+    channelKey: string(o, 'channelKey', ID_CHARS),
+    chatId: string(o, 'chatId', ID_CHARS),
+  }
 }
 
 /** A routine's option values, by id. */
@@ -109,7 +119,7 @@ function routineTimeLimit(value: unknown): import('@shared/routines').TimeLimitM
   return value
 }
 
-function routineKeptRunSessions(value: unknown): import('@shared/routines').KeptRunSessions {
+export function routineKeptRunSessions(value: unknown): import('@shared/routines').KeptRunSessions {
   if (!isKeptRunSessions(value)) throw invalidParams('keptRunSessions is not one of the choices')
   return value
 }
@@ -136,7 +146,14 @@ function routineReadRoots(value: unknown, platform: Platform): string[] {
   })
 }
 
-function routineDraft(value: unknown, platform: Platform): RoutineDraft {
+function routineReportPolicy(value: unknown): RoutineReportPolicy {
+  if (!isRoutineReportPolicy(value)) {
+    throw invalidParams(`reportPolicy must be ${ROUTINE_REPORT_POLICIES.join(', ')}`)
+  }
+  return value
+}
+
+export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   const o = fields(value)
   const name = o.name === undefined ? '' : o.name
   if (typeof name !== 'string' || name.length > ROUTINE_NAME_CHARS) {
@@ -156,7 +173,10 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const keepAllRunSessions = optionalFlag(o, 'keepAllRunSessions')
   const quiet = optionalFlag(o, 'quiet')
+  const reportPolicy =
+    o.reportPolicy === undefined ? undefined : routineReportPolicy(o.reportPolicy)
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
@@ -176,6 +196,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(reportPolicy === undefined ? {} : { reportPolicy }),
     ...(quiet === undefined ? {} : { quiet }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
@@ -183,11 +204,12 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       o.keptRunSessions === undefined
         ? DEFAULT_KEPT_RUN_SESSIONS
         : routineKeptRunSessions(o.keptRunSessions),
+    ...(keepAllRunSessions === undefined ? {} : { keepAllRunSessions }),
   }
 }
 
 /** The fields of a draft an update may change, each only when named. */
-function routineChanges(value: unknown, platform: Platform): RoutineChanges {
+export function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   const o = fields(value)
   const known = new Set([
     'name',
@@ -202,9 +224,11 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'scope',
     'permissionMode',
     'allowSubsessions',
+    'reportPolicy',
     'quiet',
     'timeLimitMinutes',
     'keptRunSessions',
+    'keepAllRunSessions',
     'enabled',
   ])
   for (const key of Object.keys(o)) {
@@ -247,53 +271,17 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.allowSubsessions !== undefined) {
     changes.allowSubsessions = flag(o, 'allowSubsessions')
   }
+  if (o.reportPolicy !== undefined) {
+    changes.reportPolicy = routineReportPolicy(o.reportPolicy)
+  }
   if (o.quiet !== undefined) changes.quiet = flag(o, 'quiet')
   if (o.timeLimitMinutes !== undefined)
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
     changes.keptRunSessions = routineKeptRunSessions(o.keptRunSessions)
+  if (o.keepAllRunSessions !== undefined) {
+    changes.keepAllRunSessions = flag(o, 'keepAllRunSessions')
+  }
   if (o.enabled !== undefined) changes.enabled = flag(o, 'enabled')
   return changes
-}
-
-export function routinesValidators(platform: Platform) {
-  return {
-    'routines.list': none,
-    'routines.create': (params) => routineDraft(params, platform),
-    'routines.update': (params) => {
-      const o = fields(params)
-      return { routineId: routineId(o), changes: routineChanges(o.changes, platform) }
-    },
-    'routines.delete': (params) => ({ routineId: routineId(fields(params)) }),
-    'routines.runNow': (params) => ({ routineId: routineId(fields(params)) }),
-    'routines.answerChange': (params) => {
-      const o = fields(params)
-      if (o.decision !== 'confirm' && o.decision !== 'decline') {
-        throw invalidParams('decision must be confirm or decline')
-      }
-      return {
-        sessionId: sessionId(o),
-        entryId: string(o, 'entryId', ID_CHARS),
-        decision: o.decision,
-      }
-    },
-    'routines.cancelRun': (params) => ({ runId: string(fields(params), 'runId', ID_CHARS) }),
-    'routines.runs': (params) => {
-      const o = fields(params)
-      return {
-        routineId: routineId(o),
-        ...(o.before === undefined ? {} : { before: position(o, 'before') }),
-      }
-    },
-    'routines.markSeen': (params) => ({ routineId: routineId(fields(params)) }),
-    'timers.list': (params) => ({ sessionId: sessionId(fields(params)) }),
-    'timers.cancel': (params) => {
-      const o = fields(params)
-      const { id } = o
-      if (typeof id !== 'string' || !AGENT_TIMER_ID.test(id)) {
-        throw invalidParams("id must be a timer's id")
-      }
-      return { sessionId: sessionId(o), id }
-    },
-  } satisfies Partial<Validators>
 }

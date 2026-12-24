@@ -4,6 +4,7 @@
 // host is killed before it could.
 // The command's placeholders and the stop's timing come from RetainNote's project apps (MIT, Peng Yu Yan).
 
+import { spawnWords } from '../../../common/node/windows-batch'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import http from 'node:http'
@@ -29,7 +30,6 @@ import {
   type ProcessId,
   type Terminated,
 } from '../system/process-tree'
-import { quoteCmd } from '../../../common/node/quote'
 import type { LogFn } from '../storage'
 
 const LOOPBACK = '127.0.0.1'
@@ -420,18 +420,15 @@ export class AppRunner {
     if (cmd && args.some((word) => /["%!^&|<>\r\n]/.test(word))) {
       throw new AppRunError('failed', t('appRun.badArgument'))
     }
-    const child = spawn(
-      cmd ? [resolved.file, ...args].map(quoteCmd).join(' ') : resolved.file,
-      cmd ? [] : args,
-      {
-        cwd: folder,
-        env: env as NodeJS.ProcessEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: platform !== 'win32',
-        windowsHide: true,
-        shell: cmd,
-      },
-    )
+    const words = spawnWords(resolved.file, args, cmd)
+    const child = spawn(words.file, words.args, {
+      cwd: folder,
+      env: env as NodeJS.ProcessEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: platform !== 'win32',
+      windowsHide: true,
+      windowsVerbatimArguments: words.windowsVerbatimArguments,
+    })
     const id: ProcessId = { pid: child.pid ?? 0, startedAt: Date.now() }
     const program: Program = {
       child,
@@ -624,6 +621,7 @@ async function answersOutside(port: number): Promise<boolean> {
 
 function healthy(host: string, port: number, health: string): Promise<boolean> {
   return new Promise((resolve) => {
+    // eslint-disable-next-line kettu/one-way-out -- the app's own server on this computer.
     const request = http.get(
       { host, port, path: health.startsWith('/') ? health : `/${health}`, timeout: 2_000 },
       (response) => {

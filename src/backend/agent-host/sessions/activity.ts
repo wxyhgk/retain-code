@@ -8,31 +8,11 @@ import type { AgentId, SessionStatus } from '@shared/thread'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { CONNECTED, WORKING_STATUSES } from './records'
+import { type Live, stampWaiting } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { effectiveRecordTitle } from './titles'
-
-/** Notes when each of `ids` began to wait, and forgets the requests that no longer do. */
-function stampWaiting(live: Live, ids: readonly string[], now: number): void {
-  const current = new Set(ids)
-  for (const id of live.waitingSince.keys()) if (!current.has(id)) live.waitingSince.delete(id)
-  for (const id of ids) if (!live.waitingSince.has(id)) live.waitingSince.set(id, now)
-}
-
-export function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
-  if (a === b) return true
-  if (a === null || b === null) return false
-  return (
-    a.commands === b.commands &&
-    a.subagents === b.subagents &&
-    a.monitors === b.monitors &&
-    a.scheduled === b.scheduled &&
-    a.reportsBack === b.reportsBack &&
-    a.unnamed === b.unnamed
-  )
-}
+import { CONNECTED, WORKING_STATUSES } from './constants'
+import { sameStillRunning } from './summary-diff'
 
 export class SessionActivityState {
   /** Whether each started session last counted as unfinished work for its starter or parent. */
@@ -42,11 +22,18 @@ export class SessionActivityState {
   private busyCounts: BusyCounts = { running: 0, waiting: 0 }
 
   constructor(
-    private readonly deps: Pick<SessionManagerDeps, 'cards' | 'events'>,
+    private readonly deps: Pick<SessionManagerDeps, 'cards' | 'events' | 'sshOutcomeOwed'>,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'botAccess' | 'recovery' | 'release' | 'reports' | 'sideChat' | 'stop' | 'switching'
+      | 'botAccess'
+      | 'recovery'
+      | 'refresh'
+      | 'release'
+      | 'reports'
+      | 'sideChat'
+      | 'stop'
+      | 'switching'
     >,
   ) {}
 
@@ -182,13 +169,15 @@ export class SessionActivityState {
 
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
-   * sessions it started and theirs, and reports on their way to it. Its work is done only once
-   * none is left, except when its own turn failed and paused without draining queued messages.
+   * sessions it started and theirs, and reports and SSH outcomes on their way to it. Its work is
+   * done only once none is left, except when its own turn failed and paused without draining queued
+   * messages.
    */
   workPending(record: SessionRecord, status: SessionStatus): boolean {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
     const live = this.core.live.get(record.id)
+    if (live && this.parts.refresh.goesOnAfterRestart(live)) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
   }
@@ -211,18 +200,26 @@ export class SessionActivityState {
   familyBusy(sessionId: string, ownTurn: boolean): boolean {
     const own = this.core.live.get(sessionId)
     if (own && this.workOpen(own, ownTurn)) return true
-    if (this.parts.reports.awaitsReport(sessionId)) return true
+    if (this.outcomeOwed(sessionId)) return true
     for (const record of this.parts.stop.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
-      if (this.parts.reports.awaitsReport(record.id)) return true
+      if (this.outcomeOwed(record.id)) return true
       const live = this.core.live.get(record.id)
       if (live && this.workOpen(live, true)) return true
     }
     return false
   }
 
-  private workOpen(live: Live, ownTurn: boolean): boolean {
+  /** Whether a report or an SSH card's outcome is still on its way to the session. */
+  private outcomeOwed(sessionId: string): boolean {
+    return (
+      (this.parts.reports.reportsOwed.get(sessionId) ?? 0) > 0 ||
+      this.deps.sshOutcomeOwed?.(sessionId) === true
+    )
+  }
+
+  workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
     if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
@@ -232,7 +229,7 @@ export class SessionActivityState {
   }
 
   /** 判断会话是否仍有运行中的后台任务（后台命令 / Monitor / 工作流或后台等待态，不含纯定时任务）。 */
-  private hasActiveBackgroundWork(live: Live): boolean {
+  hasActiveBackgroundWork(live: Live): boolean {
     if (live.background || live.thread.session.waitingBackground === true) return true
     return (live.thread.session.background ?? []).some(
       (task) =>
@@ -364,6 +361,7 @@ export class SessionActivityState {
 
     let commands = 0
     let monitors = 0
+    let workflows = 0
     let scheduled = 0
     let passiveDaemons = 0
     for (const task of live.thread.session.background ?? []) {
@@ -375,12 +373,14 @@ export class SessionActivityState {
         (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
       ) {
         passiveDaemons++
+      } else if (task.kind === 'workflow') {
+        workflows++
       } else {
         commands++
       }
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
-    if (commands + monitors + totalScheduled + activeSubagents === 0) {
+    if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
       if (!idleWaiting) return null
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
         return null
@@ -391,6 +391,7 @@ export class SessionActivityState {
       commands,
       subagents: activeSubagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
       reportsBack: idleWaiting || live.connection?.reportsBack === true,
     }
@@ -440,7 +441,7 @@ export class SessionActivityState {
       agentId: live.record.agentId,
       title:
         live.record.customTitle ??
-        effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
+        this.core.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],

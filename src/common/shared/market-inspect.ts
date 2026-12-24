@@ -1,7 +1,7 @@
 // Shared types for smart local/GitHub asset inspection, multi-package discovery,
 // and publish staging (GitHub snapshots, local themes, and .zip archives).
 
-import type { PublishableKind } from './market-publish'
+import type { MarketProblem, PublishableKind } from './market-publish'
 import type { ThemeGithubSource, ThemeMode } from './themes'
 
 /** Structured facts attached to an inspected package so UI rows can show concise metadata. */
@@ -50,11 +50,21 @@ export interface MarketInspectItem {
   githubUrl?: string
   /** Absolute path on the host suitable for the matching local installer or checkFolder RPC. */
   localPath?: string
+  /**
+   * For a skill or plugin in a `.zip`: where it is in the archive. `localPath` is then a copy of
+   * the checked files, which `market.releaseLocal` removes when it is not installed.
+   */
+  unpackedFrom?: string
   /** True when this item is a single file (`.yaml`, `.json`, `.zip`, `.mcpb`). */
   isFile?: boolean
   /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */
   workflowText?: string
   summary?: MarketInspectSummary
+  /**
+   * Skill-only, when `name` is not a valid skill name: the name it installs under, or null when
+   * the user has to give one.
+   */
+  installName?: string | null
   /** Whether the manifest passed structural validation. */
   valid: boolean
   /** Concise error message if `valid` is false. */
@@ -77,6 +87,8 @@ export interface MarketInspectLocalResult {
   path: string
   isFile: boolean
   items: MarketInspectItem[]
+  /** Why nothing was found, when there is more to say than that. */
+  problem?: string
 }
 
 /** One publishable subpackage discovered inside a multi-package local folder or GitHub repo. */
@@ -116,6 +128,32 @@ export interface PublishThemeCheckSummary {
   imageCount: number
   hasCss: boolean
   contrastIssues: number
+  /** Advice on the parts it draws, which never keeps it from being published. */
+  hints?: MarketProblem[]
   modes: ThemeMode[]
   swatch?: { bg?: string; fg?: string }
+}
+
+/**
+ * Where a field of a listing published from a GitHub repository came from: a file, by its path in
+ * the item's folder or else in the repository, or GitHub itself, by its release or its page.
+ */
+export type ListingOrigin = { file: string } | { release: string } | { repository: true }
+
+/** By field; a field nothing gave has none. */
+export interface ListingOrigins {
+  name?: ListingOrigin
+  description?: ListingOrigin
+  readme?: ListingOrigin
+  category?: ListingOrigin
+  tags?: ListingOrigin
+  version?: ListingOrigin
+  license?: ListingOrigin
+  homepage?: ListingOrigin
+  examples?: ListingOrigin
+  screenshots?: ListingOrigin
+  notes?: ListingOrigin
+  /** The name and one line, and the README, by language. */
+  locales?: Record<string, ListingOrigin>
+  readmes?: Record<string, ListingOrigin>
 }

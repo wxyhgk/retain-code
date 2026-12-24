@@ -1,3 +1,4 @@
+import { isOutsideStepAllowedPaths as checkOutsideStepAllowedPaths } from '../routines/scope'
 // An agent's permission requests: answered by the rules of a Bot, routine or workflow step, refused
 // by a plugin, or asked of the user and settled here. When a turn or a session ends, everything
 // that waits in it ends here too, each card by the part that asked.
@@ -24,10 +25,12 @@ import {
   type SessionStatus,
   type ToolEntry,
   type UserContent,
+  type ThreadEntry,
+  type QuestionEnd,
+  type Patch,
 } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import { agentError } from '../agents'
-import { agentEntryBefore } from '../artifacts/entries'
 import {
   allowOnceOption,
   liveQuickOptions,
@@ -41,16 +44,21 @@ import { answeredFields, checkedValues } from '../turns/elicitation'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from '../turns/plan-revision'
-import { denialAnswer, requestFacts } from '../plugin-runtime/hooks'
+import { requestFacts } from '../plugin-runtime/hooks'
 import { questionsResult } from '../turns/question-answers'
 import { resolvedScopeAnswer, withinResolvedScope } from '../routines/scope'
 import { isRanked, modeRank } from '../turns/started-mode'
 import type { PendingSessionRequest } from '../workflow/engine'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot, SessionManagerDeps } from './deps'
 import type { Live, PendingRequest } from './live'
-import { ANSWERS_KEPT, canSend, STEP_SCOPE, workDir } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { ANSWERS_KEPT, STEP_SCOPE } from './constants'
+import { canSend } from './agent-tasks'
+import { workDir } from './worktree-records'
+import type { SessionRecord } from '../storage'
+import { isPersistentHarnessAlwaysOption } from './config-values'
+import { endOfAborted, questionEndChange, endOfAll } from './question-ends'
 
 export class SessionPermissions {
   private requestCounter = 0
@@ -62,6 +70,7 @@ export class SessionPermissions {
       SessionManagerDeps,
       | 'botChatCeiling'
       | 'botHasMcpToolGrant'
+      | 'botMainServingHandoff'
       | 'botReadRoots'
       | 'botWorkPermissionRequested'
       | 'botWorkPermissionSettled'
@@ -72,7 +81,6 @@ export class SessionPermissions {
       | 'grantBotMcpTool'
       | 'hostId'
       | 'platform'
-      | 'plugins'
       | 'routine'
       | 'settings'
       | 'task'
@@ -86,21 +94,26 @@ export class SessionPermissions {
       | 'botAccess'
       | 'botEntries'
       | 'botSessions'
+      | 'botTargets'
       | 'cards'
       | 'checkpoints'
       | 'compact'
       | 'computer'
       | 'config'
       | 'decisions'
+      | 'decisionsUnit'
       | 'effects'
       | 'interSession'
+      | 'outsideTurns'
+      | 'pluginRequests'
       | 'prompts'
       | 'queue'
       | 'release'
+      | 'replays'
       | 'reports'
+      | 'sideChat'
       | 'ssh'
       | 'startOptions'
-      | 'summaries'
       | 'switching'
       | 'toolSessions'
       | 'waits'
@@ -116,17 +129,25 @@ export class SessionPermissions {
     for (const [requestId, pending] of live.permissions) {
       const entry = live.thread.byId[pending.toolEntryId]
       if (entry?.kind !== 'tool' || !entry.permission) continue
-      const snapshot = this.buildBotWorkPermissionSnapshot(live, requestId, entry, entry.permission)
+      const mcpTool = pending.botMcpAllow
+        ? { server: pending.botMcpAllow.server, tool: pending.botMcpAllow.tool }
+        : undefined
+      const snapshot = this.buildBotWorkPermissionSnapshot(
+        live,
+        requestId,
+        entry,
+        entry.permission,
+        mcpTool,
+      )
       if (snapshot) out.push(snapshot)
     }
     return out
   }
 
-  /** 判断当前定时任务首轮运行是否启用了 full-access（非 Bot 绑定），用于同步放行项目外只读访问。 */
+  /** Whether a standalone full-access routine currently permits outside reads/searches. */
   private routineAllowsOutsideReads(live: Live): boolean {
     return (
-      live.record.origin === 'routine' &&
-      !live.routineTurnEnded &&
+      this.parts.sideChat.routineRunActive(live) &&
       !live.record.bot &&
       live.record.permissionPolicy?.level === 'full-access'
     )
@@ -358,110 +379,12 @@ export class SessionPermissions {
     if (live.turn && !live.turn.ended) this.parts.waits.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
-    return this.pluginCheck(live, request, signal) ?? this.askPermission(live, request, signal)
-  }
-
-  /**
-   * 仅执行插件的 `session.permissionRequested` 预检钩子（PLUG-7）：
-   * - 未安装监听插件、非用户会话或非工具授权请求时直接返回 null；
-   * - 若插件拒绝，确保工具条目可见并追加 `plugin_denial` 条目后返回拒绝答复；
-   * - 若插件未拒绝，返回 null 交由调用方继续处理（自动放行或展示审批卡）。
-   */
-  checkPermissionPlugin(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer | null> {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return Promise.resolve(null)
+    if (request.pluginChecked || !this.parts.pluginRequests.listening(live)) {
+      return this.askPermission(live, request, signal)
     }
-    const existing = live.thread.byId[request.toolEntryId]
-    const added = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
-        patch.op === 'entry.add' && patch.entry.id === request.toolEntryId,
-    )?.entry
-    const updated = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.update' }> =>
-        patch.op === 'entry.update' && patch.id === request.toolEntryId,
-    )?.changes
-    const base = existing ?? added
-    const tool =
-      base?.kind === 'tool'
-        ? updated
-          ? ({ ...base, ...(updated as Partial<ToolEntry>) } as ToolEntry)
-          : base
-        : undefined
-    const facts = requestFacts(tool)
-    return plugins.check(this.parts.summaries.summary(live.id), facts).then((denial) => {
-      if (signal.aborted) throw signal.reason
-      if (live.closing || live.turn?.cancelRequested) return 'cancelled'
-      if (!denial) return null
-      if (!live.thread.byId[request.toolEntryId])
-        this.parts.effects.applyOutput(live, request.output)
-      this.core.emit(live, [
-        {
-          op: 'entry.update',
-          id: request.toolEntryId,
-          changes: {
-            permission: null,
-            permissionResult: { optionId: deny.id, kind: 'reject_once' },
-          },
-        },
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'plugin_denial',
-            id: this.core.nextId(live),
-            pluginId: denial.pluginId,
-            plugin: denial.plugin,
-            request: facts.command ?? facts.tool,
-            reason: denial.reason,
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
-      this.core.touch(live.id)
-      // The agent hears who denied it and why, where its option takes a note.
-      return denialAnswer(deny, denial)
-    })
-  }
-
-  /**
-   * Lets the plugins that hold `requests.check` look at a request to use a tool before anything
-   * else answers or shows it; one of them may deny it and none can allow it. Null when no plugin
-   * would look, so the request goes on at once. A question, a plan or a request of an MCP server
-   * asks for no authorization, so it is not checked.
-   */
-  private pluginCheck(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer> | null {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      request.pluginChecked ||
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return null
-    }
-    return this.checkPermissionPlugin(live, request, signal).then(
-      (denied) => denied ?? this.askPermission(live, request, signal),
-    )
+    return this.parts.pluginRequests
+      .check(live, request, signal)
+      .then((denied) => denied ?? this.askPermission(live, request, signal))
   }
 
   /**
@@ -504,17 +427,113 @@ export class SessionPermissions {
     ])
   }
 
+  /** Effective workflow `allowed_paths` on `live`, inheriting from parent for native subagents. */
+  effectiveStepAllowedPaths(live: Live): readonly string[] | undefined {
+    if (live.stepAllowedPaths && live.stepAllowedPaths.length > 0) return live.stepAllowedPaths
+    if (live.record.origin !== 'subagent') return undefined
+    let current: SessionRecord | undefined = live.record
+    const seen = new Set<string>()
+    while (current && current.origin === 'subagent' && current.parentId !== null) {
+      if (seen.has(current.id)) return undefined
+      seen.add(current.id)
+      const parentLive = this.core.live.get(current.parentId)
+      if (parentLive?.stepAllowedPaths && parentLive.stepAllowedPaths.length > 0) {
+        return parentLive.stepAllowedPaths
+      }
+      const parentRecord: SessionRecord | undefined =
+        parentLive?.record ?? this.core.records.get(current.parentId)
+      if (parentRecord?.stepAllowedPaths && parentRecord.stepAllowedPaths.length > 0) {
+        return parentRecord.stepAllowedPaths
+      }
+      current = parentRecord
+    }
+    return undefined
+  }
+
+  /** Whether a workflow step's `allowed_paths` constraint blocks auto-approving this tool write. */
+  isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
+    const allowed = this.effectiveStepAllowedPaths(live)
+    if (!allowed || allowed.length === 0) return false
+    // Fail closed when the tool entry is missing or unclassifiable under an active allowlist.
+    if (entry?.kind !== 'tool') return true
+    return checkOutsideStepAllowedPaths({
+      allowedPaths: allowed,
+      projectPath: workDir(live.record),
+      toolKind: entry.toolKind,
+      locations: entry.locations,
+      platform: this.deps.platform,
+    })
+  }
+
+  /**
+   * Returns a plain-text fallback reason when `live` is currently running a non-interactive or
+   * unattended turn where no human user is present to answer an interactive question card.
+   *
+   * Interactive owner sessions (`user`, personal `bot_main` main and sibling chats, and
+   * owner-typed turns in a channel chat), standalone user `routine` sessions, `bot_work` sessions
+   * (which route questions through BotManager for Bot answering or escalation), and workflow
+   * `task` sessions return `null`.
+   */
+  private unattendedQuestionReason(live: Live): string | null {
+    if (this.parts.reports.autoFixSessions.has(live.id)) {
+      return 'Interactive question cards are unavailable in headless AutoFix sessions; proceed autonomously or explain what is needed in plain text.'
+    }
+    if (live.channelTurn) {
+      return 'Interactive question cards are unavailable for external channel messages; ask your clarifying questions directly in plain text in your reply.'
+    }
+    if (
+      this.parts.sideChat.routineRunActive(live) &&
+      live.record.bot !== undefined &&
+      !live.userTurn
+    ) {
+      return 'Interactive question cards are unavailable during unattended Bot routine runs; proceed autonomously or include any questions in your plain-text report.'
+    }
+    if (live.record.origin === 'bot_main') {
+      if (this.deps.botMainServingHandoff?.(live.id) === true) {
+        return 'Interactive question cards are unavailable while answering a hand-off; include any questions in plain text in your reply.'
+      }
+      if (live.turn !== null && !live.userTurn) {
+        return 'Interactive question cards are unavailable during unattended Bot turns; include any questions in plain text in your reply or escalate work requests via escalate_work_request.'
+      }
+    }
+    return null
+  }
+
   private askPermission(
     live: Live,
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
     const gateEntry = live.thread.byId[request.toolEntryId]
+    const isStructuredQuestion =
+      Boolean(request.questions) || (gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    const unattendedQuestion = isStructuredQuestion ? this.unattendedQuestionReason(live) : null
+    if (unattendedQuestion !== null) {
+      this.deps.diagnostics.log(
+        'info',
+        `Session ${live.id} (${live.record.origin}): rejecting interactive question card on unattended turn`,
+      )
+      this.core.emit(live, [
+        {
+          op: 'entry.update',
+          id: request.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: 'withdrawn',
+          },
+        },
+      ])
+      this.core.touch(live.id)
+      return Promise.resolve({ unsupported: unattendedQuestion })
+    }
+    const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
+      !blockedByStepPaths &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
       !request.nonBlocking &&
+      !request.askedByPlugin &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // Full access auto-approves every plain tool permission request across all harnesses without
     // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
@@ -549,10 +568,12 @@ export class SessionPermissions {
         return Promise.resolve({ optionId: allowOption.id })
       }
     }
-    // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
-    // scope; anything outside it waits for the user.
+    // Scoped sessions (a Routine's unattended run and background continuations, a Bot's sessions,
+    // a task's) answer within their scope; anything outside it waits for the user.
     const scopeActive =
-      live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
+      !blockedByStepPaths &&
+      live.routineScope !== null &&
+      (live.record.origin !== 'routine' || this.parts.sideChat.routineRunActive(live))
     if (scopeActive) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
@@ -578,11 +599,10 @@ export class SessionPermissions {
         return Promise.resolve({ optionId })
       }
     }
-    // 定时任务使用显式 permissionMode（routineScope 为 null）时，仍须放行已声明的额外可读文件夹
-    // 只读/搜索请求，并在 full-access 下同步覆盖项目外只读访问，避免卡在逐次授权审批。
+    // Standalone routines with an explicit permissionMode still allow declared readRoots and
+    // outside reads under full-access throughout the unattended run and background continuations.
     if (
-      live.record.origin === 'routine' &&
-      !live.routineTurnEnded &&
+      this.parts.sideChat.routineRunActive(live) &&
       !live.record.bot &&
       live.routineScope === null &&
       (this.routineAllowsOutsideReads(live) || live.routineReadRoots.length > 0)
@@ -607,6 +627,7 @@ export class SessionPermissions {
     // 外部文件夹或其子目录时，仅对工作区之外且落在已授权 readRoots / writeRoots 内的非高危操作自动放行，
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
+      !blockedByStepPaths &&
       live.record.bot &&
       live.routineScope === null &&
       request.plan === undefined &&
@@ -639,10 +660,18 @@ export class SessionPermissions {
               live.record.origin === 'bot_main'
                 ? this.parts.toolSessions.starterRank(live.id)
                 : null
+            const workPolicyLevel =
+              live.record.origin === 'bot_work' || live.record.origin === 'routine'
+                ? (live.record.permissionPolicy?.level ?? null)
+                : null
             const effectiveLevel: PermissionScope['level'] =
-              ceiling === 'read' || rank === 1
+              ceiling === 'read' ||
+              rank === 1 ||
+              workPolicyLevel === 'ask' ||
+              ((live.record.origin === 'bot_work' || live.record.origin === 'routine') &&
+                this.parts.toolSessions.isReadOnlyOrPlanMode(live.id))
                 ? 'read'
-                : ceiling === 'write' || rank === 2
+                : ceiling === 'write' || rank === 2 || workPolicyLevel === 'accept-edits'
                   ? 'edit'
                   : 'commands'
             const optionId = resolvedScopeAnswer(
@@ -674,13 +703,18 @@ export class SessionPermissions {
     // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
     // unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const held = this.parts.outsideTurns.isHeld(live)
     const hasPolicyGate =
+      !blockedByStepPaths &&
+      !held &&
+      !request.askedByPlugin &&
       live.routineScope === null &&
       !this.parts.reports.isAutoFix(live.id) &&
       (live.record.origin === 'task' ||
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
-          policyForGate?.level != null))
+          policyForGate?.level != null &&
+          !this.parts.toolSessions.policyReplacedByMode(live.id)))
     if (hasPolicyGate) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
@@ -706,15 +740,22 @@ export class SessionPermissions {
     // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
     // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
     const isBotSession = Boolean(
-      live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
+      live.record.bot &&
+      (live.record.origin === 'bot_main' ||
+        live.record.origin === 'bot_work' ||
+        live.record.origin === 'routine'),
     )
+    // Only the Bot's Home Host owns persistent MCP tool grants in `bot.json`. A worker host running
+    // a remote-dispatched `bot_work` session (`homeHostId != null`) must never read or write a
+    // local/replica Bot with the same ID.
+    const isLocalBotOwner = Boolean(live.record.bot && live.record.bot.homeHostId == null)
     // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
     const botMcpTool =
-      isBotSession && isPlainToolGate
+      isBotSession && isPlainToolGate && !request.mustAsk
         ? resolveBotMcpToolTarget({
-            ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
+            ...(request.mcpTool !== undefined ? { mcpTool: request.mcpTool } : {}),
             ...(gateEntry?.kind === 'tool'
               ? {
                   title: gateEntry.title,
@@ -733,7 +774,12 @@ export class SessionPermissions {
       live.record.bot &&
       request.risk !== 'destructive' &&
       (ownerDirectRelaxedBotMcp ||
-        this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool))
+        (isLocalBotOwner &&
+          this.deps.botHasMcpToolGrant?.(
+            live.record.bot.botId,
+            botMcpTool.server,
+            botMcpTool.tool,
+          )))
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -751,19 +797,35 @@ export class SessionPermissions {
         return Promise.resolve({ optionId: allowOnce.id })
       }
     }
+    const isEnforcedPiUserSubsession =
+      harnessOf(live.record.agentId) === 'pi' &&
+      live.record.origin === 'user' &&
+      (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
+    const userGateRiskSafe =
+      !isEnforcedPiUserSubsession ||
+      (request.risk !== 'risky' &&
+        !(
+          gateEntry?.kind === 'tool' &&
+          riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
+        ))
     if (
+      !blockedByStepPaths &&
+      !held &&
       live.sessionAlwaysAllow &&
+      !request.mustAsk &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
         live.record.origin === 'bot_main' ||
-        (live.record.origin === 'routine' && !live.routineTurnEnded)) &&
+        (isEnforcedPiUserSubsession && !this.parts.toolSessions.isReadOnlyOrPlanMode(live.id)) ||
+        this.parts.sideChat.routineRunActive(live)) &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
       !request.nonBlocking &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined) &&
-      request.risk !== 'destructive'
+      request.risk !== 'destructive' &&
+      userGateRiskSafe
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -772,14 +834,20 @@ export class SessionPermissions {
             ? 'routine'
             : live.record.origin === 'bot_work' || live.record.origin === 'bot_main'
               ? 'bot'
-              : 'task'
+              : live.record.origin === 'task'
+                ? 'task'
+                : undefined
         this.core.emit(live, [
           {
             op: 'entry.update',
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by },
+              permissionResult: {
+                optionId: allowOnce.id,
+                kind: 'allow_once',
+                ...(by ? { by } : {}),
+              },
             },
           },
         ])
@@ -806,6 +874,9 @@ export class SessionPermissions {
       this.core.touch(live.id)
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
+    // Nothing answered it so far, so it is the user's, unless a plugin they let approve did.
+    const approvedByPlugin = this.parts.pluginRequests.approval(live, request)
+    if (approvedByPlugin) return Promise.resolve(approvedByPlugin)
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
     const plan = request.plan === undefined ? null : planRevision(live.thread, request.toolEntryId)
@@ -820,20 +891,24 @@ export class SessionPermissions {
       !elicitation &&
       !request.nonBlocking &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
-    const sessionAllowAction = resolveSessionAlwaysAllowAction({
-      agentId: live.record.agentId,
-      origin: live.record.origin,
-      config: live.thread.session.config,
-      hasRoutineScope: live.routineScope !== null,
-      routineTurnEnded: live.routineTurnEnded,
-      isAutoFix: this.parts.reports.isAutoFix(live.id),
-      isPlainToolRequest,
-      toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
-      risk: computedRisk,
-      heuristicRisky,
-      options: request.options,
-      allowFullAccess: this.parts.startOptions.allowsAgentFullAccess(live.record.agentId),
-    })
+    const sessionAllowAction =
+      blockedByStepPaths || request.mustAsk
+        ? null
+        : resolveSessionAlwaysAllowAction({
+            agentId: live.record.agentId,
+            origin: live.record.origin,
+            config: live.thread.session.config,
+            hasRoutineScope: scopeActive,
+            routineTurnEnded: live.routineTurnEnded && !this.parts.sideChat.routineRunActive(live),
+            isAutoFix: this.parts.reports.isAutoFix(live.id),
+            isPlainToolRequest,
+            toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+            risk: computedRisk,
+            heuristicRisky,
+            options: request.options,
+            allowFullAccess: this.parts.startOptions.allowsAgentFullAccess(live.record.agentId),
+            ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
+          })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
       : null
@@ -865,6 +940,7 @@ export class SessionPermissions {
       botMcpTool && live.record.bot && computedRisk !== 'destructive'
         ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
         : null
+    const offerBotMcpAllow = Boolean(botMcpTool && live.record.bot && allowOnceForBotMcp)
     if (botMcpTool && live.record.bot && allowOnceForBotMcp) {
       const botMcpOption: PermissionOption = {
         id: KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -875,7 +951,13 @@ export class SessionPermissions {
           tool: botMcpTool.tool,
         }),
       }
-      const nextOptions = [...options]
+      // Drop persistent harness-side `allow_always` options on Bot MCP requests so persistent
+      // authorization always routes through Kettu's revocable Bot grants instead of writing
+      // unrevocable rules to external agent config files.
+      const harness = harnessOf(live.record.agentId)
+      const nextOptions = options.filter(
+        (option) => !isPersistentHarnessAlwaysOption(harness, option),
+      )
       const allowIdx = nextOptions.findIndex((option) => option.kind === 'allow_once')
       if (allowIdx >= 0) nextOptions.splice(allowIdx + 1, 0, botMcpOption)
       else nextOptions.unshift(botMcpOption)
@@ -883,7 +965,7 @@ export class SessionPermissions {
     }
     return new Promise<PermissionAnswer>((resolve, reject) => {
       const onAbort = (): void => {
-        this.settlePermission(live, requestId, 'withdrawn')
+        this.settlePermission(live, requestId, 'withdrawn', endOfAborted(live, this.core.stopped))
         this.core.touch(live.id)
         reject(signal.reason)
       }
@@ -921,6 +1003,8 @@ export class SessionPermissions {
       }
       signal.addEventListener('abort', onAbort, { once: true })
       live.permissions.set(requestId, pending)
+      const before = live.thread.byId[request.toolEntryId]
+      const asksAgain = before?.kind === 'tool' && Boolean(before.questionEnd)
       if (
         plan &&
         this.parts.checkpoints.leftOut(live) > 0 &&
@@ -937,14 +1021,20 @@ export class SessionPermissions {
               requestId,
               options,
               ...(request.questions ? { questions: request.questions } : {}),
+              ...(request.questionsTogether ? { questionsTogether: true as const } : {}),
+              ...(request.mustAsk ? { mustAsk: true as const } : {}),
               ...(plan ? { plan: { markdown: request.plan!, previous: plan.previous } } : {}),
               ...(elicitation ? { elicitation } : {}),
               risky,
               ...(request.risk ? { risk: request.risk } : {}),
               ...(request.reason ? { reason: request.reason } : {}),
               ...(request.autoReview ? { autoReview: request.autoReview } : {}),
+              ...(offerBotMcpAllow && botMcpTool
+                ? { mcpTool: { server: botMcpTool.server, tool: botMcpTool.tool } }
+                : {}),
             },
             permissionResult: null,
+            ...(asksAgain ? { questionEnd: null } : {}),
             ...(request.autoReview ? { autoReview: request.autoReview } : {}),
             ...(plan ? { planVersion: plan.version } : {}),
             ...(elicitation
@@ -966,21 +1056,11 @@ export class SessionPermissions {
           ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
         })
       }
-      this.core.touch(live.id)
-      this.parts.activity.updateBadge()
       const entry = live.thread.byId[request.toolEntryId]
       const tool = entry?.kind === 'tool' ? entry : undefined
-      if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-        this.deps.routine?.current?.waiting(
-          live.id,
-          true,
-          tool ? tool.title : t('attention.permission'),
-        )
-      } else if (live.record.origin === 'task' && this.deps.task?.current) {
-        // A step's request needs the user as its task does, which says so once.
-        this.deps.task.current.waiting(live.id, true)
-      } else if (live.record.origin === 'bot_work') {
-        // Bot work session requests go to the owning Bot first; only escalated items notify the user in main chat.
+      if (live.record.origin === 'bot_work') {
+        // Notify the owning Bot before broadcasting the summary so BotManager tracks the
+        // permission synchronously before `onLocalSessionUpdate` observes `awaiting_permission`.
         const createdPermission = tool?.permission
         if (createdPermission) {
           const snapshot = this.buildBotWorkPermissionSnapshot(
@@ -992,7 +1072,19 @@ export class SessionPermissions {
           )
           if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
         }
-      } else {
+      }
+      this.core.touch(live.id)
+      this.parts.activity.updateBadge()
+      if (live.record.origin === 'routine' && !live.routineTurnEnded) {
+        this.deps.routine?.current?.waiting(
+          live.id,
+          true,
+          tool ? tool.title : t('attention.permission'),
+        )
+      } else if (live.record.origin === 'task' && this.deps.task?.current) {
+        // A step's request needs the user as its task does, which says so once.
+        this.deps.task.current.waiting(live.id, true)
+      } else if (live.record.origin !== 'bot_work') {
         const optionId = allowOnceOption(tool, options)
         const allow = options.find((option) => option.id === optionId)
         const deny = options.find((option) => option.kind === 'reject_once')
@@ -1023,23 +1115,27 @@ export class SessionPermissions {
   }
 
   /** Clears one request with its result and settles the session's status. */
-  private settlePermission(
+  settlePermission(
     live: Live,
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
+    end: QuestionEnd | null = null,
   ): void {
     const pending = live.permissions.get(requestId)
     if (!pending) return
     live.permissions.delete(requestId)
-    if (live.thread.byId[pending.toolEntryId]) {
-      this.core.emit(live, [
-        {
-          op: 'entry.update',
-          id: pending.toolEntryId,
-          changes: { permission: null, permissionResult: result },
-        },
-      ])
+    const asked = live.thread.byId[pending.toolEntryId]
+    const settled: Patch = {
+      op: 'entry.update',
+      id: pending.toolEntryId,
+      changes: {
+        permission: null,
+        permissionResult: result,
+        ...questionEndChange(asked, pending.questions !== undefined, end),
+      },
     }
+    if (asked) this.core.emit(live, [settled])
+    else if (live.replaying) this.parts.replays.note(live, [settled])
     this.stopWaiting(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
@@ -1057,10 +1153,15 @@ export class SessionPermissions {
    * Settles every pending request; after an exit the answer goes nowhere, but frees the handler.
    * `keepNonBlocking` leaves the requests no turn waits on, which a turn's end does not end.
    */
-  clearPermissions(live: Live, result: 'cancelled' | 'withdrawn', keepNonBlocking = false): void {
+  clearPermissions(
+    live: Live,
+    result: 'cancelled' | 'withdrawn',
+    keepNonBlocking = false,
+    end: QuestionEnd | null = endOfAll(live, result, this.core.stopped),
+  ): void {
     for (const [requestId, pending] of [...live.permissions]) {
       if (keepNonBlocking && pending.nonBlocking) continue
-      this.settlePermission(live, requestId, result)
+      this.settlePermission(live, requestId, result, end)
       pending.answer('cancelled')
     }
     if (!keepNonBlocking && (live.closing || live.removing)) {
@@ -1078,9 +1179,12 @@ export class SessionPermissions {
       if (!ended) this.parts.asks.endCard(live, requestId, entryId, keepNonBlocking)
     }
     this.parts.computer.endRequests(live)
+    for (const [, resolve] of this.parts.decisions.decisionWaits.takeSession(live.id)) {
+      resolve({ kind: 'ended' })
+    }
     if (!keepNonBlocking) {
       // 兜底收敛未在 origins 中登记的孤儿 bot_target_access 卡片。
-      this.parts.botAccess.reconcileBotTargetAccess(live, {
+      this.parts.botTargets.reconcileBotTargetAccess(live, {
         force: 'ended',
         notify: false,
         persistNow: false,
@@ -1099,12 +1203,17 @@ export class SessionPermissions {
     }
     const nextStatus: SessionStatus = live.turn || live.childRunning ? 'running' : 'ready'
     this.core.update(live, { status: nextStatus })
-    if (
-      nextStatus === 'running' &&
-      this.parts.queue.hasQueuedWake(live) &&
-      this.parts.waits.canWakeInterruptible(live)
-    ) {
-      void this.parts.queue.drainInterruptibleWait(live)
+    if (nextStatus === 'running') {
+      if (this.parts.queue.hasQueuedWake(live) && this.parts.waits.canWakeInterruptible(live)) {
+        void this.parts.queue.drainInterruptibleWait(live)
+      }
+      if (
+        live.pendingInterSession.length > 0 &&
+        this.parts.interSession.canSteerInterSession(live) &&
+        !this.parts.interSession.shouldPrioritizeUserQueueOverInterSession(live)
+      ) {
+        this.parts.interSession.scheduleInterSessionDelivery(live, true)
+      }
     }
   }
 
@@ -1115,14 +1224,13 @@ export class SessionPermissions {
       { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
     device?: FromDevice,
     relayed?: PermissionRelay,
+    options?: { remoteBotMcpPersisted?: boolean },
   ): void | Promise<void> {
     this.core.recordOf(sessionId)
     const live = this.core.live.get(sessionId)
     const workReq = live?.workRequests.get(requestId)
     if (live && workReq) {
-      if (!this.deps.botWorkRequestAnswered) {
-        throw notFound(t('session.waiting.permission.gone'))
-      }
+      if (!this.deps.botWorkRequestAnswered) throw notFound(t('session.waiting.permission.gone'))
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
@@ -1140,7 +1248,7 @@ export class SessionPermissions {
         device: live.answered.get(requestId) ?? null,
       })
     }
-    if (!live || !pending) throw notFound(t('session.waiting.permission.gone'))
+    if (!live || !pending) throw this.parts.decisionsUnit.requestGone(sessionId, requestId)
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
@@ -1196,6 +1304,16 @@ export class SessionPermissions {
         given = note ? { optionId, note } : { optionId }
       }
     }
+    // Allowing something for good, or a plan that goes on in another mode, outlasts this turn. A
+    // tool allowed for the whole Bot is a grant of its own and changes nothing here.
+    if (
+      !botMcpAllow &&
+      (result.kind === 'allow_always' ||
+        sessionAllow ||
+        (pending.plan && result.kind !== 'reject_once'))
+    ) {
+      this.parts.botSessions.noteOwnerWidened(live)
+    }
     this.settlePermission(live, requestId, result)
     live.answered.set(requestId, device ?? null)
     if (live.answered.size > ANSWERS_KEPT) {
@@ -1220,8 +1338,9 @@ export class SessionPermissions {
     if (sessionAllow?.action.kind === 'mode') {
       const { optionId: modeOptionId, value: targetMode } = sessionAllow.action
       const fallbackAllowOnceId = sessionAllow.allowOnceId
+      const opts = { remember: false, byOwner: true } as const
       return this.parts.config
-        .setConfigOptionInternal(live.id, modeOptionId, targetMode, { remember: false })
+        .setConfigOptionInternal(live.id, modeOptionId, targetMode, opts)
         .then(() => {
           if (isFullAccessMode(targetMode)) live.startedMode = null
         })
@@ -1259,46 +1378,74 @@ export class SessionPermissions {
           this.core.touch(live.id)
         })
     }
-    if (botMcpAllow && this.deps.grantBotMcpTool) {
+    if (botMcpAllow) {
       const { botId, server, tool, allowOnceId } = botMcpAllow
-      return this.deps
-        .grantBotMcpTool(botId, server, tool)
-        .then(
-          () => undefined,
-          (error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: ${agentError(error).message}`,
-            )
-            // Reflect truthfully on the folded card that only this single request was allowed.
-            if (this.core.live.get(live.id) === live) {
-              this.core.emit(live, [
-                {
-                  op: 'entry.update',
-                  id: pending.toolEntryId,
-                  changes: {
-                    permissionResult: {
-                      ...result,
-                      optionId: allowOnceId,
-                      kind: 'allow_once',
-                    },
-                  },
+      const rollbackToAllowOnce = (): void => {
+        // Reflect truthfully on the folded card that only this single request was allowed.
+        if (this.core.live.get(live.id) === live) {
+          this.core.emit(live, [
+            {
+              op: 'entry.update',
+              id: pending.toolEntryId,
+              changes: {
+                permissionResult: {
+                  ...result,
+                  optionId: allowOnceId,
+                  kind: 'allow_once',
                 },
-              ])
-            }
-          },
+              },
+            },
+          ])
+        }
+      }
+      if (live.record.bot?.homeHostId != null) {
+        // A remote worker host never writes Bot grants into a local/replica Bot; Home Host owns
+        // `bot.json` and persists before calling `sessions.toolRespondPermission` (`respondFromBot`).
+        if (!options?.remoteBotMcpPersisted) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for remote Bot ${botId}: answer did not originate from the Bot's Home Host`,
+          )
+          rollbackToAllowOnce()
+        }
+      } else if (!this.deps.grantBotMcpTool) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: Bot grant store is unavailable`,
         )
-        .finally(() => {
-          pending.answer(given)
-          if (pending.outsideTurn) this.afterAnswer(live)
-          if (
-            live.pendingInterSession.length > 0 &&
-            this.parts.compact.blockingWaitingCount(live) === 0
-          ) {
-            this.parts.interSession.scheduleInterSessionDelivery(live, true)
-          }
-          this.core.touch(live.id)
-        })
+        rollbackToAllowOnce()
+      } else {
+        return Promise.resolve(this.deps.grantBotMcpTool(botId, server, tool))
+          .then(
+            (granted) => {
+              if (granted === false) {
+                this.deps.diagnostics.log(
+                  'warn',
+                  `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: Bot was not found`,
+                )
+                rollbackToAllowOnce()
+              }
+            },
+            (error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: ${agentError(error).message}`,
+              )
+              rollbackToAllowOnce()
+            },
+          )
+          .finally(() => {
+            pending.answer(given)
+            if (pending.outsideTurn) this.afterAnswer(live)
+            if (
+              live.pendingInterSession.length > 0 &&
+              this.parts.compact.blockingWaitingCount(live) === 0
+            ) {
+              this.parts.interSession.scheduleInterSessionDelivery(live, true)
+            }
+            this.core.touch(live.id)
+          })
+      }
     }
     pending.answer(given)
     if (pending.outsideTurn) this.afterAnswer(live)
@@ -1317,6 +1464,8 @@ export class SessionPermissions {
    * async question) so `awaiting_permission` and workflow `asking` cannot remain stuck.
    */
   reconcileSettledPermissions(live: Live, onlyToolEntryIds?: ReadonlySet<string>): boolean {
+    // History going in says nothing of a request that waits; the end of the replay asks again.
+    if (live.replaying) return false
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
       if (onlyToolEntryIds && !onlyToolEntryIds.has(pending.toolEntryId)) continue
@@ -1334,9 +1483,13 @@ export class SessionPermissions {
         .join('\n')
       const settledAnswers =
         !pending.nonBlocking && isQuestionEntry && hasSettledAnswersPayload(resultText)
+      // Out-of-turn plan approvals (such as Codex and Antigravity proposed plans) are asked on
+      // an already-completed plan tool entry after the planning turn ends, so `completed` alone
+      // must not withdraw the pending approval card.
+      const completedBeforeAsk = pending.plan && pending.outsideTurn && entry.status === 'completed'
       const alreadySettled =
         entry.permissionResult !== null ||
-        (!pending.nonBlocking && (terminalStatus || settledAnswers))
+        (!pending.nonBlocking && !completedBeforeAsk && (terminalStatus || settledAnswers))
       if (!alreadySettled) continue
       const emptyQuestionSettlement =
         pending.questions !== undefined && (entry.status === 'completed' || settledAnswers)
@@ -1468,7 +1621,7 @@ export class SessionPermissions {
    * After a request no turn waited on is answered, the queue goes on as after a turn, once the
    * agent had the chance to start one with the answer.
    */
-  private afterAnswer(live: Live): void {
+  afterAnswer(live: Live): void {
     setTimeout(() => {
       if (this.core.stopped || this.core.live.get(live.id) !== live || live.turn || live.closing)
         return
@@ -1536,11 +1689,29 @@ export class SessionPermissions {
    * 跳过提问、计划、MCP 表单/链接、非阻塞、回合外以及 `destructive` / 启发式高危卡片。
    */
   private allowPendingForSessionGate(live: Live): void {
+    const by =
+      live.record.origin === 'routine'
+        ? 'routine'
+        : live.record.origin === 'bot_work' || live.record.origin === 'bot_main'
+          ? 'bot'
+          : live.record.origin === 'task'
+            ? 'task'
+            : undefined
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
+      if (live.record.origin === 'user') {
+        const entry = live.thread.byId[pending.toolEntryId]
+        if (entry?.kind === 'tool' && entry.permission?.risk && entry.permission.risk !== 'safe') {
+          continue
+        }
+      }
       const allow = this.parts.config.autoAllowOptionForFullAccess(live, pending)
       if (!allow) continue
-      this.settlePermission(live, requestId, { optionId: allow.id, kind: allow.kind, by: 'task' })
+      this.settlePermission(live, requestId, {
+        optionId: allow.id,
+        kind: allow.kind,
+        ...(by ? { by } : {}),
+      })
       pending.answer({ optionId: allow.id })
       changed = true
     }

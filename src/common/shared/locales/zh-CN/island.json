@@ -92,7 +92,6 @@
     "unread": "已完成",
     "idle": "已结束",
     "limited": "{{window}}限额用完了",
-    "subagents_one": "{{count}} 个子智能体在运行",
     "subagents_other": "{{count}} 个子智能体在运行",
     "origin": "想打开 {{origin}}",
     "app": "想使用 {{app}}",
@@ -103,6 +102,7 @@
     "compacting": "正在压缩上下文",
     "waitingBackground": "等待后台任务",
     "waitingModel": "等待模型响应",
+    "preparingNext": "正在准备下一步",
     "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试"
   },
   "request": {
@@ -127,7 +127,6 @@
     "setup": "想使用你的电脑",
     "fileAccess": "需要 macOS 文件访问权限",
     "step": "需要你操作一步",
-    "decision_one": "方案待选 · {{count}} 个选项",
     "decision_other": "方案待选 · {{count}} 个选项",
     "other": "在 Kettu 里等你处理",
     "originDecision": {
@@ -159,9 +158,11 @@
     "view": "查看",
     "left": "剩 {{percent}}%",
     "usedUp": "用完了",
-    "resets": "{{time}} 重置"
+    "resets": "{{time}} 重置",
+    "pluginFailed": "没有响应"
   },
   "pop": {
+    "replied": "已回复",
     "appReady": "Kettu {{version}} 已就绪",
     "appReadyBody": "重启后更新，会话会自动恢复",
     "appAvailable": "Kettu {{version}} 可以更新了",

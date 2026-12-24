@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -38,8 +39,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { filterProjectPaths } from '@shared/file-location'
-import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
+import {
+  collectVisibleExternalSymlinks,
+  filterFolderReadEntries,
+  folderEntryCount,
+  resolveTreeEditTarget,
+} from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveSingleRootOpenFile } from '@shared/multi-root-tree'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -52,15 +59,23 @@ import { toast } from '@renderer/components/ui/toast'
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
 import { i18n } from '@renderer/lib/i18n'
-import { fileManagerName, formatShortcut, isMac, isMod, isWeb } from '@renderer/lib/platform'
+import {
+  fileManagerName,
+  formatShortcut,
+  isMac,
+  isMod,
+  isWeb,
+  isWindows,
+} from '@renderer/lib/platform'
 import {
   openFile,
-  readIgnoredFolder,
+  readProjectFolder,
   unsavedUnder,
   useFilesStore,
   type FolderRead,
   type ProjectFiles,
 } from '@renderer/stores/files'
+import { explainFolderLink } from '@renderer/stores/folder-link'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -75,6 +90,7 @@ import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
 import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
+import { TruncatedListNotice } from './truncated-notice'
 import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
@@ -116,6 +132,7 @@ import {
 import { chooseFolder, uploadInto, useUploadDrop, type Incoming } from './upload'
 import { canChooseFolder } from './upload-folder'
 import { VirtualRows, type RowKey } from './virtual-rows'
+import { toLocalDesktopPath } from './wsl-local'
 
 // A single click in a list opens the preview tab, which the next single click replaces.
 const PREVIEW = { preview: true, fromPanel: true }
@@ -146,29 +163,50 @@ interface TreeIndex {
   /** The rows the tree dims: what git ignores, and the folders that hold nothing else. */
   ignored: ReadonlySet<string>
   /** Folders git ignores as a whole, whose insides are read once they are opened. */
-  unread: ReadonlySet<string>
+  ignoredUnread: ReadonlySet<string>
+  /** Folders truncated during listing, whose insides are read once they are opened. */
+  partialUnread: ReadonlySet<string>
+  /** Ignored files and folders withheld from partial-folder reads while `hideIgnored` is on. */
+  hiddenIgnoredFiles: ReadonlySet<string>
+  hiddenIgnoredFolders: ReadonlySet<string>
+  hideIgnored: boolean
 }
 
 // A list's folders and files, worked out once while the list lives, with what git ignores or not.
 const treeIndexes = new WeakMap<ProjectFiles, { shown?: TreeIndex; hidden?: TreeIndex }>()
 const NO_READS: Record<string, FolderRead> = {}
+const EMPTY_PATHS: readonly string[] = []
 
-/** Whether a folder is in an ignored one, so that the list leaves what is in it unread. */
+/** Whether a folder lies in an ignored or partial root, so expanding it loads direct children on demand. */
 const isUnread = (index: TreeIndex, folder: string): boolean =>
-  index.unread.has(folder) || insideAny(folder, index.unread)
+  index.ignoredUnread.has(folder) ||
+  insideAny(folder, index.ignoredUnread) ||
+  index.partialUnread.has(folder) ||
+  insideAny(folder, index.partialUnread)
 
-// The index with what was read of ignored folders, worked out again only when a read changes.
+// The index with what was read of ignored or partial folders, worked out again only when a read changes.
 const openedIndexes = new WeakMap<
   TreeIndex,
   { reads: Record<string, FolderRead>; folders: Map<string, Folder> }
 >()
 
 function withOpened(index: TreeIndex, reads: Record<string, FolderRead>): Map<string, Folder> {
-  if (index.unread.size === 0) return index.folders
+  if (index.ignoredUnread.size === 0 && index.partialUnread.size === 0) return index.folders
   const cached = openedIndexes.get(index)
   if (cached?.reads === reads) return cached.folders
   const opened = Object.entries(reads).flatMap(([folder, read]) =>
-    read.status === 'read' ? [[folder, read] as const] : [],
+    read.status === 'read'
+      ? [
+          [
+            folder,
+            filterFolderReadEntries(read, {
+              hideIgnored: index.hideIgnored,
+              ignored: index.hiddenIgnoredFiles,
+              ignoredFolders: index.hiddenIgnoredFolders,
+            }),
+          ] as const,
+        ]
+      : [],
   )
   const folders =
     opened.length === 0
@@ -188,32 +226,55 @@ function treeIndex(files: ProjectFiles, hideIgnored: boolean): TreeIndex {
   const known = cached[key]
   if (known) return known
   const ignoring = !hideIgnored && files.ignored.length + files.ignoredFolders.length > 0
+  const nonIgnoredFolders =
+    files.partialFolders.length > 0 ? [...files.folders, ...files.partialFolders] : files.folders
   const folders = ignoring
     ? indexFolders(
         [...files.paths, ...files.ignored],
-        [...files.folders, ...files.ignoredFolders],
+        [...nonIgnoredFolders, ...files.ignoredFolders],
         files.externalSymlinks,
       )
-    : indexFolders(files.paths, files.folders, files.externalSymlinks)
+    : indexFolders(files.paths, nonIgnoredFolders, files.externalSymlinks)
+  const partialUnread = files.partialFolders.length > 0 ? new Set(files.partialFolders) : NO_PATHS
   const index: TreeIndex = ignoring
     ? {
         folders,
         ignored: new Set([
           ...files.ignored,
-          ...ignoredOnly(folders, files.paths, files.folders, files.externalSymlinks),
+          ...ignoredOnly(folders, files.paths, nonIgnoredFolders, files.externalSymlinks),
         ]),
-        unread: new Set(files.ignoredFolders),
+        ignoredUnread: new Set(files.ignoredFolders),
+        partialUnread,
+        hiddenIgnoredFiles: NO_PATHS,
+        hiddenIgnoredFolders: NO_PATHS,
+        hideIgnored: false,
       }
-    : { folders, ignored: NO_PATHS, unread: NO_PATHS }
+    : {
+        folders,
+        ignored: NO_PATHS,
+        ignoredUnread: NO_PATHS,
+        partialUnread,
+        hiddenIgnoredFiles:
+          hideIgnored && files.ignored.length > 0 ? new Set(files.ignored) : NO_PATHS,
+        hiddenIgnoredFolders:
+          hideIgnored && files.ignoredFolders.length > 0 ? new Set(files.ignoredFolders) : NO_PATHS,
+        hideIgnored,
+      }
   cached[key] = index
   return index
 }
 
-/** Reads an ignored folder the tree opened, telling when it could not be read whole. */
-async function readFolder(projectPath: string, folder: string): Promise<void> {
-  const read = await readIgnoredFolder(projectPath, folder)
+/** Reads an ignored or partial folder the tree opened, telling when it could not be read whole. */
+async function readFolder(
+  projectPath: string,
+  folder: string,
+  /** Explains a link out of the project, for a folder the user just opened. */
+  explain?: () => Promise<boolean>,
+): Promise<void> {
+  const read = await readProjectFolder(projectPath, folder)
   const name = nameOf(folder)
   if (read.status === 'failed') {
+    if (read.outside && (await explain?.())) return
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
   } else if (read.status === 'read' && read.truncated) {
     const count = folderEntryCount(read)
@@ -242,22 +303,6 @@ function withDraft(rows: TreeRow[], adding: Extract<TreeEdit, { kind: 'new' }> |
   const at = draftAt(rows, parent, depth, type === 'file')
   const draft: Line = { path: DRAFT, depth, folder: type === 'folder', draft: true }
   return [...rows.slice(0, at), draft, ...rows.slice(at)]
-}
-
-/** The path a typed name gives inside `folder`, or why it cannot be one. */
-function typedPath(
-  typed: string,
-  folder: string,
-): { path: string } | { problem: 'invalid' } | null {
-  const segments = typed
-    .trim()
-    .split(/[\\/]/)
-    .filter((segment) => segment !== '')
-  if (segments.length === 0) return null
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment === '.git')) {
-    return { problem: 'invalid' }
-  }
-  return { path: joinPath(folder, segments.join('/')) }
 }
 
 /** What the tree is for a project: its folders and files, open or not, and what one does to them. */
@@ -313,25 +358,33 @@ export function FileTree({
       folders: [],
       ignored: keptIgnored,
       ignoredFolders: [],
+      partialFolders: [],
       externalSymlinks: [],
       known: new Set(allKept),
       knownFolders: collectKnownFolders(allKept),
+      truncated: false,
     }
   }, [files, onlyPaths, projectPath, hideIgnored])
   const base = treeIndex(effectiveFiles, hideIgnored)
-  const unread = (folder: string) => isUnread(base, folder)
   const index = withOpened(base, reads)
   const isFolder = (path: string) => index.has(path)
-  const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.unread)
+  const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.ignoredUnread)
   const visibleExternalSymlinks = useMemo(
     () =>
       collectVisibleExternalSymlinks({
         externalSymlinks: effectiveFiles.externalSymlinks,
         ignoredFolders: effectiveFiles.ignoredFolders,
+        partialFolders: effectiveFiles.partialFolders,
         hideIgnored,
         folderReads: reads,
       }),
-    [effectiveFiles.externalSymlinks, effectiveFiles.ignoredFolders, hideIgnored, reads],
+    [
+      effectiveFiles.externalSymlinks,
+      effectiveFiles.ignoredFolders,
+      effectiveFiles.partialFolders,
+      hideIgnored,
+      reads,
+    ],
   )
   const [externalNoticeOpen, setExternalNoticeOpen] = useState(false)
   const [expanded, setExpanded] = useState(() => columnOf(columnKey).expanded)
@@ -340,14 +393,28 @@ export function FileTree({
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
   const [scrollFolder, setScrollFolder] = useState<string | null>(null)
+  const [revealTarget, setRevealTarget] = useState<{
+    kind: 'open' | 'folder' | 'focus' | null
+    seq: number
+  }>({ kind: null, seq: 0 })
+  const openRelativePath = useMemo(
+    () => resolveSingleRootOpenFile(projectPath, openPath),
+    [projectPath, openPath],
+  )
+  let nextExpanded = expanded
+  let nextReveal = revealTarget
   if (openPath !== revealed) {
     setRevealed(openPath)
     setScrollFolder(null)
-    // An agent's own file, by its absolute path, is in no folder of the tree.
-    if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
-      setExpanded(new Set([...expanded, ...foldersAbove(openPath)]))
-      setSelected(new Set([openPath]))
-      setAnchor(openPath)
+    // An agent's own file or a file from another workspace root is in no folder of this tree.
+    if (openRelativePath) {
+      nextExpanded = new Set([...nextExpanded, ...foldersAbove(openRelativePath)])
+      setExpanded(nextExpanded)
+      setSelected(new Set([openRelativePath]))
+      setAnchor(openRelativePath)
+      nextReveal = { kind: 'open', seq: nextReveal.seq + 1 }
+    } else if (nextReveal.kind === 'open' || nextReveal.kind === 'folder') {
+      nextReveal = { kind: null, seq: nextReveal.seq }
     }
   }
   // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
@@ -355,63 +422,97 @@ export function FileTree({
   const [treeRevealSeq, setTreeRevealSeq] = useState(() => columnOf(columnKey).treeRevealSeq)
   if (revealRequest && revealRequest.root === projectPath && revealRequest.seq > treeRevealSeq) {
     setTreeRevealSeq(revealRequest.seq)
-    setExpanded(new Set([...expanded, ...foldersAbove(revealRequest.path), revealRequest.path]))
+    nextExpanded = new Set([
+      ...nextExpanded,
+      ...foldersAbove(revealRequest.path),
+      revealRequest.path,
+    ])
+    setExpanded(nextExpanded)
     setSelected(new Set([revealRequest.path]))
     setAnchor(revealRequest.path)
     setScrollFolder(revealRequest.path)
+    nextReveal = { kind: 'folder', seq: nextReveal.seq + 1 }
   }
   const [collapseSeen, setCollapseSeen] = useState(collapsed)
   if (collapsed !== collapseSeen) {
     setCollapseSeen(collapsed)
+    nextExpanded = NO_PATHS
     setExpanded(NO_PATHS)
     setScrollFolder(null)
+    if (nextReveal.kind === 'folder') nextReveal = { kind: null, seq: nextReveal.seq }
   }
   // A new name is typed inside its folder, which opens for it.
   const [editSeen, setEditSeen] = useState(edit)
   if (edit !== editSeen) {
     setEditSeen(edit)
     if (edit?.kind === 'new' && edit.folder !== '') {
-      setExpanded(new Set([...expanded, ...foldersAbove(`${edit.folder}/`)]))
+      nextExpanded = new Set([...nextExpanded, ...foldersAbove(`${edit.folder}/`)])
+      setExpanded(nextExpanded)
     }
   }
+  if (nextReveal !== revealTarget) setRevealTarget(nextReveal)
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
   useEffect(
     () => saveColumn(columnKey, { expanded, revealed, treeRevealSeq, selected, anchor }),
     [columnKey, expanded, revealed, treeRevealSeq, selected, anchor],
   )
-  // An ignored folder is read when it shows open, its folders above it open too.
-  const toRead = [...expanded].filter(
-    (folder) =>
-      reads[folder] === undefined &&
-      index.has(folder) &&
-      unread(folder) &&
-      foldersAbove(folder).every((above) => expanded.has(above)),
-  )
-  const toReadKey = toRead.join('\0')
+  // The folder the user opened last, not yet read; those opened again on their own explain nothing.
+  const clicked = useRef<string | null>(null)
+  // An ignored or partial folder is read when it shows open, its folders above it open too.
+  const toReadKey = useMemo(() => {
+    const toRead: string[] = []
+    for (const folder of expanded) {
+      if (
+        reads[folder] === undefined &&
+        index.has(folder) &&
+        isUnread(base, folder) &&
+        foldersAbove(folder).every((above) => expanded.has(above))
+      ) {
+        toRead.push(folder)
+      }
+    }
+    toRead.sort()
+    return toRead.join('\0')
+  }, [expanded, reads, index, base])
   useEffect(() => {
     if (toReadKey === '') return
-    for (const folder of toReadKey.split('\0')) void readFolder(projectPath, folder)
+    for (const folder of toReadKey.split('\0')) {
+      const opened = clicked.current === folder
+      if (opened) clicked.current = null
+      void readFolder(
+        projectPath,
+        folder,
+        opened ? () => explainFolderLink(projectPath, projectPath, folder) : undefined,
+      )
+    }
   }, [projectPath, toReadKey])
   const webHostId = useWebHostStore((s) => (isWeb ? (s.host?.id ?? null) : null))
   const targetHostId = isWeb ? webHostId : undefined
   const clipboard = useFilesStore((s) =>
     clipboardMatchesProject(s.clipboard, projectPath, targetHostId) ? s.clipboard : null,
   )
-  const cut = useMemo(() => new Set(clipboard?.cut ? clipboard.paths : []), [clipboard])
+  const cutPaths = useMemo(() => (clipboard?.cut ? clipboard.paths : EMPTY_PATHS), [clipboard])
   const terminal = useTerminalAllowed(projectPath)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const previews = useHtmlPreview(sessionId, projectPath)
 
   const adding = edit?.kind === 'new' ? edit : null
-  const rows = withDraft(treeRows(index, expanded), adding)
-  const openIndex = openPath ? rows.findIndex((r) => r.path === openPath) : -1
+  const rows = useMemo(
+    () => withDraft(treeRows(index, expanded), adding),
+    [index, expanded, adding],
+  )
+  const openIndex = openRelativePath ? rows.findIndex((r) => r.path === openRelativePath) : -1
   const scrollFolderIndex =
     scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
 
   // The row to focus once the list shows it, after a name was typed or files moved.
   const box = useRef<HTMLDivElement>(null)
   const [focusPath, setFocusPath] = useState<string | null>(null)
+  const requestFocusPath = (path: string) => {
+    setFocusPath(path)
+    setRevealTarget((prev) => ({ kind: 'focus', seq: prev.seq + 1 }))
+  }
   useEffect(() => {
     if (focusPath === null) return
     const row = box.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(focusPath)}"]`)
@@ -420,11 +521,34 @@ export function FileTree({
     setFocusPath(null)
   }, [focusPath, rows])
   const focusIndex = focusPath === null ? -1 : rows.findIndex((r) => r.path === focusPath)
+  const activeRevealKind =
+    nextReveal.kind === 'focus' && focusPath === null ? null : nextReveal.kind
+  const scrollKey = activeRevealKind === null ? null : `${activeRevealKind}:${nextReveal.seq}`
+  const scrollTo =
+    activeRevealKind === 'focus'
+      ? focusIndex >= 0
+        ? focusIndex
+        : null
+      : activeRevealKind === 'folder'
+        ? scrollFolderIndex >= 0
+          ? scrollFolderIndex
+          : null
+        : activeRevealKind === 'open'
+          ? openIndex >= 0
+            ? openIndex
+            : null
+          : openIndex < 0
+            ? null
+            : openIndex
 
   const toggle = (folder: string, open = !expanded.has(folder)) => {
     if (open === expanded.has(folder)) return
     // A folder that could not be read is read again each time it opens.
-    if (open && reads[folder]?.status === 'failed') void readFolder(projectPath, folder)
+    if (open && reads[folder]?.status === 'failed') {
+      void readFolder(projectPath, folder, () =>
+        explainFolderLink(projectPath, projectPath, folder),
+      )
+    } else if (open && reads[folder] === undefined) clicked.current = folder
     const next = new Set(expanded)
     if (open) next.add(folder)
     else next.delete(folder)
@@ -458,6 +582,7 @@ export function FileTree({
 
   const onRowClick = (row: Line, event: MouseEvent) => {
     setScrollFolder(null)
+    setRevealTarget((prev) => (prev.kind === 'folder' ? { kind: null, seq: prev.seq } : prev))
     if (isMod(event)) {
       const next = new Set(selected)
       if (next.has(row.path)) next.delete(row.path)
@@ -514,10 +639,34 @@ export function FileTree({
   }
 
   const [deleting, setDeleting] = useState<Deleting | null>(null)
+  const trashWithoutConfirm = async (outer: string[]) => {
+    const outcome = await deleteEntries(projectPath, outer, false, targetHostId)
+    if (outcome === 'no-trash') {
+      setDeleting({ paths: outer, permanently: true, unsaved: [] })
+      return
+    }
+    if (outcome !== 'done') return
+    setSelected(NO_PATHS)
+    const trash = t(
+      isMac ? 'tree.trash.mac' : isWindows ? 'tree.trash.windows' : 'tree.trash.linux',
+    )
+    toast(
+      outer.length === 1
+        ? t('tree.movedToTrashOne', { name: nameOf(outer[0]!), trash })
+        : t('tree.movedToTrashMany', { count: outer.length, trash }),
+      undefined,
+      { icon: Delete02Icon },
+    )
+  }
   const askDelete = (paths: string[]) => {
     if (paths.length === 0) return
     const outer = outermost(paths)
-    setDeleting({ paths: outer, permanently: false, unsaved: unsavedUnder(projectPath, outer) })
+    const unsaved = unsavedUnder(projectPath, outer)
+    if (unsaved.length > 0) {
+      setDeleting({ paths: outer, permanently: false, unsaved })
+      return
+    }
+    void trashWithoutConfirm(outer)
   }
   const answerDelete = async (confirmed: boolean) => {
     const asked = deleting
@@ -540,7 +689,7 @@ export function FileTree({
     })
     setExpanded(new Set([...open, ...paths.flatMap((path) => foldersAbove(path))]))
     choose(paths)
-    setFocusPath(paths[0]!)
+    requestFocusPath(paths[0]!)
   }
 
   /** What went where when `paths` moved into `folder` and arrived as `arrived`. */
@@ -565,7 +714,7 @@ export function FileTree({
       // A long upload leaves the focus where the user went meanwhile.
       const active = document.activeElement
       if (!active || active === document.body || box.current?.contains(active)) {
-        setFocusPath(arrived[0]!)
+        requestFocusPath(arrived[0]!)
       }
     })
 
@@ -598,7 +747,10 @@ export function FileTree({
   }
   const fileDrop = useUploadDrop(folderAt, upload)
 
-  const reveal = (path: string) => showFileInManager(hostFilePath(projectPath, path))
+  const reveal = (path: string) => {
+    const target = toLocalDesktopPath(hostFilePath(projectPath, path), projectPath)
+    if (target) showFileInManager(target)
+  }
 
   const mention = (paths: string[]) => {
     if (!composerTarget) return
@@ -620,33 +772,31 @@ export function FileTree({
       box.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
       return
     }
+    const target = resolveTreeEditTarget(typed, current)
     if (current.kind === 'new') {
-      const target = typedPath(typed, current.folder)
-      if (!target || 'problem' in target) return
+      if (target.kind !== 'path') return
       if (await createEntry(projectPath, target.path, current.type)) {
         showPaths([target.path])
         if (current.type === 'file') onOpenFile?.()
       }
       return
     }
-    const target = typedPath(typed, folderOf(current.path))
-    if (!target || 'problem' in target || target.path === current.path) {
-      setFocusPath(current.path)
+    if (target.kind !== 'path') {
+      requestFocusPath(current.path)
       return
     }
-    if (await renameEntry(projectPath, current.path, target.path)) {
+    if (await renameEntry(projectPath, current.path, target.path, targetHostId)) {
       showPaths([target.path], [{ from: current.path, to: target.path }])
-    } else setFocusPath(current.path)
+    } else requestFocusPath(current.path)
   }
 
   /** Why a typed name cannot be used, as the field says while it is typed. */
   const nameProblem = (typed: string): string | null => {
-    const folder =
-      edit?.kind === 'new' ? edit.folder : edit?.kind === 'rename' ? folderOf(edit.path) : ''
-    const target = typedPath(typed, folder)
-    if (!target) return null
-    if ('problem' in target) return t('tree.nameInvalid')
-    const own = edit?.kind === 'rename' ? edit.path : null
+    if (!edit) return null
+    const target = resolveTreeEditTarget(typed, edit)
+    if (target.kind === 'invalid') return t('tree.nameInvalid')
+    if (target.kind !== 'path') return null
+    const own = edit.kind === 'rename' ? edit.path : null
     // Only a change of case names the row itself, which the host renames.
     if (own !== null && target.path.toLowerCase() === own.toLowerCase()) return null
     const parentEntry = index.get(folderOf(target.path))
@@ -806,7 +956,7 @@ export function FileTree({
     const copy = !!(event.nativeEvent as globalThis.MouseEvent | undefined)?.altKey
     if (copy) void copyEntries(projectPath, paths, folder).then((copies) => showPaths(copies))
     else {
-      void moveEntries(projectPath, paths, folder).then((arrived) =>
+      void moveEntries(projectPath, paths, folder, targetHostId).then((arrived) =>
         showPaths(arrived, movesOf(paths, folder, arrived)),
       )
     }
@@ -853,20 +1003,14 @@ export function FileTree({
           onKeyDown={onKeyDown}
           {...fileDrop.handlers}
         >
+          <TruncatedListNotice truncated={effectiveFiles.truncated} />
           {rows.length === 0 ? (
             <p className="kp-tree__note">{t('browser.empty')}</p>
           ) : (
             <VirtualRows
               count={rows.length}
-              scrollTo={
-                focusIndex >= 0
-                  ? focusIndex
-                  : scrollFolderIndex >= 0
-                    ? scrollFolderIndex
-                    : openIndex < 0
-                      ? null
-                      : openIndex
-              }
+              scrollTo={scrollTo}
+              scrollKey={scrollKey}
               className="kp-tree__rows"
               initialScroll={initialScroll}
               onScrollTop={(scroll) => {
@@ -909,7 +1053,9 @@ export function FileTree({
                       onSelect={() => {
                         hover.clear()
                         setSelected(NO_PATHS)
-                        setExternalNoticeOpen(true)
+                        void explainFolderLink(projectPath, projectPath, row.path).then(
+                          (explained) => !explained && setExternalNoticeOpen(true),
+                        )
                       }}
                       onFocus={() => onRowFocus(row)}
                     />
@@ -923,9 +1069,9 @@ export function FileTree({
                     open={expanded.has(row.path)}
                     ignored={dimmed(row.path)}
                     loading={row.folder && reads[row.path]?.status === 'loading'}
-                    current={row.path === openPath}
+                    current={row.path === openRelativePath}
                     chosen={selected.has(row.path)}
-                    cut={[...cut].some((path) => isWithin(row.path, path))}
+                    cut={cutPaths.some((path) => isWithin(row.path, path))}
                     drop={dropping !== null && dropping !== '' && isWithin(row.path, dropping)}
                     change={row.folder ? undefined : changes.get(row.path)}
                     reviewCount={row.folder ? 0 : (reviewCounts?.get(row.path) ?? 0)}
@@ -1167,17 +1313,21 @@ function TreeItem({
   onPointerDown?: () => void
   onFocus: () => void
 }) {
-  const drag = useDraggable({ id: `file:${row.path}`, data: { path: row.path } })
-  const target = useDroppable({
-    id: `into:${row.path}`,
-    data: { folder: row.folder ? row.path : folderOf(row.path) },
-  })
+  const dragData = useMemo(() => ({ path: row.path }), [row.path])
+  const dropFolder = row.folder ? row.path : folderOf(row.path)
+  const dropData = useMemo(() => ({ folder: dropFolder }), [dropFolder])
+  const { ref: dragRef } = useDraggable({ id: `file:${row.path}`, data: dragData })
+  const { ref: targetRef } = useDroppable({ id: `into:${row.path}`, data: dropData })
+  const setRefs = useCallback(
+    (element: HTMLButtonElement | null) => {
+      dragRef(element)
+      targetRef(element)
+    },
+    [dragRef, targetRef],
+  )
   return (
     <button
-      ref={(element) => {
-        drag.ref(element)
-        target.ref(element)
-      }}
+      ref={setRefs}
       type="button"
       title={row.path}
       tabIndex={tabIndex}
@@ -1188,6 +1338,7 @@ function TreeItem({
       onPointerDown={onPointerDown}
       onFocus={onFocus}
       role="treeitem"
+      data-kettu-slot="file-tree-row"
       aria-level={row.depth + 1}
       aria-selected={chosen}
       aria-expanded={row.folder ? open : undefined}

@@ -26,6 +26,9 @@ import type {
   SshAddress,
   SshManageAction,
   SshManageResult,
+  WslStartupMode,
+  WslManageAction,
+  WslManageResult,
 } from '@shared/remote/hosts'
 import type { PairingPayload } from '@shared/remote/pairing'
 import type { PathTimes } from '@shared/remote/paths'
@@ -44,6 +47,9 @@ import type { ClientDataLane, OpenDataStreamOptions, OpenedDataStream } from './
 import type { Connect, RelayRoute } from './dial'
 import type { SshDevice, SshProgram, SshRun, SshSetupReport } from './ssh'
 import { createClientParts, type ClientParts } from './client/parts'
+import type { WslProgram, WslKeepalive, WslRun, WslSetupReport } from './wsl'
+import type { ClientCore } from './client/core'
+import type { HostRouteInfo } from './client/data-lanes'
 
 export { dataLaneRelayPolicy, disallowsMainOfficialRelay } from './client/data-lanes'
 export { FAILBACK_COOLDOWN_MS } from './client/host-link'
@@ -61,11 +67,17 @@ export class HostClient {
   readonly connect: Connect
   readonly timeoutMs: number
   readonly sshTimeoutMs: number
+  readonly wslTimeoutMs: number
+  readonly wslKeepaliveStopTimeoutMs: number
+  readonly wslProbeIntervalMs: number
+  readonly wslColdStartProbes: number
   readonly ssh: SshProgram
+  readonly wsl: WslProgram
   readonly installScript: (version: string, signal: AbortSignal) => Promise<string>
   readonly installPlan: (
     version: string,
     signal: AbortSignal,
+    options?: { noService?: boolean },
   ) => Promise<{ script: string; checksums?: string }>
   readonly relayInstall: (params: {
     address: SshAddress
@@ -74,6 +86,7 @@ export class HostClient {
     checksums?: string
     signal: AbortSignal
   }) => Promise<SshRun | null>
+  readonly relayWslInstall: ClientCore['relayWslInstall']
   readonly retryDelay: (failures: number) => number
   private readonly parts: ClientParts
 
@@ -83,10 +96,16 @@ export class HostClient {
     this.connect = core.connect
     this.timeoutMs = core.timeoutMs
     this.sshTimeoutMs = core.sshTimeoutMs
+    this.wslTimeoutMs = core.wslTimeoutMs
+    this.wslKeepaliveStopTimeoutMs = core.wslKeepaliveStopTimeoutMs
+    this.wslProbeIntervalMs = core.wslProbeIntervalMs
+    this.wslColdStartProbes = core.wslColdStartProbes
     this.ssh = core.ssh
+    this.wsl = core.wsl
     this.installScript = core.installScript
     this.installPlan = core.installPlan
     this.relayInstall = core.relayInstall
+    this.relayWslInstall = core.relayWslInstall
     this.retryDelay = core.retryDelay
   }
 
@@ -401,13 +420,7 @@ export class HostClient {
     return this.parts.dataLanes.openDataStreamWithLane(hostId, target, meta, options)
   }
 
-  hostRouteInfo(hostId: string): {
-    online: boolean
-    supportsDataLane: boolean
-    supportsP2p: boolean
-    onOfficialRelay: boolean
-    onBlockedRdRelay: boolean
-  } {
+  hostRouteInfo(hostId: string): HostRouteInfo {
     return this.parts.hosts.hostRouteInfo(hostId)
   }
 
@@ -443,11 +456,55 @@ export class HostClient {
     return this.parts.lifecycle.stop()
   }
 
-  adopt(host: KnownHost, session: HostSession): HostStatus {
-    return this.parts.hosts.adopt(host, session)
+  adopt(host: KnownHost, session: HostSession, wslKeepalive?: WslKeepalive | null): HostStatus {
+    return this.parts.hosts.adopt(host, session, wslKeepalive)
   }
 
   ended(pairing: { pairId: number }): void {
     this.parts.pairings.ended(pairing)
+  }
+
+  disconnect(id: string): boolean {
+    return this.parts.hosts.disconnect(id)
+  }
+
+  setWslStartup(id: string, startup: WslStartupMode): void {
+    this.parts.hosts.setWslStartup(id, startup)
+  }
+
+  stopWslKeepalive(id: string, timeoutMs?: number): Promise<void> {
+    return this.parts.hosts.stopWslKeepalive(id, timeoutMs)
+  }
+
+  disconnectWsl(id: string): void {
+    this.parts.hosts.disconnectWsl(id)
+  }
+
+  wakeWsl(id: string, options?: { forceRestartKeepalive?: boolean }): Promise<void> {
+    return this.parts.hosts.wakeWsl(id, options)
+  }
+
+  endWslMaintenance(id: string, token: symbol | null, options?: { resume?: boolean }): void {
+    this.parts.hosts.endWslMaintenance(id, token, options)
+  }
+
+  beginWslMaintenance(id: string): symbol | null {
+    return this.parts.hosts.beginWslMaintenance(id)
+  }
+
+  manageWsl(id: string, action: WslManageAction): Promise<WslManageResult> {
+    return this.parts.hosts.manageWsl(id, action)
+  }
+
+  wslSetup(
+    distro: string,
+    device: SshDevice | null,
+    signal: AbortSignal,
+  ): Promise<{ run: WslRun; report: WslSetupReport } | null> {
+    return this.parts.hosts.wslSetup(distro, device, signal)
+  }
+
+  addWsl(pairId: number, distro: string, startup: WslStartupMode, model: string): void {
+    this.parts.pairings.addWsl(pairId, distro, startup, model)
   }
 }

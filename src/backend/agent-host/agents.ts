@@ -20,6 +20,7 @@ import type {
   McpStatus,
   PlanLimit,
   ResetSpendCode,
+  OptionsRefresh,
 } from '@shared/agent-host'
 import type { AgentProcess } from '@shared/host-control'
 import type { HostSettings } from '@shared/settings'
@@ -46,6 +47,8 @@ import type {
 import type { ToolListing } from './turns/tool-gateway'
 import type { AgentCore } from './agent-manager/core'
 import { createAgentParts, type AgentParts } from './agent-manager/parts'
+import { QUIT_REASON } from './system/process-tree'
+import type { AgentDefinition } from './catalog'
 
 export {
   type AgentLauncher,
@@ -56,17 +59,19 @@ export {
   type CachedAgentUsageSnapshot,
   processLauncher,
 } from './agent-manager/deps'
-export { agentError } from './agent-manager/agent-error'
+export { agentError } from './agent-manager/errors'
 
 /** Each method is explained where a part implements it. */
 export class AgentManager {
   private readonly core: AgentCore
   private readonly parts: AgentParts
+  readonly refusedLightModels: AgentParts['refusedLightModels']
 
   constructor(deps: AgentManagerDeps) {
     const { core, parts } = createAgentParts(deps)
     this.core = core
     this.parts = parts
+    this.refusedLightModels = this.parts.refusedLightModels
     this.parts.roster.syncAgents(deps.settings().addedAgents, deps.settings().agents)
   }
 
@@ -252,6 +257,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.core.stopped = true
+    for (const slot of this.core.slots.values()) slot.launchAbort?.abort(QUIT_REASON)
     this.parts.antigravity.shutdown()
     const checking = this.parts.updateChecks.shutdown()
     this.parts.versions.shutdown()
@@ -318,8 +324,8 @@ export class AgentManager {
     return this.parts.options.readConfig(agentId, folder)
   }
 
-  readFirstOptions(agentId: AgentId): Promise<void> {
-    return this.parts.options.readFirstOptions(agentId)
+  readFirstOptions(agentId: AgentId, force = false): Promise<void> {
+    return this.parts.options.readFirstOptions(agentId, force)
   }
 
   hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
@@ -373,7 +379,7 @@ export class AgentManager {
     return this.parts.providers.providerAction(input)
   }
 
-  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
     this.parts.signIn.authRequired(agentId, options)
   }
 
@@ -556,5 +562,60 @@ export class AgentManager {
 
   refreshProviderStates(agentId?: AgentId): void {
     this.parts.limits.refreshProviderStates(agentId)
+  }
+
+  onProxyRecovered(info: { scope: 'global' | 'agent'; affectedAgents: AgentId[] }): void {
+    this.parts.providers.onProxyRecovered(info)
+  }
+
+  checkProxyUnreachable(agentId: AgentId, error?: unknown): Promise<boolean> {
+    return this.parts.providers.checkProxyUnreachable(agentId, error)
+  }
+
+  noteNetworkError(agentId: AgentId, error: unknown): void {
+    this.parts.providers.noteNetworkError(agentId, error)
+  }
+
+  isProxyUnreachable(agentId: AgentId): boolean {
+    return this.parts.providers.isProxyUnreachable(agentId)
+  }
+
+  refreshOptions(agentId: AgentId): Promise<OptionsRefresh> {
+    return this.parts.options.refreshOptions(agentId)
+  }
+
+  checkSharedAccount(agentId: AgentId, accept?: string): Promise<string | null> {
+    return this.parts.limitReads.checkSharedAccount(agentId, accept)
+  }
+
+  noteCursorLimitRejected(agentId: AgentId, now = Date.now()): void {
+    this.parts.limits.noteCursorLimitRejected(agentId, now)
+  }
+
+  noteCursorTurnSucceeded(
+    agentId: AgentId,
+    details: { model?: ConfigOption; turnStartedAt: number; now?: number },
+  ): void {
+    this.parts.limits.noteCursorTurnSucceeded(agentId, details)
+  }
+
+  probeUnresponsive(agentId: AgentId, reason: string): Promise<boolean> {
+    return this.parts.idle.probeUnresponsive(agentId, reason)
+  }
+
+  removePluginAgent(agentId: AgentId): Promise<void> {
+    return this.parts.roster.removePluginAgent(agentId)
+  }
+
+  addPluginAgent(agentId: AgentId, def: AgentDefinition): Promise<AgentStatus> {
+    return this.parts.roster.addPluginAgent(agentId, def)
+  }
+
+  startsAs(agentId: AgentId, def: AgentDefinition): boolean {
+    return this.parts.roster.startsAs(agentId, def)
+  }
+
+  pluginAgents(): AgentId[] {
+    return this.parts.roster.pluginAgents()
   }
 }

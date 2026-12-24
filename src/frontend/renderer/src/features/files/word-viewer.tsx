@@ -283,7 +283,7 @@ export default function WordStage({
       data-file-find={viewKey}
     >
       <div ref={scroll} tabIndex={0} role="group" aria-label={name} className="kp-word__scroll">
-        <div ref={host} />
+        <div ref={host} data-shadow-pages="" />
       </div>
       {!ready && (
         <div className="absolute inset-0 bg-surface">

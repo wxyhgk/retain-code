@@ -2,7 +2,6 @@
 // becomes of it when the agent's providers change, and the lease of the bridge that serves it.
 
 import {
-  buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   resolveProviderRoute,
@@ -30,13 +29,17 @@ import { managedProviderKey } from '../providers/backup'
 import type { AgentProvidersChangeMeta, PreparedSessionProviderLaunch } from '../providers/manager'
 import { modelOf } from '../session-updates'
 import type { SessionRecord } from '../storage'
-import { RECOVERED_CARRY_ID } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { canSend } from './records'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { RECOVERED_CARRY_ID } from './fork-values'
+import { canSend } from './agent-tasks'
+import { busyError } from './notices'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
+import { providerName, providerLine } from './provider-line'
+import type { SessionManager } from '../sessions'
+import { BRIDGE_ORIGIN_CHANGED_REASON } from './constants'
 
 export class SessionProviders {
   constructor(
@@ -47,12 +50,17 @@ export class SessionProviders {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'activity'
+      | 'botAccess'
       | 'config'
       | 'connection'
+      | 'failures'
       | 'prepared'
       | 'promptPrefixes'
+      | 'providerEfforts'
       | 'release'
       | 'switching'
+      | 'userActions'
       | 'worktrees'
     >,
   ) {}
@@ -201,7 +209,19 @@ export class SessionProviders {
     config: AgentProvidersConfig,
     meta?: AgentProvidersChangeMeta,
   ): void {
-    if (harnessOf(agentId) !== 'claude-code') return
+    this.deps.options?.purgeSyntheticModels(agentId)
+    const defaultSelectionOnly = meta?.defaultSelectionOnly === true
+    if (harnessOf(agentId) !== 'claude-code') {
+      if (meta?.providerDefinitionChanged === true) {
+        void this.parts.prepared.dropPreparedFor(
+          agentId,
+          (live) => live.record.provider !== undefined,
+        )
+      } else if (!defaultSelectionOnly) {
+        void this.parts.prepared.dropPreparedFor(agentId)
+      }
+      return
+    }
     if (meta?.providerDefinitionChanged === true) {
       // A bound provider definition changed: drop only prepared sessions using a custom provider.
       void this.parts.prepared.dropPreparedFor(
@@ -210,7 +230,6 @@ export class SessionProviders {
       )
       return
     }
-    const defaultSelectionOnly = meta?.defaultSelectionOnly === true
     const shouldClear = config.bindings.length === 0 || !this.shouldIsolateOfficialClaude(agentId)
     if (!shouldClear) {
       if (!defaultSelectionOnly) {
@@ -313,7 +332,7 @@ export class SessionProviders {
    * provider-backed session, returning `null` when empty, a placeholder sentinel (such as Claude
    * Code's `'default'`), or explicitly prefixed with another provider namespace.
    */
-  private providerModelFromConfig(
+  providerModelFromConfig(
     record: Pick<SessionRecord, 'agentId' | 'provider'>,
     config: readonly ConfigOption[],
   ): string | null {
@@ -428,7 +447,13 @@ export class SessionProviders {
     if (decodedFromOption) {
       return { provider: decodedFromOption, explicitOfficial: false, options: cleanOptions }
     }
-    const def = cfg?.defaultSelection
+    // A provider whose models the user unticked is no default: only an explicit choice names it.
+    const cleared = (providerId: string): boolean =>
+      this.deps.agentProviders?.isProviderClearedSync?.(providerId) === true
+    const def =
+      cfg?.defaultSelection?.kind === 'provider' && cleared(cfg.defaultSelection.providerId)
+        ? undefined
+        : cfg?.defaultSelection
     if (def?.kind === 'provider') {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
       const model = def.model?.trim() || binding?.mainModel?.trim() || ''
@@ -453,10 +478,13 @@ export class SessionProviders {
       const picked =
         this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
         (() => {
-          const binding = cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
-          return binding
-            ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
-            : null
+          const offering = cfg.bindings.filter((b) => !cleared(b.providerId))
+          const binding = offering.find((b) => Boolean(b.mainModel?.trim())) ?? offering[0]
+          if (binding) {
+            return { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
+          }
+          // Naming no model makes the start fail with the reason instead of using an unticked one.
+          return { providerId: cfg.bindings[0]!.providerId, model: '' }
         })()
       if (picked) {
         const matched = bareModelFromOption
@@ -488,8 +516,8 @@ export class SessionProviders {
         const picked =
           this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
           (() => {
-            const binding =
-              cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
+            const offering = cfg.bindings.filter((b) => !cleared(b.providerId))
+            const binding = offering.find((b) => Boolean(b.mainModel?.trim())) ?? offering[0]
             return binding
               ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
               : null
@@ -635,6 +663,7 @@ export class SessionProviders {
       return null
     }
 
+    if (record.folderMoved) return null
     // Session explicitly targets a different model_provider than the persisted thread.
     // Codex 0.174+ forbids changing model_provider on thread/resume, so start a fresh thread
     // under the target provider and carry Kettu's stored conversation into the next turn.
@@ -738,45 +767,15 @@ export class SessionProviders {
       delete live.record.cache
       live.lastCacheSample = null
     }
-    let nextConfig: ConfigOption[] | undefined
-    if (provider) {
-      const providerRecord = await this.deps.agentProviders?.getProvider(provider.providerId)
-      const modelMeta = providerRecord?.models.find((m) => m.id === provider.model) ?? null
-      const curConfig = live.thread.session.config
-      const prevEffort = curConfig.find((o) => o.category === 'thought_level')
-      const prevEffortVal = typeof prevEffort?.value === 'string' ? prevEffort.value : null
-      const cachedKnownLevel =
-        modelMeta?.reasoning !== false && !modelMeta?.reasoningLevels?.length
-          ? this.deps.options?.get(live.record.agentId)?.levels?.[provider.model]
-          : undefined
-      const nextEffort =
-        cachedKnownLevel && cachedKnownLevel.type === 'select' && cachedKnownLevel.choices?.length
-          ? {
-              ...cachedKnownLevel,
-              value:
-                (prevEffortVal && cachedKnownLevel.choices.some((c) => c.value === prevEffortVal)
-                  ? prevEffortVal
-                  : cachedKnownLevel.value) ?? cachedKnownLevel.choices[0]!.value,
-            }
-          : buildProviderEffortOption(harnessOf(live.record.agentId), modelMeta, prevEffortVal)
-      if (nextEffort) {
-        const idx = curConfig.findIndex((o) => o.category === 'thought_level')
-        if (idx >= 0) {
-          nextConfig = curConfig.map((o, i) => (i === idx ? nextEffort : o))
-        } else {
-          const modelIdx = curConfig.findIndex((o) => o.category === 'model')
-          const insertAt = modelIdx >= 0 ? modelIdx + 1 : curConfig.length
-          nextConfig = [...curConfig.slice(0, insertAt), nextEffort, ...curConfig.slice(insertAt)]
-        }
-      } else if (modelMeta?.reasoning === false && prevEffort) {
-        nextConfig = curConfig.filter((o) => o.category !== 'thought_level')
-      }
-    }
+    const nextConfig = provider
+      ? await this.parts.providerEfforts.switched(live, provider)
+      : undefined
     const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
     if (modelChanged) {
       live.contextRevision++
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
     }
     this.core.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
@@ -787,6 +786,12 @@ export class SessionProviders {
         ? { context: { key: '', breakdown: null, loading: false, error: null } }
         : {}),
     })
+    if (hasTurns && prevPid !== nextPid) {
+      const name = providerName(this.deps.agentProviders, provider)
+      const agent = this.deps.agents.name(live.record.agentId)
+      const id = this.core.nextId(live)
+      this.core.emit(live, [providerLine(live.thread, id, provider, name ?? agent)])
+    }
     this.core.save(live)
     this.core.touch(live.id)
 
@@ -803,11 +808,14 @@ export class SessionProviders {
         this.core.save(live)
       }
       if (provider && live.connection && prev?.model !== provider.model) {
-        const sameWireProtocol =
-          !prev?.protocol || !provider.protocol || prev.protocol === provider.protocol
+        // Codex keeps the context window a thread was opened with, and Claude Code the effort levels.
+        const staysOpen =
+          harnessOf(live.record.agentId) !== 'codex' &&
+          this.parts.providerEfforts.covers(live, provider) &&
+          (!prev?.protocol || !provider.protocol || prev.protocol === provider.protocol)
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
-        if (sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
+        if (staysOpen && modelOpt && isValueOf(modelOpt, provider.model)) {
           appliedInPlace = await this.parts.config
             .setConfigOptionInternal(live.id, modelOpt.id, provider.model, {
               remember: false,
@@ -821,7 +829,8 @@ export class SessionProviders {
         // When a custom provider model is absent from the live option list, switches wire
         // protocol, or fails in-place switching, disconnect so the next turn relaunches with
         // the updated providerLaunch config.
-        if (!appliedInPlace && live.connection) {
+        if (appliedInPlace) this.parts.providerEfforts.starting(live)
+        else if (live.connection) {
           await this.parts.switching.letGo(live)
           if (live.thread.session.status !== 'closed') {
             this.core.update(live, { status: 'closed' })
@@ -859,6 +868,8 @@ export class SessionProviders {
       await this.parts.switching.letGo(live)
       if (!live.record.imported || hasTurns) {
         live.record.acpSessionId = ''
+        delete live.record.codexStuckCompactionModel
+        live.codexLastCompletedModel = null
         this.parts.promptPrefixes.clearPromptPrefix(live.record)
         if (hasTurns) {
           live.record.carry = live.record.carry
@@ -906,11 +917,19 @@ export class SessionProviders {
    * - 会话运行中：支持同服务商换模型与同协议服务商预约，在当前回合结束后、出队执行排队消息前自动生效；
    * - 跨协议或跨官方订阅边界的切换必须走 `switchAgent({ provider })` 交接新建原生会话，运行中明确报错拦截。
    */
-  async setProvider(
+  setProvider(
+    ...args: Parameters<SessionManager['setProviderNow']>
+  ): Promise<SessionProviderSwitchResult> {
+    return this.parts.userActions.during(args[0], () => this.setProviderNow(...args))
+  }
+
+  async setProviderNow(
     sessionId: string,
     provider: SessionProviderView | null,
     sameProtocol = false,
   ): Promise<SessionProviderSwitchResult> {
+    const pendingConfig = this.parts.config.configQueues.get(sessionId)
+    if (pendingConfig) await pendingConfig
     const live = await this.parts.release.revive(sessionId)
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
@@ -934,7 +953,17 @@ export class SessionProviders {
       const prev = live.record.provider ?? null
       // 切回当前会话原本生效的服务商与模型时，取消运行中预约态。
       if (sameSessionProvider(prev, provider)) {
+        const hadPendingProvider =
+          live.pendingProviderSwitch !== null || Boolean(live.thread.session.pendingProvider)
         live.pendingProviderSwitch = null
+        // Canceling a deferred switch back to a third-party provider (or undoing a pending
+        // provider switch) must also clear any companion pending native model/effort switch so
+        // turn-end does not write it onto the live session.
+        if ((provider !== null || hadPendingProvider) && live.pendingModelSwitch !== null) {
+          const baseThought = live.pendingModelSwitch.baseThoughtLevel
+          live.pendingModelSwitch = null
+          this.parts.switching.syncPendingModelView(live, baseThought)
+        }
         if (live.thread.session.pendingProvider) {
           this.core.update(live, { pendingProvider: null })
         }
@@ -986,14 +1015,60 @@ export class SessionProviders {
   adoptBridgeLease(live: Live, launch?: SessionProviderLaunchSpec): void {
     const nextLease = launch?.bridgeLease ?? null
     if (live.bridgeLease && live.bridgeLease.token !== nextLease?.token) {
+      live.bridgeOriginUnsub?.()
+      live.bridgeOriginUnsub = null
       live.bridgeLease.release()
     }
     live.bridgeLease = nextLease
     live.lastBridgeToken = nextLease?.token ?? null
+    if (!nextLease) {
+      live.bridgeOriginUnsub?.()
+      live.bridgeOriginUnsub = null
+      return
+    }
+    live.bridgeOriginUnsub?.()
+    live.bridgeOriginUnsub =
+      nextLease.onOriginChange?.((nextOrigin, previousOrigin) => {
+        this.handleBridgeOriginChanged(live, nextOrigin, previousOrigin)
+      }) ?? null
+    if (nextLease.launchOrigin && nextLease.origin && nextLease.origin !== nextLease.launchOrigin) {
+      this.handleBridgeOriginChanged(live, nextLease.origin, nextLease.launchOrigin)
+    }
+  }
+
+  /** Refreshes a live session whose active bridge lease moved to a new loopback origin. */
+  private handleBridgeOriginChanged(live: Live, nextOrigin: string, previousOrigin: string): void {
+    if (live.closing || live.removing || this.core.live.get(live.id) !== live) return
+    if (!live.connection && !live.opening && !live.attaching && !live.bridgeLease) return
+    if (!this.parts.failures.canReopen(live)) return
+    this.deps.diagnostics.log(
+      'info',
+      `Session ${live.id} (${live.record.agentId}): protocol bridge origin changed from ${previousOrigin} to ${nextOrigin}; refreshing session connection`,
+    )
+    const canDetachNow =
+      !live.turn &&
+      !live.agentTurn &&
+      !live.opening &&
+      !live.attaching &&
+      !live.rewinding &&
+      !live.handoff &&
+      !live.background &&
+      live.scheduled === 0 &&
+      live.promptSubmitHolds === 0 &&
+      this.parts.botAccess.waitingCountOf(live) === 0 &&
+      this.parts.activity.workingSubagents(live).length === 0 &&
+      !live.prepared?.adopting
+    if (canDetachNow && live.connection) {
+      void this.parts.failures.detachStale(live)
+      return
+    }
+    live.releaseAfterIdle = BRIDGE_ORIGIN_CHANGED_REASON
   }
 
   /** Releases the live session's active bridge token lease while keeping lastBridgeToken for error lookup. */
   releaseLiveBridgeLease(live: Live): void {
+    live.bridgeOriginUnsub?.()
+    live.bridgeOriginUnsub = null
     if (!live.bridgeLease) return
     live.bridgeLease.release()
     live.bridgeLease = null

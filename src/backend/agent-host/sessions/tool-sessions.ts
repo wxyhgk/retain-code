@@ -1,7 +1,12 @@
 // What the session tools read and change, under the calling session's id and rights: which sessions
 // it sees, the mode it may give or use, and what it may archive once the work there is done.
 
-import type { RemoteSessionInspect } from '@shared/host-dispatch'
+import {
+  type RemoteSessionInspect,
+  STEP_PATHS_TIMEOUT_MS,
+  type RemoteStepPaths,
+  type RemoteSessionPermission,
+} from '@shared/host-dispatch'
 import {
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
@@ -34,17 +39,29 @@ import {
   starterRank,
   type ModeRank,
   type StartedScope,
+  FULL_ACCESS_RANK,
+  isUnrankedFullAccessMode,
 } from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { chosenConfig, isSyntheticOnlyConfig, modeOptionId } from './option-values'
-import { isExternalBotSource } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { effectiveRecordTitle } from './titles'
 import { isFullAccessMode } from '@shared/agents'
-import { FULL_ACCESS_RANK } from '../turns/started-mode'
+import { chosenConfig, isSyntheticOnlyConfig, modeOptionId } from './config-values'
+import { isExternalBotSource } from './bot-session-values'
+import { recordStepFiles, stepFilesOutside } from '../workflow/step-paths'
+import { workDir } from './worktree-records'
+import { MAX_OUTSIDE_LISTED } from '@shared/workflow'
+import { type AccessTier, type GateAction, type GateDecision, gateFor } from '../permission-gates'
+import { pluginOfCaller } from '@shared/plugin-caller'
+import {
+  grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
+  minGrantLevel,
+  scopeLevelOf,
+} from '@shared/bot-grants'
+import { hasReadableStoredThread } from './stored-entries'
 
 export class ToolSessions {
   constructor(
@@ -53,19 +70,25 @@ export class ToolSessions {
       | 'agents'
       | 'botChatLevel'
       | 'botMainScope'
+      | 'botWorkPermission'
+      | 'cards'
       | 'diagnostics'
       | 'options'
       | 'platform'
       | 'settings'
+      | 'stepGit'
       | 'threads'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
+      | 'botAccess'
       | 'botSessions'
       | 'checkpoints'
       | 'interSession'
+      | 'outsideTurns'
+      | 'ownerTurns'
       | 'pages'
       | 'prompts'
       | 'release'
@@ -90,12 +113,14 @@ export class ToolSessions {
         ? record.worktree
         : null
     const error = this.parts.summaries.sessionErrorForTool(record, live)
+    const waitingRequests = this.parts.summaries.waitingRequestsOf(record, live)
+    const stillRunning = live ? this.parts.activity.stillRunning(live) : null
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
       title:
         record.customTitle ??
-        effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
+        this.core.effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
       ...(live?.thread.session.status === 'running' &&
@@ -103,6 +128,8 @@ export class ToolSessions {
       live.thread.session.modelWait
         ? { modelWait: live.thread.session.modelWait }
         : {}),
+      ...(waitingRequests > 0 ? { waitingRequests } : {}),
+      ...(stillRunning ? { stillRunning } : {}),
       ...(error ? { error } : {}),
       ...(worktreeGone ? { worktreeGone: true as const } : {}),
       ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -112,6 +139,7 @@ export class ToolSessions {
       parentId: record.parentId,
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.core.isArchived(record),
+      pinned: record.pinnedAt !== undefined,
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(this.parts.worktrees.isScratchRecord(record) ? { scratch: true } : {}),
@@ -120,9 +148,7 @@ export class ToolSessions {
       ...(record.origin === 'bot_work'
         ? { botVisibility: this.parts.botSessions.botWorkVisibilityOf(record) }
         : {}),
-      ...(record.origin === 'routine'
-        ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
-        : {}),
+      ...this.parts.ownerTurns.toolFields(record, live),
     }
   }
 
@@ -169,14 +195,73 @@ export class ToolSessions {
       this.toolMode(sessionId),
       this.toolChoices(sessionId),
     ])
+    const permission = this.toolPermission(sessionId)
     const summary = this.parts.summaries.summary(sessionId)
+    const runningWork = this.parts.activity.runningWork([sessionId])
     return {
       summary,
       lastReply,
       mode,
+      ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
+      outside: this.parts.botSessions.turnOrigin(sessionId) === 'outside',
+      ...(runningWork.length > 0 ? { runningWork } : {}),
     }
+  }
+
+  /** Records the files a step with `allowedPaths` starts from, where its folder is in Git. */
+  async recordStepBase(record: SessionRecord): Promise<void> {
+    delete record.stepPathBase
+    const git = this.deps.stepGit
+    if (!git) return
+    try {
+      const base = await recordStepFiles(
+        git,
+        workDir(record),
+        record.worktree ?? null,
+        AbortSignal.timeout(STEP_PATHS_TIMEOUT_MS),
+      )
+      if (base) record.stepPathBase = base
+    } catch (error) {
+      throw new HostError('git_error', (error as Error).message)
+    }
+  }
+
+  /** Records them again for the next round of a paired computer's step in the same session. */
+  async recordStepPaths(sessionId: string): Promise<{ recorded: boolean }> {
+    const record = this.core.recordOf(sessionId)
+    if (!record.stepAllowedPaths) return { recorded: false }
+    await this.recordStepBase(record)
+    const live = this.core.live.get(sessionId)
+    if (live) this.core.persist(live)
+    else this.core.saveRecord(sessionId)
+    return { recorded: record.stepPathBase !== undefined }
+  }
+
+  /** The files the session's step changed that `allowed` does not cover. */
+  async checkStepPaths(sessionId: string, allowed: readonly string[]): Promise<RemoteStepPaths> {
+    const base = this.core.recordOf(sessionId).stepPathBase
+    const git = this.deps.stepGit
+    if (!base || !git) return { recorded: false, files: [], more: 0, error: null }
+    try {
+      const signal = AbortSignal.timeout(STEP_PATHS_TIMEOUT_MS)
+      const files = await stepFilesOutside(git, base, allowed, new Set(), signal)
+      return {
+        recorded: true,
+        files: files.slice(0, MAX_OUTSIDE_LISTED),
+        more: Math.max(files.length - MAX_OUTSIDE_LISTED, 0),
+        error: null,
+      }
+    } catch (error) {
+      return { recorded: true, files: [], more: 0, error: (error as Error).message || 'git failed' }
+    }
+  }
+
+  /** Live unanswered permission request count for a session (0 when closed or none pending). */
+  permissionCount(sessionId: string): number {
+    if (!this.core.live.has(sessionId)) return 0
+    return this.parts.summaries.summary(sessionId).permissionCount
   }
 
   /** The sessions in the index or in memory that the given session's agent started. */
@@ -186,8 +271,10 @@ export class ToolSessions {
 
   /**
    * Server-authoritative inheritance scope between `callerId` and a target project/host.
-   * Only a verified user-started session on this host targeting the same host and project returns
-   * `'same-scope'`; anything else fails closed to `'cross-scope'`.
+   * Returns `'same-scope'` only when `resolveStarterGrant` authorizes same-scope inheritance
+   * (top-level user sessions, direct human turns in regular user sessions, personal Bot main
+   * chats, or policy-backed task/routine/bot_work sessions); anything else fails closed to
+   * `'cross-scope'`.
    */
   inheritanceScope(
     callerId: string,
@@ -257,15 +344,24 @@ export class ToolSessions {
       if (policy?.level) return workflowPermissionRank(policy.level)
       return liveRank
     }
+    if (liveRank === null && policy?.level && this.policyReplacedByMode(sessionId)) return 1
     if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
+    }
+    if (
+      liveRank === null &&
+      policy?.level &&
+      record.origin === 'user' &&
+      (record.startedBy !== undefined || record.remoteStartedBy !== undefined)
+    ) {
+      return workflowPermissionRank(policy.level)
     }
     return liveRank
   }
 
   /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
-  private savedModeRankOfRecord(record: SessionRecord): {
+  savedModeRankOfRecord(record: SessionRecord): {
     hasMode: boolean
     rank: ModeRank | null
   } {
@@ -328,18 +424,26 @@ export class ToolSessions {
     const saved = record.config
     if (!saved) return false
     const harness = harnessOf(record.agentId)
+    const rawMode = this.storedModeOf(record)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+  }
+
+  /** The permission mode a session's stored options hold, for a session with no live mode yet. */
+  private storedModeOf(record: SessionRecord): string | undefined {
+    const saved = record.config
+    if (!saved) return undefined
     const knownId = modeOptionIdFor(record.agentId)
     const cachedModeId =
       knownId === null
         ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
         : null
-    const rawMode =
+    return (
       (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
       (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
       (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    const planning =
-      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
-    return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+    )
   }
 
   /**
@@ -364,8 +468,7 @@ export class ToolSessions {
 
   /** A session the user started and talks to, outside read-only or plan mode. */
   private ownerSession(sessionId: string): boolean {
-    const live = this.core.live.get(sessionId)
-    const record = live?.record ?? this.core.records.get(sessionId)
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
     if (!record) return false
     const allowed =
       (record.origin === 'user' &&
@@ -374,7 +477,7 @@ export class ToolSessions {
         !record.remoteStartedBy) ||
       this.parts.botSessions.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
-    if (live?.channelTurn || live?.turn?.interSession) return false
+    if (this.parts.botSessions.turnOrigin(sessionId) !== 'owner') return false
     return !this.isReadOnlyOrPlanMode(sessionId)
   }
 
@@ -386,17 +489,9 @@ export class ToolSessions {
    */
   relaxedSurfaceAccess(sessionId: string): boolean {
     if (this.deps.settings().strictPermissions === true) return false
-    const live = this.core.live.get(sessionId)
-    const record = live?.record ?? this.core.records.get(sessionId)
-    if (!record) return false
-    if (record.origin === 'routine') return false
-    if (
-      record.bot &&
-      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
-    ) {
-      return false
-    }
-    if (live?.channelTurn) return false
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (!record || record.origin === 'routine') return false
+    if (this.requiresStrictBrowserOrigins(sessionId)) return false
     return !this.isReadOnlyOrPlanMode(sessionId)
   }
 
@@ -405,35 +500,66 @@ export class ToolSessions {
    * for `sessionId` even when Strict permissions is off (external-channel / webhook Bot sessions).
    */
   requiresStrictBrowserOrigins(sessionId: string): boolean {
-    const live = this.core.live.get(sessionId)
-    const record = live?.record ?? this.core.records.get(sessionId)
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
     if (!record) return true
-    if (live?.channelTurn) return true
-    if (
-      record.bot &&
-      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
-    ) {
-      return true
-    }
-    return false
+    return isExternalBotSource(record.bot?.sourceKind) || this.isChannelTurn(sessionId)
   }
 
-  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
-  sshSessionMode(sessionId: string): {
-    mode: SshSessionMode
-    unattended: boolean
-    agentName: string
-  } {
-    const record = this.core.records.get(sessionId) ?? this.core.live.get(sessionId)?.record
-    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
+  /** Whether the session's turn came through a channel, a webhook or work either handed on. */
+  isChannelTurn(sessionId: string): boolean {
+    const origin = this.parts.botSessions.turnOrigin(sessionId)
+    return origin === 'owner_channel' || origin === 'outside'
+  }
+
+  /**
+   * Whether the user picked an unranked session's mode themselves and it is not Full access, so
+   * the policy the session started with no longer answers for it.
+   */
+  policyReplacedByMode(sessionId: string): boolean {
+    const record = this.core.recordOf(sessionId)
+    if (record.modeChosen !== true || isRanked(harnessOf(record.agentId))) return false
+    const config = this.core.live.get(sessionId)?.thread.session.config ?? []
+    const mode = effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record)
+    return mode === undefined || !isUnrankedFullAccessMode(mode)
+  }
+
+  /**
+   * Whether an unranked session's start policy still holds beside its `mode`: only while the
+   * harness is known to offer no Full access mode, so that Kettu enforces the policy itself, and
+   * the user has not picked a mode. A mode menu Kettu cannot read counts as offering one.
+   */
+  private policyHoldsBesideMode(sessionId: string, mode: string): boolean {
+    if (isUnrankedFullAccessMode(mode)) return true
+    if (this.policyReplacedByMode(sessionId) || isReadOnlyModeValue(mode)) return false
+    const { agentId } = this.core.recordOf(sessionId)
+    // The cached menu too: a harness may leave the mode out of a session's own, as when untrusted.
+    const choices = [
+      ...(this.core.live.get(sessionId)?.thread.session.config ?? []),
+      ...(this.deps.options?.get(agentId)?.config ?? []),
+    ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
+    return choices.length > 0 && !choices.some((choice) => isUnrankedFullAccessMode(choice.value))
+  }
+
+  /**
+   * The session's permission mode on the shared 1..4 scale and whether it plans. A live mode
+   * decides; the policy the session started with stands in only before there is one, or as
+   * `policyHoldsBesideMode` says. Before an attach, a stored plan mode comes first and the stored
+   * mode can only narrow the policy. Null rank when none of them says. A turn someone outside set
+   * off, its helpers included, never has more than that turn's level.
+   */
+  private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
+    const { rank, planning } = this.ownModeRankOf(sessionId)
     const live = this.core.live.get(sessionId)
-    const agentName = this.deps.agents.name(record.agentId)
-    const unattended = record.origin === 'routine'
+    return { rank: this.parts.outsideTurns.capRank(live && this.core.rootOf(live), rank), planning }
+  }
+
+  private ownModeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
+    const record = this.core.recordOf(sessionId)
+    const live = this.core.live.get(sessionId)
     const harness = harnessOf(record.agentId)
     const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
-    if (effective?.planning) return { mode: 'plan', unattended, agentName }
-    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (effective?.planning) return { rank: null, planning: true }
     const liveRank =
       effective !== null
         ? isRanked(harness)
@@ -442,8 +568,99 @@ export class ToolSessions {
             ? FULL_ACCESS_RANK
             : null
         : null
-    const rank: ModeRank | null =
-      liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    const policyRank = policy?.level ? workflowPermissionRank(policy.level) : null
+    const savedMode = effective === null ? this.storedModeOf(record) : undefined
+    // Codex keeps plan apart from its mode. A stored plan also outranks the permission policy.
+    if (
+      effective === null &&
+      (savedMode === 'plan' ||
+        (harness === 'codex' && record.config?.[CODEX_COLLABORATION_OPTION_ID] === 'plan'))
+    ) {
+      return { rank: null, planning: true }
+    }
+    const savedRank =
+      savedMode === undefined
+        ? null
+        : isRanked(harness)
+          ? starterRank(harness, savedMode, false)
+          : isFullAccessMode(savedMode)
+            ? FULL_ACCESS_RANK
+            : null
+    if (effective === null && savedMode === undefined) {
+      return { rank: this.policyReplacedByMode(sessionId) ? null : policyRank, planning: false }
+    }
+    const mode = effective?.value ?? savedMode
+    const holds =
+      isRanked(harness) || (mode !== undefined && this.policyHoldsBesideMode(sessionId, mode))
+    const heldRank = holds ? policyRank : null
+    if (effective !== null) return { rank: liveRank ?? heldRank, planning: false }
+    if (policyRank === null || savedRank === null) {
+      return { rank: savedRank ?? heldRank, planning: false }
+    }
+    return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
+  }
+
+  /**
+   * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` for
+   * Full access; `auto` for a ranked harness's rank 3 mode (Claude Code auto, Codex agent,
+   * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
+   * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
+   * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
+   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on. A plugin's
+   * call is let through: the user agreed to the permission it needed when they installed the plugin.
+   */
+  accessTier(sessionId: string): AccessTier {
+    if (pluginOfCaller(sessionId) !== null) return 'full'
+    if (!this.core.live.has(sessionId) && !this.core.records.has(sessionId)) return 'ask'
+    const { rank, planning } = this.modeRankOf(sessionId)
+    if (planning) return 'ask'
+    const origin = this.parts.botSessions.turnOrigin(sessionId)
+    if (rank === FULL_ACCESS_RANK && origin !== 'outside') return 'full'
+    if (this.deps.settings().strictPermissions === true) return 'ask'
+    if (rank === FULL_ACCESS_RANK) return 'auto'
+    const record = this.core.recordOf(sessionId)
+    if (rank !== 3 || !isRanked(harnessOf(record.agentId))) return 'ask'
+    if (origin === 'owner') return 'auto'
+    return origin === 'unattended' && !isExternalBotSource(record.bot?.sourceKind) ? 'auto' : 'ask'
+  }
+
+  /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
+  gate(sessionId: string, action: GateAction): GateDecision {
+    const attended = this.parts.botSessions.turnOrigin(sessionId) === 'owner'
+    return gateFor(this.accessTier(sessionId), action, attended)
+  }
+
+  /** Whether Kettu's gate for `action` lets `sessionId` through without a card. */
+  gatePasses(sessionId: string, action: GateAction): boolean {
+    return this.gate(sessionId, action) === 'allow'
+  }
+
+  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
+  sshSessionMode(sessionId: string): {
+    mode: SshSessionMode
+    tier: AccessTier
+    unattended: boolean
+    outside: boolean
+    agentName: string
+  } {
+    const record = this.core.records.get(sessionId) ?? this.core.live.get(sessionId)?.record
+    if (!record) {
+      const plugin = pluginOfCaller(sessionId) !== null
+      return {
+        mode: plugin ? 'full_access' : 'unknown',
+        tier: this.accessTier(sessionId),
+        unattended: !plugin,
+        outside: false,
+        agentName: this.agentName(sessionId) || 'Agent',
+      }
+    }
+    const agentName = this.deps.agents.name(record.agentId)
+    const unattended = record.origin === 'routine'
+    const outside = this.parts.botSessions.turnOrigin(sessionId) === 'outside'
+    const tier = this.accessTier(sessionId)
+    const { rank, planning } = this.modeRankOf(sessionId)
+    if (planning) return { mode: 'plan', tier, unattended, outside, agentName }
     const mode: SshSessionMode =
       rank === 4
         ? 'full_access'
@@ -452,7 +669,7 @@ export class ToolSessions {
           : rank === 1
             ? 'ask'
             : 'unknown'
-    return { mode, unattended, agentName }
+    return { mode, tier, unattended, outside, agentName }
   }
 
   /**
@@ -461,30 +678,15 @@ export class ToolSessions {
    * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
-    const record = this.core.recordOf(sessionId)
-    const live = this.core.live.get(sessionId)
-    const harness = harnessOf(record.agentId)
-    const config = live?.thread.session.config ?? []
-    const effective = effectiveModeOf(record.agentId, config)
-    const planning = effective?.planning === true
+    if (pluginOfCaller(sessionId) !== null) return { fullAccess: true, planning: false }
+    const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { fullAccess: false, planning: true }
-    if (effective !== null) {
-      if (isRanked(harness)) {
-        const rank = starterRank(harness, effective.value, false)
-        return { fullAccess: rank === 4, planning: false }
-      }
-      if (isFullAccessMode(effective.value)) {
-        return { fullAccess: true, planning: false }
-      }
-    }
-    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
-    return { fullAccess: policy?.level === 'full-access', planning: false }
+    return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
   }
 
-  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  /** Whether Full access answers Kettu's gates for the turn (never throws for unknown ids). */
   isSessionFullAccess(sessionId: string): boolean {
-    if (!this.core.live.has(sessionId) && !this.core.records.has(sessionId)) return false
-    return this.surfaceAccessOf(sessionId).fullAccess
+    return this.accessTier(sessionId) === 'full'
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -523,6 +725,35 @@ export class ToolSessions {
     return live.thread.session.queue.some((item) => item.from?.sessionId === starter)
   }
 
+  /**
+   * Returns the effective Kettu Bot work permission ceiling enforced on `sessionId`, or null when
+   * no Bot work ceiling governs the session (e.g. non-Bot sessions or user-switched modes).
+   */
+  toolPermission(sessionId: string): RemoteSessionPermission | null {
+    const live = this.core.live.get(sessionId)
+    const record = live?.record ?? this.core.records.get(sessionId)
+    if (!record || record.origin !== 'bot_work' || record.botModeChosen === true) return null
+    const ledger = this.deps.botWorkPermission?.(sessionId) ?? null
+    const persisted = record.botWorkPermission
+    const liveScopeLevel = live?.routineScope ? grantLevelOfScope(live.routineScope.level) : null
+    const policyLevel = record.permissionPolicy?.level
+      ? grantLevelOfWorkflowPermission(record.permissionPolicy.level)
+      : null
+    const baseLevel = persisted?.level ?? liveScopeLevel ?? ledger?.level ?? policyLevel
+    if (!baseLevel) return null
+    const level = minGrantLevel(baseLevel, liveScopeLevel, ledger?.level)
+    const requestedMode = persisted?.requestedMode ?? ledger?.requestedMode ?? null
+    const scopeLevel =
+      level === 'full'
+        ? (live?.routineScope?.level ?? ledger?.scopeLevel ?? 'commands')
+        : scopeLevelOf(level)
+    return {
+      level,
+      scopeLevel,
+      ...(requestedMode ? { requestedMode } : {}),
+    }
+  }
+
   /** A session's permission mode, from memory or its stored thread; null when it has none. */
   async toolMode(sessionId: string): Promise<ToolMode | null> {
     const record = this.core.recordOf(sessionId)
@@ -549,7 +780,7 @@ export class ToolSessions {
     }
     const record = this.core.recordOf(sessionId)
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.latestTurnReply !== 'function') {
       const stored = await this.parts.checkpoints.readThread(record)
       return stored ? latestTurnReply(stored.entries.map((item) => item.entry)) : null
@@ -592,7 +823,9 @@ export class ToolSessions {
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
-    return record ? this.deps.agents.name(record.agentId) : ''
+    return record
+      ? this.deps.agents.name(record.agentId)
+      : (this.parts.botSessions.pluginName(sessionId) ?? '')
   }
 
   /** The session's agent now, null for a session Kettu does not hold. */
@@ -656,7 +889,7 @@ export class ToolSessions {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      effectiveRecordTitle(
+      this.core.effectiveRecordTitle(
         record,
         this.core.live.get(sessionId)?.thread.session.title ?? record.title,
       ) ??
@@ -724,8 +957,11 @@ export class ToolSessions {
   }
 
   /**
-   * Archives every idle/finished direct sub-session started by `parentId` without touching
-   * running sub-sessions, sessions with active background work, or unrelated user sessions.
+   * Archives every idle/finished sub-session under `parentId` without touching running
+   * sub-sessions, sessions with active background work, excluded sessions (or their ancestors),
+   * failed/auth-required sessions (or their ancestors) when `includeFailed` is false,
+   * or unrelated user sessions. When `options.by` is set (agent tool caller), scope stays
+   * restricted to direct `startedBy` children.
    */
   async archiveCompletedSubsessions(
     parentId: string,
@@ -734,7 +970,8 @@ export class ToolSessions {
     archived: Array<{ id: string; title: string }>
     skipped: Array<{ id: string; title: string; reason: string }>
   }> {
-    this.parts.prompts.assertRegistered(parentId)
+    const rootRecord = this.core.recordOf(parentId)
+    if (options.by) this.parts.prompts.assertRegistered(parentId)
     const includeFailed = options.includeFailed ?? true
     const excluded = new Set(options.excludeIds ?? [])
     const working: ReadonlySet<SessionStatus> = new Set([
@@ -742,52 +979,136 @@ export class ToolSessions {
       'running',
       'awaiting_permission',
     ])
-    const children = this.startedBy(parentId).filter(
-      (child) => child.startedBy === parentId && child.origin !== 'subagent' && !child.archived,
-    )
+    const isFailed = (status: SessionStatus): boolean =>
+      status === 'failed' || status === 'auth_required'
+    const hasWaiting = (rec: SessionRecord): boolean => {
+      const live = this.core.live.get(rec.id)
+      const persisted =
+        !live && rec.archivedAt === undefined ? (rec.waitingDecisions?.length ?? 0) : 0
+      const cards = this.deps.cards?.waiting(rec.id) ?? 0
+      return (
+        (live ? this.parts.botAccess.waitingCountOf(live, this.core.now()) : persisted) + cards > 0
+      )
+    }
+    const skipReason = (record: SessionRecord, child: ToolSession): string | null => {
+      if (excluded.has(child.id)) return 'excluded'
+      if (child.origin === 'bot_main') return 'bot main conversation'
+      if (working.has(child.status) || hasWaiting(record)) {
+        const reason = working.has(child.status) ? child.status : 'awaiting_permission'
+        return `still running (${reason})`
+      }
+      if (!includeFailed && isFailed(child.status)) return 'failed'
+      const descendants = this.core
+        .descendants(child.id)
+        .filter((desc) => !this.core.isArchived(desc) && !this.core.live.get(desc.id)?.prepared)
+      if (descendants.some((desc) => excluded.has(desc.id))) return 'excluded'
+      if (descendants.some((desc) => desc.origin === 'bot_main')) return 'bot main conversation'
+      if (
+        descendants.some((desc) => working.has(this.toolSession(desc).status) || hasWaiting(desc))
+      ) {
+        return 'still running (descendant)'
+      }
+      if (
+        !includeFailed &&
+        descendants.some(
+          (desc) => desc.origin !== 'subagent' && isFailed(this.toolSession(desc).status),
+        )
+      ) {
+        return 'failed (descendant)'
+      }
+      if (this.parts.activity.runningWork([child.id]).length > 0)
+        return 'has running background work'
+      return null
+    }
     const archived: Array<{ id: string; title: string }> = []
     const skipped: Array<{ id: string; title: string; reason: string }> = []
 
-    for (const child of children) {
-      const title = child.title ?? 'Untitled session'
-      if (excluded.has(child.id)) {
-        skipped.push({ id: child.id, title, reason: 'excluded' })
-        continue
-      }
-      if (child.origin === 'bot_main') {
-        skipped.push({ id: child.id, title, reason: 'bot main conversation' })
-        continue
-      }
-      if (working.has(child.status)) {
-        skipped.push({ id: child.id, title, reason: `still running (${child.status})` })
-        continue
-      }
-      if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
-        skipped.push({ id: child.id, title, reason: 'failed' })
-        continue
-      }
-      const running = this.parts.activity.runningWork([child.id])
-      if (running.length > 0) {
-        skipped.push({ id: child.id, title, reason: 'has running background work' })
-        continue
-      }
-      try {
-        if (options.by) {
+    if (options.by) {
+      const children = this.startedBy(parentId).filter(
+        (child) => child.startedBy === parentId && child.origin !== 'subagent' && !child.archived,
+      )
+      for (const child of children) {
+        const title = child.title ?? 'Untitled session'
+        const record = this.core.live.get(child.id)?.record ?? this.core.records.get(child.id)
+        if (!record || this.core.isArchived(record) || this.core.live.get(record.id)?.prepared)
+          continue
+        const reason = skipReason(record, child)
+        if (reason !== null) {
+          skipped.push({ id: child.id, title, reason })
+          continue
+        }
+        try {
           await this.archiveStarted(child.id, options.by)
-        } else {
+          archived.push({ id: child.id, title })
+        } catch (error) {
+          skipped.push({
+            id: child.id,
+            title,
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      return { archived, skipped }
+    }
+
+    if (this.core.isArchived(rootRecord)) {
+      return { archived, skipped }
+    }
+
+    const visited = new Set<string>([parentId])
+    const collectDirectRecords = (nodeId: string, includeStarted: boolean): SessionRecord[] => {
+      const out: SessionRecord[] = []
+      const seen = new Set<string>()
+      for (const record of this.core.children(nodeId)) {
+        if (seen.has(record.id)) continue
+        seen.add(record.id)
+        out.push(record)
+      }
+      if (includeStarted) {
+        for (const started of this.startedBy(nodeId)) {
+          if (seen.has(started.id)) continue
+          const record = this.core.live.get(started.id)?.record ?? this.core.records.get(started.id)
+          if (!record) continue
+          seen.add(record.id)
+          out.push(record)
+        }
+      }
+      return out
+    }
+
+    const visit = async (nodeId: string, includeStarted: boolean): Promise<void> => {
+      for (const record of collectDirectRecords(nodeId, includeStarted)) {
+        if (visited.has(record.id)) continue
+        visited.add(record.id)
+        if (this.core.isArchived(record) || this.core.live.get(record.id)?.prepared) continue
+        if (record.origin === 'subagent') {
+          await visit(record.id, false)
+          continue
+        }
+
+        const child = this.toolSession(record)
+        const title = child.title ?? 'Untitled session'
+        const reason = skipReason(record, child)
+        if (reason !== null) {
+          skipped.push({ id: child.id, title, reason })
+          await visit(child.id, false)
+          continue
+        }
+        try {
           await this.parts.removal.archive(child.id, true)
           this.dropPendingReports(parentId, new Set([child.id]), null)
+          archived.push({ id: child.id, title })
+        } catch (error) {
+          skipped.push({
+            id: child.id,
+            title,
+            reason: error instanceof Error ? error.message : String(error),
+          })
         }
-        archived.push({ id: child.id, title })
-      } catch (error) {
-        skipped.push({
-          id: child.id,
-          title,
-          reason: error instanceof Error ? error.message : String(error),
-        })
       }
     }
 
+    await visit(parentId, true)
     return { archived, skipped }
   }
 

@@ -10,6 +10,7 @@ import type { Account } from '../../backend/main/account'
 import type { IdentityCipher } from '../../common/node/remote-identity'
 import { MIN_PASSWORD_CHARS, type AccountKeys } from '@shared/account-key'
 import { parsePasswordSignIn, signInWithPassword } from '@shared/account-password'
+import { UnreadFileError } from '../../common/node/json-file'
 import {
   AccountNetworkError,
   AccountServiceError,
@@ -298,7 +299,13 @@ export function createDaemonAccountAttacher(deps: {
       if (!deps.account) {
         return { status: 'unsupported', accountId: null, clientId: null }
       }
-      const existing = await readAccount(deps.file, (text) => deps.log.warn(text)).catch(() => null)
+      const existing = await readAccount(deps.file, (text) => deps.log.warn(text)).catch(
+        (error: unknown) => {
+          // A sign-in that could not be read is still there, and is not replaced by this one.
+          if (error instanceof UnreadFileError) throw error
+          return null
+        },
+      )
       const current = deps.account.signedIn()
       const activeId = existing?.profile.id ?? current?.id ?? null
       // With keys it comes from the service this daemon runs, which looked at the sign-in before.

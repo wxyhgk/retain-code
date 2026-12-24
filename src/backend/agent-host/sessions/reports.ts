@@ -2,15 +2,12 @@
 // Reports to a session are limited until its user writes there again, so sessions cannot wake each
 // other without end.
 
-import { PRODUCT_NAME } from '@shared/product'
 import type {
   AgentId,
   FromSession,
-  QueuedPrompt,
   SessionProviderView,
   StopReason,
   ThreadEntry,
-  ThreadState,
   TokenTotals,
   UserContent,
 } from '@shared/thread'
@@ -23,38 +20,25 @@ import { reportText } from '../session-tools'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
-import { STEP_SCOPE, stepLimit, workDir } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-// Marks a session whose reports are paused until the user writes there.
-const PAUSED = -1
-
-/**
- * 1-based round number for `entryId` in `thread`: counts non-steered, non-approval, non-report
- * user turn starts from the beginning of the thread up to and including `entryId`. Returns
- * undefined if `entryId` is not present or no turn start precedes it.
- */
-function turnRoundOf(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-): number | undefined {
-  let round = 0
-  for (const id of thread.order) {
-    const entry = thread.byId[id]
-    if (entry?.kind === 'user' && !entry.steered && !entry.approval && !entry.from?.ended) {
-      round++
-    }
-    if (id === entryId) return round > 0 ? round : undefined
-  }
-  return undefined
-}
+import { STEP_SCOPE, PAUSED } from './constants'
+import { stepLimit } from './notices'
+import { workDir } from './worktree-records'
+import {
+  type SessionEndedFailure,
+  sanitizeSessionEndedFailure,
+  type SessionFailureReason,
+} from '@shared/session-failure'
+import { turnRoundOf } from './stored-entries'
+import { summarizeReportPendingWork, type ReportPendingWork } from '@shared/host-dispatch'
+import { crossHostReportText } from '../session-tools/reports'
 
 export class SessionReports {
   // Reports each session got since the user last wrote there; PAUSED once its notice is shown, so
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
-  private readonly reportsSent = new Map<string, number>()
+  readonly reportsSent = new Map<string, number>()
   /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
   private readonly autoFixTurnWaits = new Map<
     string,
@@ -63,21 +47,14 @@ export class SessionReports {
   /** Hard timeout handles for headless AutoFix turns so an unresponsive agent cannot wedge a slot. */
   private readonly autoFixTurnTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Active headless AutoFix sessions whose out-of-scope permission requests auto-deny instead of hanging. */
-  private readonly autoFixSessions = new Set<string>()
-  /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
-  private readonly reportsOwed = new Map<string, number>()
+  readonly autoFixSessions = new Set<string>()
+  /** Reports on their way to each session, until they are queued there or given up. */
+  readonly reportsOwed = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      | 'agents'
-      | 'botWorkReportsTo'
-      | 'diagnostics'
-      | 'platform'
-      | 'projects'
-      | 'routine'
-      | 'settings'
-      | 'task'
+      'agents' | 'diagnostics' | 'platform' | 'projects' | 'routine' | 'settings' | 'task'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
@@ -93,6 +70,9 @@ export class SessionReports {
       | 'release'
       | 'removal'
       | 'stop'
+      | 'subagents'
+      | 'summaries'
+      | 'switching'
       | 'toolSessions'
       | 'turns'
       | 'viewers'
@@ -355,67 +335,141 @@ export class SessionReports {
   }
 
   /**
-   * Tells the session that started this one that a turn it asked for ended: one whose first
-   * message (or a steered follow-up prompt) came from it without `report: false`. Not while the
-   * session closes, which the user or the host chose.
+   * Tells every local caller session that asked for a report on this turn (its opening prompt or
+   * any steered inter-session follow-up without `report: false`) that the turn ended. Not while
+   * the session closes, which the user or the host chose.
    */
-  reportTurn(live: Live, turn: Turn, stopReason: StopReason | null): void {
-    if (turn.suppressReport) return
-    const entryId = turn.reportEntryId ?? turn.entryId
-    if (entryId === null || this.core.stopped || live.closing) return
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'user' || !entry.from) return
-    // 回报消息本身唤醒的一轮绝不反向回报给回报者，避免会话间双向回报乒乓。
-    if (entry.from.ended !== undefined) return
-    // 跨主机来源的消息由发起方主机的 SessionDispatcher 负责回报，本机仅直接回报同机源会话。
-    if (entry.from.hostId) return
-    const starterId = entry.from.sessionId
-    if (!starterId || starterId === live.id) return
-    if (entry.from.report === false) return
-    if (live.record.origin === 'bot_work' && this.deps.botWorkReportsTo?.(live.id, starterId)) {
-      return
-    }
+  reportTurn(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason | null,
+    failure: SessionEndedFailure | null = null,
+  ): void {
+    if (turn.suppressReport || this.core.stopped || live.closing) return
+    const targets = this.parts.subagents.turnReportTargets(live, turn)
+    if (targets.length === 0) return
+
     const agent = this.parts.toolSessions.agentName(live.id)
     const completedAt = this.core.now()
-    const round = turnRoundOf(live.thread, entryId)
-    const pos = live.positions.get(entryId)
-    const text = reportText(agent, live.id, stopReason, round, turn.tokenLimit)
-    this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
-    const from: FromSession = {
-      sessionId: live.id,
-      title: this.parts.toolSessions.toolName(live.id),
-      ended: {
-        agent,
-        stopReason,
-        ...(round !== undefined ? { round } : {}),
-        completedAt,
-        entryId,
-        ...(pos !== undefined ? { pos } : {}),
-      },
-    }
+    const endedFailure =
+      stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
     const isStillValid = this.parts.stop.untilStopped(live.id)
+
+    const planned = targets.map(({ starterId, entryId }) => {
+      const round = turnRoundOf(live.thread, entryId)
+      const pos = live.positions.get(entryId)
+      const settle = this.oweReport(starterId)
+      const from: FromSession = {
+        sessionId: live.id,
+        title: this.parts.toolSessions.toolName(live.id),
+        ended: {
+          agent,
+          stopReason,
+          ...(round !== undefined ? { round } : {}),
+          completedAt,
+          entryId,
+          ...(pos !== undefined ? { pos } : {}),
+          ...(endedFailure
+            ? {
+                failureReason: endedFailure.reason,
+                ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
+              }
+            : {}),
+        },
+      }
+      return { starterId, round, from, settle }
+    })
+
     queueMicrotask(() => {
       if (!isStillValid()) {
-        const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-        if (owed > 0) this.reportsOwed.set(starterId, owed)
-        else this.reportsOwed.delete(starterId)
-        this.core.touch(starterId)
+        for (const { settle } of planned) settle()
         return
       }
-      void this.deliverReport(starterId, text, from, isStillValid)
-        .catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not report to session ${starterId}: ${(error as Error).message}`,
-          )
+      // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
+      // permissions are cleared while non-blocking user-input requests and background work remain.
+      const currentLive = this.core.live.get(live.id)
+      const currentRecord = currentLive?.record ?? this.core.records.get(live.id)
+      const pendingWork = currentRecord
+        ? summarizeReportPendingWork(live.id, this.parts.activity.runningWork([live.id]), {
+            waitingRequests: this.parts.summaries.waitingRequestsOf(currentRecord, currentLive),
+          })
+        : null
+      for (const { starterId, round, from, settle } of planned) {
+        const text = reportText(agent, live.id, stopReason, round, endedFailure, {
+          tokenLimit: turn.tokenLimit,
+          pendingWork,
         })
-        .finally(() => {
-          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-          if (owed > 0) this.reportsOwed.set(starterId, owed)
-          else this.reportsOwed.delete(starterId)
-          this.core.touch(starterId)
-        })
+        void this.deliverReport(starterId, text, from, isStillValid)
+          .catch((error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not report to session ${starterId}: ${(error as Error).message}`,
+            )
+          })
+          .finally(settle)
+      }
     })
+  }
+
+  /**
+   * Counts a report on its way to a session, whose agent is kept until the returned function says
+   * the report was queued there or given up.
+   */
+  private oweReport(sessionId: string): () => void {
+    this.reportsOwed.set(sessionId, (this.reportsOwed.get(sessionId) ?? 0) + 1)
+    let settled = false
+    return () => {
+      if (settled) return
+      settled = true
+      const owed = (this.reportsOwed.get(sessionId) ?? 1) - 1
+      if (owed > 0) this.reportsOwed.set(sessionId, owed)
+      else this.reportsOwed.delete(sessionId)
+      this.core.touch(sessionId)
+      const live = this.core.live.get(sessionId)
+      if (live) this.parts.release.refreshRelease(live)
+    }
+  }
+
+  /**
+   * Hands the live session to `put`, brought back when it is not live. One being closed is opened
+   * again once that is done, unless it was archived or deleted. Returns false, with a log line,
+   * when the report has nowhere to go; throws when the session cannot be brought back.
+   */
+  private async putReport(sessionId: string, put: (live: Live) => boolean): Promise<boolean> {
+    const settle = this.oweReport(sessionId)
+    try {
+      for (;;) {
+        // An archived session is marked so only after its close, and must not come back between.
+        const teardown = this.parts.switching.teardownOver(sessionId)
+        if (teardown !== null) {
+          await this.parts.switching.teardownEnd(teardown)
+          continue
+        }
+        if (this.core.stopped) return this.reportDropped(sessionId, 'the host is stopping')
+        if (!this.core.has(sessionId)) return this.reportDropped(sessionId, 'it was deleted')
+        if (this.core.isArchived(this.core.recordOf(sessionId))) {
+          return this.reportDropped(sessionId, 'it is archived')
+        }
+        const live = await this.parts.release.revive(sessionId)
+        if (this.parts.switching.teardownOver(sessionId) !== null) continue
+        // `put` runs in the same tick as this check, so no close comes between them.
+        if (this.parts.switching.isLiveCurrent(sessionId, live)) return put(live)
+        if (
+          this.core.live.get(sessionId) === live &&
+          !this.parts.release.releasing.has(sessionId) &&
+          !this.parts.removal.closing.has(sessionId)
+        ) {
+          return this.reportDropped(sessionId, 'it is closing')
+        }
+      }
+    } finally {
+      settle()
+    }
+  }
+
+  private reportDropped(sessionId: string, why: string): false {
+    this.deps.diagnostics.log('warn', `Dropped a report to session ${sessionId}: ${why}`)
+    return false
   }
 
   /** Delivers a structured cross-host completion or failure report to the local origin session. */
@@ -428,34 +482,46 @@ export class SessionReports {
     targetAgentName: string
     stopReason: StopReason | null
     round: number
+    failureReason?: SessionFailureReason
+    retryAt?: number
+    pendingWork?: ReportPendingWork | null
+    outside?: boolean
   }): Promise<void> {
-    const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
-    const text =
-      params.stopReason === 'cancelled'
-        ? `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
-          `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
-          `Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ` +
-          `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
-        : `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
-          `on host "${params.targetHostName}" (${params.targetHostId}) for ${
-            params.stopReason === 'end_turn'
-              ? 'has ended'
-              : params.stopReason === 'refusal'
-                ? 'ended in a refusal'
-                : params.stopReason === null
-                  ? 'failed'
-                  : 'ended at a limit'
-          }. Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+    const completedAt = this.core.now()
+    const endedFailure =
+      params.stopReason === null
+        ? sanitizeSessionEndedFailure(
+            { reason: params.failureReason, retryAt: params.retryAt },
+            completedAt,
+          )
+        : null
+    const text = crossHostReportText({
+      targetAgentName: params.targetAgentName,
+      targetSessionId: params.targetSessionId,
+      targetHostId: params.targetHostId,
+      targetHostName: params.targetHostName,
+      stopReason: params.stopReason,
+      round: params.round,
+      failure: endedFailure,
+      pendingWork: params.pendingWork,
+    })
     const from: FromSession = {
       sessionId: params.targetSessionId,
       title: params.targetTitle,
       hostId: params.targetHostId,
       hostName: params.targetHostName,
+      ...(params.outside ? { outside: true as const } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,
         round: params.round,
-        completedAt: this.core.now(),
+        completedAt,
+        ...(endedFailure
+          ? {
+              failureReason: endedFailure.reason,
+              ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
+            }
+          : {}),
       },
     }
     await this.deliverReport(params.originSessionId, text, from)
@@ -479,30 +545,26 @@ export class SessionReports {
    * are paused: the user still sees how the work they handed out ended.
    */
   async showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    if (!this.core.has(sessionId) || this.core.isArchived(this.core.recordOf(sessionId))) return
-    let live: Live
-    try {
-      live = await this.parts.release.revive(sessionId)
-    } catch {
-      return
-    }
-    if (this.core.stopped || live.closing || live.removing || this.core.isArchived(live.record))
-      return
-    const entry: ThreadEntry = {
-      kind: 'user',
-      id: this.core.nextId(live),
-      content: [{ type: 'text', text }],
-      at: this.core.now(),
-      from,
-      shown: true,
-    }
-    this.core.emit(live, [{ op: 'entry.add', entry }])
-    if (!this.parts.viewers.inFrontForUnread(live.id, live.sender)) {
-      live.unread = true
-      this.parts.activity.updateBadge()
-    }
-    this.parts.checkpoints.checkpoint(live)
-    this.core.touch(live.id)
+    await this.putReport(sessionId, (live) => {
+      const entry: ThreadEntry = {
+        kind: 'user',
+        id: this.core.nextId(live),
+        content: [{ type: 'text', text }],
+        at: this.core.now(),
+        from,
+        shown: true,
+      }
+      this.core.emit(live, [{ op: 'entry.add', entry }])
+      if (!this.parts.viewers.inFrontForUnread(live.id, live.sender)) {
+        live.unread = true
+        this.parts.activity.updateBadge()
+      }
+      this.parts.checkpoints.checkpoint(live)
+      this.core.touch(live.id)
+      return true
+    }).catch((error: unknown) =>
+      this.reportDropped(sessionId, `it did not open: ${(error as Error).message}`),
+    )
   }
 
   /**
@@ -518,49 +580,54 @@ export class SessionReports {
     isStillValid?: () => boolean,
   ): Promise<boolean> {
     if (isStillValid && !isStillValid()) return false
-    if (!this.core.has(sessionId) || this.core.isArchived(this.core.recordOf(sessionId)))
-      return false
-    const reportLimit = this.deps.settings().startedSessions.reports
-    const rawSent = this.reportsSent.get(sessionId) ?? 0
-    if (rawSent === PAUSED && reportLimit !== null) return false
-    const sent = rawSent === PAUSED ? 0 : rawSent
-    // A limit lowered below what already went pauses at the next report.
-    const paused = reportLimit !== null && sent >= reportLimit
-    const nextSent = paused ? PAUSED : sent + 1
-    this.reportsSent.set(sessionId, nextSent)
-    const live = await this.parts.release.revive(sessionId)
-    if (isStillValid && !isStillValid()) {
-      if (this.reportsSent.get(sessionId) === nextSent) {
-        if (rawSent === 0) this.reportsSent.delete(sessionId)
-        else this.reportsSent.set(sessionId, rawSent)
-      }
-      return false
-    }
-    if (this.core.stopped || live.closing || live.removing || this.core.isArchived(live.record)) {
-      return false
-    }
-    if (paused) {
-      this.core.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.core.nextId(live),
-            severity: 'info',
-            title: t('notice.reportsPaused.title'),
-            description: t('notice.reportsPaused.description', { count: sent }),
-            cause: 'reports_paused',
-            after: agentEntryBefore(live.thread),
+    const limitOf = (): number | null => this.deps.settings().startedSessions.reports
+    // The notice already told the user that reports are paused.
+    const pausedBefore = (): boolean =>
+      this.reportsSent.get(sessionId) === PAUSED && limitOf() !== null
+    if (pausedBefore()) return false
+    return this.putReport(sessionId, (live) => {
+      if ((isStillValid && !isStillValid()) || pausedBefore()) return false
+      // Counted only here, so a report that never arrives uses up none of the limit.
+      const reportLimit = limitOf()
+      const rawSent = this.reportsSent.get(sessionId) ?? 0
+      const sent = rawSent === PAUSED ? 0 : rawSent
+      // A limit lowered below what already went pauses at the next report.
+      if (reportLimit !== null && sent >= reportLimit) {
+        this.reportsSent.set(sessionId, PAUSED)
+        this.core.emit(live, [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: this.core.nextId(live),
+              severity: 'info',
+              title: t('notice.reportsPaused.title'),
+              description: t('notice.reportsPaused.description', { count: sent }),
+              cause: 'reports_paused',
+              after: agentEntryBefore(live.thread),
+            },
           },
-        },
-      ])
-      this.core.touch(live.id)
-      return false
-    }
-    const content: UserContent[] = [{ type: 'text', text }]
-    const item: QueuedPrompt = { id: randomUUID(), content, at: this.core.now(), from }
-    this.parts.interSession.enqueueInterSession(live, item)
-    this.parts.interSession.scheduleInterSessionDelivery(live)
-    return true
+        ])
+        this.core.touch(live.id)
+        return false
+      }
+      this.reportsSent.set(sessionId, sent + 1)
+      this.parts.interSession.enqueueInterSession(live, {
+        id: randomUUID(),
+        content: [{ type: 'text', text }],
+        at: this.core.now(),
+        from,
+        interSessionKind: 'notification',
+      })
+      this.parts.interSession.scheduleInterSessionDelivery(live)
+      const { status } = live.thread.session
+      if (status === 'failed' || status === 'auth_required') {
+        this.deps.diagnostics.log(
+          'warn',
+          `A report to session ${sessionId} waits: the session could not start (${status})`,
+        )
+      }
+      return true
+    })
   }
 }

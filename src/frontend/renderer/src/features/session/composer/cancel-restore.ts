@@ -1,6 +1,10 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
+import {
+  appendSessionMentionTokens,
+  splitSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import {
   decideRestorePlacement,
@@ -18,6 +22,11 @@ import {
   type SessionCancelRestoreState,
   type UserThreadEntry,
 } from '@shared/composer-restore'
+import {
+  referencedModelMentions,
+  splitModelMentionsPrompt,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -50,6 +59,7 @@ import {
 } from './browser-annotations'
 import { restoreDraftDelegateTarget } from './delegation'
 import { referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
+import { setSendAside } from './draft-send'
 import {
   flushDraft,
   readDraft,
@@ -59,8 +69,9 @@ import {
   type DraftQuote,
   type SavedAttachment,
 } from './drafts'
+import { setDraftModelMentions } from './model-mentions'
 import { contentMentions, setDraftMentions } from './plugin-mentions'
-import { setDraftSessionMentions } from './session-mentions'
+import { restoreEditableSessionMentions, setDraftSessionMentions } from './session-mentions'
 import { restoreStashedPromptInScope } from './use-prompt-stash'
 import type { Taken } from './use-prompt-box'
 
@@ -68,6 +79,7 @@ export interface ComposerRestoreExtras {
   mentions: readonly PluginMentionRef[]
   quotes: readonly DraftQuote[]
   sessionMentions: readonly SessionMentionRef[]
+  modelMentions?: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -81,6 +93,7 @@ const EMPTY_EXTRAS: ComposerRestoreExtras = {
   mentions: [],
   quotes: [],
   sessionMentions: [],
+  modelMentions: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -209,7 +222,17 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
   const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+  const restoredSessions = parsedSessions
+    ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, hostId)
+    : null
+  const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
+  const parsedModels = splitModelMentionsPrompt(afterSessions)
+  const text = appendSessionMentionTokens(
+    parsedModels ? parsedModels.text : afterSessions,
+    restoredSessions?.unplaced ?? [],
+  )
   const attachments: SavedAttachment[] = contentAttachments(entry.content).map((attachment) => ({
     attachment,
     pixels: null,
@@ -222,7 +245,8 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
     extras: {
       mentions: contentMentions(entry.content),
       quotes: [],
-      sessionMentions: [],
+      sessionMentions: restoredSessions ? restoredSessions.refs : [],
+      modelMentions: parsedModels ? parsedModels.models : [],
       artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
       browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
       delegateTarget: null,
@@ -287,6 +311,7 @@ export function trackComposerSend(
         mentions: input.taken.mentions,
         quotes,
         sessionMentions: referencedDraftSessionMentions(text, input.taken.sessionMentions),
+        modelMentions: referencedModelMentions(text, input.taken.modelMentions),
         artifacts: input.taken.artifacts,
         browserAnnotations: input.taken.browserAnnotations,
         delegateTarget: input.taken.delegateTarget,
@@ -329,6 +354,8 @@ export function trackNewSessionSend(
     heldText: string
     heldMentions: readonly PluginMentionRef[]
     heldQuotes: readonly DraftQuote[]
+    heldSessionMentions?: readonly SessionMentionRef[]
+    heldModelMentions?: readonly ModelMentionRef[]
     heldArtifacts: readonly AttachedArtifact[]
     heldBrowserAnnotations: readonly BrowserElementAnnotation[]
   },
@@ -344,7 +371,8 @@ export function trackNewSessionSend(
       extras: {
         mentions: input.heldMentions,
         quotes: referencedDraftQuotes(text, input.heldQuotes),
-        sessionMentions: [],
+        sessionMentions: referencedDraftSessionMentions(text, input.heldSessionMentions ?? []),
+        modelMentions: referencedModelMentions(text, input.heldModelMentions ?? []),
         artifacts: input.heldArtifacts,
         browserAnnotations: input.heldBrowserAnnotations,
         delegateTarget: null,
@@ -355,7 +383,17 @@ export function trackNewSessionSend(
     const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-    const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+    const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+    const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+    const restoredSessions = parsedSessions
+      ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, input.hostId)
+      : null
+    const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
+    const parsedModels = splitModelMentionsPrompt(afterSessions)
+    const text = appendSessionMentionTokens(
+      parsedModels ? parsedModels.text : afterSessions,
+      restoredSessions?.unplaced ?? [],
+    )
     payload = {
       text,
       attachments: contentAttachments(input.prompt).map((attachment) => ({
@@ -367,7 +405,8 @@ export function trackNewSessionSend(
       extras: {
         mentions: contentMentions(input.prompt),
         quotes: [],
-        sessionMentions: [],
+        sessionMentions: restoredSessions ? restoredSessions.refs : [],
+        modelMentions: parsedModels ? parsedModels.models : [],
         artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
         browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
         delegateTarget: null,
@@ -411,6 +450,7 @@ function applyRestoreToComposer(
   setDraftQuotes(sessionId, referencedDraftQuotes(payload.text, extras.quotes))
   setDraftMentions(sessionId, extras.mentions)
   setDraftSessionMentions(sessionId, extras.sessionMentions)
+  setDraftModelMentions(sessionId, extras.modelMentions ?? [])
   setDraftArtifactAttachments(sessionId, extras.artifacts)
   setDraftBrowserAnnotations(sessionId, extras.browserAnnotations)
   if (extras.delegateTarget) {
@@ -425,6 +465,7 @@ function applyRestoreToComposer(
       notifySkippedAttachments,
     )
   }
+  setSendAside(sessionId, true)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
 }
@@ -443,6 +484,7 @@ async function applyStashPreservingDraft(
     mentions: extras.mentions,
     quotes: referencedDraftQuotes(payload.text, extras.quotes),
     sessionMentions: referencedDraftSessionMentions(payload.text, extras.sessionMentions),
+    modelMentions: referencedModelMentions(payload.text, extras.modelMentions ?? []),
     artifacts: extras.artifacts,
     browserAnnotations: extras.browserAnnotations,
     delegateTarget: extras.delegateTarget,

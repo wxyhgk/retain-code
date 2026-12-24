@@ -3,8 +3,9 @@
 // the session model.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import {
   agentKey,
@@ -123,7 +124,7 @@ function clearTouchedModeOptions(
   const key = agentKey(hostId, agentId)
   const ids = touchedDraftOptions.get(key)
   if (!ids) return
-  const modeIds = new Set<string>(['mode', '__mode'])
+  const modeIds = new Set<string>(['mode', '__mode', CODEX_COLLABORATION_OPTION_ID])
   for (const option of config ?? []) {
     if (option.category === 'mode') modeIds.add(option.id)
   }
@@ -353,7 +354,9 @@ function keepDraftOptions(current: PreparedState | null, keepMode = true): void 
   const isTouched = (option: ConfigOption): boolean =>
     touched.has(option.id) || peerSpeedOptionIds(option.id).some((peer) => touched.has(peer))
   const kept = config.filter(
-    (option) => (keepMode || option.category !== 'mode') && isTouched(option),
+    (option) =>
+      (keepMode || (option.category !== 'mode' && option.id !== CODEX_COLLABORATION_OPTION_ID)) &&
+      isTouched(option),
   )
   if (kept.length === 0) return
   const existing = useAgentOptionsStore.getState().picks[key]
@@ -427,6 +430,7 @@ export function sessionStarted(
  * changed, or the one that replaced it after the agent's settings changed.
  */
 export function receivePrepared(summary: SessionSummary, hostId: string | null): void {
+  if (summary.origin === 'bot_main' || summary.bot !== null) return
   const current = useAgentOptionsStore.getState().prepared
   if (!current || current.hostId !== hostId || current.agentId !== summary.agentId) return
   if (summary.status !== 'ready') return
@@ -491,6 +495,16 @@ export function clearOptionRefused(
   optionId: string,
 ): void {
   cancelQueuedOption(hostId, agentId, optionId)
+}
+
+/** Takes back the pick of an option, as the agent's own model once a provider's is picked. */
+export function dropPick(hostId: string | null, agentId: AgentId, optionId: string): void {
+  const value = picksOf(useAgentOptionsStore.getState(), hostId, agentId)?.[optionId]
+  if (value === undefined) return
+  unmarkTouchedOption(hostId, agentId, optionId)
+  draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
+  cancelQueuedOption(hostId, agentId, optionId)
+  settlePick(hostId, agentId, optionId, value)
 }
 
 /**
@@ -563,6 +577,18 @@ function sendOption(
   const { prepared } = useAgentOptionsStore.getState()
   const summary = prepared?.summary
   if (!summary || prepared.hostId !== hostId || summary.agentId !== agentId) return
+  // One on a model provider refuses the agent's own models and their levels. The pick stays for the
+  // session the send creates, which does not adopt this one.
+  const offered = summary.prepared?.config.find((o) => o.id === optionId)
+  if (
+    summary.provider &&
+    offered &&
+    offered.category !== 'mode' &&
+    !isConfigValue(offered, value)
+  ) {
+    cancelQueuedOption(hostId, agentId, optionId)
+    return
+  }
   const sessionId = summary.id
   const gen = preparedGen
   const key = setKey(hostId, agentId, optionId)
@@ -740,6 +766,15 @@ export function retryPrepare(): void {
 export function refreshPreparedForProject(projectPath: string): void {
   const current = useAgentOptionsStore.getState().prepared
   if (!target || target.projectPath !== projectPath || !current) return
+  keepDraftOptions(current)
+  void prepare(target, true)
+}
+
+/** The agent's models were read again, so a prepared session with the older list is replaced. */
+export function refreshPreparedForAgent(hostId: string | null, agentId: AgentId): void {
+  const current = useAgentOptionsStore.getState().prepared
+  if (!shown || !target || !current?.summary) return
+  if (target.hostId !== hostId || target.agentId !== agentId) return
   keepDraftOptions(current)
   void prepare(target, true)
 }

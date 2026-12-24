@@ -1,11 +1,14 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DEFAULT_BRANCH_TEMPLATE,
   DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  DEFAULT_SETUP_MINUTES,
+  SETUP_MINUTES,
   normalizeProjectNewSessionWorkspace,
   type ProjectNewSessionWorkspace,
   type ProjectWorktreeSettings,
+  type SetupMinutes,
 } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
@@ -14,24 +17,25 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
 import { Input } from '@renderer/components/ui/input'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
-import { useProjectsStore } from '@renderer/stores/projects'
 import {
-  clearManualWhereForProject,
-  keepTemplate,
-  keepWorktreeSettings,
-} from '@renderer/stores/worktree-choice'
-import { useWorktreeSettings } from './worktree-settings-model'
+  changedWorktreeSettings,
+  closeWorktreeSettings,
+  saveWorktreeSettings,
+  useWorktreeSettings,
+} from './worktree-settings-model'
 
 /**
  * A project's worktree settings: how new worktrees' branches are named and how they are
@@ -42,16 +46,20 @@ export function WorktreeSettingsDialog() {
   // The last project stays drawn while the dialog closes.
   const [drawn, setDrawn] = useState(shown)
   if (shown && shown !== drawn) setDrawn(shown)
-  const close = () => useWorktreeSettings.setState({ shown: null })
   return (
-    <Dialog open={shown !== null} onOpenChange={(open) => !open && close()}>
-      <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-120">
+    <Dialog
+      open={shown !== null}
+      onOpenChange={(open) => {
+        if (!open && shown) closeWorktreeSettings(shown.id)
+      }}
+    >
+      <DialogContent showCloseButton={false}>
         {drawn && (
           <SettingsForm
             key={drawn.id}
+            dialogId={drawn.id}
             projectPath={drawn.path}
             projectName={drawn.name}
-            onClose={close}
           />
         )}
       </DialogContent>
@@ -74,17 +82,30 @@ function fieldOf(failure: unknown, message: string): Field | null {
   return null
 }
 
+/** The paths of the copy field, one a line. */
+function copyPaths(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    ),
+  ]
+}
+
 function SettingsForm({
+  dialogId,
   projectPath,
   projectName,
-  onClose,
 }: {
+  dialogId: number
   projectPath: string
   projectName: string
-  onClose: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const id = useId()
+  const liveRef = useRef(true)
   const [loaded, setLoaded] = useState<ProjectWorktreeSettings | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [unsupported, setUnsupported] = useState(false)
@@ -95,12 +116,21 @@ function SettingsForm({
   const [template, setTemplate] = useState('')
   const [copy, setCopy] = useState('')
   const [setup, setSetup] = useState('')
+  const [minutes, setMinutes] = useState<SetupMinutes>(DEFAULT_SETUP_MINUTES)
   const [wait, setWait] = useState(true)
+  const [botsOnBranch, setBotsOnBranch] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<{ field: Field | null; message: string } | null>(null)
   // A paired device changes these only while the host lets it use the terminal.
   const remote = hostOfPath(projectPath) !== null
   const allowed = useTerminalAllowed(projectPath) || !remote
+
+  useEffect(() => {
+    liveRef.current = true
+    return () => {
+      liveRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -113,7 +143,9 @@ function SettingsForm({
         setTemplate(settings.branchTemplate)
         setCopy(settings.copy.join('\n'))
         setSetup(settings.setup ?? '')
+        setMinutes(settings.setupMinutes ?? DEFAULT_SETUP_MINUTES)
         setWait(settings.waitForSetup)
+        setBotsOnBranch(settings.botsOnCurrentBranch === true)
       },
       (failure: unknown) => {
         if (!live) return
@@ -135,34 +167,28 @@ function SettingsForm({
     if (!loaded || saving) return
     setSaving(true)
     setError(null)
-    const settings: ProjectWorktreeSettings = {
-      branchTemplate: template.trim() || DEFAULT_BRANCH_TEMPLATE,
-      copy: [
-        ...new Set(
-          copy
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(Boolean),
-        ),
-      ],
-      setup: setup.trim() === '' ? null : setup.trim(),
-      waitForSetup: wait,
-      ...(loaded.repositories !== undefined ? { repositories: loaded.repositories } : {}),
-      ...(defaultWorkspace !== DEFAULT_PROJECT_NEW_SESSION_WORKSPACE ? { defaultWorkspace } : {}),
-    }
+    // Only what the user changed is sent, so what another window saved meanwhile stays.
+    const changes = changedWorktreeSettings(
+      {
+        ...loaded,
+        copy: copyPaths(loaded.copy.join('\n')),
+        setup: loaded.setup?.trim() || null,
+        defaultWorkspace: normalizeProjectNewSessionWorkspace(loaded.defaultWorkspace),
+      },
+      {
+        branchTemplate: template.trim() || DEFAULT_BRANCH_TEMPLATE,
+        copy: copyPaths(copy),
+        setup: setup.trim() || null,
+        waitForSetup: wait,
+        defaultWorkspace,
+        ...(loaded.botsOnCurrentBranch !== undefined ? { botsOnCurrentBranch: botsOnBranch } : {}),
+        ...(loaded.setupMinutes !== undefined ? { setupMinutes: minutes } : {}),
+      },
+    )
     try {
-      await host('projects.setWorktreeSettings', { path: projectPath, settings })
-      keepWorktreeSettings(projectPath, settings)
-      keepTemplate(projectPath, settings.branchTemplate)
-      const projectFolders = useProjectsStore
-        .getState()
-        .projects.find((item) => item.path === projectPath)?.folders
-      for (const folder of projectFolders ?? []) {
-        keepTemplate(folder, settings.branchTemplate)
-      }
-      clearManualWhereForProject(projectPath, projectFolders)
-      onClose()
+      await saveWorktreeSettings(dialogId, projectPath, changes)
     } catch (failure) {
+      if (!liveRef.current || useWorktreeSettings.getState().shown?.id !== dialogId) return
       const code = errorCode(failure)
       const message = errorMessage(failure)
       setError(
@@ -173,7 +199,7 @@ function SettingsForm({
             : { field: null, message },
       )
     } finally {
-      setSaving(false)
+      if (liveRef.current) setSaving(false)
     }
   }
 
@@ -193,15 +219,13 @@ function SettingsForm({
         void save()
       }}
     >
-      <DialogHeader className="px-5.5 pt-5">
+      <DialogHeader>
         <DialogTitle className="truncate">
           {t('worktreeSettings.title', { project: projectName })}
         </DialogTitle>
-        <DialogDescription className="text-small text-tertiary">
-          {t('worktreeSettings.description')}
-        </DialogDescription>
+        <DialogDescription>{t('worktreeSettings.description')}</DialogDescription>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col px-5.5 pt-1.5">
+      <div className="flex min-h-0 flex-col">
         {unsupported || loadError !== null ? (
           <div className="mt-3 flex items-start gap-3">
             <p
@@ -314,15 +338,71 @@ function SettingsForm({
             <Hint>{t('worktreeSettings.setupHint')}</Hint>
             {fieldError('setup')}
 
-            <label className="mt-4 flex items-center gap-3 text-control text-primary">
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{t('worktreeSettings.wait')}</span>
-                <span className="block text-small text-tertiary">
-                  {t('worktreeSettings.waitHint')}
+            {/* Hosts from before the setting do not answer it, and always stop after 10 minutes. */}
+            {loaded.setupMinutes !== undefined && (
+              <>
+                <span
+                  id={`${id}-limit`}
+                  className="mt-4 mb-1.5 text-control font-medium text-primary"
+                >
+                  {t('worktreeSettings.limit')}
                 </span>
-              </span>
-              <Switch checked={wait} disabled={disabled} onCheckedChange={setWait} />
-            </label>
+                <SegmentedControl<string>
+                  aria-labelledby={`${id}-limit`}
+                  variant="tray"
+                  fullWidth
+                  disabled={disabled}
+                  value={String(minutes)}
+                  onChange={(value) =>
+                    setMinutes(
+                      SETUP_MINUTES.find((choice) => String(choice) === value) ??
+                        DEFAULT_SETUP_MINUTES,
+                    )
+                  }
+                  options={SETUP_MINUTES.map((choice) => ({
+                    value: String(choice),
+                    label: t('worktreeSettings.limitMinutes', { minutes: choice }),
+                  }))}
+                />
+                <Hint>{t('worktreeSettings.limitHint')}</Hint>
+              </>
+            )}
+
+            <DialogOption
+              checked={wait}
+              disabled={disabled}
+              onCheckedChange={setWait}
+              label={t('worktreeSettings.wait')}
+              hint={t('worktreeSettings.waitHint')}
+              className="mt-4"
+            />
+
+            {/* Hosts from before the setting do not answer it, and always use a worktree. */}
+            {loaded.botsOnCurrentBranch !== undefined && (
+              <label
+                htmlFor={`${id}-bots`}
+                className="mt-4 flex items-start gap-3 rounded-[10px] bg-(--dialog-well) px-3 py-2.5"
+              >
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-ui leading-5 font-medium text-(--shell-ink)">
+                    {t('worktreeSettings.botsOnBranch')}
+                  </span>
+                  <span
+                    id={`${id}-bots-hint`}
+                    className="text-hint leading-4.5 text-(--shell-muted)"
+                  >
+                    {t('worktreeSettings.botsOnBranchHint')}
+                  </span>
+                </span>
+                <Switch
+                  id={`${id}-bots`}
+                  checked={botsOnBranch}
+                  disabled={disabled}
+                  aria-describedby={`${id}-bots-hint`}
+                  onCheckedChange={setBotsOnBranch}
+                />
+              </label>
+            )}
 
             {error !== null && error.field === null && (
               <p role="alert" className="mt-3 text-small leading-normal text-danger">
@@ -332,15 +412,15 @@ function SettingsForm({
           </>
         )}
       </div>
-      <div className="flex items-center justify-end gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
-        <DialogClose render={<Button type="button" variant="outline" size="compact" />}>
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" size="compact" disabled={disabled}>
+        <Button type="submit" size="md" disabled={disabled}>
           {saving && <Spinner data-icon="inline-start" />}
           {t('worktreeSettings.save')}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   )
 }

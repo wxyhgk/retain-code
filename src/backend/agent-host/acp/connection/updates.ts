@@ -5,12 +5,16 @@ import { clampConfigThoughtLevel } from '@shared/effort'
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { parseAgyInlineWarning } from '@shared/thread'
 import type { SessionTarget } from '../../connection'
-import { type MapperContext, type MapperOutput, mergeConfig } from '../../session-updates'
+import {
+  type MapperContext,
+  type MapperOutput,
+  mergeConfig,
+  hasToolContent,
+} from '../../session-updates'
 import { isActiveSubagentUpdate } from '../agy-subagents'
 import { agyPlanUpdate, fromAgy, onAgyOwnFiles, unwrapAgyMcpTool } from '../agy-tools'
 import { fromCodeMode } from '../code-mode'
 import { fromCodebuddy, parseCodebuddyContextBreakdown } from '../codebuddy-tools'
-import { mergeHermesModelConfig } from '../hermes-config'
 import { ownCall, streamedWrite } from '../kettu-calls'
 import { mapSessionUpdate } from '../mapper'
 import type { AcpDeps } from './deps'
@@ -30,8 +34,8 @@ const CHILD_SESSIONS = 1_000
 const CLOSED_SESSIONS = 256
 
 export class AcpUpdates {
-  private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
-  private readonly unregistered = new Set<string>()
+  readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
+  readonly unregistered = new Set<string>()
   /** OpenCode's subagent sessions, to the session each runs under. */
   private readonly children = new Map<string, string>()
 
@@ -47,6 +51,7 @@ export class AcpUpdates {
       | 'context'
       | 'hidden'
       | 'metrics'
+      | 'permissions'
       | 'plans'
       | 'replies'
       | 'sessions'
@@ -67,6 +72,7 @@ export class AcpUpdates {
       }
       if (
         (this.core.cursor ||
+          this.core.devin ||
           this.core.agy ||
           this.core.hermes ||
           this.parts.config.isLegacyModelSession(sessionId)) &&
@@ -78,9 +84,7 @@ export class AcpUpdates {
         }
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
         const clampedBase = this.core.agy ? clampConfigThoughtLevel(mergedBase).config : mergedBase
-        let next = this.core.hermes
-          ? mergeHermesModelConfig(clampedBase, this.parts.config.hermesOption())
-          : clampedBase
+        let next = this.core.hermes ? this.parts.config.withHermesConfig(clampedBase) : clampedBase
         if (this.core.agy) {
           next = this.parts.access.takeAgyConfig(sessionId, next)
           this.parts.agyModels.rememberAgyConfig(sessionId, next)
@@ -101,16 +105,17 @@ export class AcpUpdates {
         }
       }
       if (this.core.agy && update.sessionUpdate === 'available_commands_update') {
-        this.parts.sessions.noteAgyCommands(sessionId, update.availableCommands)
         if (update.availableCommands.some((cmd) => cmd.name.trim().toLowerCase() === 'usage')) {
           this.parts.usage.learnAcpUsage(true)
         }
-        const cwd = this.parts.sessions.agyOpenedOf(this.parts.subagents.agyRootOf(sessionId))?.cwd
-        return mapSessionUpdate(
-          update,
-          ctx,
-          cwd ? this.parts.sessions.agySkillNamesOf(cwd) : undefined,
-        )
+        const cwd = this.parts.sessions.agySkillCwdOf(sessionId)
+        const skills = cwd ? this.parts.sessions.agySkillsForCwd(cwd) : undefined
+        this.parts.sessions.agyRawCommands.set(sessionId, {
+          commands: update.availableCommands,
+          skills,
+        })
+        if (cwd) this.parts.sessions.refreshAgySkillsIfStale(cwd)
+        return mapSessionUpdate(update, ctx, skills, this.deps.hooks.stackableCommands)
       }
       let mappedUpdate = update
       if (this.core.agy && update.sessionUpdate === 'usage_update' && !ctx.replaying) {
@@ -127,7 +132,12 @@ export class AcpUpdates {
           mappedUpdate = { ...update, size: win.effectiveSize }
         }
       }
-      const mapped = mapSessionUpdate(mappedUpdate, ctx)
+      const mapped = mapSessionUpdate(
+        mappedUpdate,
+        ctx,
+        undefined,
+        this.deps.hooks.stackableCommands,
+      )
       if (this.core.codebuddy && update.sessionUpdate === 'usage_update') {
         const model = ctx.thread.session.config.find((option) => option.category === 'model')?.value
         const breakdown = parseCodebuddyContextBreakdown(
@@ -150,7 +160,11 @@ export class AcpUpdates {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.core.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope))
+      ? fromAgy(
+          unwrapAgyMcpTool(update, ctx.scope),
+          this.parts.permissions.agyKnownMcpServers(sessionId),
+          update.content == null && hasToolContent(ctx, update.toolCallId),
+        )
       : this.core.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.core.naming === 'code'
@@ -287,7 +301,7 @@ export class AcpUpdates {
     if (options?.unload) return
     this.pending.delete(sessionId)
     this.core.prompting.delete(sessionId)
-    this.parts.config.cancelPromptConfigWaiters(sessionId)
+    this.parts.config.cancelPendingPrompts(sessionId)
     this.parts.turns.dropCancelTrace(sessionId)
     this.parts.access.dropPending(sessionId)
     this.parts.plans.forget(sessionId)
@@ -298,6 +312,7 @@ export class AcpUpdates {
     this.parts.subagents.release(sessionId)
     this.parts.context.forget(sessionId)
     this.parts.replies.release(sessionId)
+    this.parts.sessions.dropAgySkills(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)

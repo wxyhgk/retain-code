@@ -1,5 +1,6 @@
 // One app filling the main area, under a bar with the way back, its errors and its menu.
 
+import { NoDrag } from '@renderer/features/shell/no-drag'
 import { useState } from 'react'
 import { AiMagicIcon, ArrowLeft01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -7,7 +8,7 @@ import { Button } from '@renderer/components/affect/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PanelButton } from '@renderer/features/shell/panel-button'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import { useHostApps } from '@renderer/stores/apps'
 import { openApps } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'

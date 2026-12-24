@@ -7,12 +7,10 @@ import { hasModelOption, withFreshModels } from '../agent-config/agent-options'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { MINUTE, workDir } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-// A session's model list is read again when its menu opens, at most this often.
-const MODELS_FRESH_MS = MINUTE
+import { MODELS_FRESH_MS } from './constants'
+import { workDir } from './worktree-records'
 
 export class SessionModels {
   /** Most recent refreshed model catalog per scope (agent-wide for Codex, per-folder otherwise). */
@@ -25,7 +23,13 @@ export class SessionModels {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'activity' | 'checkpoints' | 'prompts' | 'release' | 'switching' | 'viewers'
+      | 'activity'
+      | 'checkpoints'
+      | 'prompts'
+      | 'providerEfforts'
+      | 'release'
+      | 'switching'
+      | 'viewers'
     >,
   ) {}
 
@@ -43,6 +47,20 @@ export class SessionModels {
     for (const key of [...this.modelsRefreshed.keys()]) {
       if (key === agentId || key.startsWith(prefix)) this.modelsRefreshed.delete(key)
     }
+  }
+
+  /** The agent's models were just read by hand, so the sessions a window shows list them too. */
+  async refreshAgentModels(agentId: AgentId): Promise<void> {
+    this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
+    const shown = [...this.core.live.values()].filter(
+      (live) =>
+        live.record.agentId === agentId &&
+        !live.prepared &&
+        this.parts.viewers.watchers.get(live.id)?.size,
+    )
+    for (const live of shown) live.modelsReadAt = null
+    await Promise.all(shown.map((live) => this.refreshModels(live.id)))
   }
 
   /** Agent-wide or scope-matched fresh catalog options applicable to a detached session, if any. */
@@ -68,6 +86,7 @@ export class SessionModels {
   /** Merges fresh agent-wide catalog choices into a detached session's saved config without changing its picks. */
   mergeDetachedCatalogModels(record: SessionRecord, config: ConfigOption[]): ConfigOption[] {
     if (config.length === 0) return config
+    if (record.provider) return this.parts.providerEfforts.kept(record, config)
     const fresh = this.cachedCatalogFor(record)
     if (!fresh) return config
     return withFreshModels(config, fresh)?.config ?? config

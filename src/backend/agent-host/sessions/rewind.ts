@@ -12,13 +12,15 @@ import {
   turnsFrom,
   usedAtEnd,
 } from '@shared/rewind'
-import type {
-  Attachment,
-  ContentRef,
-  Patch,
-  ThreadEntry,
-  ToolEntry,
-  UserContent,
+import {
+  type Attachment,
+  type ContentRef,
+  type Patch,
+  type ThreadEntry,
+  type ToolEntry,
+  type UserContent,
+  harnessOf,
+  type SessionView,
 } from '@shared/thread'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { fileURLToPath } from 'node:url'
@@ -29,24 +31,25 @@ import {
   type RewindPoint,
   type RewoundSession,
   type SessionOptions,
+  RewindUnsupportedError,
 } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { newTurnScope } from '../session-updates'
 import type { RewoundRecord, SessionRecord } from '../storage'
 import type { PositionedEntry } from '../threads/model'
-import type { StoredOrigin } from '../threads/origins'
 import { applyTurnUndo, previewTurnUndo } from '../turns/turn-undo'
-import { rewindForkAnchor, rewindSessionStart } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { workDir } from './records'
-import { attachmentIds } from './thread-entries'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { RewindUnsupportedError } from '../connection'
-import { harnessOf } from '@shared/thread'
+import { rewindForkAnchor, rewindSessionStart } from './fork-values'
+import { workDir } from './worktree-records'
+import { attachmentIds } from './stored-entries'
+import { busyError } from './notices'
+import { asWritten } from './plugin-messages'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
+import type { BeforeReplay, Replays } from './replays'
 
 export class SessionRewind {
   /** Sessions currently executing rewind or put-back, distinct from deferred `live.rewinding`. */
@@ -67,8 +70,9 @@ export class SessionRewind {
       | 'attach'
       | 'cancel'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
-      | 'decisions'
+      | 'decisionsUnit'
       | 'limits'
       | 'permissions'
       | 'projects'
@@ -78,6 +82,7 @@ export class SessionRewind {
       | 'queue'
       | 'release'
       | 'removal'
+      | 'replays'
       | 'suggestions'
       | 'switching'
       | 'toolSessions'
@@ -445,7 +450,9 @@ export class SessionRewind {
           throw this.parts.switching.rewindAbortedError(sessionId, live)
         }
       }
-      const content = await this.composerCopy(live, entry.content)
+      // One plugins changed is edited as the user wrote it.
+      const typed = entry.rewritten ? asWritten(entry.content, entry.rewritten) : entry.content
+      const content = await this.composerCopy(live, typed)
       if (
         !this.parts.switching.isLiveCurrent(sessionId, live) ||
         this.core.isArchived(live.record)
@@ -479,7 +486,10 @@ export class SessionRewind {
       // Put back restores the ending, not a continuation planned before the edit.
       const lastTurn = prior ? prior.lastTurn : live.record.lastTurn
       const stowed = lastTurn ? { ...lastTurn } : undefined
-      if (stowed) delete stowed.continuesAt
+      if (stowed) {
+        delete stowed.continuesAt
+        delete stowed.continuePaused
+      }
       const currentUsage = live.thread.session.usage
       live.record.rewound = {
         entryId: afterPrior ? prior.entryId : entryId,
@@ -505,6 +515,9 @@ export class SessionRewind {
           ? {
               used,
               size: usage.size,
+              ...(usage.autoCompactWindow !== undefined
+                ? { autoCompactWindow: usage.autoCompactWindow }
+                : {}),
               cost: usage.cost,
               tokens: usage.tokens,
               ...(usage.cache ? { cache: usage.cache } : {}),
@@ -519,7 +532,7 @@ export class SessionRewind {
         label: 'Handled in session',
         outcome: 'Rewound in session',
       })
-      this.parts.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
+      this.parts.decisionsUnit.resolveBotWorkAutoInboxForContinuation(live.id, {
         label: 'Handled in session',
         outcome: 'Rewound in session',
       })
@@ -742,6 +755,9 @@ export class SessionRewind {
         ? {
             used: rewound.used,
             size: usage.size,
+            ...(usage.autoCompactWindow !== undefined
+              ? { autoCompactWindow: usage.autoCompactWindow }
+              : {}),
             cost: usage.cost,
             tokens: usage.tokens,
             ...(usage.cache ? { cache: usage.cache } : {}),
@@ -779,6 +795,23 @@ export class SessionRewind {
       return
     }
     this.restoreRewoundState(live, rewound)
+  }
+
+  pendingRewoundView(live: Live): NonNullable<SessionView['rewound']> | null {
+    return live.record.rewound && !live.rewinding ? { turns: live.record.rewound.turns } : null
+  }
+
+  /**
+   * Re-exposes a preserved pending rewind on the session view once no turn or rewind cut is
+   * active (for example after `applyRewind` fails transiently), keeping view and record aligned.
+   */
+  syncPendingRewoundView(live: Live): void {
+    if (!this.parts.switching.isLiveCurrent(live.id, live) || (live.turn && !live.turn.ended))
+      return
+    const expected = this.pendingRewoundView(live)
+    const current = live.thread.session.rewound ?? null
+    if (current?.turns === expected?.turns && Boolean(current) === Boolean(expected)) return
+    this.core.update(live, { rewound: expected })
   }
 
   /**
@@ -882,6 +915,9 @@ export class SessionRewind {
         cut = { sessionId: from }
       }
       if (from !== '') {
+        if (live.proactiveCompact) {
+          await this.parts.compact.abortProactiveCompact(live)
+        }
         try {
           cut = await connection.rewindSession(
             from,
@@ -893,9 +929,18 @@ export class SessionRewind {
           const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
           // Cutting before the very first prompt always starts from a fresh empty session, so a
           // missing transcript (e.g. a first turn cancelled or hung before flushing) can cut cleanly.
-          const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
+          // Measure prior turns against the cut position when available so an already-cancelled
+          // follow-up prompt (with `live.turn === null`) is not miscounted as a prior turn.
+          const cutPos = live.setAside?.[0]?.pos
           const priorIds =
-            currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+            cutPos !== undefined
+              ? live.thread.order.filter((id) => (live.positions.get(id) ?? Infinity) < cutPos)
+              : (() => {
+                  const currentAt = live.turn?.entryId
+                    ? live.thread.order.indexOf(live.turn.entryId)
+                    : -1
+                  return currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+                })()
           const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
           if (error instanceof RewindPointMissingError && !hasPriorTurns) {
             cut = { sessionId: '' }
@@ -1010,7 +1055,13 @@ export class SessionRewind {
     live.compactedSinceBaseline = false
     live.contextOverflowCompactTried = false
     live.contextOverflowNoticeShown = false
+    live.agyAutoCompact = createAgyAutoCompactState()
     this.core.update(live, { rewound: null, cacheDrop: null })
+    if (record.acpSessionId === '') {
+      delete record.outsideTail
+    } else if (this.parts.release.usesTailBaseline(harnessOf(record.agentId))) {
+      await this.parts.release.noteOutsideTail(record)
+    }
     this.core.save(live)
     // A session cut to nothing gets its new one as the turn attaches, which writes it whole.
     if (record.acpSessionId) this.parts.checkpoints.checkpoint(live)
@@ -1089,8 +1140,8 @@ export class SessionRewind {
     }
 
     let live: Live | null = null
-    let resetStarted = false
-    let keptOrigins: StoredOrigin[] = []
+    let before: BeforeReplay | null = null
+    let replay: ReturnType<Replays['begin']> | undefined
     let attach: SessionOptions | undefined
     const releaseBranchSwitch = this.parts.switching.beginExclusiveReservation(
       this.branchSwitches,
@@ -1142,7 +1193,7 @@ export class SessionRewind {
       }
       const cwd = await this.parts.worktrees.cwdOf(live)
       attach = await this.parts.attach.attachOptions(live.id, live.record, runtime)
-      keptOrigins = await this.parts.prompts.keptOrigins(live.id)
+      const keptOrigins = await this.parts.prompts.keptOrigins(live.id)
       if (
         !this.parts.switching.isLiveCurrent(sessionId, live) ||
         this.core.isArchived(live.record)
@@ -1150,6 +1201,8 @@ export class SessionRewind {
         throw busyError(live.thread.session.status)
       }
       if (live.connection !== connection) this.parts.attach.attach(live, connection)
+      replay = this.parts.replays.begin(live)
+      attach = { ...attach, signal: replay.signal }
       const { setup, branches } = await connection.switchBranch(
         live.record.acpSessionId,
         cwd,
@@ -1157,14 +1210,14 @@ export class SessionRewind {
         attach,
         () => {
           if (!live || !this.parts.switching.isLiveCurrent(sessionId, live)) return
-          resetStarted = true
+          before = this.parts.replays.remember(live)
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
           live.keeper = null
           live.replayWorkflowResults = null
           live.replayPlanItems = null
           this.core.update(live, { lastRequest: null })
-          this.parts.connection.prepareReplay(live, connection)
+          this.parts.replays.prepare(live, connection)
         },
       )
       if (
@@ -1174,7 +1227,8 @@ export class SessionRewind {
         throw busyError(live.thread.session.status)
       }
       this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
-      this.parts.connection.finishReplay(live, true, keptOrigins)
+      this.parts.replays.finish(live, true, keptOrigins)
+      before = null
       this.parts.connection.opened(live, setup.config)
       live.record.branchLeafId = branches.activeLeafId
       live.historyGeneration++
@@ -1185,6 +1239,7 @@ export class SessionRewind {
       live.compactedSinceBaseline = false
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       live.lastBreakdown = null
       live.failure = null
       this.parts.suggestions.stopSuggesting(live.id)
@@ -1204,14 +1259,13 @@ export class SessionRewind {
       return branches
     } catch (error) {
       attach?.providerLaunch?.bridgeLease?.release()
-      if (live && resetStarted && this.parts.switching.isLiveCurrent(sessionId, live)) {
-        this.parts.connection.finishReplay(live, false, keptOrigins)
-      }
+      if (live && before) this.parts.replays.abandon(live, before)
       if (error instanceof HostError) throw error
       const mapped = agentError(error)
       throw new HostError(mapped.code, t('branch.failed', { reason: mapped.message }), mapped.data)
     } finally {
       if (live) live.switchingBranch = false
+      replay?.end()
       releaseBranchSwitch()
       if (live && this.parts.switching.isLiveCurrent(sessionId, live)) {
         this.parts.release.refreshRelease(live)

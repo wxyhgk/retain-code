@@ -177,6 +177,16 @@ export function diffLinesMyers(
     for (let i = 0; i < prefix; i++) out.push({ type: 'equal', line: oldLines[i]! })
     return out
   }
+  if (n === 0 || m === 0) {
+    const out: DiffLineOp[] = []
+    for (let i = 0; i < prefix; i++) out.push({ type: 'equal', line: oldLines[i]! })
+    for (let i = 0; i < n; i++) out.push({ type: 'delete', line: midOld[i]! })
+    for (let i = 0; i < m; i++) out.push({ type: 'insert', line: midNew[i]! })
+    for (let i = oldLines.length - suffix; i < oldLines.length; i++) {
+      out.push({ type: 'equal', line: oldLines[i]! })
+    }
+    return out
+  }
 
   const maxD = Math.min(n + m, maxDBudget)
   const offset = maxD
@@ -651,8 +661,8 @@ function splitHunkLinesWithEol(text: string, atEnd: boolean): string[] {
   return lines
 }
 
-/** 将文件路径格式化为 `@pierre/diffs` `parsePatchFiles` 严格兼容的 git diff 路径（含必要时的 C-quoting）。 */
-function formatGitDiffPath(side: 'a' | 'b', rawPath: string): string {
+/** Formats a file path as a git diff path (with C-quoting when needed) compatible with `@pierre/diffs` `parsePatchFiles`. */
+export function formatGitDiffPath(side: 'a' | 'b', rawPath: string): string {
   const safePath = rawPath.length > 0 ? rawPath : 'file'
   const prefixed = `${side}/${safePath}`
   if (!NEEDS_GIT_QUOTE_RE.test(safePath)) {

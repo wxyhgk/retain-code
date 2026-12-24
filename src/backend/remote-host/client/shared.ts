@@ -15,7 +15,7 @@ export const MAX_RETRY_MS = 60_000
 /** 新增设备满额/拒绝后尽力在 daemon 侧清理本机临时配对记录的超时时间。 */
 export const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
 
-/** Host protocol messages kept for main's port while it is on its way; more are dropped. */
+/** Messages kept while a new pairing's session has no link yet; more are dropped. */
 export const MAX_QUEUED = 1000
 
 /** How `kettu ssh-setup` exits when the daemon is not running, as `kettu status` does. */
@@ -76,3 +76,18 @@ export const SSH_FAILURES: Record<SshProblem, SshAddFailure> = {
   // The forward reached nothing, after the daemon said where it listens.
   refused: 'ssh_not_running',
 }
+
+/** Waits `ms`, or until `signal` ends the wait. */
+export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })

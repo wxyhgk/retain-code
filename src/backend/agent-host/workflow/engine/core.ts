@@ -1,25 +1,25 @@
 // The state every part of the task engine shares: the tasks and the rounds by their session, the
 // lock every change takes, and the writes that follow a change.
 
+import type { TaskParts } from './parts'
 import { randomBytes } from 'node:crypto'
 import type { TaskView } from '@shared/workflow'
-import { notFound } from '../../errors'
+import { notFound, HostError, SESSION_CLOSING } from '../../errors'
 import { t } from '../../i18n'
 import type { RoundRecord, TaskRecord } from '../model'
 import { needsOf, summaryOf, viewOf } from '../views'
 import { type TaskEngineDeps, pathExists } from './deps'
 import type { ReportDeadline } from './report-deadline'
+import { moveProviderRefs } from '@shared/agent-providers'
 
 export class TaskCore {
   readonly tasks = new Map<string, TaskRecord>()
   /** Rounds by their session. */
   readonly bySession = new Map<string, { taskId: string; roundId: string }>()
   /** In-flight store.put writes per task id, drained before store.remove during deletion. */
-  private readonly pendingSaves = new Map<string, Promise<void>>()
+  readonly pendingSaves = new Map<string, Promise<void>>()
   /** Per-worktree single-flight merge queue; never nests `this.locked()`. */
   private readonly worktreeMergeLocks = new Map<string, Promise<void>>()
-  /** Tracks lanes currently being removed by `cleanLanes` to avoid duplicate removal calls. */
-  readonly cleaningLanes = new Set<string>()
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
@@ -33,6 +33,7 @@ export class TaskCore {
       TaskEngineDeps,
       'events' | 'exists' | 'log' | 'now' | 'pullRequests' | 'random' | 'sessions' | 'store'
     >,
+    private readonly parts: Pick<TaskParts, 'flow'>,
   ) {
     this.now = deps.now ?? Date.now
     this.random = deps.random ?? (() => randomBytes(6).toString('hex'))
@@ -51,6 +52,37 @@ export class TaskCore {
       this.closeController.abort(new Error('Workflow engine closed'))
     }
     this.pendingSaves.clear()
+  }
+
+  /**
+   * Points tasks' picks at a provider's new id. An id of another computer names its own providers,
+   * so steps that run there stay as they are.
+   */
+  moveProvider(fromId: string, toId: string): Promise<void> {
+    return this.locked(() => {
+      for (const task of this.tasks.values()) {
+        let moved = false
+        // In place: a step that is starting holds on to these objects.
+        const repoint = (target: object | null | undefined): void => {
+          if (!target || ('host' in target && target.host)) return
+          const next = moveProviderRefs(target, fromId, toId)
+          if (next === target) return
+          Object.assign(target, next)
+          moved = true
+        }
+        const { stepModel } = task
+        repoint(task.first)
+        repoint(task.origin)
+        if (stepModel?.mode === 'auto') stepModel.pool?.forEach(repoint)
+        else repoint(stepModel?.pick)
+        task.autoPool?.forEach(repoint)
+        Object.values(task.pins).forEach(repoint)
+        Object.values(task.ahead).forEach((held) => repoint(held.by))
+        task.workflow.steps.forEach(repoint)
+        for (const round of task.rounds) if (!round.hostId) repoint(round.by)
+        if (moved) this.save(task, { touchUpdatedAt: false })
+      }
+    })
   }
 
   /** 非重入串行互斥锁：持锁回调内禁止调用并等待任何再次获取该锁的方法，复用逻辑需拆为 `*Unlocked`。 */
@@ -149,6 +181,8 @@ export class TaskCore {
     return task
   }
 
+  // Starting.
+
   roundOf(taskId: string, roundId: string): { task: TaskRecord; round: RoundRecord } | null {
     const task = this.tasks.get(taskId)
     const round = task?.rounds.find((r) => r.id === roundId)
@@ -175,8 +209,27 @@ export class TaskCore {
     try {
       await this.deps.sessions.send(sessionId, text, due)
     } catch (error) {
-      this.deps.log('warn', `Could not message a step's session: ${(error as Error).message}`)
+      await this.messageFailed(sessionId, error, due)
     }
+  }
+
+  /** Stops a step whose session is closing: no turn follows there to move the step on. */
+  async messageFailed(sessionId: string, error: unknown, due?: () => boolean): Promise<void> {
+    const { message } = error as Error
+    this.deps.log('warn', `Could not message a step's session: ${message}`)
+    if (!(error instanceof HostError) || error.code !== 'busy') return
+    if ((error.data as { reason?: unknown } | undefined)?.reason !== SESSION_CLOSING) return
+    await this.locked(() => {
+      if (this.closed || (due && !due())) return
+      const found = this.roundOfSession(sessionId)
+      if (!found || found.task.status !== 'running') return
+      const { task, round } = found
+      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+      if (round.state !== 'working' && round.state !== 'picking') return
+      this.parts.flow.stick(round, 'start_failed', message)
+      this.save(task)
+      this.parts.flow.pump()
+    })
   }
 
   /**
@@ -186,7 +239,7 @@ export class TaskCore {
   save(task: TaskRecord, options: { touchUpdatedAt?: boolean } = {}): void {
     if (this.closed || this.tasks.get(task.id) !== task) return
     if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
-    const needing = needsOf(task).some((need) => need.kind !== 'asking')
+    const needing = needsOf(task).some((need) => need.kind !== 'asking' || need.question)
     if (needing && !task.needing) {
       task.unread = true
       this.deps.events.attention(summaryOf(task), 'needs-you')

@@ -1,8 +1,14 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
-import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
+import {
+  isActivelyRunning,
+  isWaitingBackground,
+  showsFailure,
+  type SessionSummary,
+} from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
+import type { TokenUnit } from '@shared/settings'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -27,6 +33,7 @@ import {
   resolveProviderChoiceLabel,
 } from '@renderer/features/session/new-session/start-options'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
+import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -35,6 +42,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session'
 import { useShallow } from 'zustand/react/shallow'
 
 const t = i18n.getFixedT(null, 'tasks')
@@ -47,7 +55,7 @@ export function canDoSteps(agentId: AgentId): boolean {
 }
 
 const failed = (summary: SessionSummary | undefined): boolean =>
-  summary?.attention === 'error' || summary?.status === 'failed'
+  summary !== undefined && showsFailure(summary)
 
 const interrupted = (summary: SessionSummary | undefined): boolean => Boolean(summary?.interrupted)
 
@@ -103,7 +111,8 @@ export function stepRowStatus(
   summary: SessionSummary | undefined,
   round: RoundView | undefined,
 ): RowStatus {
-  const asking = summary ? summary.permissionCount : round?.asking ? 1 : 0
+  const asking =
+    (summary ? summary.permissionCount : round?.asking ? 1 : 0) || (step.question ? 1 : 0)
   const starting = summary?.status === 'starting'
   const waitingBackground = summary !== undefined && isWaitingBackground(summary)
   return {
@@ -159,7 +168,9 @@ export function useModelText(
   pick: StepPick | null,
 ): { model: string | null; effort: string | null } {
   const { providers } = useHostModelProviders(hostId)
-  return useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
+  const levelName = useLevelName()
+  const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
+  return { ...text, effort: pick?.effort ? levelName(pick.effort, text.effort) : null }
 }
 
 /** The names of a pick's model and effort in the host's cached options, as far as known. */
@@ -288,19 +299,43 @@ export function blockedText(
   hostId: string | null,
   now: number,
   held = false,
+  tokenUnit?: TokenUnit,
 ): string {
   switch (reason.kind) {
-    case 'limit':
+    case 'limit': {
+      const agent = agentName(reason.agentId, hostId)
+      if (reason.continuePaused?.reason === 'cold_cache') {
+        const contextTokens = reason.continuePaused.contextTokens
+        const tokenText =
+          typeof contextTokens === 'number' && contextTokens > 0
+            ? tokens(contextTokens, tokenUnit)
+            : null
+        if (typeof reason.limitResetsAt === 'number' && reason.limitResetsAt > now) {
+          const time = resetTime(reason.limitResetsAt, now)
+          return tokenText
+            ? t('blocked.limitColdCacheAtWithTokens', { agent, time, tokens: tokenText })
+            : t('blocked.limitColdCacheAt', { agent, time })
+        }
+        if (typeof reason.limitResetsAt === 'number') {
+          return tokenText
+            ? t('blocked.limitColdCacheResetWithTokens', { agent, tokens: tokenText })
+            : t('blocked.limitColdCacheReset', { agent })
+        }
+        return tokenText
+          ? t('blocked.limitColdCacheWithTokens', { agent, tokens: tokenText })
+          : t('blocked.limitColdCache', { agent })
+      }
       return reason.resetsAt
         ? t(held ? 'blocked.limitAtHeld' : 'blocked.limitAt', {
-            agent: agentName(reason.agentId, hostId),
+            agent,
             time: new Date(reason.resetsAt).toLocaleTimeString(i18n.language, {
               hour: 'numeric',
               minute: '2-digit',
               ...(reason.resetsAt - now > 20 * 60 * 60 * 1000 ? { weekday: 'short' } : {}),
             }),
           })
-        : t('blocked.limit', { agent: agentName(reason.agentId, hostId) })
+        : t('blocked.limit', { agent })
+    }
     case 'unusable':
       return t(`blocked.${reason.why}`, { agent: agentName(reason.agentId, hostId) })
     case 'tools':
@@ -315,6 +350,8 @@ export function blockedText(
       return t('blocked.hostOffline', { host: reason.host })
     case 'host_unknown':
       return t('blocked.hostUnknown', { host: reason.host })
+    case 'project_unknown':
+      return t('blocked.projectUnknown', { host: reason.host, project: reason.project })
     case 'pool_unavailable': {
       if (reason.empty) return t('blocked.poolEmpty')
       const providers =

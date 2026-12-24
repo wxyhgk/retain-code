@@ -13,8 +13,9 @@ import {
   type ProviderEndpoints,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
-import type { Fetch } from '../system/proxy-fetch'
+import type { Fetch } from '../../../common/node/proxy-fetch'
 import { readLimited } from '../install/registry'
+import { hostFetch } from '../network'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
@@ -613,7 +614,7 @@ export async function detectProviderBalance(
   provider: Pick<ModelProvider, 'isLocal' | 'currency' | 'headers'> &
     Partial<Pick<ModelProvider, 'endpoints' | 'authKind' | 'balanceSpec'>>,
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
 ): Promise<{ spec: ProviderBalanceSpec; balance: ProviderBalance } | null> {
   if (provider.isLocal) return null
@@ -745,7 +746,7 @@ export async function readProviderBalance(
   provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'currency' | 'headers'> &
     Partial<Pick<ModelProvider, 'endpoints' | 'authKind'>>,
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
 ): Promise<ProviderBalance | null> {
   return readProviderBalanceWithTimeout(provider, apiKey, fetchFn, now, BALANCE_TIMEOUT_MS)

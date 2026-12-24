@@ -7,6 +7,8 @@ import { homedir } from 'node:os'
 import path, { dirname, isAbsolute, join } from 'node:path'
 import { PRODUCT_NAME } from '@shared/product'
 import {
+  findSshServerNameConflict,
+  generateSshServerAlias,
   isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshHost,
@@ -17,6 +19,7 @@ import {
   normalizeSshAgentSocketPath,
   normalizeSshGroups,
   normalizeSshKeyFilePath,
+  normalizeSshServerName,
   sanitizeSshRawError,
   serverSignInMode,
   sshAliasErrorMessage,
@@ -29,6 +32,7 @@ import {
   type SshCredentialMeta,
   type SshCredentialUpsertInput,
   type SshHostKey,
+  type SshConfigDiscoveryResult,
   type SshImportCandidate,
   type SshServerCheckState,
   type SshServerCheckStatus,
@@ -42,6 +46,7 @@ import {
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../../common/node/json-file'
 import type { Logger } from '../../common/node/log'
+import { noteUnread } from '../../common/node/unread-files'
 import {
   defaultSshConfigFile,
   listSshConfigEntries,
@@ -56,7 +61,7 @@ import {
   sshKnownHostsFile,
   upsertKettuKnownHost,
 } from '../../common/node/ssh-known-hosts'
-import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
+import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from '../../common/node/ssh-key-file'
 import {
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
@@ -167,7 +172,7 @@ function parseVaultFile(raw: unknown): VaultFile | null {
     version: 1,
     enabled: raw.enabled,
     ...(raw.configSignInMigrated === true ? { configSignInMigrated: true } : {}),
-    servers: raw.servers.filter(isValidStoredServer),
+    servers: raw.servers.filter(isValidStoredServer).map(withCleanName),
     credentials: raw.credentials.filter(isValidStoredCredential),
   }
 }
@@ -183,9 +188,17 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     Array.isArray(raw.groups) &&
     (raw.tier === 'standard' || raw.tier === 'production') &&
     typeof raw.note === 'string' &&
+    (raw.name === undefined || typeof raw.name === 'string') &&
     (raw.configFile === undefined || typeof raw.configFile === 'string') &&
     typeof raw.updatedAt === 'number'
   )
+}
+
+/** The server with its name in the form new names are saved in, and all else as stored. */
+function withCleanName(server: ManagedSshServer): ManagedSshServer {
+  const { name: stored, ...rest } = server
+  const name = normalizeSshServerName(stored)
+  return name ? { ...rest, name } : rest
 }
 
 function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
@@ -205,12 +218,24 @@ function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
   )
 }
 
+function credentialMayStoreSecret(
+  cred: Pick<SshCredentialMeta, 'authType' | 'hasPassphrase'>,
+): boolean {
+  return (
+    cred.authType === 'managed_key' ||
+    cred.authType === 'managed_password' ||
+    (cred.authType === 'key_file' && cred.hasPassphrase === true)
+  )
+}
+
 export class SshVault {
   private enabled: boolean
   private configSignInMigrated: boolean
   private servers: ManagedSshServer[]
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
+  /** The file is there but could not be read, so nothing is saved to it. */
+  private unread = false
   private readonly knownHostsFile: string
   private readonly sshConfigOptions?: SshConfigLocationOptions
 
@@ -294,10 +319,16 @@ export class SshVault {
         return vault
       }
     }
-    const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
-    options.log.warn(`ssh-servers.json is invalid${reason}; quarantining`)
-    await quarantineFile(options.file)
-    return new SshVault(
+    if (read.kind === 'failed') {
+      options.log.error(
+        `Could not read ssh-servers.json: ${read.reason}; it stays as it is and nothing is saved to it`,
+      )
+    } else {
+      const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
+      options.log.warn(`ssh-servers.json is invalid${reason}; quarantining`)
+      await quarantineFile(options.file)
+    }
+    const vault = new SshVault(
       options.file,
       knownHostsFile,
       options.secrets,
@@ -312,6 +343,21 @@ export class SshVault {
       },
       sshConfigLocation,
     )
+    if (read.kind === 'failed') {
+      noteUnread(options.file, async () => {
+        const again = await SshVault.load(options)
+        if (again.unread) return false
+        vault.unread = false
+        vault.enabled = again.enabled
+        vault.configSignInMigrated = again.configSignInMigrated
+        vault.servers = again.servers
+        vault.credentials = again.credentials
+        vault.onChanged(vault.snapshot())
+        return true
+      })
+      vault.unread = true
+    }
+    return vault
   }
 
   /**
@@ -510,15 +556,18 @@ export class SshVault {
     input: SshServerUpsertInput,
     options?: { preserveId?: boolean; hostKey?: SshHostKey },
   ): Promise<ManagedSshServer> {
-    const alias = input.alias.trim()
+    if (input.alias !== undefined && typeof input.alias !== 'string') {
+      throw new TypeError('alias must be a string')
+    }
+    if (input.name !== undefined && input.name !== null && typeof input.name !== 'string') {
+      throw new TypeError('name must be a string')
+    }
     const host = input.host.trim()
     const username = input.username.trim()
     const port = input.port ?? 22
     const note = (input.note ?? '').trim().slice(0, MAX_NOTE_CHARS)
     const groups = normalizeSshGroups(input.groups)
 
-    const aliasError = validateSshAlias(alias)
-    if (aliasError) throw new Error(sshAliasErrorMessage(aliasError, alias))
     if (!isValidSshHost(host)) throw new Error(`Invalid host "${host}".`)
     if (!isValidSshUsername(username)) throw new Error(`Invalid username "${username}".`)
     if (!isValidSshPort(port)) throw new Error(`Invalid port ${port}.`)
@@ -528,10 +577,48 @@ export class SshVault {
       : -1
     const existing = existingIndex >= 0 ? this.servers[existingIndex] : undefined
 
+    // A server added by hand gets an internal alias made from its address; the user sees its name.
+    const alias =
+      input.alias?.trim() ||
+      existing?.alias ||
+      generateSshServerAlias(
+        host,
+        new Set(
+          this.servers
+            .filter((s) => !s.deletedAt)
+            .flatMap((s) => [s.alias, s.name ?? ''])
+            .map((value) => value.toLowerCase()),
+        ),
+        port,
+      )
+    const aliasError = validateSshAlias(alias)
+    if (aliasError) throw new Error(sshAliasErrorMessage(aliasError, alias))
+
     const duplicate = this.servers.find(
       (s) => !s.deletedAt && s.id !== existing?.id && s.alias.toLowerCase() === alias.toLowerCase(),
     )
     if (duplicate) throw new Error(`A server named "${alias}" already exists.`)
+
+    const name =
+      input.name === null
+        ? ''
+        : input.name !== undefined
+          ? normalizeSshServerName(input.name)
+          : (existing?.name ?? '')
+    // Names stored before they had one form can be equal now. Both stay until the user renames one,
+    // so a change to anything else of such a server still saves.
+    const nameKept = existing !== undefined && name === (existing.name ?? '')
+    const nameTaken =
+      name && !nameKept ? findSshServerNameConflict(this.servers, name, existing?.id) : undefined
+    if (nameTaken) throw new Error(`A server named "${name}" already exists.`)
+    const aliasTakenByName = this.servers.find(
+      (s) =>
+        !s.deletedAt &&
+        s.id !== existing?.id &&
+        alias !== existing?.alias &&
+        (s.name ?? '').toLowerCase() === alias.toLowerCase(),
+    )
+    if (aliasTakenByName) throw new Error(`A server named "${alias}" already exists.`)
 
     if (!existing && this.activeServerCount() >= MAX_MANAGED_SSH_SERVERS) {
       throw new Error(`Maximum of ${MAX_MANAGED_SSH_SERVERS} managed SSH servers reached.`)
@@ -611,6 +698,7 @@ export class SshVault {
     const record: ManagedSshServer = {
       id: targetId,
       alias,
+      ...(name && name !== alias ? { name } : {}),
       host,
       port,
       username,
@@ -721,6 +809,10 @@ export class SshVault {
     return this.snapshot()
   }
 
+  /**
+   * Deletes servers, and with them each login only they used; a login another server still uses
+   * stays. Jump references to deleted servers are cleared.
+   */
   async deleteServers(ids: readonly string[]): Promise<SshVaultSnapshot> {
     const targetSet = new Set(ids)
     const now = Date.now()
@@ -751,6 +843,24 @@ export class SshVault {
       }
     }
 
+    const stillUsed = new Set(
+      this.servers.filter((s) => !s.deletedAt && s.credentialId).map((s) => s.credentialId!),
+    )
+    const orphaned = new Set(
+      deletedServers
+        .map(({ server }) => server.credentialId)
+        .filter((id): id is string => Boolean(id) && !stillUsed.has(id!)),
+    )
+    const deletedCreds: Array<{ cred: SshCredentialMeta; prevUpdatedAt: number }> = []
+    for (const cred of this.credentials) {
+      if (cred.deletedAt || !orphaned.has(cred.id)) continue
+      // A read-only secrets file cannot lose the secret, so keep the login rather than orphan it.
+      if (this.secrets.isReadOnly() && credentialMayStoreSecret(cred)) continue
+      deletedCreds.push({ cred, prevUpdatedAt: cred.updatedAt })
+      cred.deletedAt = now
+      cred.updatedAt = now
+    }
+
     if (deletedServers.length > 0 || clearedJumps.length > 0) {
       try {
         await this.persistAndEmit()
@@ -767,7 +877,16 @@ export class SshVault {
             server.updatedAt = prevUpdatedAt
           }
         }
+        for (const { cred, prevUpdatedAt } of deletedCreds) {
+          if (cred.deletedAt === now) {
+            delete cred.deletedAt
+            cred.updatedAt = prevUpdatedAt
+          }
+        }
         throw error
+      }
+      if (!this.secrets.isReadOnly()) {
+        for (const { cred } of deletedCreds) await this.secrets.delete(cred.id)
       }
     }
     return this.snapshot()
@@ -927,6 +1046,12 @@ export class SshVault {
   async upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta> {
     const name = input.name.trim().slice(0, MAX_CRED_NAME_CHARS)
     if (!name) throw new Error('Credential name is required.')
+    if (input.passphrase !== undefined && typeof input.passphrase !== 'string') {
+      throw new TypeError('Passphrase must be a string.')
+    }
+    if (input.clearPassphrase !== undefined && typeof input.clearPassphrase !== 'boolean') {
+      throw new TypeError('clearPassphrase must be a boolean.')
+    }
 
     const existingIndex = input.id
       ? this.credentials.findIndex((c) => c.id === input.id && !c.deletedAt)
@@ -959,6 +1084,9 @@ export class SshVault {
           ...(input.passphrase ? { passphrase: input.passphrase } : {}),
         })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
+        if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
+          this.secrets.assertWritable()
+        }
         throw new Error('Private key PEM is required.')
       }
       keyFilePath = undefined
@@ -966,6 +1094,9 @@ export class SshVault {
       if (input.password) {
         await this.secrets.set(id, { password: input.password })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
+        if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
+          this.secrets.assertWritable()
+        }
         throw new Error('Password is required.')
       }
       keyAlgorithm = undefined
@@ -979,14 +1110,29 @@ export class SshVault {
       if (inspection.status !== 'valid') {
         throw new Error(sshKeyFileErrorMessage(inspection))
       }
+      const nextPassphrase = input.passphrase ?? ''
+      const clearPassphrase = input.clearPassphrase === true
+      if (clearPassphrase && nextPassphrase) {
+        throw new Error('Cannot set and clear passphrase at the same time.')
+      }
+      const editingExistingKeyFile = existing?.authType === 'key_file'
       keyFilePath = normalizedPath
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
-      hasPassphrase = Boolean(input.passphrase)
-      if (input.passphrase) {
-        await this.secrets.set(id, { passphrase: input.passphrase })
+      if (nextPassphrase) {
+        await this.secrets.set(id, { passphrase: nextPassphrase })
+        hasPassphrase = true
+      } else if (clearPassphrase || !editingExistingKeyFile) {
+        if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+          await this.secrets.delete(id)
+        }
+        hasPassphrase = false
       } else {
-        await this.secrets.delete(id)
+        // Editing an existing key_file credential without providing or clearing a passphrase:
+        // preserve any saved passphrase rather than deleting it.
+        hasPassphrase = this.secrets.isReadOnly()
+          ? Boolean(existing.hasPassphrase)
+          : Boolean(this.secrets.get(id)?.passphrase)
       }
     } else if (input.authType === 'ssh_agent') {
       const provider: SshAgentProvider = input.agentProvider ?? 'system'
@@ -1026,7 +1172,9 @@ export class SshVault {
       agentProvider = provider
       hasPassphrase = undefined
       keyFilePath = undefined
-      await this.secrets.delete(id)
+      if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+        await this.secrets.delete(id)
+      }
     } else {
       throw new Error('Unsupported SSH credential type.')
     }
@@ -1161,6 +1309,19 @@ export class SshVault {
   async deleteCredential(id: string): Promise<SshVaultSnapshot> {
     const cred = this.credentials.find((c) => c.id === id && !c.deletedAt)
     if (!cred) return this.snapshot()
+    const users = this.servers.filter(
+      (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
+    )
+    if (users.length > 0) {
+      // Deleting a login never silently unbinds servers: they would stop signing in.
+      throw new Error(
+        `This login is still used by ${users.map((s) => s.name?.trim() || s.alias).join(', ')}.`,
+      )
+    }
+    if (this.secrets.isReadOnly() && credentialMayStoreSecret(cred)) {
+      // Fail before mutating ssh-servers.json so metadata stays consistent with the read-only secrets file.
+      this.secrets.assertWritable()
+    }
     const prevCredUpdatedAt = cred.updatedAt
     const detachedServers: Array<{ server: ManagedSshServer; prevUpdatedAt: number }> = []
     const now = Date.now()
@@ -1188,7 +1349,9 @@ export class SshVault {
       }
       throw error
     }
-    await this.secrets.delete(id)
+    if (!this.secrets.isReadOnly()) {
+      await this.secrets.delete(id)
+    }
     return this.snapshot()
   }
 
@@ -1245,8 +1408,10 @@ export class SshVault {
       }
       throw error
     }
-    for (const { cred } of deletedCreds) {
-      await this.secrets.delete(cred.id)
+    if (!this.secrets.isReadOnly()) {
+      for (const { cred } of deletedCreds) {
+        await this.secrets.delete(cred.id)
+      }
     }
     return this.snapshot()
   }
@@ -1257,9 +1422,7 @@ export class SshVault {
     file?: string
     platform?: NodeJS.Platform
     resolve?: Resolve
-  }): Promise<
-    { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
-  > {
+  }): Promise<SshConfigDiscoveryResult> {
     const mergedOptions =
       this.sshConfigOptions || options ? { ...this.sshConfigOptions, ...options } : undefined
     const result = await listSshConfigEntries(mergedOptions)
@@ -1286,7 +1449,11 @@ export class SshVault {
         ...(h.gitOnly ? { gitOnly: true } : {}),
         alreadyAdded: existingAliases.has(h.alias.toLowerCase()),
       }))
-    return { state: 'ok', candidates }
+    return {
+      state: 'ok',
+      candidates,
+      ...(result.nonAscii ? { nonAsciiHosts: result.nonAscii } : {}),
+    }
   }
 
   /** Bulk imports candidates, defaulting config imports to system SSH and wiring jump hosts. */
@@ -1406,7 +1573,8 @@ export class SshVault {
   }
 
   private async persistAndEmit(): Promise<void> {
-    const run = (): Promise<void> => {
+    const run = async (): Promise<void> => {
+      if (this.unread) return
       const fileData: VaultFile = {
         version: 1,
         enabled: this.enabled,

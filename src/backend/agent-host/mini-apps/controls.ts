@@ -178,6 +178,7 @@ function send(
   const limit = AbortSignal.timeout(ANSWER_MS)
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+    // eslint-disable-next-line kettu/one-way-out -- the app's own server on this computer.
     const request = http.request(
       {
         host,

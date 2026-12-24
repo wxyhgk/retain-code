@@ -1,23 +1,22 @@
 // Text helpers for the Files pane's editor that need no editor, so they stay out of its chunk.
 
+import type { LineChange } from '@shared/editor-text'
 import { lineHunks, type LineHunk } from '@shared/text-merge'
 
-export type LineBreak = '\n' | '\r\n' | '\r'
-
-/** The line break a file uses, by its first one; LF when it has none. */
-export function lineBreakOf(text: string): LineBreak {
-  const at = text.search(/[\r\n]/)
-  if (at < 0 || text[at] === '\n') return '\n'
-  return text[at + 1] === '\n' ? '\r\n' : '\r'
-}
-
-/** A change in document positions, where every line break counts as one character. */
-export interface LineChange {
-  from: number
-  to: number
-  /** The inserted text as lines, so no line break in it is ambiguous. */
-  insert: string[]
-}
+export {
+  applyLineBreakEdits,
+  dominantLineBreak,
+  joinEditorLines,
+  lineBreakOf,
+  lineChange,
+  preserveEditorLineBreaks,
+  sameLineBreaks,
+  splitEditorText,
+  type LineBreak,
+  type LineBreakEdit,
+  type LineChange,
+  type ParsedEditorText,
+} from '@shared/editor-text'
 
 /**
  * The changes that turn `before` into `after`, both as lines, so a reload keeps the cursor, the

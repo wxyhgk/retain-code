@@ -99,6 +99,7 @@ export function AppConsentDialog() {
   )
   return (
     <AlertDialog
+      protected
       surface="permission"
       open={ask !== null}
       onOpenChange={(open) => !open && answer(false)}

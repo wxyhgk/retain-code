@@ -2,8 +2,18 @@
 // delivered back to the originating main session over the inter-session channel.
 
 import { PRODUCT_NAME } from '@shared/product'
+import { narrowTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import type { FromSession } from '@shared/thread'
-import { stepName, type RoundView, type TaskDeliverable, type TaskView } from '@shared/workflow'
+import { cutText } from '@shared/whole-text'
+import {
+  stepName,
+  stepPermissionCapMode,
+  type RoundView,
+  type StepPick,
+  type TaskDeliverable,
+  type TaskView,
+  type WorkflowStep,
+} from '@shared/workflow'
 
 /** Maximum characters included from a single final step's latest assistant reply. */
 export const MAX_WORKFLOW_REPORT_REPLY_CHARS = 8_000
@@ -69,7 +79,7 @@ function formatDeliverableLine(item: TaskDeliverable): string {
 function truncateReply(reply: string, maxChars: number): { text: string; truncated: boolean } {
   if (reply.length <= maxChars) return { text: reply, truncated: false }
   return {
-    text: reply.slice(0, maxChars).trimEnd(),
+    text: cutText(reply, maxChars).trimEnd(),
     truncated: true,
   }
 }
@@ -82,9 +92,37 @@ function getSessionHint(round: RoundView): string | null {
   return `get_session(id: "${round.sessionId}")`
 }
 
+function formatTaskPermissionPolicy(policy: TaskPermissionPolicy | null | undefined): string {
+  if (!policy) return 'default (inherited)'
+  const effective = policy.readOnly ? 'read-only' : (policy.level ?? policy.mode ?? 'default')
+  const details: string[] = [policy.source]
+  if (policy.mode && policy.mode !== effective) details.push(`mode=${policy.mode}`)
+  return `${effective} (${details.join(', ')})`
+}
+
+function effectiveStepPermissionLabel(
+  step: WorkflowStep,
+  taskPolicy: TaskPermissionPolicy | null | undefined,
+  pin: StepPick | undefined,
+): string {
+  if (pin?.permissionMode !== undefined && pin.permissionMode !== null) {
+    return pin.permissionMode
+  }
+  if (step.permission) {
+    const narrowed = narrowTaskPermissionPolicy(taskPolicy ?? null, {
+      level: stepPermissionCapMode(step.permission),
+      ...(step.permission === 'read-only' ? { readOnly: true } : {}),
+    })
+    return narrowed?.readOnly ? 'read-only' : (narrowed?.level ?? step.permission)
+  }
+  if (taskPolicy?.readOnly) return 'read-only'
+  return taskPolicy?.level ?? 'inherit'
+}
+
 /**
  * Formats the final workflow result sent to the originating session's agent so it receives the
- * final step's outcome, note, latest assistant reply, and deliverables to close the loop.
+ * final step's outcome, note, latest assistant reply, permission/step summary, and deliverables
+ * to close the loop.
  */
 export function formatWorkflowCompletionReport(
   view: TaskView,
@@ -100,6 +138,29 @@ export function formatWorkflowCompletionReport(
   const lines: string[] = [
     `${PRODUCT_NAME}: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
   ]
+
+  if (view.permission !== undefined && view.permission !== null) {
+    lines.push(`Task permission: ${formatTaskPermissionPolicy(view.permission)}.`)
+  }
+
+  const stepSummaryById = new Map(view.steps.map((step) => [step.id, step]))
+  if (view.workflow.steps.length > 0) {
+    lines.push('')
+    lines.push('Workflow steps:')
+    for (const step of view.workflow.steps) {
+      const summary = stepSummaryById.get(step.id)
+      const pin = view.pins[step.id]
+      const perm = effectiveStepPermissionLabel(step, view.permission, pin)
+      const meta: string[] = [`state=${summary?.state ?? 'not_reached'}`, `permission=${perm}`]
+      if (step.role) meta.push(`role=${step.role}`)
+      const agentId = summary?.agentId ?? pin?.agentId ?? null
+      if (agentId) meta.push(`agent=${agentId}`)
+      if (step.allowedPaths && step.allowedPaths.length > 0) {
+        meta.push(`allowed_paths=${step.allowedPaths.join(', ')}`)
+      }
+      lines.push(`- ${stepName(view.workflow, step.id)} (${step.id}: ${meta.join(', ')})`)
+    }
+  }
 
   if (finalSteps.length > 0) {
     lines.push('')
@@ -150,6 +211,9 @@ export function formatWorkflowCompletionReport(
   }
 
   lines.push('')
+  lines.push(
+    `Inspect full step metadata and active/queued tasks with get_task(task_id: "${view.id}") or list_tasks().`,
+  )
   lines.push(
     'Summarize the final workflow outcome and key findings directly for the user to close the loop.',
   )

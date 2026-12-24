@@ -7,11 +7,12 @@ import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
 import { countMatchSpans, foldBulk } from '@shared/search-fold'
 import { transaction } from '../sqlite'
+import { foldWal, foldWalToClose } from '../wal'
 import type { IndexedMessage } from './messages'
 import { snippetOf } from './snippet'
 
 /** 索引库表与存储格式版本；升级格式时使用独立文件名，便于安全重建并释放旧版膨胀库空间。 */
-export const INDEX_FORMAT = 4
+export const INDEX_FORMAT = 5
 export const INDEX_FILE = `search-${INDEX_FORMAT}.db`
 
 // A word of fewer characters has no trigram, so it is matched by `instr` instead.
@@ -140,6 +141,7 @@ export class SearchIndex {
 
   private constructor(
     private readonly db: DatabaseSync,
+    private readonly file: string,
     /** Whether the trigram index exists; without it every word is matched by `instr`. */
     readonly hasFts: boolean,
     private readonly readOnly: boolean,
@@ -172,7 +174,7 @@ export class SearchIndex {
       db = new DatabaseSync(file, { readOnly: true })
       db.exec(`PRAGMA busy_timeout = 5000; ${SEARCH_DB_CACHE_PRAGMAS}`)
       const { fts } = SearchIndex.readMeta(db)
-      return new SearchIndex(db, fts && runsTrigram(db), true)
+      return new SearchIndex(db, file, fts && runsTrigram(db), true)
     } catch (error) {
       db?.close()
       if (resultCode(error) !== SQLITE_CANTOPEN) {
@@ -230,7 +232,7 @@ export class SearchIndex {
         if (fts && !runsTrigram(db)) {
           throw new WrongIndexError('its trigram index needs an FTS5 this SQLite does not have')
         }
-        return new SearchIndex(db, fts, false)
+        return new SearchIndex(db, file, fts, false)
       }
       // auto_vacuum 仅在首次建表与写入页头之前设置才生效。
       db.exec('PRAGMA auto_vacuum = INCREMENTAL')
@@ -254,7 +256,7 @@ export class SearchIndex {
       put.run('format', String(INDEX_FORMAT))
       put.run('fts', fts ? '1' : '0')
       db.exec('COMMIT')
-      return new SearchIndex(db, fts, false)
+      return new SearchIndex(db, file, fts, false)
     } catch (error) {
       db.close()
       throw error
@@ -394,6 +396,22 @@ export class SearchIndex {
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
+  /** Runs a non-blocking passive WAL checkpoint so reclaimed pages can truncate on disk. */
+  checkpointPassive(): void {
+    if (this.readOnly) return
+    this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  }
+
+  /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
+  foldWal(minBytes?: number): boolean {
+    return this.readOnly || foldWal(this.db, this.file, minBytes)
+  }
+
+  /** Folds the WAL ahead of the last close, waiting only briefly for a reader. */
+  foldWalToClose(): void {
+    if (!this.readOnly) foldWalToClose(this.db)
+  }
+
   /** 读取当前 SQLite 连接的空间与缓存参数（auto_vacuum/cache_size/temp_store 及页统计）。 */
   pragmas(): {
     autoVacuum: number
@@ -490,19 +508,22 @@ export class SearchIndex {
    * The messages of one session that hold every one of `words`, which are folded, oldest first.
    * A session holds a few hundred thousand characters at most, so its rows are scanned with
    * `instr` instead of finding the words in the whole index first. With more than `limit`
-   * messages the newest are kept and `capped` is true.
+   * messages the newest are kept and `capped` is true. `among` holds the only positions to look at.
    */
   findIn(
     sessionId: string,
     words: readonly string[],
     limit: number,
+    among?: ReadonlySet<number>,
   ): { matches: SessionMatch[]; capped: boolean } {
     if (words.length === 0) return { matches: [], capped: false }
-    const conditions = words.map(() => 'instr(folded, ?) > 0').join(' AND ')
+    const conditions = words.map(() => 'instr(folded, ?) > 0')
+    if (among) conditions.push('pos IN (SELECT value FROM json_each(?))')
+    const params = among ? [...words, JSON.stringify([...among])] : words
     const rows = this.sql(
       `SELECT pos, entry_id, role, folded FROM message
-       WHERE session_id = ? AND ${conditions} ORDER BY pos DESC LIMIT ?`,
-    ).all(sessionId, ...words, limit + 1)
+       WHERE session_id = ? AND ${conditions.join(' AND ')} ORDER BY pos DESC LIMIT ?`,
+    ).all(sessionId, ...params, limit + 1)
     const capped = rows.length > limit
     const matches = rows
       .slice(0, limit)

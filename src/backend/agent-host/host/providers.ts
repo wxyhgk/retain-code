@@ -10,7 +10,6 @@ import type { AgentId } from '@shared/thread'
 import os from 'node:os'
 import path from 'node:path'
 import type { Env } from '../../../common/node/find-command'
-import { resolveProxyForUrl, type SystemProxyResolver } from '../../../common/node/proxy-resolve'
 import {
   ProtocolBridgeInstallError,
   protocolBridgeReason,
@@ -32,6 +31,11 @@ import {
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { ProviderReferences } from '../providers/references'
+import { ProviderModelWatch } from '../providers/model-watch'
+import { CodexTerminalCatalogs } from '../providers/codex-terminal-catalog'
+import type { SettingsCall, SettingsCallAnswer } from '@shared/host-control'
+import { type ProviderPatch, refuseOfPlugin } from '../plugin-runtime/provider-additions'
 
 export class HostProviders {
   /** Protocol converter installs awaiting main's or the daemon's answer. */
@@ -41,13 +45,17 @@ export class HostProviders {
   >()
   private nextProtocolBridgeCall = 1
   private protocolBridgeInstall: Promise<string> | null = null
-  private protocolBridgeStatus: ProtocolBridgeStatus = { state: 'idle' }
+  protocolBridgeStatus: ProtocolBridgeStatus = { state: 'idle' }
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   private _providers!: ProviderLibraryService
   private _providerLibrary!: ProviderLibrary
   /** 持久化的各智能体模型服务商绑定与历史迁移标志。 */
   private _agentProvidersStore!: JsonFile<AgentProvidersFile>
-  private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
+  agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
+
+  providerReferences!: ProviderReferences
+
+  providerModelWatch!: ProviderModelWatch
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   private _agentProviders!: AgentProviderManager
   private _protocolBridge!: ProtocolBridgeSupervisor
@@ -55,7 +63,10 @@ export class HostProviders {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'mcpLibrary' | 'routines' | 'secrets'>,
+    private readonly parts: Pick<
+      HostParts,
+      'mcpLibrary' | 'plugins' | 'routines' | 'secrets' | 'settings'
+    >,
   ) {}
 
   get providers(): ProviderLibraryService {
@@ -85,7 +96,8 @@ export class HostProviders {
     const { net } = this.core
     this._providerLibrary = new ProviderLibrary({
       userDataPath: options.userDataPath,
-      saveSecretKey: (providerId, apiKey) => this.parts.secrets.askProviderKey(providerId, apiKey),
+      saveSecretKey: (providerId, apiKey, addresses) =>
+        this.parts.secrets.askProviderKey(providerId, apiKey, addresses),
       fetch: net,
       userAgent: options.userAgent,
       canUseDownloadService: () => this.core.settings.downloadService,
@@ -95,6 +107,7 @@ export class HostProviders {
     this._agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this._providerLibrary.onChange(() => {
       this.core.agents?.refreshProviderStates()
+      this.parts.plugins.externalQuotas?.reconcileSources()
       // The keys the threads hide follow the library, set, cleared or pushed from main.
       const library = this._providerLibrary
       threadSecrets.setSource(
@@ -103,6 +116,10 @@ export class HostProviders {
       )
       this.core.hub.broadcast({ type: 'providers.changed' })
     })
+    this.providerLibrary.onModelsChecked(() =>
+      this.core.hub.broadcast({ type: 'providers.changed' }),
+    )
+    this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
   }
 
   /** Builds `protocolBridge` and `agentProviders`. */
@@ -111,10 +128,6 @@ export class HostProviders {
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const home = os.homedir()
-    const resolveSystemProxy: SystemProxyResolver | undefined =
-      options.resolveSystemProxy || options.canResolveSystemProxy
-        ? (url) => this.core.resolveSystemProxy(url)
-        : undefined
     this._protocolBridge = new ProtocolBridgeSupervisor({
       resolveHelper: () =>
         this.installProtocolBridge().catch((error: unknown) => {
@@ -123,13 +136,8 @@ export class HostProviders {
       spawnHelper: options.spawnProtocolBridge,
       resolveProxy: async (url, agentId) => {
         try {
-          const resolved = await resolveProxyForUrl(
-            new URL(url),
-            this.core.env.agentEnv(agentId as AgentId | undefined),
-            platform,
-            resolveSystemProxy,
-          )
-          return resolved.url
+          return (await this.core.network.proxyFor(new URL(url), agentId as AgentId | undefined))
+            .url
         } catch {
           return null
         }
@@ -171,6 +179,11 @@ export class HostProviders {
         key: () => this.parts.mcpLibrary.heldBackupKey(),
         ensureKey: () => this.parts.mcpLibrary.ensureBackupKey(),
       }),
+      codexCatalogs: new CodexTerminalCatalogs({
+        userDataPath: options.userDataPath,
+        platform,
+        programOf: (agentId) => this.core.agents.harnessProgram(agentId),
+      }),
       bridge: this._protocolBridge,
       log: (level, message) => this.core.diagnostics.log(level, message),
       onChange: (agentId, config) => {
@@ -181,6 +194,17 @@ export class HostProviders {
       onOpenCodeEnvChanged: (agentId) => this.core.agents.agentEnvChanged(agentId).catch(() => {}),
       onTerminalConfigChanged: (agentId, cleared) =>
         this.core.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
+    })
+    this.providerReferences = new ProviderReferences({
+      providers: () => this.providerLibrary.list(),
+      listComplete: () => this.providerLibrary.listComplete,
+      trustList: () => this.providerLibrary.trustList(),
+      allBound: () =>
+        Object.values(this.agentProvidersData.agents).flatMap((config) =>
+          (config?.bindings ?? []).map((binding) => binding.providerId),
+        ),
+      unbind: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
+      log: (message) => this.core.diagnostics.log('warn', message),
     })
   }
 
@@ -253,7 +277,7 @@ export class HostProviders {
    * The installed protocol converter, downloaded first when missing. One install runs at a time;
    * its progress and outcome reach every window as `protocolBridge.changed`.
    */
-  private installProtocolBridge(): Promise<string> {
+  installProtocolBridge(): Promise<string> {
     if (this.protocolBridgeInstall) return this.protocolBridgeInstall
     const progress = (percent: number): void => {
       const next = Math.max(0, Math.min(100, Math.round(percent)))
@@ -323,20 +347,44 @@ export class HostProviders {
     call.settle(answer)
   }
 
+  /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
+  settingsCallRaw(call: SettingsCall): Promise<SettingsCallAnswer> {
+    const callId = this.parts.settings.nextSettingsCall++
+    return new Promise<SettingsCallAnswer>((resolve) => {
+      this.parts.settings.settingsCalls.set(callId, resolve)
+      this.options.send({ type: 'host:settings-call', callId, call })
+    })
+  }
+
+  /** The library, for a change of the user's to this provider. */
+  changeable(id: string, patch?: ProviderPatch): ProviderLibraryService {
+    refuseOfPlugin(
+      id,
+      (plugin) => this.parts.plugins.plugins.titleOf(plugin, this.core.settings.locale),
+      patch,
+    )
+    return this.providers
+  }
+
   handlers(): HandlersOf<
-    `providers.${string}` | `agentProviders.${string}` | `protocolBridge.${string}`
+    | `providers.${string}`
+    | `agentProviders.${string}`
+    | `protocolBridge.${string}`
+    | `proxy.${string}`
   > {
     return {
       'providers.list': () => this._providers.list(),
       'providers.get': ({ providerId }) => this._providers.get(providerId),
       'providers.presets': (params) => this._providers.presets(params ?? undefined),
       'providers.create': (input) => this._providers.create(input),
-      'providers.update': ({ providerId, patch }) => this._providers.update(providerId, patch),
-      'providers.setKey': ({ providerId, apiKey }) => this._providers.setKey(providerId, apiKey),
-      'providers.clearKey': ({ providerId }) => this._providers.clearKey(providerId),
+      'providers.update': ({ providerId, patch }) =>
+        this.changeable(providerId, patch).update(providerId, patch),
+      'providers.setKey': ({ providerId, apiKey }) =>
+        this.changeable(providerId).setKey(providerId, apiKey),
+      'providers.clearKey': ({ providerId }) => this.changeable(providerId).clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
-        await this._providers.remove(providerId)
-        await this._agentProviders.handleProviderRemoved(providerId)
+        await this.changeable(providerId).remove(providerId)
+        await this.providerReferences.removed(providerId)
       },
       'providers.test': (input) => this._providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this._providers.refreshBalance(providerId),
@@ -380,6 +428,11 @@ export class HostProviders {
           .catch(() => {})
         return result
       },
+      'proxy.status': () => this.core.proxyHealth.status(),
+      'proxy.test': (params) => this.core.proxyHealth.testProxy(params),
+      'providers.confirmKey': ({ providerId, endpoints }) =>
+        this.providers.confirmKey(providerId, endpoints),
+      'providers.refreshBalances': (input) => this.providers.refreshBalances(input ?? undefined),
     }
   }
 

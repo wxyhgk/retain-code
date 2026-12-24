@@ -7,11 +7,17 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, type Stats } from 'node:fs'
 import { chmod, link, lstat, open, readFile, rm, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { AlreadyRunning, callControl, NotRunning, type ControlServer } from './control'
+import {
+  AlreadyRunning,
+  callControl,
+  NotRunning,
+  type ControlServer,
+  ConnectionLost,
+} from './control'
 
 const execFileAsync = promisify(execFile)
 
@@ -29,6 +35,7 @@ const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
 
 const HARDLINK_UNSUPPORTED_CODES = new Set(['EPERM', 'EXDEV', 'ENOTSUP', 'ENOSYS', 'EACCES'])
 const NON_REGULAR_OPEN_CODES = new Set(['ELOOP', 'EMLINK', 'EISDIR'])
+const NOT_LISTENING_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'])
 
 export { AlreadyRunning }
 
@@ -436,13 +443,50 @@ async function isLockRecordStale(
   return false
 }
 
-async function probeSocketOrThrow(socketPath: string, deps: ResolvedLockDeps): Promise<void> {
+function isNotListeningError(error: unknown): boolean {
+  if (error instanceof NotRunning) return true
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  return typeof code === 'string' && NOT_LISTENING_CODES.has(code)
+}
+
+function isConnectionLost(error: unknown): boolean {
+  if (error instanceof ConnectionLost) return true
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  return code === 'ECONNRESET' || code === 'EPIPE'
+}
+
+async function assertSafeSocketPath(socketPath: string): Promise<boolean> {
+  let info: Stats
+  try {
+    info = await lstat(socketPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  if (info.isSymbolicLink()) {
+    throw new Error(`Refusing to use symlinked control socket at ${socketPath}`)
+  }
+  if (!info.isSocket() && !info.isFile()) {
+    throw new Error(`Refusing to use non-socket control path at ${socketPath}`)
+  }
+  return true
+}
+
+async function probeSocketOrThrow(
+  socketPath: string,
+  deps: ResolvedLockDeps,
+  options: { waitForClosing?: boolean } = {},
+): Promise<void> {
+  if (deps.platform !== 'win32' && !socketPath.startsWith('\\\\.\\pipe\\')) {
+    await assertSafeSocketPath(socketPath)
+  }
   let pid: number | null = null
   try {
     pid = await deps.probeStatus(socketPath, deps.statusTimeoutMs)
   } catch (error) {
+    if (options.waitForClosing && isConnectionLost(error)) return
     // Anything else listens but does not answer as a daemon would, so it is left alone.
-    if (!(error instanceof NotRunning)) throw new AlreadyRunning(null)
+    if (!isNotListeningError(error)) throw new AlreadyRunning(null)
   }
   if (pid !== null) throw new AlreadyRunning(pid)
 }
@@ -561,7 +605,8 @@ async function acquireControlLock(
 
       // Holder appears alive. Probe control.sock: if a daemon answers, fail immediately; if
       // NotRunning, the holder may be mid-startup or mid-release(), so wait briefly and re-check.
-      await probeSocketOrThrow(socketPath, deps)
+      // A holder that drops the request without an answer is closing its socket: wait for it too.
+      await probeSocketOrThrow(socketPath, deps, { waitForClosing: true })
       if (deps.now() >= contentionDeadline) {
         throw new AlreadyRunning(inspected.record.pid)
       }
@@ -722,8 +767,10 @@ export async function claimControlSocket(
   try {
     if (options.beforeBind) await options.beforeBind()
     await probeSocketOrThrow(socketPath, deps)
-    // Left by a daemon that was killed.
-    await rm(socketPath, { force: true })
+    // Left by a daemon that was killed, or a stray regular file occupying the socket path.
+    if (await assertSafeSocketPath(socketPath)) {
+      await rm(socketPath, { force: true })
+    }
     const bound = await bindControlSocket(socketPath, serve, options.directBind === true)
     server = bound.server
     socketIdentity = bound.socketIdentity

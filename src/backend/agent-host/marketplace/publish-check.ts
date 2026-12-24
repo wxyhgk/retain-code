@@ -10,10 +10,15 @@ import JSZip from 'jszip'
 import { displayTitle, specRuns } from '@shared/marketplace'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
+  AVATAR_PACK_MANIFEST,
+  AVATAR_PACK_MAX_BYTES,
+  AVATAR_PACK_MAX_FILES,
+  missingAvatarStates,
+  validateAvatarPackFiles,
+} from '@shared/avatar-packs'
+import {
   HANDLE,
   LISTING_ABOUT_CHARS,
-  LISTING_DESCRIPTION_CHARS,
-  LISTING_NAME_CHARS,
   PUBLISH_LIMITS,
   VERSION,
   toHandle,
@@ -21,13 +26,29 @@ import {
   type PublishAdds,
   type PublishableKind,
 } from '@shared/market-publish'
+import {
+  guessListingLanguage,
+  listingTextIssues,
+  missingListingLanguages,
+  type ListingTextIssue,
+} from '@shared/listing-locale'
+import {
+  LISTING_FILE,
+  LISTING_FILE_BYTES,
+  listingReadmes,
+  mergeListingLocales,
+  parseListingManifest,
+  type ListingFacts,
+} from '@shared/listing-manifest'
 import type { ConvertFrom } from '@shared/plugin-convert'
+import { isFolderProgram, programName } from '@shared/plugin-native'
 import {
   PLUGIN_NAMESPACE,
   type PluginContents,
   type PluginLocaleEntry,
   type PluginLocales,
 } from '@shared/plugins'
+import type { ThemeComponentNote } from '@shared/theme-components/files'
 import { validateThemePackage } from '@shared/theme-package'
 import {
   contrastIssues,
@@ -46,7 +67,8 @@ import { frontmatter } from './frontmatter'
 import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
 import { catalogServer } from './registry'
-import { isIgnoredSkillEntry, SKILL_NAME } from './skills'
+import { isIgnoredSkillEntry } from './ignored-entries'
+import { SKILL_NAME } from './skills'
 
 export interface CheckedFile {
   /** From the folder, with `/` between its parts. */
@@ -82,8 +104,15 @@ export interface FolderCheck {
   category: string | null
   /** Keyword tags extracted from the package manifest. */
   tags: string[]
-  /** Localized metadata extracted from the package manifest; null when absent. */
+  /**
+   * The name and one line by language, from the manifest's `locales` and `.kettu/listing.json`,
+   * which wins; null when neither gives any.
+   */
   locales: PluginLocales | null
+  /** The BCP 47 tag of the language the name and one line are written in. */
+  language: string | null
+  /** What else the listing's text is made of, as the folder gives it; null before its kind reads. */
+  listing: ListingFacts | null
   /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
   native: boolean
   /**
@@ -244,9 +273,13 @@ export interface PublishLimits {
 
 /** Package size and file-count caps by listing kind; themes match `theme-package.ts`. */
 export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
-  return kind === 'theme'
-    ? { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
-    : PUBLISH_LIMITS
+  if (kind === 'theme') {
+    return { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
+  }
+  if (kind === 'avatar-pack') {
+    return { files: AVATAR_PACK_MAX_FILES, bytes: AVATAR_PACK_MAX_BYTES }
+  }
+  return PUBLISH_LIMITS
 }
 
 class Over extends Error {}
@@ -320,19 +353,18 @@ function text(value: unknown): string | null {
 }
 
 /**
- * One line of a description for the listing's row, its first sentence or else cut at a word, and
- * the whole when that is longer.
+ * The one line for a listing's row from a longer description: the whole text when it is one
+ * sentence, else its first sentence, with the whole kept as the about text. Nothing is cut: a line
+ * too long for a row is reported by the publish check, never shortened here.
  */
 export function describe(full: string): { description: string; about: string | null } {
   const flat = full.replace(/\s+/g, ' ').trim()
-  if (flat.length <= LISTING_DESCRIPTION_CHARS) return { description: flat, about: null }
-  const sentence = flat.indexOf('. ') + 1
-  const space = flat.lastIndexOf(' ', LISTING_DESCRIPTION_CHARS - 1)
-  const description =
-    sentence > 0 && sentence <= LISTING_DESCRIPTION_CHARS
-      ? flat.slice(0, sentence)
-      : `${flat.slice(0, space > 0 ? space : LISTING_DESCRIPTION_CHARS - 1).trimEnd()}…`
-  return { description, about: full.trim() }
+  const chars = Array.from(flat)
+  const stop = chars.findIndex(
+    (char, at) => ('.!?'.includes(char) && chars[at + 1] === ' ') || '。！？'.includes(char),
+  )
+  if (stop < 0 || stop >= chars.length - 1) return { description: flat, about: null }
+  return { description: chars.slice(0, stop + 1).join(''), about: full.trim() }
 }
 
 function json(file: CheckedFile | undefined, problems: MarketProblem[]): Fields | null {
@@ -396,6 +428,7 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
       check.problems.push({
         path: WORKFLOW_FILE,
         ...problemOf(`${at}${found.message}`, `${at}${problemText(found)}`),
+        check: 'manifest',
       })
     }
     return
@@ -414,13 +447,15 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
   const locales: PluginLocales = {}
   for (const [lang, entry] of Object.entries(workflow.locales)) {
     const localized: PluginLocaleEntry = {}
-    const title = entry.name?.trim()
+    const name = entry.name?.trim()
     const description = entry.description?.trim()
-    if (title) localized.title = title
+    if (name) localized.name = name
     if (description) localized.description = description
     if (Object.keys(localized).length > 0) locales[lang] = localized
   }
   check.locales = Object.keys(locales).length > 0 ? locales : null
+  check.category = workflow.category ?? null
+  check.tags = workflow.tags ?? []
   const readme = check.files.find((item) => item.path === README)
   const about = readme?.text ? readme.data.toString('utf8').trim() : ''
   if (about.length > LISTING_ABOUT_CHARS) {
@@ -565,6 +600,10 @@ function pluginAdds(contents: PluginContents): PublishAdds[] {
     label,
     items: contents[key].map((item) => item.name),
   })).filter((group) => group.items.length > 0)
+  if (contents.programs) {
+    const items = contents.programs.programs.map(({ platform, arch }) => `${platform} ${arch}`)
+    adds.push({ label: 'native', items })
+  }
   if (contents.script) adds.push({ label: 'script', items: contents.permissions })
   return adds
 }
@@ -617,11 +656,6 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
   check.slug = toHandle(contents.name)
   // The listing's one name is the plugin's own title in English, else its display name or name.
   check.name = contents.titles.en ?? contents.title
-  if (check.name.length > LISTING_NAME_CHARS) {
-    check.problems.push(
-      problem(MANIFEST_FILE, 'marketPublish.check.pluginTitle', { count: LISTING_NAME_CHARS }),
-    )
-  }
   if (contents.description) Object.assign(check, describe(contents.description))
   else check.problems.push(missing(MANIFEST_FILE, 'description'))
   if (!contents.version) check.problems.push(missing(MANIFEST_FILE, 'version'))
@@ -630,6 +664,9 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
       problem(MANIFEST_FILE, 'marketPublish.check.badVersion', { version: contents.version }),
     )
   } else check.version = contents.version
+  if (contents.programs?.programs.some(isFolderProgram)) {
+    check.problems.push(problem(MANIFEST_FILE, 'marketPublish.check.nativePath'))
+  }
   const skills = new Set(contents.skills.map((skill) => skill.path))
   for (const file of check.files) {
     const folder = /^(skills\/[^/]+)\/SKILL\.md$/.exec(file.path)?.[1]
@@ -644,9 +681,18 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
     }
   }
   check.adds = pluginAdds(contents)
-  check.runs = contents.servers.map((server) => server.runs)
+  check.runs = [
+    ...contents.servers.map((server) => server.runs),
+    ...new Set((contents.programs?.programs ?? []).map(programName)),
+  ]
   check.icon = iconNote(check.files)
 }
+
+const NOTE_KEYS = {
+  'each-attribute': 'marketPublish.check.themeEach',
+  'css-url': 'marketPublish.check.themeFilter',
+  'keyframes-keyword': 'marketPublish.check.themeKeyframes',
+} as const satisfies Record<ThemeComponentNote['code'], string>
 
 /** A Kettu theme package: checked by the theme validator, so it publishes as it installs. */
 function readTheme(check: FolderCheck): void {
@@ -654,6 +700,22 @@ function readTheme(check: FolderCheck): void {
     check.files.map((file) => ({ path: file.path, data: file.data })),
   )
   if (!checked.ok) {
+    if (checked.error.code === 'missing-asset') {
+      check.problems.push(
+        problem(checked.error.file ?? THEME_FILE, 'marketPublish.check.themeAssetMissing', {
+          file: checked.error.asset,
+        }),
+      )
+      return
+    }
+    if (checked.error.code === 'file-too-large' && checked.error.file) {
+      check.problems.push(
+        problem(checked.error.file, 'marketPublish.check.themeAssetTooLarge', {
+          file: checked.error.file,
+        }),
+      )
+      return
+    }
     const file = checked.error.file ?? THEME_FILE
     const reason =
       'path' in checked.error
@@ -664,7 +726,16 @@ function readTheme(check: FolderCheck): void {
     check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
     return
   }
-  const { theme, format, cssText, assets } = checked.pkg
+  const { theme, format, cssText, assets, componentProblems, componentNotes } = checked.pkg
+  for (const { file, line, code, detail } of componentProblems) {
+    const reason = `${[code, detail].filter(Boolean).join(' ')}, line ${line}`
+    check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
+  }
+  const hints: MarketProblem[] = []
+  for (const { file, line, code, detail, hint } of componentNotes) {
+    const found = problem(file, NOTE_KEYS[code], { line, name: detail })
+    ;(hint ? hints : check.problems).push(found)
+  }
   check.slug = toHandle(theme.name)
   check.name = theme.name
   const modes: ThemeMode[] = [
@@ -707,14 +778,11 @@ function readTheme(check: FolderCheck): void {
     imageCount,
     hasCss: cssText !== null,
     contrastIssues: issues.length,
+    ...(hints.length > 0 ? { hints } : {}),
     modes,
     ...(bg || fg ? { swatch: { ...(bg ? { bg } : {}), ...(fg ? { fg } : {}) } } : {}),
   }
-  if (check.name.length > LISTING_NAME_CHARS) {
-    check.problems.push(
-      problem(THEME_FILE, 'marketPublish.check.pluginTitle', { count: LISTING_NAME_CHARS }),
-    )
-  }
+  if (theme.locales) check.locales = theme.locales
   if (theme.description) Object.assign(check, describe(theme.description))
   else check.problems.push(missing(THEME_FILE, 'description'))
   if (theme.version) {
@@ -742,8 +810,11 @@ function scan(check: FolderCheck, files: readonly CheckedFile[]): void {
     for (const { line, what } of findSecrets(file.data.toString('utf8'))) {
       const named = SECRET_NAMES[what]
       check.problems.push(
-        problemWith(file.path, (say) =>
-          say('marketPublish.check.secret.found', { line, what: named ? say(named) : what }),
+        problemWith(
+          file.path,
+          (say) =>
+            say('marketPublish.check.secret.found', { line, what: named ? say(named) : what }),
+          'secrets',
         ),
       )
     }
@@ -772,6 +843,8 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     category: null,
     tags: [],
     locales: null,
+    language: null,
+    listing: null,
     native: false,
     icon: null,
     convertible: null,
@@ -830,9 +903,9 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow, theme] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE].map((file) =>
-      exists(at(file)),
+  const [kettuPlugin, skill, server, workflow, theme, avatarPack] = await Promise.all(
+    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE, AVATAR_PACK_MANIFEST].map(
+      (file) => exists(at(file)),
     ),
   )
   if (kettuPlugin) {
@@ -888,7 +961,11 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
       readServer(check, manifestFile)
       scan(check, [manifestFile])
     }
-    return finish(check)
+    const listingFile = (await exists(at(LISTING_FILE)))
+      ? await readSmall(at(LISTING_FILE), LISTING_FILE, check.problems)
+      : null
+    if (listingFile) scan(check, [listingFile])
+    return finish(check, listingFile ?? undefined)
   }
   if (workflow) {
     check.files = await walk(target, check.problems)
@@ -906,6 +983,48 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     check.manifest = THEME_FILE
     // Past the limits the walk stopped before reaching it; that problem is said already.
     if (check.files.some((item) => item.path === THEME_FILE)) readTheme(check)
+    return finish(check)
+  }
+  if (avatarPack) {
+    check.files = await walk(target, check.problems, publishLimitsFor('avatar-pack'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'avatar-pack'
+    check.manifest = AVATAR_PACK_MANIFEST
+    if (check.files.some((item) => item.path === AVATAR_PACK_MANIFEST)) {
+      const validated = validateAvatarPackFiles(
+        check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+      )
+      if (!validated.ok) {
+        for (const p of validated.problems) {
+          check.problems.push({ path: p.path, message: p.message })
+        }
+      } else {
+        check.name = validated.manifest.name
+        check.slug = validated.manifest.id
+        if (validated.manifest.description) {
+          Object.assign(check, describe(validated.manifest.description))
+        }
+        if (validated.manifest.locales) check.locales = validated.manifest.locales
+        check.version = validated.manifest.version
+        check.adds = [
+          {
+            label: 'avatars',
+            items: validated.manifest.avatars.map((a) => a.name),
+          },
+        ]
+        for (const avatar of validated.manifest.avatars) {
+          const missing = missingAvatarStates(avatar)
+          if (missing.length === 0) continue
+          check.problems.push(
+            problem(AVATAR_PACK_MANIFEST, 'marketPublish.check.avatarStates', {
+              name: avatar.name,
+              id: avatar.id,
+              states: missing.join(', '),
+            }),
+          )
+        }
+      }
+    }
     return finish(check)
   }
   const candidates = await discoverLocalPublishCandidates(target, appVersion)
@@ -930,8 +1049,81 @@ async function readSmall(
   return checked(relative, await readFile(file))
 }
 
+/**
+ * The listing's text as `.kettu/listing.json` gives it over the manifest: its name, one line,
+ * category, tags and languages, then what keeps that text from a first publish.
+ */
+function readListing(check: FolderCheck, file: CheckedFile | undefined): void {
+  if (!check.kind || !check.name) return
+  const listing = file ? listingFile(file, check.problems) : null
+  if (listing?.name) check.name = listing.name
+  if (listing?.description) check.description = listing.description
+  if (listing?.category) check.category = listing.category
+  if (listing?.tags) check.tags = listing.tags
+  const locales = mergeListingLocales(check.locales, listing?.locales)
+  check.locales = Object.keys(locales).length > 0 ? locales : null
+  check.language =
+    listing?.language ?? guessListingLanguage(`${check.name} ${check.description ?? ''}`)
+  const text = {
+    name: check.name,
+    description: check.description,
+    language: check.language,
+    locales: check.locales,
+  }
+  check.listing = {
+    examples: listing?.examples ?? null,
+    screenshots: listing?.screenshots ?? [],
+    icon: listing?.icon ?? null,
+    homepage: listing?.homepage ?? null,
+    license: listing?.license ?? null,
+    readmes: listingReadmes(check.files.map((item) => item.path)),
+    missingLanguages: missingListingLanguages(text),
+    issues: listingTextIssues(text),
+  }
+}
+
+/** `.kettu/listing.json` as it reads, each field that does not named as a problem. */
+function listingFile(file: CheckedFile, problems: MarketProblem[]) {
+  const source = file.data.byteLength <= LISTING_FILE_BYTES ? utf8(file.data) : null
+  if (source === null) {
+    problems.push(problem(LISTING_FILE, 'marketPublish.check.listingFile.json', { field: '' }))
+    return null
+  }
+  const read = parseListingManifest(source)
+  for (const found of read.problems) {
+    problems.push(
+      problem(LISTING_FILE, `marketPublish.check.listingFile.${found.code}`, {
+        field: found.field,
+      }),
+    )
+  }
+  return read.manifest
+}
+
+/**
+ * The problems of a first publish's name and one line, by field and language: each too long, or
+ * missing in English. Nothing is shortened; the author changes the text.
+ */
+export function listingIssueProblems(
+  check: FolderCheck,
+  issues: readonly ListingTextIssue[] = check.listing?.issues ?? [],
+): MarketProblem[] {
+  const file = check.manifest ?? undefined
+  return issues.map((issue) => {
+    if (issue.problem === 'missing') {
+      return problem(LISTING_FILE, `marketPublish.check.english.${issue.field}`)
+    }
+    const key = `marketPublish.check.long.${issue.field}${issue.wide ? 'Wide' : ''}` as const
+    return problem(file, key, { language: issue.language, over: issue.over ?? 0 })
+  })
+}
+
 /** The checks every kind shares: the secrets, the about text and the service's part names. */
-function finish(check: FolderCheck): FolderCheck {
+function finish(
+  check: FolderCheck,
+  listing: CheckedFile | undefined = check.files.find((file) => file.path === LISTING_FILE),
+): FolderCheck {
+  readListing(check, listing)
   scan(check, check.files)
   if (check.about && check.about.length > LISTING_ABOUT_CHARS) {
     check.problems.push(

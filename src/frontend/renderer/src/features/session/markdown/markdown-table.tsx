@@ -1,7 +1,9 @@
 import {
   Children,
+  cloneElement,
   isValidElement,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,9 +15,9 @@ import {
 } from 'react'
 import {
   ArrowExpand01Icon,
-  Cancel01Icon,
   Download01Icon,
   Search01Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -27,7 +29,15 @@ import {
   type TableData,
 } from 'streamdown'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { BlockAction, BlockCopy } from './block-frame'
@@ -47,10 +57,8 @@ type Overflow = { left: boolean; right: boolean; clientWidth: number }
 
 const DEFAULT_CONTAINER_WIDTH = 720
 const DEFAULT_CELL_FONT_SIZE = 12.5
-const MODAL_MAX_WIDTH = 1220
-const MODAL_BODY_CHROME_PX = 52
-const MODAL_MIN_WIDTH_PLAIN = 340
-const MODAL_MIN_WIDTH_SEARCH = 520
+const MODAL_MAX_WIDTH = 1080
+const MODAL_BODY_CHROME_PX = 48
 
 interface ObservedInlineSize {
   border: number
@@ -72,6 +80,7 @@ function tableEnvSignature(): string {
   if (typeof document === 'undefined') return ''
   const root = document.documentElement
   return [
+    root.dataset.uiSize ?? '',
     root.dataset.textSize ?? '',
     root.dataset.codeSize ?? '',
     root.style.getPropertyValue('--zoom'),
@@ -202,10 +211,12 @@ function measureCellFontSize(frame: HTMLElement, envKey: string): number {
 function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): {
   width: number
   fontSizePx: number
+  measured: boolean
 } {
   const [metrics, setMetrics] = useState({
     width: DEFAULT_CONTAINER_WIDTH,
     fontSizePx: DEFAULT_CELL_FONT_SIZE,
+    measured: false,
   })
   useEffect(() => {
     const frame = frameRef.current
@@ -216,9 +227,11 @@ function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): 
       const nextWidth = measureContentWidth(host, envKey)
       const nextFont = measureCellFontSize(frame, envKey)
       setMetrics((prev) =>
-        Math.abs(prev.width - nextWidth) < 4 && Math.abs(prev.fontSizePx - nextFont) < 0.4
+        prev.measured &&
+        Math.abs(prev.width - nextWidth) < 4 &&
+        Math.abs(prev.fontSizePx - nextFont) < 0.4
           ? prev
-          : { width: nextWidth, fontSizePx: nextFont },
+          : { width: nextWidth, fontSizePx: nextFont, measured: true },
       )
     }
     const stopObserving = observeTable([host], measure)
@@ -318,6 +331,8 @@ type TableElementProps = {
   children?: ReactNode
   node?: HastNode
   className?: string
+  id?: string
+  scope?: string
   'data-streamdown'?: string
 }
 
@@ -418,6 +433,7 @@ function TableExpandDialog({
   const bodyRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const [query, setQuery] = useState('')
+  const [copiedMarkdown, setCopiedMarkdown] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   )
@@ -434,7 +450,7 @@ function TableExpandDialog({
 
   const size = useMemo(() => tableSize(node), [node])
   const showSearch = decomposed !== null && size.rows >= 3
-  const maxDialogWidth = Math.max(320, Math.min(Math.round(viewportWidth * 0.92), MODAL_MAX_WIDTH))
+  const maxDialogWidth = Math.max(320, Math.min(viewportWidth - 64, MODAL_MAX_WIDTH))
   const maxContentWidth = Math.max(260, maxDialogWidth - MODAL_BODY_CHROME_PX)
   const searchIndex = useMemo(() => tableRowSearchIndex(node), [node])
   const terms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query])
@@ -457,16 +473,7 @@ function TableExpandDialog({
     [node, maxContentWidth, cellFontSize],
   )
 
-  const minDialogWidth = showSearch ? MODAL_MIN_WIDTH_SEARCH : MODAL_MIN_WIDTH_PLAIN
-  const dialogWidth = Math.min(
-    maxDialogWidth,
-    Math.max(
-      minDialogWidth,
-      layout.cols.length > 0 ? layout.tableWidthPx + MODAL_BODY_CHROME_PX : minDialogWidth,
-    ),
-  )
-
-  const layoutKey = `${dialogWidth}:${layout.tableWidthPx}:${filteredRowIndices?.length ?? size.rows}`
+  const layoutKey = `${maxDialogWidth}:${layout.tableWidthPx}:${filteredRowIndices?.length ?? size.rows}`
   const overflow = useOverflow(bodyRef, layoutKey)
   const stickyFirst = canPinFirstColumn(layout.cols, overflow)
 
@@ -484,69 +491,40 @@ function TableExpandDialog({
       ? `${t('session:block.tableFilteredCount', { shown: shownCount, total: size.rows })} · ${colsLabel}`
       : t('session:block.tableSize', { rows: rowsLabel, columns: colsLabel })
 
+  const copyMarkdown = (): void => {
+    const d = tableData()
+    if (!d) return
+    void copyOrTell(tableDataToMarkdown(d), () => {
+      setCopiedMarkdown(true)
+      setTimeout(() => setCopiedMarkdown(false), 1500)
+    })
+  }
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        showCloseButton={false}
-        className="table-expand-dialog"
-        style={{ width: `${dialogWidth}px` }}
-      >
-        <div data-table-modal-head="">
-          <div data-table-modal-title="">
-            <DialogTitle className="font-sans text-ui font-semibold">
-              {t('session:block.tableDialogTitle')}
-            </DialogTitle>
-            <span data-table-modal-dim="">{sizeSummary}</span>
-          </div>
-          <div data-table-modal-actions="">
-            {showSearch && (
-              <div data-table-modal-search="">
-                <HugeiconsIcon icon={Search01Icon} strokeWidth={1.9} aria-hidden />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape' && query !== '') {
-                      event.stopPropagation()
-                      setQuery('')
-                    }
-                  }}
-                  placeholder={t('session:block.filterTable')}
-                  aria-label={t('session:block.filterTable')}
-                />
-              </div>
-            )}
-            <BlockCopy
-              label={t('session:block.copyMarkdown')}
-              text={() => {
-                const d = tableData()
-                return d ? tableDataToMarkdown(d) : ''
+      <DialogContent size="viewer" showCloseButton className="table-expand-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('session:block.tableDialogTitle')}</DialogTitle>
+          <DialogDescription className="tabular">{sizeSummary}</DialogDescription>
+        </DialogHeader>
+        {showSearch && (
+          <div data-table-modal-search="">
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={1.9} aria-hidden />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query !== '') {
+                  event.stopPropagation()
+                  setQuery('')
+                }
               }}
+              placeholder={t('session:block.filterTable')}
+              aria-label={t('session:block.filterTable')}
             />
-            <BlockAction
-              label={t('session:block.downloadCsv')}
-              onClick={() => {
-                const d = tableData()
-                if (d) downloadText(tableDataToCSV(d), 'table.csv', 'text/csv')
-              }}
-            >
-              <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
-            </BlockAction>
-            <DialogClose
-              render={
-                <Button
-                  variant="quiet"
-                  size="icon-sm"
-                  className="block-frame-action"
-                  aria-label={t('common:actions.close')}
-                />
-              }
-            >
-              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} aria-hidden />
-            </DialogClose>
           </div>
-        </div>
+        )}
         <div
           ref={bodyRef}
           data-table-modal-body=""
@@ -580,6 +558,24 @@ function TableExpandDialog({
             </table>
           )}
         </div>
+        <DialogFooter>
+          <Button variant="outline" size="md" onClick={copyMarkdown}>
+            {copiedMarkdown && (
+              <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.9} data-icon="inline-start" />
+            )}
+            {copiedMarkdown ? t('common:actions.copied') : t('session:block.copyMarkdown')}
+          </Button>
+          <Button
+            variant="outline"
+            size="md"
+            onClick={() => {
+              const d = tableData()
+              if (d) downloadText(tableDataToCSV(d), 'table.csv', 'text/csv')
+            }}
+          >
+            {t('session:block.downloadCsv')}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )
@@ -592,21 +588,30 @@ function TableExpandDialog({
  */
 export function MarkdownTable({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
   const { t } = useTranslation('session')
+  const tableId = useId()
   const frameRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
+  const [lastDemoted, setLastDemoted] = useState<boolean | undefined>(undefined)
 
   const hastNode = node as HastNode | undefined
-  const { width: containerWidth, fontSizePx } = useContainerMetrics(frameRef)
+  const { width: containerWidth, fontSizePx, measured } = useContainerMetrics(frameRef)
 
   const decomposed = useMemo(() => decomposeTableChildren(children), [children])
   const hastData = useMemo(() => extractTableDataFromNode(hastNode), [hastNode])
   const subrow = useMemo(
-    () => pickSubrowColumns(hastNode, containerWidth, fontSizePx),
-    [hastNode, containerWidth, fontSizePx],
+    () =>
+      pickSubrowColumns(hastNode, containerWidth, fontSizePx, {
+        previouslyDemoted: measured ? lastDemoted : undefined,
+      }),
+    [hastNode, containerWidth, fontSizePx, measured, lastDemoted],
   )
-  const useSubrow = decomposed !== null && subrow.demotedIndices.length > 0
+  const isDemoted = subrow.demotedIndices.length > 0
+  if (measured && lastDemoted !== isDemoted) {
+    setLastDemoted(isDemoted)
+  }
+  const useSubrow = decomposed !== null && isDemoted
 
   const layout = useMemo(
     () =>
@@ -667,12 +672,30 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
             <>
               <thead data-streamdown="table-header">
                 <tr data-streamdown="table-row">
-                  {subrow.mainIndices.map(
-                    (colIdx) =>
-                      decomposed.headerCells[colIdx] ?? (
-                        <th key={colIdx} data-streamdown="table-header-cell" />
-                      ),
-                  )}
+                  {subrow.mainIndices.map((colIdx) => {
+                    const headerCell = decomposed.headerCells[colIdx]
+                    if (!headerCell) {
+                      return <th key={colIdx} scope="col" data-streamdown="table-header-cell" />
+                    }
+                    return headerCell.props.scope
+                      ? headerCell
+                      : cloneElement(headerCell, { scope: 'col' })
+                  })}
+                </tr>
+                <tr data-subrow-detail="">
+                  <td colSpan={subrow.mainIndices.length} data-subrow-cell="">
+                    <div data-subrow-legend="">
+                      {subrow.demotedIndices.map((colIdx) => {
+                        const label = hastData?.headers[colIdx] ?? ''
+                        return label === '' ? null : (
+                          <span key={colIdx} data-subrow-label="">
+                            {label}
+                          </span>
+                        )
+                      })}
+                      <span>{t('block.foldedColumns')}</span>
+                    </div>
+                  </td>
                 </tr>
               </thead>
               {decomposed.bodyRows.map((row, rowIndex) => {
@@ -682,30 +705,57 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
                     const rawText = hastData?.rows[rowIndex]?.[colIdx] ?? ''
                     if (!cellEl || rawText === '') return null
                     const label = hastData?.headers[colIdx] ?? ''
-                    return { colIdx, label, content: cellEl.props.children }
+                    const labelId = label !== '' ? `${tableId}-r${rowIndex}-c${colIdx}` : undefined
+                    return { colIdx, label, labelId, content: cellEl.props.children }
                   })
                   .filter((item): item is NonNullable<typeof item> => item !== null)
+                const firstMainIdx = subrow.mainIndices[0]
+                const firstMainCell =
+                  firstMainIdx !== undefined ? row.cells[firstMainIdx] : undefined
+                const rowKeyId =
+                  detailItems.length > 0
+                    ? (firstMainCell?.props.id ?? `${tableId}-r${rowIndex}-key`)
+                    : undefined
+                const detailLabelIds =
+                  detailItems
+                    .map((item) => item.labelId)
+                    .filter((id): id is string => id !== undefined)
+                    .join(' ') || undefined
                 return (
                   <tbody key={row.rowEl.key ?? rowIndex} data-table-row-group="">
                     <tr data-streamdown="table-row" data-subrow-main="">
-                      {subrow.mainIndices.map(
-                        (colIdx) =>
-                          row.cells[colIdx] ?? <td key={colIdx} data-streamdown="table-cell" />,
-                      )}
+                      {subrow.mainIndices.map((colIdx, pos) => {
+                        const cell = row.cells[colIdx]
+                        if (pos === 0 && rowKeyId) {
+                          if (!cell) {
+                            return <td key={colIdx} id={rowKeyId} data-streamdown="table-cell" />
+                          }
+                          return cell.props.id ? cell : cloneElement(cell, { id: rowKeyId })
+                        }
+                        return cell ?? <td key={colIdx} data-streamdown="table-cell" />
+                      })}
                     </tr>
                     {detailItems.length > 0 && (
-                      <tr data-subrow-detail="">
-                        <td colSpan={subrow.mainIndices.length} data-subrow-cell="">
-                          <div data-subrow-stack="">
+                      <tr data-subrow-detail="" aria-labelledby={rowKeyId}>
+                        <td
+                          colSpan={subrow.mainIndices.length}
+                          data-subrow-cell=""
+                          aria-labelledby={detailLabelIds}
+                        >
+                          <dl data-subrow-stack="">
                             {detailItems.map((item) => (
                               <div key={item.colIdx} data-subrow-note="" data-column={item.colIdx}>
                                 {item.label !== '' && (
-                                  <span data-subrow-label="">{item.label}</span>
+                                  <dt id={item.labelId} data-subrow-label="">
+                                    {item.label}
+                                  </dt>
                                 )}
-                                <span data-subrow-text="">{item.content}</span>
+                                <dd data-subrow-text="" aria-labelledby={item.labelId}>
+                                  {item.content}
+                                </dd>
                               </div>
                             ))}
-                          </div>
+                          </dl>
                         </td>
                       </tr>
                     )}

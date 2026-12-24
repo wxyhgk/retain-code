@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { editorFit, editorsFor, fileTypeKey, type FileEditorDecl } from '@shared/file-editors'
@@ -227,7 +228,7 @@ export function floatEditor(projectPath: string, path: string, editorKey: string
   setFloating([
     ...kept.filter((item) => item !== oldest),
     {
-      id: crypto.randomUUID(),
+      id: randomId(),
       projectPath,
       path,
       editorKey,

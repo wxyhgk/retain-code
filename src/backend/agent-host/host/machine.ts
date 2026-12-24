@@ -16,10 +16,12 @@ import { AGY_EXTRA_HOMES_ENV } from '../usage/readers/antigravity'
 import { UsageStore } from '../usage/store'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
-import { harnessesFolder } from './common'
 import type { HostCore } from './core'
-import type { HostOptions } from './options'
+import { type HostOptions, harnessesFolder } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { t } from '../i18n'
+import { recordHidden } from '../usage/record'
+import { privateRunsFolder } from '../providers/private-run'
 
 export class HostMachine {
   private _worktrees!: WorktreeManager
@@ -36,12 +38,13 @@ export class HostMachine {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      | 'lightTasks'
       | 'activity'
       | 'agents'
       | 'git'
+      | 'lightTasks'
       | 'market'
       | 'notices'
+      | 'plugins'
       | 'providers'
       | 'routines'
       | 'secrets'
@@ -90,6 +93,9 @@ export class HostMachine {
       readers: options.usageReaders ?? LOG_READERS,
       addedAgents: options.settings.addedAgents.map((agent) => agent.id),
       fromComputer: options.settings.usage.fromComputer,
+      disabledLogAgents: options.settings.usage.disabledLogAgents ?? [],
+      customLogPaths: options.settings.usage.customLogPaths ?? {},
+      agentOrder: () => this.core.settings.agentOrder,
       platform,
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {
@@ -105,6 +111,9 @@ export class HostMachine {
       },
       isScratch: (folder) => this.core.scratch.contains(folder),
       worktreeProject: (folder) => this.core.sessions.worktreeProject(folder),
+      pluginName: (pluginId) =>
+        this.parts.plugins.plugins.titleOf(pluginId, this.core.settings.locale) ??
+        t('plugins.removed'),
       log,
       changed: () => this.core.hub.broadcast({ type: 'usage.changed' }),
       status: (status) => this.core.hub.broadcast({ type: 'usage.status', status }),
@@ -117,15 +126,20 @@ export class HostMachine {
       nodeRuntime: options.nodeRuntime,
       appVersion: options.appVersion,
       env: this.core.env,
+      network: this.core.network,
       diagnostics: this.core.diagnostics,
       acpMessages: this.parts.agents.acpMessages,
+      hiddenUsage: (agentId, turn, sessionId) =>
+        this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.core.settings,
+      toolPlugins: () => this.parts.plugins.pluginHooks.wants('session.beforeTool'),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
+      providerRunsDir: privateRunsFolder(options.userDataPath),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -159,6 +173,7 @@ export class HostMachine {
       isOfficialDisabled: (agentId) =>
         this.parts.providers.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.parts.lightTasks.hasUsableBoundProviderFor(agentId),
+      proxyHealth: this.core.proxyHealth,
     })
     this._worktrees = new WorktreeManager({
       git: createWorktreeGit({
@@ -181,6 +196,9 @@ export class HostMachine {
           repositories: repositories
             .filter((repository) => repository.git && repository.missing !== true)
             .map((repository) => repository.path),
+          ...(record.ignoreRepositories && record.ignoreRepositories.length > 0
+            ? { ignoreRepositories: [...record.ignoreRepositories] }
+            : {}),
         }
       },
       env: async () => {
@@ -240,6 +258,9 @@ export class HostMachine {
       'usage.sync': () => this._usage.sync(),
       'usage.reimport': ({ agentId }) => this._usage.reimport(agentId),
       'usage.clearRecord': () => this._usage.clearRecord(),
+      'usage.externalQuotas': () => this.parts.plugins.externalQuotas.snapshot(),
+      'usage.refreshExternalQuotas': (params) =>
+        this.parts.plugins.externalQuotas.refresh(params ?? undefined),
     }
   }
 }

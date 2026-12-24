@@ -39,6 +39,7 @@ function makePasteEvent(): TerminalPasteEvent & {
 
 interface HarnessOptions {
   isMac?: boolean
+  pastesItself?: boolean
   ctrlCopyPaste?: boolean
   holdsInput?: boolean
   readOnly?: boolean
@@ -64,6 +65,7 @@ function createHarness(options: HarnessOptions = {}) {
 
   const actions: TerminalKeyActions = {
     isMac: options.isMac ?? false,
+    pastesItself: options.pastesItself,
     ctrlCopyPaste: () => ctrlCopyPasteEnabled,
     holdsInput: () => holdsInput,
     readOnly: () => readOnly,
@@ -282,6 +284,27 @@ describe('createTerminalKeyController', () => {
     expect(mac.notifyHeld).toHaveBeenCalledTimes(1)
   })
 
+  it('passes Ctrl+R through to xterm for shell reverse history search across platforms (#6855)', () => {
+    for (const isMac of [true, false]) {
+      const h = createHarness({ isMac, ctrlCopyPaste: true, selection: 'selected' })
+      const ctrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+      expect(h.controller.handleKey(ctrlR)).toBe(true)
+      expect(ctrlR.preventDefault).not.toHaveBeenCalled()
+    }
+
+    // Held agent turns and read-only terminals still block Ctrl+R.
+    const held = createHarness({ isMac: true, holdsInput: true })
+    const heldCtrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+    expect(passesHeld(heldCtrlR, true)).toBe(false)
+    expect(held.controller.handleKey(heldCtrlR)).toBe(false)
+    expect(held.notifyHeld).toHaveBeenCalledTimes(1)
+
+    const ro = createHarness({ isMac: false, readOnly: true })
+    const roCtrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+    expect(ro.controller.handleKey(roCtrlR)).toBe(false)
+    expect(ro.notifyHeld).toHaveBeenCalledTimes(1)
+  })
+
   it('still blocks synthetic Win+V when an agent holds terminal input', () => {
     const h = createHarness({ isMac: false, ctrlCopyPaste: true, holdsInput: true })
 
@@ -293,5 +316,16 @@ describe('createTerminalKeyController', () => {
 
     const syntheticCtrlC = makeKeyEvent({ code: '', key: 'c', ctrlKey: true })
     expect(passesHeld(syntheticCtrlC, false)).toBe(true)
+  })
+
+  it("leaves the paste keys to a browser's own paste", () => {
+    const h = createHarness({ isMac: false, ctrlCopyPaste: true, pastesItself: true })
+    for (const shiftKey of [true, false]) {
+      const key = makeKeyEvent({ code: 'KeyV', key: 'v', ctrlKey: true, shiftKey })
+      expect(h.controller.handleKey(key)).toBe(false)
+      expect(key.preventDefault).not.toHaveBeenCalled()
+      expect(h.controller.handlePaste(makePasteEvent())).toBe(false)
+    }
+    expect(h.paste).not.toHaveBeenCalled()
   })
 })

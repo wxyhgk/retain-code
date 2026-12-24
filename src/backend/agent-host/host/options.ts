@@ -1,5 +1,3 @@
-// What the agent host is started with.
-
 import type { HostToMain, NodeRuntime } from '@shared/host-control'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
@@ -7,7 +5,6 @@ import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote
 import type { HostSettings } from '@shared/settings'
 import type { Env } from '../../../common/node/find-command'
 import type { SystemProxyResolver } from '../../../common/node/proxy-resolve'
-import type { AgentLauncher, AgentManagerDeps, AgentTimings } from '../agents'
 import type { SpawnBridgeHelper } from '../bridge'
 import type { GitServiceApi, GitServiceDeps } from '../git/api'
 import type { AgentHost } from '../host'
@@ -16,12 +13,20 @@ import type { ProcessControl } from '../system/process-tree'
 import type { CacheTtlReader } from '../agent-config/prompt-cache'
 import type { RoutineTimings } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
-import type { SessionTimings } from '../sessions'
 import type { EnvironmentServiceDeps } from '../system/shell-env'
 import type { ThreadWorkerFactory } from '../threads/store'
 import type { UsageTimings } from '../usage/manager'
 import type { LogReader } from '../usage/model'
 import type { UsageWorkerFactory } from '../usage/store'
+// What the host is started with, and where it keeps the harnesses.
+
+import os from 'node:os'
+import path from 'node:path'
+import { cp, mkdir, rename, rm, stat } from 'node:fs/promises'
+import type { PinnedMigrator } from '@shared/migration-contract'
+import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import type { AgentLauncher, AgentManagerDeps, AgentTimings } from '../agent-manager/deps'
+import type { SessionTimings } from '../sessions/deps'
 
 export interface HostOptions {
   userDataPath: string
@@ -50,9 +55,13 @@ export interface HostOptions {
    * run the bridge itself.
    */
   mcpCommandPath?: string | null
+  /** The AppImage the desktop app runs from; null elsewhere. */
+  appImagePath?: string | null
   settings: HostSettings
   baseEnv: Env
   send(message: HostToMain): void
+  /** Ends this process once `shutdown` settled; the parent starts another after `host:renewing`. */
+  exit?(): void
   /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
   git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
   launcher?: AgentLauncher
@@ -89,6 +98,12 @@ export interface HostOptions {
   usageReaders?: readonly LogReader[]
   /** Where the agents' logs are looked for; the user's home by default. */
   homeDir?: string
+  /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
+  migratorReleaseBaseUrl?: string
+  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
+  migratorPinned?: PinnedMigrator
+  /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
+  migratorFetch?: typeof globalThis.fetch
   /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
   harnessesDir?: string
   /** Reads a session's prompt cache lifetime; Claude Code's transcripts by default. */
@@ -99,8 +114,10 @@ export interface HostOptions {
   computer?: ComputerHostOptions | null
   /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
   revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
-  /** 可选：测试或宿主注入的系统默认浏览器打开回调；默认经 `host:open-browser` 发往主进程。 */
+  /** Optional: opens an http(s) URL in the host browser; defaults to sending `host:open-browser`. */
   openBrowser?: (url: string) => Promise<boolean>
+  /** Optional: brings the desktop window to the foreground; defaults to sending `host:focus-window`. */
+  focusWindow?: () => void
   /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
@@ -126,4 +143,44 @@ export interface ComputerHostOptions {
   /** Kettu's own process and app ids, which computer use never touches. */
   selfPid: number
   selfIds: string[]
+}
+
+/** Whether a path is a directory, without raising when it is not there. */
+async function isDirectory(folder: string): Promise<boolean> {
+  return (await stat(folder).catch(() => null))?.isDirectory() ?? false
+}
+
+/**
+ * Kettu used to install harness packages beside its own data, where uninstalling the app could
+ * take them along. Moves that folder to the user's home once; a folder on another volume is
+ * copied instead.
+ */
+export async function moveHarnessInstalls(
+  legacy: string,
+  target: string,
+  log: (message: string) => void,
+): Promise<void> {
+  if (!(await isDirectory(legacy)) || (await isDirectory(target))) return
+  await mkdir(path.dirname(target), { recursive: true })
+  try {
+    await rename(legacy, target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
+      log(`Could not move ${legacy} to ${target}: ${(error as Error).message}`)
+      return
+    }
+    try {
+      await cp(legacy, target, { recursive: true })
+      await rm(legacy, { recursive: true, force: true })
+    } catch (copyError) {
+      log(`Could not move ${legacy} to ${target}: ${(copyError as Error).message}`)
+    }
+  }
+}
+
+export function harnessesFolder(options: HostOptions): string {
+  return (
+    options.harnessesDir ??
+    path.join(options.homeDir ?? os.homedir(), KETTU_HOME_FOLDER, HARNESSES_FOLDER)
+  )
 }

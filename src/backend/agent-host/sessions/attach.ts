@@ -1,8 +1,14 @@
+import { CONFIG as PI_CONFIG } from '../pi/options'
 // A live session in memory, from `makeLive` to `dropLive`, and what its agent is told when it
 // attaches: its MCP servers, permission mode, memory and prompts. Keeps the `seq` of the sessions
 // that are not live, so a batch sent to one, or the session once back, continues it.
 
-import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
+import {
+  workflowPermissionForRank,
+  type WorkflowPermissionMode,
+  effectiveModeOf,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import { piPermissionModesEnabled } from '@shared/settings'
 import {
   harnessOf,
@@ -33,63 +39,32 @@ import {
   inheritedMode,
   isRanked,
   modeRank,
-  startedCeiling,
   startedMode,
+  heldCeiling,
 } from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import type { Live, TaskConnection } from './live'
-import { kettuAhead, modeOptionId } from './option-values'
-import { isExternalBotSource } from './records'
+import type { Live, StartedModeHold } from './live'
 import { newTitleState } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { MemoryToolAccess } from '../memory/index-text'
-import { botOnlyIndexText } from '../memory/index-text'
-import { effectiveRecordTitle } from './titles'
-
-/**
- * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
- * no extra turn. When bound to a registered project, routes project-specific facts to
- * `layer: "project"` and keeps only cross-project Bot preferences, responsibilities, and user
- * communication habits in `layer: "bot"`; otherwise keeps the default `layer: "bot"` guidance.
- * Outside work read other people's text, so its `layer: "bot"` writes wait for the user's card.
- */
-export function botMemoryOnFinish(external: boolean, hasProject: boolean): string {
-  if (!hasProject) {
-    return (
-      'When this work is done, in the same last turn, save what you learned that will help this ' +
-      "Bot's later work (where things are, what worked, what to avoid) with `remember` at layer " +
-      'bot, or update the entry that already covers it; skip it when nothing new was learned, and ' +
-      'never save secrets or the details of this one job. ' +
-      (external
-        ? 'This work came from outside, so each write is shown to the user as a card and saved only once they accept.'
-        : 'The write is saved at once; the user sees it in the thread and can undo it.')
-    )
-  }
-  return (
-    'When this work is done, in the same last turn, save what you learned with `remember` (or ' +
-    'update the entry that already covers it), routing each fact by scope: write facts specific ' +
-    'to this project (architecture, where things are, build/test paths, code conventions, what ' +
-    'worked or to avoid here) to layer "project"; write to layer "bot" only cross-project ' +
-    "collaboration preferences, this Bot's responsibilities and workflows, or the user's " +
-    'communication habits. Skip it when nothing new was learned, and never save secrets or the ' +
-    'details of this one job. ' +
-    (external
-      ? 'This work came from outside, so each write to layer "bot" is shown to the user as a card ' +
-        'and saved only once they accept; writes to layer "project" are saved at once and can be ' +
-        'undone from the thread.'
-      : 'The write is saved at once; the user sees it in the thread and can undo it.')
-  )
-}
-
-function reportsTasks(connection: AgentConnection): connection is TaskConnection {
-  return connection.stopTask !== undefined && connection.taskOutput !== undefined
-}
+import { type MemoryToolAccess, botOnlyIndexText } from '../memory/index-text'
+import { kettuAhead } from './session-values'
+import { modeOptionId } from './config-values'
+import { isExternalBotSource, botMemoryOnFinish } from './bot-session-values'
+import { BOT_GATED_HARNESSES } from '@shared/bots'
+import { scopeOfLevel } from '@shared/bot-grants'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
+import { reportsTasks } from './agent-tasks'
+import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
+import { SUGGEST_MARKER_PROMPT } from '../turns/next-message'
+import { isPluginStarter } from '@shared/plugins'
+import { isExternalStarter } from '@shared/external-mcp'
+import { isPiMode } from '../pi/options'
 
 export class SessionAttach {
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
-  private readonly seqs = new Map<string, number>()
+  readonly seqs = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<
@@ -104,7 +79,6 @@ export class SessionAttach {
       | 'memory'
       | 'options'
       | 'platform'
-      | 'plugins'
       | 'projectFile'
       | 'projects'
       | 'settings'
@@ -118,22 +92,30 @@ export class SessionAttach {
       | 'botAccess'
       | 'botContext'
       | 'botSessions'
+      | 'botTargets'
+      | 'compact'
       | 'context'
+      | 'decisions'
       | 'effects'
       | 'interSession'
       | 'permissions'
-      | 'projectConfig'
+      | 'pluginRequests'
+      | 'projectGate'
       | 'projects'
       | 'promptPrefixes'
+      | 'providerEfforts'
       | 'providers'
       | 'queue'
+      | 'refresh'
       | 'release'
-      | 'sideChat'
+      | 'replays'
+      | 'sideQuestions'
       | 'startOptions'
       | 'subagents'
       | 'suggestions'
       | 'summaries'
       | 'titles'
+      | 'toolSessions'
       | 'viewers'
       | 'waits'
     >,
@@ -149,7 +131,7 @@ export class SessionAttach {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: effectiveRecordTitle(record),
+      title: this.core.effectiveRecordTitle(record),
       role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
@@ -162,6 +144,7 @@ export class SessionAttach {
       updatedAt: record.updatedAt,
       parentId: record.parentId,
       origin: record.origin,
+      ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       routine: record.routine ?? null,
       bot: record.bot ?? null,
       subagent:
@@ -185,7 +168,7 @@ export class SessionAttach {
         ? {}
         : {
             sideChat: {
-              route: this.parts.sideChat.sideRouteOf(record.agentId),
+              route: this.parts.sideQuestions.sideRouteOf(record.agentId),
               answerAgent: null,
               entries: [],
             },
@@ -201,22 +184,24 @@ export class SessionAttach {
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
         replaying: live.replaying,
-        cancelling: live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null,
+        cancelling:
+          live.proactiveCompact?.aborted === true ||
+          (live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null),
         scope: live.scope,
         now: this.core.now(),
         nextId: () => this.core.nextId(live),
         sessionIdFor: (acpSessionId) =>
           this.core.findByAcp(record.agentId, acpSessionId)?.id ?? null,
       }),
-      apply: (output) => this.parts.effects.applyOutput(live, output),
+      apply: (output) =>
+        this.parts.replays.applied(() => this.parts.effects.applyOutput(live, output)),
       requestPermission: (request, signal) =>
         this.parts.permissions.requestPermission(live, request, signal),
-      hasPermissionPlugins: () =>
-        Boolean(
-          this.deps.plugins?.wants('session.permissionRequested') && live.record.origin === 'user',
-        ),
+      hasPermissionPlugins: () => this.parts.pluginRequests.listening(live),
       checkPermissionPlugin: (request, signal) =>
-        this.parts.permissions.checkPermissionPlugin(live, request, signal),
+        this.parts.pluginRequests.check(live, request, signal),
+      hasToolPlugins: () => this.parts.pluginRequests.watching(live),
+      beforeTool: (request, signal) => this.parts.pluginRequests.beforeTool(live, request, signal),
       send: (text, options) => this.parts.permissions.sendForUser(live, text, options),
       requeue: (items) => this.parts.queue.requeue(live, items),
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
@@ -260,6 +245,8 @@ export class SessionAttach {
       waitingSince: new Map(),
       activity: new ToolActivity(),
       sender: null,
+      lastBrowserSender: null,
+      followedBrowser: null,
       failure: null,
       signInNotices: [],
       unread: this.parts.summaries.persistedUnread(record),
@@ -267,6 +254,7 @@ export class SessionAttach {
       connection: null,
       connectionAgentId: null,
       bridgeLease: null,
+      bridgeOriginUnsub: null,
       lastBridgeToken: null,
       target,
       opening: null,
@@ -274,6 +262,7 @@ export class SessionAttach {
       attachAbort: null,
       detaching: null,
       handoff: null,
+      restart: null,
       handoffGeneration: 0,
       historyGeneration: 0,
       closing: false,
@@ -325,6 +314,7 @@ export class SessionAttach {
       planProgressDirty: true,
       cachedPlanProgress: null,
       scheduled: 0,
+      scheduledRecurring: 0,
       held: null,
       agentTurn: false,
       autoSteering: false,
@@ -333,13 +323,23 @@ export class SessionAttach {
       routineScope:
         record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
-          : null,
+          : record.origin === 'bot_work' &&
+              !record.botModeChosen &&
+              record.botWorkPermission?.level === 'read' &&
+              BOT_GATED_HARNESSES.has(harnessOf(record.agentId))
+            ? scopeOfLevel('read')
+            : null,
       routineReadRoots: [],
       routineTurnStarted: false,
       routineTurnEnded: false,
+      routineUserTakenOver: false,
       botTurn: false,
+      outsideTurn: null,
       startedMode: null,
       taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
+      ...(record.stepAllowedPaths && record.stepAllowedPaths.length > 0
+        ? { stepAllowedPaths: [...record.stepAllowedPaths] }
+        : {}),
       stepStructuredReport: false,
       stepFallbackPrompt: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -350,12 +350,15 @@ export class SessionAttach {
       agyCompletedSubagentIds: new Set(),
       releaseAfterIdle: null,
       agyPoisonedProcess: false,
+      agyMcpNoticeAgentId: null,
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
       compactedSinceBaseline: false,
       contextOverflowCompactTried: false,
       contextOverflowNoticeShown: false,
+      agyAutoCompact: createAgyAutoCompactState(),
+      proactiveCompact: null,
       modelsReadAt: null,
       modelsRead: null,
       refreshedModels: new Set(),
@@ -385,7 +388,9 @@ export class SessionAttach {
       applyingPendingSwitch: null,
       skippedClaudeHooks: false,
       commandsObserved: false,
+      commandsGeneration: this.parts.effects.skillGenOf(record.agentId),
       unreadSuggestTurnId: null,
+      codexLastCompletedModel: null,
     }
     this.core.live.set(record.id, live)
     this.core.indexRecordLinks(record)
@@ -399,6 +404,7 @@ export class SessionAttach {
     }
     live.connection = connection
     live.connectionAgentId = live.record.agentId
+    live.commandsGeneration = this.parts.effects.skillGenOf(live.record.agentId)
     this.parts.release.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     this.parts.suggestions.syncPromptSuggestionsPaused(live)
@@ -436,6 +442,7 @@ export class SessionAttach {
             command.description !== current[index]!.description ||
             command.inputHint !== current[index]!.inputHint ||
             command.kind !== current[index]!.kind ||
+            command.stackable !== current[index]!.stackable ||
             command.source?.kind !== current[index]!.source?.kind,
         )
       ) {
@@ -449,26 +456,27 @@ export class SessionAttach {
    * while the session reaches Kettu's server, the MCP servers, the artifacts service to an agent
    * that takes MCP over HTTP while Kettu's server is on for it, then the Marketplace's servers
    * meant for its agent, and Kettu's memory while it is on. An agent that adds to its system
-   * prompt when a session starts gets the guide, memory and role as one text.
+   * prompt when a session starts gets the guide, memory and role as one text. `aside` is for a
+   * query or fork beside the session, whose own agent goes on with what it attached with.
    */
   async attachOptions(
     sessionId: string,
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
-    options?: { freshPrefix?: boolean },
+    options?: { freshPrefix?: boolean; aside?: boolean },
   ): Promise<SessionOptions> {
     const freshPrefix = options?.freshPrefix === true
     if (
       (freshPrefix || record.acpSessionId === '') &&
-      harnessOf(record.agentId) === 'antigravity' &&
+      (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'codex') &&
       this.parts.botSessions.isPersonalBotMain(record) &&
       record.suggestRoute === 'off' &&
       this.parts.suggestions.wantsPromptSuggestions(record)
     ) {
       delete record.suggestRoute
     }
-    const project = await this.parts.projectConfig.projectState(sessionId, record)
-    const projectHooks = this.parts.projectConfig.projectHooksGate(sessionId)
+    const project = await this.parts.projectGate.projectState(sessionId, record)
+    const projectHooks = this.parts.projectGate.projectHooksGate(sessionId)
     const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
@@ -513,7 +521,14 @@ export class SessionAttach {
     const botContext = frozen
       ? frozen.botContext
       : await this.parts.botContext.botMainContextFor(sessionId, record)
-    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
+    const library = await this.libraryServers(
+      sessionId,
+      record,
+      runtime,
+      own,
+      project.servers,
+      options?.aside === true,
+    )
     const suggestMode = this.parts.suggestions.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.parts.suggestions.pinnedAgySuggestRoute(
@@ -521,6 +536,7 @@ export class SessionAttach {
       runtime,
       freshPrefix,
     )
+    const codexSuggestRoute = this.parts.suggestions.pinnedCodexSuggestRoute(record, freshPrefix)
     const append = runtime?.connection.systemPromptAppend
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
@@ -597,6 +613,8 @@ export class SessionAttach {
         this.core.saveIndex(record.id)
       }
       providerLaunch = prepared.launch
+      const own = options?.aside === true ? undefined : this.core.live.get(sessionId)
+      if (own) this.parts.providerEfforts.starting(own)
     } else if (record.explicitOfficial === true && harness === 'claude-code') {
       if (this.parts.providers.shouldIsolateOfficialClaude(record.agentId)) {
         // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）且原生配置允许隔离时
@@ -618,6 +636,7 @@ export class SessionAttach {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
+    const disableDefaultModeRequestUserInput = shouldDisableDefaultModeRequestUserInput(record)
     const liveForPerms = this.core.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||
@@ -626,9 +645,23 @@ export class SessionAttach {
       record.startedBy !== undefined ||
       record.remoteStartedBy !== undefined ||
       (liveForPerms?.routineScope ?? null) !== null
+    if (enforcePermissions) {
+      await this.backfillLegacyPiStartedPolicy(liveForPerms, record)
+    }
     const enforcedPermissionMode = enforcePermissions
       ? this.enforcedPermissionModeOf(liveForPerms, record)
       : undefined
+    const enforcedSessionGrants =
+      enforcePermissions &&
+      enforcedPermissionMode !== undefined &&
+      record.origin === 'user' &&
+      (liveForPerms?.routineScope ?? null) === null
+    const stepAllowedPaths =
+      liveForPerms?.stepAllowedPaths && liveForPerms.stepAllowedPaths.length > 0
+        ? [...liveForPerms.stepAllowedPaths]
+        : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
+          ? [...record.stepAllowedPaths]
+          : undefined
     return {
       mcpServers: [...own, ...library],
       ...skills,
@@ -637,6 +670,7 @@ export class SessionAttach {
       ...(projectHooks ? { projectHooks } : {}),
       ...(memory ? { memory } : {}),
       ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
+      ...(disableDefaultModeRequestUserInput ? { disableDefaultModeRequestUserInput: true } : {}),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
@@ -645,6 +679,13 @@ export class SessionAttach {
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.parts.suggestions.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
+      ...(codexSuggestRoute !== undefined ? { codexSuggestRoute } : {}),
+      ...(harness === 'codex' &&
+      !reached &&
+      suggestMode === 'marker' &&
+      !this.deps.mcp?.builtinsOff?.(sessionId)
+        ? { suggestMarkerPrompt: SUGGEST_MARKER_PROMPT }
+        : {}),
       ...(record.customTitle !== undefined ||
       record.titleSource === 'given' ||
       record.titleSource === 'written' ||
@@ -656,6 +697,125 @@ export class SessionAttach {
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
+      ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
+      ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
+      ...(record.importInfo?.tier === 'resumable' && record.acpSessionId !== ''
+        ? { importedRemoteSessionId: record.acpSessionId }
+        : {}),
+    }
+  }
+
+  /**
+   * Computes the authoritative workflow permission tier from a resolved `StartedModeHold` for a
+   * ranked target harness.
+   */
+  private enforcedModeFromStartedHold(
+    record: SessionRecord,
+    hold: StartedModeHold,
+  ): WorkflowPermissionMode {
+    const harness = harnessOf(record.agentId)
+    if (!isRanked(harness)) return 'ask'
+    const allowFullAccess = this.parts.startOptions.allowsAgentFullAccess(record.agentId)
+    const configured = startModeIn(this.deps.settings(), record.agentId)
+    const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
+      modeOptionId(record.agentId) ?? ''
+    ]
+    const agentMode =
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
+        ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+          ? (configured ?? hold.wanted ?? 'full-access')
+          : (configured ??
+            (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
+            defaultMode(harness))
+        : (configured ?? defaultMode(harness))
+    const ceiling = hold.ceiling ?? heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
+    const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
+    const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
+    return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+  }
+
+  /**
+   * Resolves a same-scope `StartedModeHold` for a legacy pre-v0.1.78 `startedBy` Pi user
+   * sub-session that lacks a persisted `permissionPolicy`. Returns `null` (fail-closed to `'ask'`)
+   * whenever the starter session is missing, non-local, mismatched, or cross-scope.
+   */
+  private resolveLegacyPiStartedHold(
+    record: SessionRecord,
+  ): { starterRecord: SessionRecord; hold: StartedModeHold } | null {
+    if (
+      harnessOf(record.agentId) !== 'pi' ||
+      record.origin !== 'user' ||
+      record.startedBy === undefined ||
+      record.permissionPolicy !== undefined
+    ) {
+      return null
+    }
+    const starterId = record.startedBy
+    if (isPluginStarter(starterId) || isExternalStarter(starterId)) return null
+    const starterRecord = this.core.live.get(starterId)?.record ?? this.core.records.get(starterId)
+    if (!starterRecord) return null
+    const modeId = modeOptionId(record.agentId) ?? PI_CONFIG.mode
+    const rawSavedMode = record.config?.[modeId]
+    const savedMode =
+      typeof rawSavedMode === 'string' && isPiMode(rawSavedMode) ? rawSavedMode : null
+    const hold = this.parts.startOptions.resolveStartedHold(
+      {
+        agentId: record.agentId,
+        ...(record.parentId !== null ? { parentId: record.parentId } : {}),
+        startedBy: starterId,
+        startedMode: { starter: null, wanted: savedMode },
+      },
+      record.projectPath,
+    )
+    if (hold.scope !== 'same-scope') return null
+    return { starterRecord, hold }
+  }
+
+  /**
+   * Lazily backfills `permissionPolicy` on reload for legacy pre-v0.1.78 `startedBy` Pi user
+   * sub-sessions whose same-scope parent still exists locally, checking the parent's stored thread
+   * config when its index record lacks a saved mode. Fails closed without widening when the parent
+   * is gone or cross-scope.
+   */
+  private async backfillLegacyPiStartedPolicy(
+    live: Live | undefined,
+    record: SessionRecord,
+  ): Promise<void> {
+    if ((live?.routineScope ?? null) !== null || live?.startedMode) return
+    if ((live?.taskPermission ?? record.permissionPolicy ?? null) !== null) return
+    const resolved = this.resolveLegacyPiStartedHold(record)
+    if (!resolved) return
+    let { hold } = resolved
+    const { starterRecord } = resolved
+    const starterHarness = harnessOf(starterRecord.agentId)
+    const starterPiNative =
+      starterHarness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+    if (
+      !this.core.live.has(starterRecord.id) &&
+      isRanked(starterHarness) &&
+      !starterPiNative &&
+      !this.parts.toolSessions.savedModeRankOfRecord(starterRecord).hasMode &&
+      (starterRecord.origin === 'user' ||
+        (starterRecord.origin === 'bot_main' && starterRecord.botModeChosen))
+    ) {
+      const storedConfig = await this.parts.toolSessions.toolConfig(starterRecord)
+      if (effectiveModeOf(starterRecord.agentId, storedConfig) !== null) {
+        hold = {
+          ...hold,
+          starter: this.parts.toolSessions.starterRankFromConfig(
+            starterRecord.agentId,
+            storedConfig,
+          ),
+        }
+      }
+    }
+    const level = this.enforcedModeFromStartedHold(record, hold)
+    const policy: TaskPermissionPolicy = { source: 'inherited', level }
+    record.permissionPolicy = policy
+    if (live) live.taskPermission = { ...policy }
+    if (this.core.records.get(record.id) === record) {
+      this.core.saveIndex(record.id)
     }
   }
 
@@ -672,28 +832,12 @@ export class SessionAttach {
     if ((live?.routineScope ?? null) !== null) return undefined
     const harness = harnessOf(record.agentId)
     if (live?.startedMode && isRanked(harness)) {
-      const hold = live.startedMode
-      const allowFullAccess = this.parts.startOptions.allowsAgentFullAccess(record.agentId)
-      const configured = startModeIn(this.deps.settings(), record.agentId)
-      const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
-        modeOptionId(record.agentId) ?? ''
-      ]
-      const agentMode =
-        hold.scope === 'same-scope' && hold.starter === null
-          ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
-            ? (configured ?? hold.wanted ?? 'full-access')
-            : (configured ??
-              (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
-              defaultMode(harness))
-          : (configured ?? defaultMode(harness))
-      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
-      const inherits = hold.scope === 'same-scope' && hold.starter !== null
-      const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
-      const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
-      return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+      return this.enforcedModeFromStartedHold(record, live.startedMode)
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (policy?.level) return policy.level
+    const legacy = this.resolveLegacyPiStartedHold(record)
+    if (legacy) return this.enforcedModeFromStartedHold(record, legacy.hold)
     if (record.startedBy !== undefined || record.remoteStartedBy !== undefined) return 'ask'
     return undefined
   }
@@ -729,7 +873,7 @@ export class SessionAttach {
       // The main chat gets its Bot's memory in its own context block.
       const bot = botOn && record.origin !== 'bot_main' ? record.bot : null
       if (!bot || !memory.botIndex) return { text }
-      const own = await memory.botIndex(bot.botId)
+      const own = await memory.botIndex(bot.botId, memoryTools)
       const name = bot.botName ?? bot.botId
       const heading = globalProjectOn
         ? "Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):"
@@ -801,21 +945,28 @@ export class SessionAttach {
     runtime: AgentRuntime | null | undefined,
     own: McpServer[],
     project: readonly FolderServer[],
+    aside: boolean,
   ): Promise<McpServer[]> {
     if (!this.deps.mcp || !runtime) return []
     const live = this.core.live.get(sessionId)
-    if (live) {
+    if (live && !aside) {
       live.libraryPrint = this.deps.mcp.libraryPrint?.(record)
+      live.extensionPrint = this.deps.mcp.extensionPrint?.(record)
       if (live.thread.session.mcpChanged?.length) this.core.update(live, { mcpChanged: [] })
+      this.parts.refresh.clearRestartHint(live)
     }
-    return this.deps.mcp.library(
+    const servers = await this.deps.mcp.library(
       sessionId,
       record,
       runtime.connection,
       runtime.init.capabilities,
       own.map((server) => server.name),
       project,
+      aside,
     )
+    // Remembered while they are in the library, to count what a restart takes away.
+    this.deps.mcp.toolNames?.(sessionId)
+    return servers
   }
 
   /** The last `seq` sent for a session that is not live. */
@@ -839,12 +990,17 @@ export class SessionAttach {
     this.parts.botAccess.forget(live.id)
     this.parts.suggestions.stopSuggesting(live.id)
     // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。
-    this.parts.botAccess.reconcileBotTargetAccess(live, {
+    this.parts.botTargets.reconcileBotTargetAccess(live, {
       force: 'ended',
       notify: false,
       persistNow: false,
     })
-    this.parts.projectConfig.dropCard(live)
+    if (!options?.unload) {
+      for (const [, resolve] of this.parts.decisions.decisionWaits.takeSession(live.id)) {
+        resolve({ kind: 'ended' })
+      }
+    }
+    this.parts.projectGate.leave(live)
     this.core.flushPatches(live)
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)
@@ -853,6 +1009,7 @@ export class SessionAttach {
     this.parts.titles.cancelListedRead(live)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
+    if (live.proactiveCompact) this.parts.compact.cancelProactiveCompact(live)
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) {
       this.parts.waits.disarmSilentStall(live.turn)

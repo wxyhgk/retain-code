@@ -14,14 +14,15 @@ import {
 } from '@shared/remote/protocol'
 import { webApi } from './api'
 import type { OtherHosts } from './hosted/other-hosts'
+import { resolveLocale } from '@shared/locale'
 import { bootStep } from './boot'
 import { refreshWebCache } from './cache-refresh'
 import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
-import { loadApp } from './locale-messages'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import { markWebAppMounted, registerWebTeardown } from './lock-lifecycle'
 import { WebPush, type WebPushOptions } from './push'
 import type { WebSettings } from './settings'
 import type { FrameRoutes } from './virtual-frames'
@@ -150,14 +151,25 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   const pace = (): void =>
     link.setPace(document.visibilityState === 'visible' ? 0 : BACKGROUND_PACE_MS)
   pace()
-  document.addEventListener('visibilitychange', () => {
+  const onVisibilityChange = (): void => {
     pace()
     if (document.visibilityState === 'visible') link.wake()
-  })
-  window.addEventListener('online', () => link.wake())
+  }
+  const onOnline = (): void => link.wake()
+  const onConnectionChange = (): void => link.wake()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', onOnline)
   // Another network, as Wi-Fi joined or left: the routes are compared again.
   const connection = (navigator as Navigator & { connection?: EventTarget }).connection
-  connection?.addEventListener('change', () => link.wake())
+  connection?.addEventListener('change', onConnectionChange)
+
+  registerWebTeardown(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('online', onOnline)
+    connection?.removeEventListener('change', onConnectionChange)
+    dataLane.close()
+    link.stop()
+  })
 
   const remember = (next: { name: string; deviceName: string }, welcome: Welcome | null): void => {
     if (!welcome && next.name === known.name && next.deviceName === known.deviceName) return
@@ -168,7 +180,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   link.onState((state) => {
     if (state.kind === 'connected') {
       const now = state.welcome.host.version
-      if (version !== null && now !== version) void offerReload()
+      if (version !== null && now !== version) void offerReload(options.settings)
       version ??= now
       remember(
         { name: state.welcome.host.name, deviceName: state.welcome.device.name },
@@ -193,13 +205,16 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     { setRuntimeRelay },
     { setVirtualFrameHost },
     { attachRuntimePort },
+    { initWebLockStore },
   ] = await Promise.all([
     import('@renderer/app/bootstrap'),
     import('@renderer/app/render'),
     import('@renderer/features/artifacts/frame-link'),
     import('@renderer/features/artifacts/virtual-frame-host'),
     import('./runtime-relay'),
-    loadApp(),
+    import('@renderer/stores/web-lock'),
+    // The strings come beside the code, before anything in it asks for one.
+    showLanguage(options.settings),
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
@@ -211,8 +226,12 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     ),
   )
   bootStep('connect')
-  await bootstrap()
-  renderApp(root)
+  await Promise.all([bootstrap(), initWebLockStore()])
+  const appRoot = renderApp(root)
+  markWebAppMounted()
+  registerWebTeardown(() => {
+    appRoot.unmount()
+  })
   push.start()
   return link
 }
@@ -221,10 +240,20 @@ export function withFeatures(said: Hello, features: string[]): Hello {
   return features.length > 0 ? { ...said, features: [...(said.features ?? []), ...features] } : said
 }
 
-async function offerReload(): Promise<void> {
+/** Reads and shows the language this browser's settings choose. */
+async function showLanguage(settings: LaunchOptions['settings']): Promise<void> {
+  const { applyLanguage, loadLanguage, systemLocale } = await import('@renderer/lib/i18n')
+  const { language } = settings.current().general
+  // The page may have started with only a part of them.
+  await loadLanguage(resolveLocale(language, systemLocale))
+  await applyLanguage(language)
+}
+
+async function offerReload(settings: LaunchOptions['settings']): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([
     import('@renderer/components/ui/toast'),
     import('@renderer/lib/i18n'),
+    showLanguage(settings),
   ])
   toast(i18n.t('web:connection.updated'), {
     label: i18n.t('web:connection.reload'),

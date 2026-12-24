@@ -46,8 +46,14 @@ export const PERMISSION_AUTO_ALLOW_VARIABLE = 'KETTU_PERMISSION_AUTO_ALLOW'
 export const PERMISSION_GATE_SYMBOL_KEY = 'kettu.permissionGate'
 /** Optional Kettu-authoritative project trust decision (`yes` | `no`) for Pi 1.8+. */
 export const PROJECT_TRUST_VARIABLE = 'KETTU_PROJECT_TRUST'
+/** Path to a per-session JSON manifest listing skill root folders for `resources_discover`. */
+export const SKILL_ROOTS_FILE_VARIABLE = 'KETTU_SKILL_ROOTS_FILE'
 /** Internal confirm dialog title reserved for Kettu's tool permission gate. */
 export const PERMISSION_TITLE = '__kettu_permission__'
+/** Set for a session whose every tool call goes past Kettu's plugins before it runs. */
+export const TOOL_CHECK_VARIABLE = 'KETTU_TOOL_CHECK'
+/** Internal input dialog title a tool about to run is shown under; a value is why it must not. */
+export const TOOL_CHECK_TITLE = '__kettu_tool_check__'
 /** Internal confirm dialog title used in `before_agent_start` to check whether Plan mode is active. */
 export const PLAN_CHECK_TITLE = '__kettu_plan_mode__'
 /** Internal input dialog title used by `exit_plan_mode` to present Kettu's Plan approval card. */
@@ -176,7 +182,8 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
  * `globalThis` for a `/reload`, which loads the extension again in the same process. Without
  * `registerMcpServer` (pi before 1.0.0) it registers nothing.
  */
-export const PI_EXTENSION_SOURCE = `// Written by Kettu: gives Pi's Kettu sessions Kettu's MCP servers and reports their model scope.
+export const PI_EXTENSION_SOURCE = `// Written by Kettu: gives Pi's Kettu sessions Kettu's MCP servers, skill roots, and reports their model scope.
+import { readFileSync, unlinkSync } from 'node:fs'
 const HELD = Symbol.for('kettu.session')
 const GATE_STATE = Symbol.for(${JSON.stringify(PERMISSION_GATE_SYMBOL_KEY)})
 
@@ -189,8 +196,73 @@ function parse(text) {
   }
 }
 
+function readSkillPaths(file) {
+  if (typeof file !== 'string' || file === '') return []
+  try {
+    const raw = readFileSync(file, 'utf8')
+    return parse(raw).filter((entry) => typeof entry === 'string' && entry !== '')
+  } catch (error) {
+    console.error('Kettu could not read skill roots file ' + file + ': ' + error)
+    return []
+  } finally {
+    try {
+      unlinkSync(file)
+    } catch {}
+  }
+}
+
+// Placeholder UUIDs (e.g. "<uuid>" or "<uuid>-0") emitted by some gateways when no native
+// encrypted reasoning payload exists are not replayable encrypted_content.
+const PLACEHOLDER_ENCRYPTED_CONTENT_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\\d+)?$/i
+
 function isReasoningTextPart(part) {
   return Boolean(part && typeof part === 'object' && part.type === 'reasoning_text')
+}
+
+function hasReplayableSummary(summary) {
+  if (!Array.isArray(summary) || summary.length === 0) return false
+  for (const part of summary) {
+    if (isReasoningTextPart(part)) continue
+    if (typeof part === 'string' && part.trim().length > 0) return true
+    if (
+      part &&
+      typeof part === 'object' &&
+      typeof part.text === 'string' &&
+      part.text.trim().length > 0
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasReplayableEncryptedContent(encryptedContent) {
+  if (typeof encryptedContent !== 'string') return false
+  const trimmed = encryptedContent.trim()
+  return trimmed.length > 0 && !PLACEHOLDER_ENCRYPTED_CONTENT_RE.test(trimmed)
+}
+
+function hasNonEmptyReasoningText(content) {
+  for (const part of content) {
+    if (isReasoningTextPart(part) && typeof part.text === 'string' && part.text.trim().length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasReplayableContentParts(parts) {
+  for (const part of parts) {
+    if (typeof part === 'string' && part.trim().length > 0) return true
+    if (!part || typeof part !== 'object') continue
+    if (typeof part.text === 'string') {
+      if (part.text.trim().length > 0) return true
+      continue
+    }
+    return true
+  }
+  return false
 }
 
 function sanitizeContentArray(content) {
@@ -223,16 +295,31 @@ function sanitizeMessageList(items, isResponsesInput) {
       next.push(item)
       continue
     }
-    changed = true
     if (isResponsesInput && item.type === 'reasoning') {
-      if (filtered.length > 0) {
+      if (hasReplayableContentParts(filtered)) {
+        changed = true
         next.push({ ...item, content: filtered })
-      } else {
+      } else if (hasReplayableSummary(item.summary)) {
+        changed = true
         const { content: _removed, ...rest } = item
         next.push(rest)
+      } else if (hasNonEmptyReasoningText(item.content)) {
+        // Summary is empty and reasoning_text is the only readable reasoning content; keep the
+        // item intact so Responses gateways without native summary/encrypted_content (or with
+        // placeholder values) do not reject history replay with HTTP 400.
+        next.push(item)
+      } else if (hasReplayableEncryptedContent(item.encrypted_content)) {
+        changed = true
+        const { content: _removed, ...rest } = item
+        next.push(rest)
+      } else {
+        // No summary, no readable reasoning_text, and no replayable encrypted_content:
+        // drop the empty reasoning shell rather than emitting an unreplayable summary: [] item.
+        changed = true
       }
       continue
     }
+    changed = true
     if (filtered.length > 0) {
       next.push({ ...item, content: filtered })
     } else if (Array.isArray(item.tool_calls) && item.tool_calls.length > 0) {
@@ -244,7 +331,8 @@ function sanitizeMessageList(items, isResponsesInput) {
 
 // Strip \`type: 'reasoning_text'\` content blocks before sending requests to OpenAI-compatible
 // endpoints/gateways (e.g. Responses-to-Chat routers) that reject replayed reasoning_text parts
-// with HTTP 400 validation errors.
+// with HTTP 400 validation errors, while preserving Responses reasoning items whose only
+// replayable reasoning content lives in \`reasoning_text\`.
 function sanitizeProviderPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
   const nextInput = Array.isArray(payload.input) ? sanitizeMessageList(payload.input, true) : null
@@ -261,9 +349,11 @@ function sanitizeProviderPayload(payload) {
 
 export default function kettu(pi) {
   const env = process.env
+  const skillRootsFile = env.${SKILL_ROOTS_FILE_VARIABLE}
   const held = globalThis[HELD] ?? {
     servers: parse(env.${SERVERS_VARIABLE}),
     providers: parse(env.${PROVIDERS_VARIABLE}),
+    skillPaths: readSkillPaths(skillRootsFile),
     scope: env.${SCOPE_VARIABLE} === '1',
     scopeSent: false,
     treeNav: env.${NAVIGATE_VARIABLE} === '1',
@@ -271,6 +361,7 @@ export default function kettu(pi) {
     permissionGate: env.${PERMISSION_GATE_VARIABLE} === '1',
     permissionModes: env.${PERMISSION_MODES_VARIABLE} === '1',
     permissionEnforced: env.${PERMISSION_ENFORCED_VARIABLE} === '1',
+    toolCheck: env.${TOOL_CHECK_VARIABLE} === '1',
     permissionNonce: typeof env.${PERMISSION_NONCE_VARIABLE} === 'string' ? env.${PERMISSION_NONCE_VARIABLE} : '',
     autoAllow: new Set(
       parse(env.${PERMISSION_AUTO_ALLOW_VARIABLE}).filter((name) => typeof name === 'string'),
@@ -284,11 +375,13 @@ export default function kettu(pi) {
   globalThis[HELD] = held
   delete env.${SERVERS_VARIABLE}
   delete env.${PROVIDERS_VARIABLE}
+  delete env.${SKILL_ROOTS_FILE_VARIABLE}
   delete env.${SCOPE_VARIABLE}
   delete env.${NAVIGATE_VARIABLE}
   delete env.${PERMISSION_GATE_VARIABLE}
   delete env.${PERMISSION_MODES_VARIABLE}
   delete env.${PERMISSION_ENFORCED_VARIABLE}
+  delete env.${TOOL_CHECK_VARIABLE}
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
   delete env.${PROJECT_TRUST_VARIABLE}
@@ -301,6 +394,9 @@ export default function kettu(pi) {
   }
   if (typeof pi.on === 'function') {
     pi.on('before_provider_request', (event) => sanitizeProviderPayload(event?.payload))
+  }
+  if (Array.isArray(held.skillPaths) && held.skillPaths.length > 0 && typeof pi.on === 'function') {
+    pi.on('resources_discover', () => ({ skillPaths: [...held.skillPaths] }))
   }
   if (held.projectTrust !== null && typeof pi.on === 'function') {
     pi.on('project_trust', () => ({ trusted: held.projectTrust, remember: false }))
@@ -468,6 +564,38 @@ export default function kettu(pi) {
       return { systemPrompt: base ? base + '\\n\\n' + guidance : guidance }
     })
   }
+  if (held.toolCheck && typeof pi.on === 'function') {
+    pi.on('tool_call', async (event, ctx) => {
+      const toolName = typeof event?.toolName === 'string' ? event.toolName : ''
+      if (
+        toolName === '' ||
+        toolName === ${JSON.stringify(EXIT_PLAN_TOOL)} ||
+        !held.permissionNonce ||
+        !ctx?.hasUI ||
+        typeof ctx?.ui?.input !== 'function'
+      ) {
+        return undefined
+      }
+      try {
+        const reason = await ctx.ui.input(
+          ${JSON.stringify(TOOL_CHECK_TITLE)},
+          JSON.stringify({
+            nonce: held.permissionNonce,
+            toolCallId: typeof event?.toolCallId === 'string' ? event.toolCallId : '',
+            toolName,
+            input: event?.input ?? {},
+            parentToolCallId:
+              typeof event?.parentToolCallId === 'string' && event.parentToolCallId !== ''
+                ? event.parentToolCallId
+                : null,
+          }),
+        )
+        return typeof reason === 'string' && reason !== '' ? { block: true, reason } : undefined
+      } catch {
+        return undefined
+      }
+    })
+  }
   if (held.permissionGate && typeof pi.on === 'function') {
     pi.on('tool_call', async (event, ctx) => {
       const toolName = typeof event?.toolName === 'string' ? event.toolName : ''
@@ -553,7 +681,9 @@ export default function kettu(pi) {
       if (held.scope && !held.scopeSent) {
         held.scopeSent = true
         const scoped = Array.isArray(ctx.scopedModels) ? ctx.scopedModels : []
-        const models = scoped.map((entry) => entry.model.provider + '/' + entry.model.id)
+        const models = scoped
+          .filter((entry) => entry?.model?.provider && entry?.model?.id)
+          .map((entry) => entry.model.provider + '/' + entry.model.id)
         try {
           ctx.ui.setStatus(${JSON.stringify(SCOPE_STATUS)}, JSON.stringify({ models }))
         } catch (error) {
@@ -608,5 +738,19 @@ async function ensureFile(file: string, contents: string, mode: number): Promise
 export async function piExtension(dir: string): Promise<string> {
   const file = path.join(dir, `kettu-${digest(PI_EXTENSION_SOURCE)}.mjs`)
   await ensureFile(file, PI_EXTENSION_SOURCE, 0o644)
+  return file
+}
+
+/**
+ * Writes a per-session JSON manifest of skill root folders for Kettu's Pi extension to read via
+ * `resources_discover`, avoiding Windows `cmd.exe` (8,191) and `CreateProcessW` (32,767) argv limits.
+ */
+export async function writePiSkillRootsFile(
+  dir: string,
+  skillRoots: readonly string[],
+): Promise<string> {
+  await mkdir(dir, { recursive: true })
+  const file = path.join(dir, `skill-roots-${process.pid}-${randomBytes(6).toString('hex')}.json`)
+  await writeFile(file, JSON.stringify(skillRoots), { mode: 0o600 })
   return file
 }

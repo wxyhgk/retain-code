@@ -2,19 +2,12 @@
 // updates add up to, and the sign-in commands the terminal offers.
 
 import path from 'node:path'
-import type {
-  AgentAuthMethod,
-  AgentState,
-  AgentStatus,
-  AgentUpdate,
-  AgyIsolationInfo,
-} from '@shared/agent-host'
+import type { AgentAuthMethod, AgentStatus, AgyIsolationInfo } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { agentColor } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../../common/node/find-command'
 import { type CommandLine, formatCommand, formatCommandForShell } from '../../../common/node/quote'
-import { normalizeVersion } from '../../../common/node/versions'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from '../acp/agy-fork'
 import { DELEGATED_SIGN_IN } from '../acp/sign-in'
 import {
@@ -22,24 +15,35 @@ import {
   AGY_ISOLATION_MIN_VERSION,
   supportsAgyIsolation,
 } from '../antigravity/antigravity-token'
-import { type AgentDefinition, binaryProgramOf } from '../catalog'
+import { binaryProgramOf, folderEnvOf } from '../catalog'
 import { claudeAuthMethods } from '../claude/connection'
 import { preferredProtocol, protocolFor } from '../drivers'
 import { t } from '../i18n'
 import { takesSkills } from '../marketplace/skill-tools'
 import { PI_SIGN_IN_METHOD } from '../pi/connection'
-import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
+import type { AgentsFile, AgentUpdatesFile } from '../storage'
 import { ANTIGRAVITY_PLAN_SIGN_INS } from '../vendor-usage/antigravity'
 import { GROK_CACHED_SIGN_IN } from '../vendor-usage/grok'
 import { zcodeAuthMethods } from '../zcode/auth'
 import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
-import { rememberedEntry, rememberedJson, updateEntry, updateJson } from './remembered'
-import { handsOverPage } from './sign-in'
-import type { Slot } from './slot'
+import type { Harness } from './slot'
+import {
+  type Slot,
+  rememberedEntry,
+  rememberedJson,
+  updateEntry,
+  updateJson,
+  rememberedCapabilities,
+  unavailable,
+} from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import { folderEnvOf } from '../catalog'
+import { handsOverPage } from './errors'
+import { programOf, sameUpdate, manualUpdate, programBroken } from './program'
+import { supportsZCodeMcp } from '../zcode/mcp-config'
+import { limitsPending } from './limits-owner'
+import { offersTerminalFollow } from '@shared/kettu-builtin'
+import { supportsDiskDiscovery } from '../session-import/config-dirs'
 
 /** The commands a status offers to sign in with, which run in a terminal of Kettu's. */
 function authCommandsIn(status: AgentStatus): string[] {
@@ -53,76 +57,6 @@ function authCommandsIn(status: AgentStatus): string[] {
       ? Object.values(status.isolation.loginCommands).filter((cmd) => cmd.length > 0)
       : []),
   ]
-}
-
-/**
- * The harness's program as its page names it, which one picked in Settings replaces: a binary
- * harness's command, the user's CLI an SDK runs, an npm package's command, which is looked for on
- * PATH, or the package Kettu runs, which is not.
- */
-function programOf(def: AgentDefinition): AgentStatus['program'] {
-  const { launch } = def
-  if (def.cli) return { command: def.cli.command, onPath: true }
-  switch (launch.kind) {
-    case 'binary':
-      return { command: launch.command, onPath: true }
-    case 'package':
-      return launch.command
-        ? { command: launch.command, onPath: true }
-        : { command: launch.package, onPath: false }
-    case 'uvx':
-      return { command: launch.package, onPath: false }
-    case 'node-script':
-      return null
-  }
-}
-
-/** A state detection gives a harness that cannot run, for the reason it found. */
-export function unavailable(state: AgentState): boolean {
-  return state === 'not-installed' || state === 'node-missing' || state === 'node-outdated'
-}
-
-/** 判断两个版本号文本是否指向同一版本（兼容前导 v/V 前缀与普通文本版本）。 */
-function isSameVersionText(a: string, b: string): boolean {
-  if (a === b) return true
-  const na = normalizeVersion(a)
-  const nb = normalizeVersion(b)
-  return na !== null && nb !== null && na === nb
-}
-
-/**
- * 返回上一轮运行缓存的能力，供 Agent 尚未重新初始化时沿用：
- * - Agent 已禁用、已卸载或明确探测为不可用/未安装时，使旧缓存失效；
- * - 检测尚未完成、版本探测未完成/超时或暂时未知时，回退沿用历史 `initRecord` 能力缓存，避免导入列表闪烁；
- * - 仅当明确探测到与历史缓存不同的新版本号时，使旧缓存失效。
- */
-function rememberedCapabilities(
-  slot: Slot,
-  options: { disabled: boolean; uninstalled: boolean },
-): RememberedInit['capabilities'] | undefined {
-  if (!slot.initRecord || options.disabled || options.uninstalled) return undefined
-  const detection = slot.h.detection
-  if (detection !== null && detection.state !== 'available') return undefined
-  if (detection === null && unavailable(slot.state)) return undefined
-  const available = detection?.state === 'available' ? detection : null
-  const adapter = available?.adapter ?? null
-  // 托管 npm adapter 尚未安装且无可用启动 spec 或用户 CLI 时，视为未安装，旧缓存失效。
-  if (adapter && !adapter.current && !adapter.fallback && !available?.spec && !available?.cli) {
-    return undefined
-  }
-  // 有托管 adapter 时以 adapter 版本为准；否则依次回退至已探测 CLI 版本、后台 binary `--version` 或发布版本。
-  const version = adapter
-    ? ((adapter.current ?? adapter.fallback)?.version ?? null)
-    : (available?.cli?.version ?? slot.h.binaryVersion ?? available?.release?.version ?? null)
-  if (!version) return slot.initRecord.capabilities
-  return isSameVersionText(slot.initRecord.version, version)
-    ? slot.initRecord.capabilities
-    : undefined
-}
-
-/** Whether two updates name the same adapter and CLI versions. */
-function sameUpdate(a: AgentUpdate | null, b: AgentUpdate | null): boolean {
-  return !!a && !!b && a.adapterVersion === b.adapterVersion && a.cliVersion === b.cliVersion
 }
 
 export class AgentStatuses {
@@ -145,6 +79,7 @@ export class AgentStatuses {
       | 'tasks'
       | 'updateChecks'
       | 'updates'
+      | 'usageLimits'
       | 'versions'
     >,
   ) {}
@@ -158,7 +93,14 @@ export class AgentStatuses {
       slot.def.id === 'antigravity' &&
       slot.signInMethod !== null &&
       !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-    const limitsReason = consoleSignIn ? 'console-managed' : slot.def.limitsReason
+    const agyLimitsReason =
+      slot.def.id === 'antigravity' && slot.limits.size === 0 && slot.balances.length === 0
+        ? slot.agyLimitsReason
+        : null
+    const adminManagedLimits = agyLimitsReason === 'administrator-managed'
+    const limitsReason = consoleSignIn
+      ? 'console-managed'
+      : (agyLimitsReason ?? slot.def.limitsReason)
     const platform = this.deps.platform
     const display = this.parts.roster.display(slot)
     const init = slot.init
@@ -177,6 +119,7 @@ export class AgentStatuses {
     const delegates = declared.some((method) => method.id === DELEGATED_SIGN_IN)
     const shown = declared.filter(
       (method) =>
+        !slot.def.terminalLogins?.some((login) => login.replaces?.includes(method.id)) &&
         (!delegates || method.id !== 'browser-auth') &&
         !(slot.def.id === 'grok' && method.id === GROK_CACHED_SIGN_IN) &&
         // glm-acp-agent's `z-ai-api-key` authenticate() is a no-op and `z_ai_api_key` is handled
@@ -204,7 +147,12 @@ export class AgentStatuses {
     }))
     const { keySignIn, terminalSignIn } = slot.def
     if (keySignIn) {
-      const method = authMethods.find((item) => item.id === keySignIn.method)
+      let method = authMethods.find((item) => item.id === keySignIn.method)
+      if (!method && !init && this.core.has(agentId) && h.detection?.state === 'available') {
+        // The key can be set before the first start, which then signs in with it.
+        method = { id: keySignIn.method, name: keySignIn.name, type: 'env' }
+        authMethods.push(method)
+      }
       if (method) {
         method.type = 'env'
         method.envVars = [
@@ -485,10 +433,16 @@ export class AgentStatuses {
     const { launch } = slot.def
     const detection = h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
-    const update = this.parts.versions.updateOf(h)
+    const quiet = !this.parts.versions.updateChecksOn()
+    const hidden = quiet && !this.parts.updateChecks.checkedByHand
+    const update = hidden ? null : this.parts.versions.updateOf(h)
     const installed = detection?.state === 'available' ? detection.release : undefined
     const color = slot.added ? agentColor(this.deps.settings().addedAgents, slot.id) : null
-    const cliVersion = this.parts.versions.cliUpdateVersion(h)
+    // One too old to run needs its update, whether or not newer versions are looked for.
+    const cliVersion =
+      hidden && detection?.cli?.problem?.kind !== 'too-old'
+        ? null
+        : this.parts.versions.cliUpdateVersion(h)
     const cliCommand = cliVersion ? (this.cliCommands.get(h) ?? null) : null
     const own = this.parts.versions.ownProgram(h, init?.version ?? null)
     const replaces = this.parts.versions.replacesInstall(h)
@@ -589,12 +543,19 @@ export class AgentStatuses {
           (slot.def.id === 'antigravity' &&
             forkAtMessage &&
             agyVersionSupportsForkAtMessage(resolvedVersion))
+    // Null until a start or a cached one says whether the agent takes MCP over HTTP.
+    const mcpHttp =
+      init?.capabilities.mcpHttp ??
+      (slot.def.id === 'zcode' && (resolvedVersion ?? slot.initRecord?.version ?? null) !== null
+        ? supportsZCodeMcp(resolvedVersion ?? slot.initRecord?.version ?? null)
+        : (capabilities?.mcpHttp ?? null))
     return {
       id: slot.id,
       name: slot.name,
       harnessId: slot.def.id,
       harnessName: slot.def.name,
-      isDefault: !slot.added,
+      isDefault: !slot.added && !slot.def.plugin,
+      ...(slot.def.plugin ? { plugin: slot.def.plugin } : {}),
       registered: this.core.has(agentId),
       uninstalled,
       uninstallCommand: slot.added
@@ -654,6 +615,7 @@ export class AgentStatuses {
       ...(slot.def.id === 'deepseek' ? { balance: officialDisabled ? null : slot.balance } : {}),
       ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(slot.def.modelApi ? { modelApiReason: slot.def.modelApi.unsupported } : {}),
       ...(officialDisabled ? { officialDisabled: true } : {}),
       ...(this.parts.limits.hasUsableBoundProvider(slot.id) ? { hasUsableProvider: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
@@ -674,7 +636,17 @@ export class AgentStatuses {
             },
           }
         : {}),
+      ...(slot.def.harnessNote &&
+      (!slot.def.harnessNote.platforms || slot.def.harnessNote.platforms.includes(platform))
+        ? {
+            harnessNote: {
+              title: t(slot.def.harnessNote.title),
+              body: t(slot.def.harnessNote.body),
+            },
+          }
+        : {}),
       limits: officialDisabled ? [] : [...slot.limits.values()],
+      ...(!officialDisabled && limitsPending(slot) ? { limitsPending: true } : {}),
       ...(!officialDisabled && slot.limitsError ? { limitsError: slot.limitsError } : {}),
       ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction
         ? { limitsErrorAction: slot.limitsErrorAction }
@@ -691,6 +663,7 @@ export class AgentStatuses {
       launchCommand: formatCommand(display, platform),
       protocol: reportedProtocol,
       binaryOverride: harnessSettings?.binaryPath ?? null,
+      ...(detection?.movedBinary ? { movedBinary: detection.movedBinary } : {}),
       binaryCommand: launch.kind === 'binary' ? launch.command : null,
       program,
       unusedProgram:
@@ -707,7 +680,8 @@ export class AgentStatuses {
           ? binaryProgramOf(slot.def, detection)
           : null,
       update,
-      updateCheckedAt: this.parts.versions.checkedAt(h),
+      updateCheckedAt: hidden ? null : this.parts.versions.checkedAt(h),
+      ...(quiet ? { updateChecksOff: true as const } : {}),
       automatic: this.parts.versions.automaticStatus(h),
       versionWarning: this.parts.versions.versionWarning(h),
       failedVersion: h.failed
@@ -717,10 +691,11 @@ export class AgentStatuses {
             runs: this.parts.versions.ownVersion(h),
           }
         : null,
-      // Skipped when every update on offer was dismissed: Kettu's package's and the CLI's.
+      // Skipped when every update on offer was dismissed: Kettu's package's and the CLI's. With the
+      // checks off each is, so clients that do not know the setting show no notice either.
       updateSkipped:
-        (!update || sameUpdate(update, h.skipped)) &&
-        (!cliVersion || cliVersion === h.cliSkipped) &&
+        (quiet || !update || sameUpdate(update, h.skipped)) &&
+        (quiet || !cliVersion || cliVersion === h.cliSkipped) &&
         (!!update || !!cliVersion),
       task: h.task ? { ...h.task, progress: h.taskOutput.lastLines(5) } : null,
       installMethods: h.installPlans.map(({ id, label, command, available }) => ({
@@ -737,6 +712,8 @@ export class AgentStatuses {
             update: cliVersion && cliCommand ? { version: cliVersion, command: cliCommand } : null,
             checkable: this.parts.updateChecks.canCheckProgram(h),
             newerVersion: cliVersion,
+            ...(cliVersion && !cliCommand ? { manual: manualUpdate(h) } : {}),
+            reinstall: programBroken(h) ? this.cliCommands.get(h) : undefined,
           }
         : null,
       configDir: config
@@ -747,9 +724,18 @@ export class AgentStatuses {
         active: this.parts.roster.running(slot) ? (slot.runtime?.kettu ?? null) : null,
       },
       skills: takesSkills(slot.id, this.parts.roster.kettuOn(slot.id)),
+      // A running process keeps the server it started with; the setting is for the next start.
+      followsTerminals:
+        ((this.parts.roster.running(slot) ? slot.runtime?.kettu : null) ??
+          this.parts.roster.kettuOn(slot.id)) &&
+        mcpHttp !== false &&
+        offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
         listSessions: capabilities?.listSessions ?? false,
+        ...(supportsDiskDiscovery(slot.def.id)
+          ? { diskDiscovery: true, diskListAllSessions: true }
+          : {}),
         ...(() => {
           if (capabilities?.listAllSessions === true) return { listAllSessions: true }
           if (capabilities?.listAllSessions === false || !capabilities?.listSessions) return {}
@@ -757,7 +743,8 @@ export class AgentStatuses {
           // for Codex and ACP protocols, never for explicit `false` or non-ACP preferred protocols.
           return activeProtocol === 'codex-app-server' ||
             activeProtocol === 'acp' ||
-            activeProtocol === 'acp-folders'
+            activeProtocol === 'acp-folders' ||
+            activeProtocol === 'acp-providers'
             ? { listAllSessions: true }
             : {}
         })(),
@@ -774,8 +761,8 @@ export class AgentStatuses {
         ...(capabilities?.additionalDirectories !== undefined
           ? { additionalDirectories: capabilities.additionalDirectories }
           : {}),
-        reports: this.parts.limits.hasLimits(slot.id) && !consoleSignIn,
-        context: this.parts.limits.hasContext(slot.id),
+        reports: this.parts.usageLimits.hasLimits(slot.id) && !consoleSignIn && !adminManagedLimits,
+        context: this.parts.usageLimits.hasContext(slot.id),
         liveContext:
           this.parts.launch.driver(slot).reads?.context === true || slot.def.readsContext === true,
         ...(this.parts.launch.driver(slot).reads?.contextEstimates || slot.def.contextEstimates
@@ -785,7 +772,7 @@ export class AgentStatuses {
           slot.def.id === 'opencode' ||
           (slot.def.reportsAccount ?? false) ||
           (capabilities?.authStatus ?? false),
-        mcpHttp: capabilities?.mcpHttp ?? null,
+        mcpHttp,
         prompt: capabilities?.prompt ?? null,
       },
     }
@@ -801,6 +788,7 @@ export class AgentStatuses {
    */
   emit(slot: Slot): void {
     const { h } = slot
+    slot.agyAcceptedEmail ??= this.parts.usageLimits.sharedAntigravityEmail(slot)
     if (h.task?.state === 'failed' && this.parts.tasks.taskSettled(h)) h.task = null
     void this.refreshCliCommand(h)
     for (const agent of this.core.agentsOf(h)) {
@@ -852,7 +840,7 @@ export class AgentStatuses {
    * looks up tools such as brew on PATH, which `status` does not wait for.
    */
   private async refreshCliCommand(h: Harness): Promise<void> {
-    const version = this.parts.versions.cliUpdateVersion(h)
+    const version = programBroken(h) ? 'reinstall' : this.parts.versions.cliUpdateVersion(h)
     if (!version) {
       this.cliCommandKeys.delete(h)
       this.cliCommands.delete(h)
@@ -865,6 +853,7 @@ export class AgentStatuses {
       h.cliGlobal?.dir,
       h.cliBrewCask,
       h.cliExternallyManaged ? '1' : '0',
+      h.cliOtherManager,
       mine?.path,
       h.cliChannel,
       h.detection?.cliCustomLauncher ? '1' : '0',
@@ -873,7 +862,7 @@ export class AgentStatuses {
     this.cliCommandKeys.set(h, key)
     const plan = await this.parts.updates.cliUpdatePlan(h).catch(() => null)
     if (this.cliCommandKeys.get(h) !== key) return
-    if (plan) this.cliCommands.set(h, plan.command)
+    if (plan && (plan.run || version !== 'reinstall')) this.cliCommands.set(h, plan.command)
     else this.cliCommands.delete(h)
     this.emit(this.core.home(h))
   }

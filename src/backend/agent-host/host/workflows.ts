@@ -30,10 +30,15 @@ import { STEP_HARNESSES } from '../workflow/picks'
 import { publishWorkflowPrompt } from '../workflow/prompts'
 import { suggestionsFile, WorkflowSuggestions } from '../workflow/suggestions'
 import { deliveryOf } from '../workflow/views'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
+import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
+import { materializeStepAttachment, readMaterializedAttachmentText } from '../files/attachments'
+import { classifyProtectedPath } from '@shared/file-access'
+import type { FromSession } from '@shared/thread'
+import { startTaskOnce } from './sent-once'
 
 export class HostWorkflows {
   /** The user's workflow library. */
@@ -56,8 +61,10 @@ export class HostWorkflows {
       | 'agents'
       | 'artifacts'
       | 'cards'
+      | 'fileAccess'
       | 'files'
       | 'git'
+      | 'lifecycle'
       | 'lightTasks'
       | 'machine'
       | 'market'
@@ -88,7 +95,7 @@ export class HostWorkflows {
   }
 
   /** Cancels an in-flight `workflows.plan` request by its client `planId`. */
-  private cancelWorkflowPlan(planId: string): { cancelled: boolean } {
+  cancelWorkflowPlan(planId: string): { cancelled: boolean } {
     const controller = this.activeWorkflowPlans.get(planId)
     if (!controller) return { cancelled: false }
     this.activeWorkflowPlans.delete(planId)
@@ -120,6 +127,7 @@ export class HostWorkflows {
     this._workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
+      replacedDir: path.join(options.userDataPath, 'workflow-replaced'),
       file: workflowsFile(options.userDataPath, log),
       knownTools: () => ({
         mcp: new Set(
@@ -174,12 +182,7 @@ export class HostWorkflows {
           first
             ? this.core.sessions.createTaskWorktree(projectPath, request, first)
             : this.parts.machine.worktrees.create(projectPath, request),
-        remove: async (projectPath, record, branch) => {
-          const expected = await this.parts.machine.worktrees.inspect(projectPath, record)
-          // Nothing the user was not shown is thrown away: a dirty worktree stays.
-          if (expected.uncommitted > 0) return
-          await this.parts.machine.worktrees.remove(projectPath, record, { branch, expected })
-        },
+        ...taskWorktreeRemoval(this.parts.machine.worktrees, this.core.sessions.worktrees),
       },
       git: createTaskGit(this.core.execRunner.exec),
       documents: {
@@ -203,6 +206,7 @@ export class HostWorkflows {
         },
       },
       resolveProject: (value) => this.core.projects.resolveDirectory(value),
+      fromOutside: (sessionId) => this.core.sessions.turnOrigin(sessionId) === 'outside',
       agents: () =>
         workflowAgents({
           statuses: this.core.agents.statuses(),
@@ -228,6 +232,7 @@ export class HostWorkflows {
         const role = await this.parts.plugins.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
       },
+      roles: () => this.parts.plugins.roles.list(),
       optionsOf: (pick) => optionsOfPick(this.parts.agents.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) =>
         pickOfOptions(this.parts.agents.agentOptions.get(agentId), agentId, values),
@@ -247,25 +252,21 @@ export class HostWorkflows {
         attention: (task, kind) => this.parts.notices.taskAttention(task, kind),
         step: (event, info) => {
           this.parts.activity.scheduleActivity()
-          this.parts.plugins.pluginHooks.emit(
-            event === 'started' ? 'task.stepStarted' : 'task.stepEnded',
-            null,
-            {
-              task: {
-                id: info.taskId,
-                title: info.title,
-                workflow: info.workflowName,
-                project: info.projectPath,
-              },
-              step: {
-                id: info.stepId,
-                name: info.stepName,
-                round: info.round,
-                agent: info.agentId,
-                outcome: info.outcome,
-              },
-            },
-          )
+          const name = event === 'started' ? 'task.stepStarted' : 'task.stepEnded'
+          if (!this.parts.plugins.pluginHooks.wants(name)) return
+          const step = {
+            id: info.stepId,
+            name: info.stepName,
+            round: info.round,
+            agent: info.agentId,
+            outcome: info.outcome,
+          }
+          const { taskId: id, title, workflowName: workflow, projectPath: project } = info
+          void this.parts.plugins.pluginData
+            .taskEvent({ id, title, workflow, project }, project)
+            .then(({ task, extra }) =>
+              this.parts.plugins.pluginHooks.emit(name, null, { task, step }, {}, extra),
+            )
         },
         ended: (view, written) => {
           this.parts.activity.scheduleActivity()
@@ -287,7 +288,8 @@ export class HostWorkflows {
           this.parts.cards.agentInbox.removeForTasks([taskId])
         },
       },
-      workingLimit: () => this.core.settings.workflow.maxWorkingSteps,
+      workingLimit: () =>
+        this.parts.lifecycle.folderChange.held ? 0 : this.core.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>
         this.core.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
       pullRequests: (sessionIds) =>
@@ -296,6 +298,34 @@ export class HostWorkflows {
             ? (this.core.sessions.summary(id).prs ?? []).map((pr) => pr.url)
             : [],
         ),
+      attachments: {
+        materialize: (attachmentId) =>
+          materializeStepAttachment(this.parts.files.attachments, attachmentId, {
+            ...(options.platform === 'darwin' &&
+            (options.isDesktopApp === true || options.hasMainBrowser === true)
+              ? {
+                  copyProtectedPath: async (realPath: string, sentDir: string) => {
+                    if (!classifyProtectedPath(realPath, options.homeDir ?? os.homedir())) {
+                      return null
+                    }
+                    const status = await this.parts.fileAccess
+                      .probeFileAccess()
+                      .catch(() => 'unknown' as const)
+                    if (status === 'granted') return null
+                    return this.parts.fileAccess.copyProtectedAttachmentViaMain(realPath, sentDir)
+                  },
+                }
+              : {}),
+          }),
+        release: (ids) => this.parts.files.attachments.release(ids),
+        readRemoteText: (attachment, maxBytes) =>
+          readMaterializedAttachmentText(
+            this.parts.files.attachments,
+            attachment,
+            maxBytes,
+            options.platform,
+          ),
+      },
       remote: {
         selfHostId: () => os.hostname(),
         selfHostName: () => this.parts.settings.localHostName(),
@@ -384,6 +414,8 @@ export class HostWorkflows {
       sessions: {
         agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.core.sessions.sessionProject(sessionId),
+        fromOutside: (sessionId) => this.core.sessions.turnOrigin(sessionId) === 'outside',
+        cameThroughChannel: (sessionId) => this.core.sessions.cameThroughChannel(sessionId),
         optionsOf: (sessionId, agentId) => this.core.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.core.sessions.sendCardAnswer(sessionId, text),
       },
@@ -398,7 +430,7 @@ export class HostWorkflows {
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
-  private workflowSettings(): WorkflowSettings {
+  workflowSettings(): WorkflowSettings {
     const agents = this.core.agents
       .statuses()
       .filter(
@@ -424,7 +456,7 @@ export class HostWorkflows {
     const from = view.from
     if (!from) return
     const writtenBy = written
-      ? (this._workflowSuggestions.draftAgent(view.workflowId) ??
+      ? (this.workflowSuggestions.draftAgent(view.workflowId) ??
         this.core.sessions.sessionAgent(from.sessionId))
       : null
     try {
@@ -475,7 +507,10 @@ export class HostWorkflows {
         }),
       )
       const reportText = formatWorkflowCompletionReport(view, finalSteps)
-      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      const reportFrom: FromSession = {
+        ...workflowCompletionFromSession(view, finalSteps, Date.now()),
+        ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
+      }
       await this.core.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
     } catch (error) {
       this.core.diagnostics.log(
@@ -486,7 +521,7 @@ export class HostWorkflows {
   }
 
   /** Save as my workflow, on a task that ran on a workflow its agent wrote for it and ended done. */
-  private async saveTaskWorkflow(taskId: string): Promise<WorkflowEntry> {
+  async saveTaskWorkflow(taskId: string): Promise<WorkflowEntry> {
     const draft = this._tasks.writtenDraft(taskId)
     if (!draft) throw new HostError('conflict', t('tasks.notWritten'))
     return this._workflowSuggestions.saveDraft(draft)
@@ -502,7 +537,7 @@ export class HostWorkflows {
    * task's workflow and is asked to make it general and publish it, handing the text back to the
    * Marketplace tools, so it writes no file of its own.
    */
-  private async publishTaskWorkflow(taskId: string): Promise<void> {
+  async publishTaskWorkflow(taskId: string): Promise<void> {
     const draft = this._tasks.writtenDraft(taskId)
     if (!draft) throw new HostError('conflict', t('tasks.notWritten'))
     const view = this._tasks.get(taskId)
@@ -625,14 +660,22 @@ export class HostWorkflows {
         )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
-      'tasks.start': ({ from, ...params }) => this._tasks.start(params, from),
+      'tasks.start': ({ from, requestId, ...params }) =>
+        startTaskOnce(this.core.sessions.sends, this.tasks, requestId, () =>
+          this.tasks.start(params, from),
+        ),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this._tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
         this._tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this._tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this._tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, ...rest }) => this._tasks.retriggerStep(taskId, rest),
+      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
+        const send = () => this.tasks.retriggerStep(taskId, rest)
+        return this.core.sessions.sends.onceFor(taskId, requestId, send, () =>
+          this.tasks.get(taskId),
+        )
+      },
       'tasks.retry': ({ taskId, stepId, note }) => this._tasks.retry(taskId, stepId, note ?? null),
       'tasks.clearAsking': ({ taskId, roundId }) => this._tasks.clearAsking(taskId, roundId),
       'tasks.reopenRound': ({ taskId, roundId, note }) =>
@@ -731,6 +774,15 @@ export class HostWorkflows {
         const canonical = await this.parts.git.gitProject(params.projectPath)
         return this._autofix.snapshot(canonical)
       },
+      'workflows.keepMine': ({ workflowId, hash }) =>
+        this.workflowLibrary.keepMine(workflowId, hash),
+      'workflows.undoApprove': ({ workflowId, copyId }) =>
+        this.workflowLibrary.undoApprove(workflowId, copyId),
+      'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
+      'tasks.inspectWorktree': ({ taskId, lane }) => this.tasks.inspectWorktree(taskId, lane),
+      'tasks.leftWorktrees': ({ taskId }) => this.tasks.leftWorktrees(taskId),
+      'tasks.removeWorktree': ({ taskId, lane, expected }) =>
+        this.tasks.removeWorktree(taskId, lane, expected),
     }
   }
 }

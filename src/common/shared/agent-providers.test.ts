@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  antigravityCatalogEffortLevels,
   buildProviderEffortOption,
+  carrySideChatEffortOverride,
   classifyProviderSwitch,
   encodeProviderModelChoice,
   hasUsableBoundProvider,
   hasUsableEffortChoices,
   hasUsableEffortLevels,
+  isKettuManagedModelChoice,
+  isKettuManagedModelValue,
   isProviderConversionEnabled,
   isProviderKeyQuota,
   providerEffortOptionId,
+  protocolsForModel,
   providerModelEffortLevels,
   resolveAgentDefaultProviderView,
   resolveBotActiveProvider,
@@ -17,6 +22,7 @@ import {
   resolvePickerEffortOption,
   resolveProviderEffortOption,
   resolveProviderRoute,
+  resolveSideChatEffort,
   routeUpstreamProtocol,
   type SelectConfigOption,
 } from './agent-providers'
@@ -169,7 +175,7 @@ describe('resolveProviderRoute', () => {
     })
 
     expect(
-      resolveProviderRoute('qwen', { endpoints: { chat: 'https://api.example.com/v1' } }),
+      resolveProviderRoute('kiro', { endpoints: { chat: 'https://api.example.com/v1' } }),
     ).toMatchObject({
       kind: 'unavailable',
       reason: 'unsupported-agent',
@@ -546,6 +552,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       type: 'select',
       value: 'max',
       choices: [
+        { value: 'default', name: 'Default' },
         { value: 'low', name: 'Low' },
         { value: 'high', name: 'High' },
         { value: 'max', name: 'Max' },
@@ -637,9 +644,9 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       type: 'select',
       value: 'max',
       choices: [
-        { value: 'low', name: 'Thinking: low' },
-        { value: 'high', name: 'Thinking: high' },
-        { value: 'max', name: 'Thinking: max' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
       ],
     })
   })
@@ -838,7 +845,7 @@ describe('hasUsableBoundProvider', () => {
       hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'missing' }] }, []),
     ).toBe(false)
     expect(
-      hasUsableBoundProvider('antigravity', { bindings: [{ providerId: 'p-anth' }] }, [
+      hasUsableBoundProvider('cursor', { bindings: [{ providerId: 'p-anth' }] }, [
         anthropicProvider,
       ]),
     ).toBe(false)
@@ -1061,6 +1068,46 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       pickedValue: 'high',
     })
     expect(piDisabled).toBeUndefined()
+  })
+
+  it("shows an open session's own levels, whatever the provider or another session lists", () => {
+    const own = makeEffortOption('thought_level', 'high', ['minimal', 'low', 'medium', 'high'])
+    const params = {
+      harnessId: 'pi' as const,
+      providerView: { providerId: 'p-custom', model: 'reasoner-opencode' },
+      providerRecord: {
+        models: [
+          { ...customProvider.models[0]!, reasoningLevels: ['low' as const, 'max' as const] },
+        ],
+      },
+      knownLevels: { 'reasoner-opencode': makeEffortOption('thought_level', 'max', ['max']) },
+      fallbackOption: own,
+      pickedValue: undefined,
+    }
+    expect(resolveProviderEffortOption({ ...params, sessionConfig: [own] })).toBe(own)
+    const model: ConfigOption = { ...own, id: 'model', category: 'model' }
+    expect(resolveProviderEffortOption({ ...params, sessionConfig: [model] })).toBeUndefined()
+    // Before the session reported any, the provider's stand in.
+    expect(resolveProviderEffortOption({ ...params, sessionConfig: [] })).toBeDefined()
+  })
+
+  it("gives a provider's Claude models the levels their session starts with", () => {
+    const levelsOf = (model: string) =>
+      resolveProviderEffortOption({
+        harnessId: 'claude-code',
+        providerView: { providerId: 'p-custom', protocol: 'anthropic', model },
+        providerRecord: customProvider,
+        // What Claude Code listed for its own account never reaches a session on the provider.
+        knownLevels: { [model]: makeEffortOption('effort', 'high', ['low', 'high']) },
+        fallbackOption: undefined,
+        pickedValue: undefined,
+      })?.choices.map((c) => c.value)
+    expect(levelsOf('claude-opus-5-6')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(levelsOf('claude-sonnet-4-6')).toEqual(['low', 'medium', 'high', 'max'])
+    expect(levelsOf('some-other-model')).toEqual(['low', 'medium', 'high', 'max'])
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-4-6', 'some-other-model']) {
+      expect(providerModelEffortLevels('claude-code', { id })).toEqual(levelsOf(id))
+    }
   })
 
   it('routes Bot mode (isBotMode: true) through resolveProviderEffortOption for custom provider models', () => {
@@ -1388,5 +1435,1436 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       protocol: 'responses',
       model: 'gpt-6.3-astra',
     })
+  })
+})
+
+describe('resolveProviderRoute on plain ACP harnesses', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com/anthropic'
+
+  it('takes each protocol Goose speaks directly, keeping the order it lists them in', () => {
+    expect(resolveProviderRoute('goose', { endpoints: { chat } })).toEqual({
+      kind: 'direct',
+      protocol: 'chat',
+    })
+    expect(resolveProviderRoute('goose', { endpoints: { responses: chat, anthropic } })).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { gemini: 'https://generativelanguage.example.com/v1beta' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'gemini' })
+  })
+
+  it('sends a provider through the bridge on its own protocol when the auth scheme does not fit', () => {
+    expect(
+      resolveProviderRoute('goose', { endpoints: { chat }, authKind: 'x-api-key', headers: {} }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', { endpoints: { anthropic }, authKind: 'bearer', headers: {} }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    // A protocol that fits is taken over one that does not, whatever the order.
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat, anthropic },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+  })
+
+  it('does the same when the harness has no setting for the headers, or for these headers', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ids': 'a,b' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+  })
+
+  it('takes a Gemini endpoint only on the version Goose adds itself', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { gemini: 'https://generativelanguage.example.com/v1' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+  })
+
+  it('keeps Goose direct for standard OpenAI query params and bridges unsupported query forms', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { responses: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+        authKind: 'bearer',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?scope=a/' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?next=/responses' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { anthropic: 'https://example.org/anthropic?api-version=2025-01-01' },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: {
+          gemini: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+        },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+    for (const agent of ['dimcode', 'qwen', 'kimi', 'antigravity'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: {
+            gemini: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+          },
+          authKind: 'none',
+          headers: {},
+        }),
+      ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+    }
+  })
+
+  it('carries headers where the harness has a setting for them and not where it has none', () => {
+    const headers = { 'X-Tenant': 'acme' }
+    for (const agent of ['fast-agent', 'codewhale'] as const) {
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers }),
+      ).toEqual({ kind: 'direct', protocol: 'chat' })
+    }
+    for (const agent of ['poolside', 'dirac', 'sigit'] as const) {
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers }),
+      ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers: {} }),
+      ).toEqual({ kind: 'direct', protocol: 'chat' })
+    }
+  })
+
+  it('converts a provider with no endpoint of the harness, to its first protocol', () => {
+    expect(resolveProviderRoute('poolside', { endpoints: { anthropic } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+    expect(resolveProviderRoute('deepagents', { endpoints: { chat } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('poolside', { endpoints: { anthropic } }, { convert: false }),
+    ).toMatchObject({
+      kind: 'unavailable',
+      reason: 'conversion-disabled',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+  })
+
+  it('keeps the bridge between GLM and every provider, so its tools never see the key', () => {
+    expect(resolveProviderRoute('glm', { endpoints: { chat } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'chat',
+    })
+    expect(resolveProviderRoute('glm', { endpoints: { anthropic } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+    // A pass-through converts nothing, so the binding's switch for conversion does not stop it.
+    expect(resolveProviderRoute('glm', { endpoints: { chat } }, { convert: false })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('glm', { endpoints: { anthropic } }, { convert: false }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'conversion-disabled' })
+  })
+
+  it('never converts for OpenCode, Pi and DeepSeek Harness', () => {
+    for (const agent of ['opencode', 'pi', 'deepseek'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { gemini: 'https://generativelanguage.example.com/v1beta' },
+        }),
+      ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
+    }
+  })
+})
+
+describe('provider effort on plain ACP harnesses', () => {
+  it('maps only Dirac to a tunable effort option', () => {
+    expect(providerEffortOptionId('dirac')).toBe('reasoning_effort')
+    for (const harness of [
+      'goose',
+      'fast-agent',
+      'codewhale',
+      'poolside',
+      'sigit',
+      'glm',
+    ] as const) {
+      expect(providerEffortOptionId(harness)).toBeNull()
+      expect(providerModelEffortLevels(harness, { id: 'm', reasoning: true })).toEqual([])
+    }
+  })
+
+  it('offers Dirac levels from the model, or the usual ones for a model that reasons', () => {
+    expect(providerModelEffortLevels('dirac', { id: 'm', reasoning: true })).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(
+      providerModelEffortLevels('dirac', { id: 'm', reasoningLevels: ['none', 'high', 'max'] }),
+    ).toEqual(['none', 'high', 'max'])
+    expect(providerModelEffortLevels('dirac', { id: 'm', reasoning: false })).toEqual([])
+    expect(providerModelEffortLevels('dirac', { id: 'm' })).toEqual([])
+  })
+})
+
+describe('resolveProviderRoute on harnesses that take a private config', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com/anthropic'
+  const convert = (agentProtocol: string, upstreamProtocol: string) => ({
+    kind: 'convert',
+    agentProtocol,
+    upstreamProtocol,
+  })
+
+  it('sends any scheme and header Junie has a setting for, except a value it would expand', () => {
+    const base = { endpoints: { chat }, authKind: 'x-api-key' as const }
+    expect(resolveProviderRoute('junie', { ...base, headers: { 'X-Tenant': 'acme' } })).toEqual({
+      kind: 'direct',
+      protocol: 'chat',
+    })
+    expect(resolveProviderRoute('junie', { ...base, headers: { 'X-Ref': '${HOME}' } })).toEqual(
+      convert('chat', 'chat'),
+    )
+  })
+
+  it('has Mistral Vibe send x-api-key on Anthropic only, and any scheme on the OpenAI protocols', () => {
+    expect(
+      resolveProviderRoute('mistral-vibe', {
+        endpoints: { anthropic },
+        authKind: 'bearer',
+        headers: {},
+      }),
+    ).toEqual(convert('anthropic', 'anthropic'))
+    expect(
+      resolveProviderRoute('mistral-vibe', {
+        endpoints: { chat },
+        authKind: 'x-api-key',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+  })
+
+  it('has CodeBuddy take no Anthropic endpoint and no header it cannot put on a line', () => {
+    expect(resolveProviderRoute('codebuddy', { endpoints: { anthropic } })).toEqual(
+      convert('chat', 'anthropic'),
+    )
+    expect(
+      resolveProviderRoute('codebuddy', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Note': 'a\nb' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(
+      resolveProviderRoute('codebuddy', {
+        endpoints: { chat },
+        authKind: 'x-api-key',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+  })
+
+  it('has Minion and VT Code send a bearer key with no header of the provider, and convert the rest', () => {
+    for (const agent of ['minion', 'vtcode'] as const) {
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers: {} }),
+      ).toEqual({ kind: 'direct', protocol: 'chat' })
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'x-api-key', headers: {} }),
+      ).toEqual(convert('chat', 'chat'))
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { chat },
+          authKind: 'bearer',
+          headers: { 'X-Tenant': 'acme' },
+        }),
+      ).toEqual(convert('chat', 'chat'))
+    }
+    expect(resolveProviderRoute('minion', { endpoints: { anthropic } })).toEqual(
+      convert('chat', 'anthropic'),
+    )
+  })
+
+  it('has TRAE send the scheme of each protocol, and convert a provider with headers', () => {
+    expect(
+      resolveProviderRoute('trae', { endpoints: { chat }, authKind: 'bearer', headers: {} }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('trae', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('trae', { endpoints: { anthropic }, authKind: 'bearer', headers: {} }),
+    ).toEqual(convert('anthropic', 'anthropic'))
+    expect(
+      resolveProviderRoute('trae', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+  })
+
+  it('has Muse Code take Responses only, and carry headers that fit on a line', () => {
+    const responses = 'https://api.example.com/v1'
+    expect(
+      resolveProviderRoute('muse', {
+        endpoints: { responses },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+    expect(resolveProviderRoute('muse', { endpoints: { chat }, authKind: 'bearer' })).toEqual(
+      convert('responses', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('muse', {
+        endpoints: { responses },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual(convert('responses', 'responses'))
+  })
+
+  it('has Qoder send any auth scheme on every protocol, and convert a provider with headers', () => {
+    for (const agent of ['qoder', 'qoder-cn'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { anthropic },
+          authKind: 'x-api-key',
+          headers: {},
+        }),
+      ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { chat },
+          authKind: 'bearer',
+          headers: { 'X-Tenant': 'acme' },
+        }),
+      ).toEqual(convert('chat', 'chat'))
+    }
+  })
+
+  it('has OMP resolve a header value that names a variable, so it converts one', () => {
+    const base = { endpoints: { anthropic }, authKind: 'bearer' as const }
+    expect(resolveProviderRoute('omp', { ...base, headers: { 'X-Tenant': 'acme' } })).toEqual({
+      kind: 'direct',
+      protocol: 'anthropic',
+    })
+    expect(resolveProviderRoute('omp', { ...base, headers: { 'X-Region': 'HOME' } })).toEqual(
+      convert('anthropic', 'anthropic'),
+    )
+  })
+})
+
+describe('provider effort on harnesses that take a private config', () => {
+  it('maps the reasoning option each of them has', () => {
+    expect(providerEffortOptionId('junie')).toBe('effort')
+    expect(providerEffortOptionId('mistral-vibe')).toBe('thinking')
+    expect(providerEffortOptionId('codebuddy')).toBe('thought_level')
+    expect(providerEffortOptionId('omp')).toBe('thinking')
+    expect(providerEffortOptionId('kilo')).toBe('effort')
+    expect(providerEffortOptionId('qoder')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('qoder-cn')).toBe('reasoning_effort')
+    for (const harness of ['minion', 'vtcode'] as const) {
+      expect(providerEffortOptionId(harness)).toBeNull()
+    }
+  })
+
+  it('offers the levels of the model, or the usual ones for a model that reasons', () => {
+    const reasons = { id: 'm', reasoning: true }
+    expect(providerModelEffortLevels('junie', reasons)).toEqual(['low', 'medium', 'high'])
+    expect(
+      providerModelEffortLevels('junie', { id: 'm', reasoningLevels: ['low', 'xhigh', 'max'] }),
+    ).toEqual(['low', 'xhigh'])
+    expect(providerModelEffortLevels('mistral-vibe', reasons)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+    expect(
+      providerModelEffortLevels('mistral-vibe', { id: 'm', reasoningLevels: ['none', 'high'] }),
+    ).toEqual(['off', 'high'])
+    expect(providerModelEffortLevels('codebuddy', reasons)).toEqual(['low', 'medium', 'high'])
+    expect(providerModelEffortLevels('qoder', reasons)).toEqual(['low', 'medium', 'high'])
+    expect(
+      providerModelEffortLevels('qoder-cn', { id: 'm', reasoningLevels: ['none', 'high', 'max'] }),
+    ).toEqual(['high', 'max'])
+    expect(providerModelEffortLevels('omp', reasons)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+    expect(
+      providerModelEffortLevels('omp', { id: 'm', reasoningLevels: ['none', 'low', 'max'] }),
+    ).toEqual(['off', 'low', 'max'])
+    expect(providerModelEffortLevels('pi', reasons)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+    for (const harness of ['junie', 'mistral-vibe', 'codebuddy', 'omp'] as const) {
+      expect(providerModelEffortLevels(harness, { id: 'm', reasoning: false })).toEqual([])
+    }
+    expect(providerModelEffortLevels('junie', { id: 'm' })).toEqual([])
+  })
+})
+
+describe('resolveProviderRoute on Copilot, Qwen Code, Grok, Factory Droid, MiniMax and Kimi', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com'
+  const gemini = 'https://api.example.com/v1beta'
+  const convert = (agentProtocol: string, upstreamProtocol: string) => ({
+    kind: 'convert',
+    agentProtocol,
+    upstreamProtocol,
+  })
+
+  it('has Copilot send either scheme on its three protocols, and convert a header it cannot carry', () => {
+    expect(
+      resolveProviderRoute('copilot', {
+        endpoints: { anthropic },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('copilot', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'x-api-key': 'a' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(resolveProviderRoute('copilot', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+  })
+
+  it('has Qwen Code take a Gemini endpoint only on the version it adds, and no header with a $', () => {
+    expect(resolveProviderRoute('qwen', { endpoints: { gemini } })).toEqual({
+      kind: 'direct',
+      protocol: 'gemini',
+    })
+    expect(
+      resolveProviderRoute('qwen', { endpoints: { gemini: 'https://api.example.com/v1' } }),
+    ).toEqual(convert('gemini', 'gemini'))
+    expect(
+      resolveProviderRoute('qwen', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ref': '$HOME' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+  })
+
+  it('has Grok and MiniMax Code send the scheme of each protocol', () => {
+    expect(
+      resolveProviderRoute('grok', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(resolveProviderRoute('grok', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+    expect(resolveProviderRoute('minimax', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('minimax', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+  })
+
+  it('has Hermes send a bearer key on the OpenAI protocols, expand no reference and bridge the rest', () => {
+    expect(resolveProviderRoute('hermes', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(resolveProviderRoute('hermes', { endpoints: { chat }, authKind: 'bearer' })).toEqual({
+      kind: 'direct',
+      protocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('hermes', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual(convert('chat', 'anthropic'))
+    expect(resolveProviderRoute('hermes', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+    expect(
+      resolveProviderRoute('hermes', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ref': '${HOME}' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(
+      resolveProviderRoute('hermes', {
+        endpoints: { responses: chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+  })
+
+  it('has Kimi Code take its headers one to a line, never the authorization', () => {
+    expect(
+      resolveProviderRoute('kimi', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { Authorization: 'Bearer x' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(
+      resolveProviderRoute('kimi', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+  })
+
+  it('has Factory Droid send a bearer key on the OpenAI protocols and expand no reference', () => {
+    expect(resolveProviderRoute('droid', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('droid', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: { 'X-Ref': '${HOME}' },
+      }),
+    ).toEqual(convert('anthropic', 'anthropic'))
+    expect(resolveProviderRoute('droid', { endpoints: { anthropic }, authKind: 'bearer' })).toEqual(
+      {
+        kind: 'direct',
+        protocol: 'anthropic',
+      },
+    )
+  })
+
+  it('maps their reasoning options', () => {
+    expect(providerEffortOptionId('qwen')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('grok')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('minimax')).toBe('thinkingEffort')
+    expect(providerEffortOptionId('kimi')).toBe('thinking')
+    expect(providerEffortOptionId('droid')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('copilot')).toBeNull()
+    expect(providerModelEffortLevels('kimi', { id: 'm', reasoning: true })).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(
+      providerModelEffortLevels('grok', { id: 'm', reasoningLevels: ['high', 'max'] }),
+    ).toEqual(['high'])
+    expect(providerModelEffortLevels('copilot', { id: 'm', reasoning: true })).toEqual([])
+  })
+})
+
+describe('a harness that routes a model by its name (Stakpak)', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com'
+
+  it.each([
+    ['claude-sonnet-4', ['anthropic']],
+    ['anthropic/foo', ['anthropic']],
+    ['my-claude-model', ['anthropic']],
+    ['gpt-4o', ['chat']],
+    ['openai/x', ['chat']],
+    // The first of its rules that matches wins, in this order.
+    ['openai/claude-3', ['anthropic']],
+    ['gemini-gpt', ['chat']],
+  ] as const)('takes %s on the one protocol its name selects', (model, protocols) => {
+    expect(protocolsForModel('stakpak', model)).toEqual(protocols)
+  })
+
+  it.each(['deepseek-chat', 'qwen3-coder', 'o3', 'kimi-k2', 'Claude-3', 'GPT-4o', 'gemini-2'])(
+    'takes no protocol for %s, which its service would receive instead',
+    (model) => {
+      expect(protocolsForModel('stakpak', model)).toEqual([])
+    },
+  )
+
+  it('leaves every other harness all of its protocols, and a model without a name too', () => {
+    expect(protocolsForModel('kimi', 'deepseek-chat')).toEqual(
+      expect.arrayContaining(['chat', 'anthropic']),
+    )
+    expect(protocolsForModel('stakpak', undefined)).toEqual(['anthropic', 'chat'])
+  })
+
+  it('offers a model on the protocol its name selects, through the bridge when the provider lacks it', () => {
+    const model = (id: string) => ({ id })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { anthropic }, authKind: 'x-api-key' },
+        null,
+        model('claude-x'),
+      ),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { chat }, authKind: 'bearer' },
+        null,
+        model('claude-x'),
+      ),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { chat }, authKind: 'bearer' },
+        null,
+        model('deepseek-chat'),
+      ),
+    ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
+  })
+
+  it('sends the name of no model to a harness that cannot take a model API', () => {
+    expect(
+      resolveProviderRoute('kiro', { endpoints: { chat } }, null, { id: 'gpt-4o' }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'unsupported-agent' })
+  })
+})
+
+describe('Claude Code provider default effort and resolveSideChatEffort (#7481)', () => {
+  const opencodeProvider = {
+    id: 'opencode',
+    endpoints: { anthropic: 'https://opencode.example/v1' },
+    models: [
+      {
+        id: 'deepseek-v4.1-flash-1214',
+        name: 'DeepSeek V4.1 Flash 1214',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+      },
+      {
+        id: 'claude-opus-4-7',
+        name: 'Opus 4.7 Relay',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+      },
+      {
+        id: 'claude-opus-5-5',
+        name: 'Opus 5.5 Relay',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+      },
+      {
+        id: 'restricted-two-tier',
+        name: 'Restricted Two Tier',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium'] as const,
+      },
+      {
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: false,
+      },
+    ],
+  }
+
+  const claudeModelsOption: SelectConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'opus',
+    choices: [
+      { value: 'default', name: 'Default', shownAs: 'opus', modelId: 'claude-opus-4-7' },
+      { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+      { value: 'sonnet', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+      { value: 'haiku', name: 'Haiku 4.5', modelId: 'claude-haiku-4-5' },
+    ],
+  }
+
+  const opus47Effort = makeEffortOption('effort', 'xhigh', [
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ])
+  const sonnet46Effort = makeEffortOption('effort', 'high', ['low', 'medium', 'high', 'max'])
+
+  it('aligns Claude Code buildProviderEffortOption defaults with documented Claude effort defaults', () => {
+    // Non-versioned custom provider models default to Claude's documented high effort, not medium.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[0], null)?.value).toBe(
+      'high',
+    )
+    // Opus 4.7 with xhigh supported defaults to xhigh; Opus 5.5 defaults to medium.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[1], null)?.value).toBe(
+      'xhigh',
+    )
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[2], null)?.value).toBe(
+      'medium',
+    )
+    // Restricted levels clamp Claude's default down to the highest supported tier.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[3], null)?.value).toBe(
+      'medium',
+    )
+    // Explicit currentValue always overrides the default.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[0], 'low')?.value).toBe(
+      'low',
+    )
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[4], 'high')).toBeNull()
+  })
+
+  it('inherits parent session live effort on Claude Code custom Model API sessions without corrupting follow-session label', () => {
+    const sessionProvider = {
+      providerId: 'opencode',
+      protocol: 'anthropic' as const,
+      model: 'deepseek-v4.1-flash-1214',
+    }
+    const sessionConfig: ConfigOption[] = [
+      { ...claudeModelsOption, value: 'deepseek-v4.1-flash-1214' },
+      makeEffortOption('effort', 'high', ['low', 'medium', 'high', 'max']),
+    ]
+
+    // Following parent session: must report High (not hardcoded Medium).
+    const following = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: null,
+      sessionConfig,
+      sessionProvider,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(following.followsSession).toBe(true)
+    expect(following.option?.value).toBe('high')
+    expect(following.option?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+    expect(following.effectiveOverride).toBeNull()
+
+    // Overriding side-chat effort to Low must keep option.value at High for "Follow session (High)".
+    const overridden = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'low',
+      sessionConfig,
+      sessionProvider,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(overridden.followsSession).toBe(true)
+    expect(overridden.option?.value).toBe('high')
+    expect(overridden.effectiveOverride).toBe('low')
+
+    // Changing the parent session effort to Max or Low propagates immediately.
+    for (const parentLevel of ['low', 'medium', 'max']) {
+      const updated = resolveSideChatEffort({
+        targetAgentId: 'claude-code',
+        isOwnAgent: true,
+        modelOverride: null,
+        effortOverride: null,
+        sessionConfig: [
+          { ...claudeModelsOption, value: 'deepseek-v4.1-flash-1214' },
+          makeEffortOption('effort', parentLevel, ['low', 'medium', 'high', 'max']),
+        ],
+        sessionProvider,
+        targetCached: undefined,
+        targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+        providers: [opencodeProvider],
+      })
+      expect(updated.followsSession).toBe(true)
+      expect(updated.option?.value).toBe(parentLevel)
+    }
+  })
+
+  it('carries parent session effort and clamps overrides when switching Claude Code side-chat models', () => {
+    const cachedClaude = {
+      config: [claudeModelsOption, opus47Effort],
+      levels: {
+        default: opus47Effort,
+        opus: opus47Effort,
+        sonnet: sonnet46Effort,
+      },
+      noLevels: ['haiku'],
+    }
+
+    // Opus 4.7 at Low -> side-chat picks Sonnet 4.6: inherits Low (matches host fork).
+    const opusLowToSonnet = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'sonnet',
+      effortOverride: null,
+      sessionConfig: [
+        claudeModelsOption,
+        makeEffortOption('effort', 'low', ['low', 'medium', 'high', 'xhigh', 'max']),
+      ],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(opusLowToSonnet.followsSession).toBe(true)
+    expect(opusLowToSonnet.option?.value).toBe('low')
+    expect(opusLowToSonnet.option?.choices.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+
+    // Opus 4.7 at Xhigh -> side-chat picks Sonnet 4.6 (no xhigh): clamps inherited effort to High.
+    const opusXhighToSonnet = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'sonnet',
+      effortOverride: null,
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(opusXhighToSonnet.followsSession).toBe(true)
+    expect(opusXhighToSonnet.option?.value).toBe('high')
+
+    // Explicit xhigh override clamps to High on Sonnet 4.6 and clears on Haiku 4.5.
+    expect(carrySideChatEffortOverride(sonnet46Effort, 'xhigh')).toBe('high')
+    expect(carrySideChatEffortOverride(sonnet46Effort, 'max')).toBe('max')
+    expect(carrySideChatEffortOverride(null, 'xhigh')).toBeNull()
+
+    const toHaiku = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'haiku',
+      effortOverride: 'xhigh',
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(toHaiku.option).toBeNull()
+    expect(toHaiku.effectiveOverride).toBeNull()
+
+    // Parent on Haiku 4.5 (no effort) -> side-chat picks Opus 4.7: uses agent default Xhigh.
+    const haikuToOpus = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'opus',
+      effortOverride: null,
+      sessionConfig: [{ ...claudeModelsOption, value: 'haiku' }],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(haikuToOpus.followsSession).toBe(false)
+    expect(haikuToOpus.option?.value).toBe('xhigh')
+
+    // Parent on custom provider with restricted levels -> side-chat picks official Opus 4.7:
+    // does not reuse custom provider choices; uses official Opus 4.7 levels and carries parent Low.
+    const customToOfficial = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'opus',
+      effortOverride: null,
+      sessionConfig: [claudeModelsOption, makeEffortOption('effort', 'low', ['low', 'medium'])],
+      sessionProvider: {
+        providerId: 'opencode',
+        protocol: 'anthropic',
+        model: 'restricted-two-tier',
+      },
+      targetCached: cachedClaude,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(customToOfficial.followsSession).toBe(true)
+    expect(customToOfficial.option?.value).toBe('low')
+    expect(customToOfficial.option?.choices.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+
+    // Parent session switches live from Opus 4.7 to Sonnet 4.6 while side-chat has override 'xhigh':
+    // clamps effectiveOverride to 'high'.
+    const liveParentSwitched = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'xhigh',
+      sessionConfig: [{ ...claudeModelsOption, value: 'sonnet' }, sonnet46Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(liveParentSwitched.followsSession).toBe(true)
+    expect(liveParentSwitched.option?.value).toBe('high')
+    expect(liveParentSwitched.effectiveOverride).toBe('high')
+
+    // Switching side-chat to a non-reasoning provider model hides effort and clears override.
+    const toNonReasoningProvider = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: encodeProviderModelChoice('opencode', 'plain-chat'),
+      effortOverride: 'high',
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(toNonReasoningProvider.option).toBeNull()
+    expect(toNonReasoningProvider.effectiveOverride).toBeNull()
+  })
+
+  it('keeps cross-agent side-chat on target agent defaults and preserves overrides before cold options load', () => {
+    const crossAgent = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: false,
+      modelOverride: encodeProviderModelChoice('opencode', 'deepseek-v4.1-flash-1214'),
+      effortOverride: null,
+      sessionConfig: [makeEffortOption('reasoning_effort', 'low', ['low', 'medium', 'high'])],
+      sessionProvider: null,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }], officialDisabled: true },
+      providers: [opencodeProvider],
+    })
+    expect(crossAgent.followsSession).toBe(false)
+    expect(crossAgent.option?.value).toBe('high')
+    expect(crossAgent.effectiveOverride).toBeNull()
+
+    // Cold unloaded state (no sessionConfig, no targetCached, no provider): do not discard override.
+    const unloaded = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'low',
+      sessionConfig: [],
+      sessionProvider: null,
+      targetCached: undefined,
+      targetProviderConfig: null,
+      providers: [],
+    })
+    expect(unloaded.option).toBeNull()
+    expect(unloaded.effectiveOverride).toBe('low')
+  })
+
+  it('resolves Hermes effort option id, model effort levels, custom:kettu: knownLevels lookup, and synthetic filters (#8383)', () => {
+    expect(providerEffortOptionId('hermes')).toBe('reasoning_effort')
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'gemini-4-hydrogen',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high'])
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'gpt-5.2',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'plain-model',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(providerModelEffortLevels('hermes', { id: 'unspecified-model' })).toEqual([])
+
+    const built = buildProviderEffortOption(
+      'hermes',
+      { id: 'gemini-4-hydrogen', reasoning: true },
+      'high',
+    )
+    expect(built).toEqual({
+      id: 'reasoning_effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    })
+
+    const cachedPrefixed: Record<string, ConfigOption> = {
+      'custom:kettu:gemini-helium': {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'default' },
+          { value: 'none', name: 'none' },
+          { value: 'low', name: 'low' },
+          { value: 'medium', name: 'medium' },
+          { value: 'high', name: 'high' },
+        ],
+      },
+    }
+    const cachedBare: Record<string, ConfigOption> = {
+      'gemini-helium': cachedPrefixed['custom:kettu:gemini-helium']!,
+    }
+    const geminiProvider = {
+      models: [
+        {
+          id: 'gemini-helium',
+          name: 'Gemini Helium',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'preset' as const,
+        },
+        {
+          id: 'gemini-explicit',
+          name: 'Gemini Explicit',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high'] as const,
+          price: null,
+          enabled: true,
+          source: 'preset' as const,
+        },
+        {
+          id: 'plain-model',
+          name: 'Plain',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+      ],
+    }
+
+    // Matches cached `custom:kettu:<model>` key when providerView.model is bare.
+    const fromPrefixedCache = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-helium' },
+      providerRecord: geminiProvider,
+      knownLevels: cachedPrefixed,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(fromPrefixedCache?.id).toBe('reasoning_effort')
+    expect(fromPrefixedCache?.value).toBe('high')
+    expect(fromPrefixedCache?.choices.map((c) => c.value)).toEqual([
+      'default',
+      'none',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Matches bare cached key even if providerView.model carries `custom:kettu:`.
+    const fromBareCache = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: {
+        providerId: 'gemini',
+        protocol: 'chat',
+        model: 'custom:kettu:gemini-helium',
+      },
+      providerRecord: geminiProvider,
+      knownLevels: cachedBare,
+      fallbackOption: undefined,
+      pickedValue: 'medium',
+    })
+    expect(fromBareCache?.id).toBe('reasoning_effort')
+    expect(fromBareCache?.value).toBe('medium')
+
+    // Falls back to synthesized Hermes levels when knownLevels has no entry.
+    const synthesized = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-helium' },
+      providerRecord: geminiProvider,
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    })
+    expect(synthesized?.id).toBe('reasoning_effort')
+    expect(synthesized?.value).toBe('medium')
+    expect(synthesized?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high'])
+
+    // Explicit reasoningLevels always win over cached knownLevels.
+    const explicit = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-explicit' },
+      providerRecord: geminiProvider,
+      knownLevels: {
+        'custom:kettu:gemini-explicit': cachedPrefixed['custom:kettu:gemini-helium']!,
+      },
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(explicit?.choices.map((c) => c.value)).toEqual(['low', 'high'])
+
+    // reasoning: false hides effort option.
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'hermes',
+        providerView: { providerId: 'gemini', protocol: 'chat', model: 'plain-model' },
+        providerRecord: geminiProvider,
+        knownLevels: {
+          'custom:kettu:plain-model': cachedPrefixed['custom:kettu:gemini-helium']!,
+        },
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    // Synthetic Kettu model value & choice classifiers.
+    expect(isKettuManagedModelValue('kettu_gemini/gemini-4-hydrogen')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu:gemini-4-hydrogen')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu-a1b2c3d4')).toBe(true)
+    expect(isKettuManagedModelValue('kettu-model')).toBe(true)
+    expect(isKettuManagedModelValue('kimi-code/k3.1-pro')).toBe(false)
+    expect(isKettuManagedModelValue('custom:my-gateway:claude-opus-4-6')).toBe(false)
+    expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'kettu' })).toBe(true)
+    expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'OpenRouter' })).toBe(
+      false,
+    )
+  })
+
+  it('resolves Antigravity effort option id, catalog-backed effort levels, and isolated resolveProviderEffortOption (#8546)', () => {
+    expect(providerEffortOptionId('antigravity')).toBe('thought_level')
+
+    expect(antigravityCatalogEffortLevels('gemini-4-neon')).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    expect(antigravityCatalogEffortLevels('gemini-4-hydrogen')).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    expect(antigravityCatalogEffortLevels('gemini-4-carbon')).toEqual(['low', 'medium', 'high'])
+    expect(antigravityCatalogEffortLevels('gemini-4-argon')).toEqual(['low', 'medium', 'high'])
+    expect(antigravityCatalogEffortLevels('gemini-3.8-flash')).toEqual(['low', 'medium', 'high'])
+    // agy's stripped variant catalog is case-sensitive and excludes non-catalog models.
+    expect(antigravityCatalogEffortLevels('Gemini-4-Neon')).toEqual([])
+    expect(antigravityCatalogEffortLevels('gemini-3.1-pro-preview')).toEqual([])
+    expect(antigravityCatalogEffortLevels('gpt-5.2')).toEqual([])
+    expect(antigravityCatalogEffortLevels(null)).toEqual([])
+
+    // Normalizes configured reasoningLevels against agy's stripped catalog (dropping unsupported max/none).
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+    ).toEqual(['low', 'medium', 'high', 'xhigh'])
+
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: true,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual(['low', 'high'])
+
+    // Fewer than 2 supported levels cannot form a grouped thought_level option in agy.
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: true,
+        reasoningLevels: ['high'],
+      }),
+    ).toEqual([])
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: true,
+        reasoningLevels: ['none', 'max'],
+      }),
+    ).toEqual([])
+
+    // Catalog models without explicit reasoningLevels (including models synced without reasoning flag)
+    // expose their full catalog ladder unless reasoning is explicitly disabled.
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(providerModelEffortLevels('antigravity', { id: 'gemini-4-neon' })).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-neon',
+        reasoning: false,
+        reasoningLevels: ['low', 'medium', 'high'],
+      }),
+    ).toEqual([])
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-4-carbon',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+      }),
+    ).toEqual(['low', 'medium', 'high'])
+
+    // Non-catalog models stay bare so agy never sends literal `<id>-<level>` to upstream APIs.
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gpt-5.2',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+      }),
+    ).toEqual([])
+    expect(
+      providerModelEffortLevels('antigravity', {
+        id: 'gemini-3.1-pro-preview',
+        reasoning: true,
+      }),
+    ).toEqual([])
+    expect(providerModelEffortLevels('antigravity', null)).toEqual([])
+
+    // buildProviderEffortOption carries down unsupported levels (max -> xhigh) and defaults to medium.
+    expect(
+      buildProviderEffortOption(
+        'antigravity',
+        {
+          id: 'gemini-4-neon',
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+        'max',
+      ),
+    ).toEqual({
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'xhigh',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Xhigh' },
+      ],
+    })
+
+    const relayProvider = {
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+        {
+          id: 'claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          contextWindow: 200_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+      ],
+    }
+    const officialCachedLevels: Record<string, ConfigOption> = {
+      'claude-opus-5-5': {
+        id: 'thought_level',
+        name: 'Thinking Level',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    }
+
+    const neonResolved = resolveProviderEffortOption({
+      harnessId: 'antigravity',
+      providerView: { providerId: 'relay', protocol: 'gemini', model: 'gemini-4-neon' },
+      providerRecord: relayProvider,
+      knownLevels: officialCachedLevels,
+      fallbackOption: undefined,
+      pickedValue: 'xhigh',
+    })
+    expect(neonResolved?.id).toBe('thought_level')
+    expect(neonResolved?.value).toBe('xhigh')
+    expect(neonResolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+
+    // Resolves catalog model even before providerRecord is loaded.
+    const adHocNeon = resolveProviderEffortOption({
+      harnessId: 'antigravity',
+      providerView: { providerId: 'relay', protocol: 'gemini', model: 'gemini-4-neon' },
+      providerRecord: undefined,
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    })
+    expect(adHocNeon?.value).toBe('medium')
+    expect(adHocNeon?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+
+    // reasoning: false hides effort option.
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'antigravity',
+        providerView: { providerId: 'relay', protocol: 'gemini', model: 'gemini-4-hydrogen' },
+        providerRecord: relayProvider,
+        knownLevels: officialCachedLevels,
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    // Official cached levels never leak onto non-catalog custom provider models.
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'antigravity',
+        providerView: { providerId: 'relay', protocol: 'gemini', model: 'claude-opus-5-5' },
+        providerRecord: relayProvider,
+        knownLevels: officialCachedLevels,
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    // Official Antigravity sessions (`providerView: null`) keep fallbackOption untouched.
+    const officialFallback: SelectConfigOption = {
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'antigravity',
+        providerView: null,
+        providerRecord: undefined,
+        knownLevels: officialCachedLevels,
+        fallbackOption: officialFallback,
+        pickedValue: undefined,
+      }),
+    ).toBe(officialFallback)
   })
 })

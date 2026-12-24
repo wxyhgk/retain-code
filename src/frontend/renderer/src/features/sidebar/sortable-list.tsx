@@ -12,6 +12,7 @@ import { DragDropProvider, type DragEndEvent, type DragOverEvent } from '@dnd-ki
 import { isSortable, useSortable, type UseSortableInput } from '@dnd-kit/react/sortable'
 import {
   isPointWithinSortableDropBounds,
+  isSortableGroupLifted,
   resolveVerticalSortableCollision,
 } from '@shared/sidebar-sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
@@ -197,7 +198,8 @@ export function SortableList({
   children,
 }: {
   className?: string
-  onMove: (from: number, to: number) => void
+  /** `id` is the group that moved, which `from` misses once the list changed during the drag. */
+  onMove: (from: number, to: number, id: string) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
   onPress?: (id: string) => void
   /** Live drag position while dragging over the list; cleared on drag end. */
@@ -229,7 +231,7 @@ function SortableListInner({
   children,
 }: {
   className?: string
-  onMove: (from: number, to: number) => void
+  onMove: (from: number, to: number, id: string) => void
   onPress?: (id: string) => void
   onPreview?: (preview: { from: number; to: number } | null) => void
   onReset: () => void
@@ -272,7 +274,7 @@ function SortableListInner({
       onReset()
       return
     }
-    onMove(source.initialIndex, source.index)
+    onMove(source.initialIndex, source.index, String(source.id))
   }
   return (
     <>
@@ -305,18 +307,19 @@ function SortableBridge({ entry }: { entry: SortableEntry }) {
     entry.getProps,
     entry.getProps,
   )
-  const { ref, handleRef, isDragging } = useSortable({
+  const { ref, handleRef, isDragging, isDropping } = useSortable({
     id,
     index,
     disabled,
     collisionDetector: verticalSortableCollisionDetector,
   })
+  const lifted = isSortableGroupLifted({ isDragging, isDropping })
 
   useLayoutEffect(() => entry.bind(ref, handleRef), [entry, ref, handleRef])
 
   useLayoutEffect(() => {
-    entry.setDragging(isDragging)
-  }, [entry, isDragging])
+    entry.setDragging(lifted)
+  }, [entry, lifted])
 
   useLayoutEffect(() => () => entry.setDragging(false), [entry])
 
@@ -331,6 +334,7 @@ export function SortableGroup({
   as: Tag = 'div',
   label,
   className,
+  host,
   children,
 }: {
   id: string
@@ -339,6 +343,8 @@ export function SortableGroup({
   as?: 'div' | 'section'
   label?: string
   className?: string
+  /** The computer the item lives on, which hovering a row in the Flat arrangement points out. */
+  host?: string
   children: (handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const registry = useContext(SortableListContext)
@@ -365,6 +371,7 @@ export function SortableGroup({
       ref={ref}
       aria-label={label}
       className={className ?? 'kettu-side-sortable'}
+      data-row-host={host}
       data-dragging={isDragging || undefined}
     >
       {children(handleRef)}

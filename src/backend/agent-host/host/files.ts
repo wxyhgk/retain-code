@@ -10,7 +10,7 @@ import { AgentFiles } from '../files/agent-files'
 import { Attachments } from '../files/attachments'
 import { HostError } from '../errors'
 import { FileHistory } from '../files/file-history'
-import { FilesService } from '../files/files'
+import { FilesService, answerFileList } from '../files/files'
 import { FilesWatches } from '../files/files-watch'
 import { HostFsService } from '../files/host-fs'
 import { HtmlPreviews } from '../browser/html-preview'
@@ -20,12 +20,38 @@ import { SessionFiles } from '../files/session-files'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { IdleArchiver } from '../sessions/idle-archive'
+import { effectiveIdleArchiveDays } from '@shared/idle-archive'
+import { pathKey, samePath } from '../../../common/node/paths'
+import { type EncodingChoice, NO_CHOICE } from '../text-encoding/decode'
+import type { HostParams } from '@shared/agent-host'
+import { t } from '../i18n'
+import { isInsisted, readRemembered } from '../text-encoding/remembered'
+import type { ProjectLinkTarget, ProjectFolderLink } from '@shared/files'
+import { checkBotExtraFolderSafety } from '@shared/bots'
+import { listPlaces } from '../host-places'
+import { statOutsidePath } from '../../../common/node/outside-path'
 
 export class HostFiles {
   /** The attachments of drafts and queued prompts, until sent or removed. */
   private _attachments!: Attachments
   private _files!: FilesService
-  private hostFs!: HostFsService
+  hostFs!: HostFsService
+
+  /** Archives the sessions left without activity for as long as the user chose. */
+  readonly idleArchiver = new IdleArchiver({
+    now: () => Date.now(),
+    days: () =>
+      effectiveIdleArchiveDays(
+        this.core.settings.archiveInactiveDays,
+        this.core.settings.archiveInactiveConfirmedDays,
+      ),
+    connected: () => this.core.hub.interactivePorts().length > 0,
+    candidates: (idleMs) => this.core.sessions.inactiveSessions(idleMs),
+    archive: (sessionId, idleMs, wanted) =>
+      this.core.sessions.archiveInactive(sessionId, idleMs, wanted),
+    log: (level, message) => this.core.diagnostics.log(level, message),
+  })
   /** The projects whose folders ports watch for the Files pane. */
   private _fileWatches!: FilesWatches
   private _agentFiles!: AgentFiles
@@ -43,7 +69,7 @@ export class HostFiles {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'bots'>,
+    private readonly parts: Pick<HostParts, 'bots' | 'git' | 'stores'>,
   ) {}
 
   get attachments(): Attachments {
@@ -127,7 +153,7 @@ export class HostFiles {
   }
 
   /** Moves the paths to the system's trash, which only main reaches; the daemon has none. */
-  private async trash(paths: string[]): Promise<void> {
+  async trash(paths: string[]): Promise<void> {
     const callId = this.nextTrashCall++
     const error = await new Promise<string | null>((resolve) => {
       this.trashCalls.set(callId, resolve)
@@ -186,6 +212,7 @@ export class HostFiles {
   async assertOpenFolder(canonical: string): Promise<void> {
     if (
       this.core.scratch.contains(canonical) ||
+      this.core.projects.find(canonical) !== undefined ||
       this.core.sessions.isSessionWorktree(canonical) ||
       this.core.sessions.isSessionProjectPath(canonical)
     ) {
@@ -200,6 +227,26 @@ export class HostFiles {
   }
 
   /**
+   * Allows read-only access inside any open folder, or inside a directory explicitly granted on
+   * this host to the Bot owning `sessionId`. Write/mutation and Git endpoints continue to enforce
+   * `assertOpenFolder` strictly.
+   */
+  async assertReadableFolder(canonical: string, sessionId?: string): Promise<void> {
+    try {
+      await this.assertOpenFolder(canonical)
+      return
+    } catch (error) {
+      if (
+        sessionId &&
+        (await this.parts.bots.bots.isGrantedReadRootForSession(sessionId, canonical))
+      ) {
+        return
+      }
+      throw error
+    }
+  }
+
+  /**
    * Runs a file request for a registered project or a scratch folder, once the environment git
    * needs is resolved.
    */
@@ -208,6 +255,100 @@ export class HostFiles {
     await this.assertOpenFolder(canonical)
     await this.core.env.ready()
     return run(canonical)
+  }
+
+  /**
+   * Runs a read-only file request for an open folder or a directory explicitly granted on this host
+   * to the Bot owning `sessionId`.
+   */
+  async filesReadCall<T>(
+    projectPath: string,
+    sessionId: string | undefined,
+    run: (root: string) => Promise<T>,
+  ): Promise<T> {
+    const canonical = await this.core.projects.resolveDirectory(projectPath)
+    await this.assertReadableFolder(canonical, sessionId)
+    await this.core.env.ready()
+    return run(canonical)
+  }
+
+  /**
+   * Where the encoding chosen for `file` is kept: its project, and its path from there. A session's
+   * worktree counts as its project, so a choice holds in both.
+   */
+  async encodingPlace(root: string, file: string): Promise<[string, string]> {
+    const { platform } = this.options
+    const paths = platform === 'win32' ? path.win32 : path.posix
+    const source = this.core.sessions.worktreeProject(root)
+    const project =
+      source ??
+      (await this.core.projects.matchOpen(root).then(
+        (record) => record.path,
+        () => root,
+      ))
+    const relative = paths.relative(source === null ? project : root, file)
+    const name = relative.split(paths.sep).join('/')
+    return [pathKey(project, platform), platform === 'win32' ? name.toLowerCase() : name]
+  }
+
+  async encodingChoice(root: string, file: string): Promise<EncodingChoice> {
+    if (await this.parts.stores.fileEncodings.isEmpty()) return NO_CHOICE
+    return this.parts.stores.fileEncodings.get(...(await this.encodingPlace(root, file)))
+  }
+
+  async setFileEncoding({
+    projectPath,
+    path: named,
+    encoding,
+    repository,
+    sessionId,
+  }: HostParams<'files.setEncoding'>): Promise<void> {
+    await this.filesReadCall(projectPath, sessionId, async (root) => {
+      const top = repository
+        ? await this.parts.git.gitProjectCall(projectPath, (g, p) => g.repositoryRoot(p))
+        : root
+      if (top === null) throw new HostError('git_error', t('git.notRepository'))
+      const place = await this.encodingPlace(root, path.join(top, named))
+      const insisted = await isInsisted(encoding, (choiceOf) =>
+        this.files.read(top, named, true, false, choiceOf),
+      )
+      await this.parts.stores.fileEncodings.set(...place, encoding, insisted)
+      // Nothing changed on disk, but every window that shows the folder reads its files again.
+      this.fileWatches.notify(root)
+    })
+  }
+
+  /** Where a link in an open folder leads, and whether that folder can join the link's project. */
+  linkTarget(projectPath: string, relativePath: string): Promise<ProjectLinkTarget> {
+    return this.filesCall(projectPath, async (root) => {
+      const link = await this.files.linkTarget(root, relativePath)
+      if (link.kind !== 'outside') return link
+      const add = this.core.projects.linkFolderAdd(root, link.target)
+      // Whoever made the link chose the folder, not the user, so the wider or secret ones stay out.
+      const safe = checkBotExtraFolderSafety(link.target, this.options.platform, {
+        homeDir: os.homedir(),
+        userDataPath: this.options.userDataPath,
+      }).ok
+      return { ...link, add: add.state === 'ok' && !safe ? { state: 'restricted' } : add }
+    })
+  }
+
+  /** Refuses a new project folder unless its link still leads there and it is the one shown. */
+  async checkLinkedFolder(link: ProjectFolderLink, canonical: string): Promise<void> {
+    const { platform } = this.options
+    const now = await this.linkTarget(link.projectPath, link.path)
+    if (
+      now.kind !== 'outside' ||
+      !samePath(now.target, link.target, platform) ||
+      !samePath(canonical, link.target, platform)
+    ) {
+      throw new HostError('conflict', t('files.linkChanged', { path: link.path }), {
+        reason: 'link_changed',
+      })
+    }
+    if (now.add.state !== 'ok') {
+      throw new HostError('forbidden', t('files.linkRestricted', { path: link.target }))
+    }
   }
 
   handlers(): HandlersOf<
@@ -239,11 +380,11 @@ export class HostFiles {
       'attachments.update': ({ id, thumb, scaled }) => this._attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this._attachments.remove(id),
       'attachments.held': ({ ids }) => this._attachments.held(ids),
-      'files.list': ({ projectPath }) =>
+      'files.list': ({ projectPath, known }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this._files.list(root)
-          this._fileWatches.listed(root, list)
-          return list
+          const list = await this.files.list(root)
+          this.fileWatches.listed(root, list)
+          return answerFileList(list, known)
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)
@@ -255,19 +396,23 @@ export class HostFiles {
         const root = await projects.resolveDirectory(projectPath).catch(() => projectPath)
         this._fileWatches.remove(root, portId)
       },
-      'files.listFolder': ({ projectPath, path }) =>
-        this.filesCall(projectPath, async (root) => {
-          const list = await this._files.listFolder(root, path)
-          this._fileWatches.read(root, path)
+      'files.listFolder': ({ projectPath, path, sessionId }) =>
+        this.filesReadCall(projectPath, sessionId, async (root) => {
+          const list = await this.files.listFolder(root, path)
+          this.fileWatches.read(root, path)
           return list
         }),
-      'files.stat': ({ projectPath, path }) =>
-        this.filesCall(projectPath, (root) => this.files.stat(root, path)),
-      'files.read': ({ projectPath, path, asText }, { device }) =>
-        this.filesCall(projectPath, async (root) => {
+      'files.stat': ({ projectPath, path, sessionId }) =>
+        this.filesReadCall(projectPath, sessionId, (root) => this.files.stat(root, path)),
+      'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
+        this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
-          const content = await this._files.read(root, path, asText, device !== null)
-          this._fileWatches.opened(root, path)
+          const content = await readRemembered(
+            this.parts.stores.fileEncodings,
+            (file) => this.encodingPlace(root, file),
+            (choiceOf) => this.files.read(root, path, asText, device !== null, choiceOf),
+          )
+          this.fileWatches.opened(root, path)
           return content
         }),
       'files.readBytes': ({ projectPath, path, offset, length }) =>
@@ -327,19 +472,26 @@ export class HostFiles {
       'fs.rename': ({ from, to }) => this.hostFs.rename(from, to),
       'fs.delete': ({ paths, permanently }) => this.hostFs.delete(paths, permanently === true),
       'media.open': async ({ projectPath, path, sessionId }) => {
-        const root = await projects.resolveDirectory(projectPath)
-        await this.assertOpenFolder(root)
-        return this._media.open(root, path, sessionId)
+        const root = await this.core.projects.resolveDirectory(projectPath)
+        await this.assertReadableFolder(root, sessionId)
+        return this.media.open(root, path, sessionId)
       },
-      'media.authorize': async ({ projectPath, path, sessionId }, { device }) => {
+      'media.authorize': async ({ projectPath, path, sessionId, grantSessionId }, { device }) => {
         // A window has the media scheme; only a device's remote host streams from the path.
         if (!device) {
           throw new HostError('forbidden', 'Only a paired device may call "media.authorize"')
         }
-        const root = await projects.resolveDirectory(projectPath)
-        await this.assertOpenFolder(root)
-        return this._media.authorize(root, path, sessionId ?? null)
+        const root = await this.core.projects.resolveDirectory(projectPath)
+        await this.assertReadableFolder(root, grantSessionId ?? sessionId)
+        return this.media.authorize(root, path, sessionId ?? null)
       },
+      'paths.places': () => listPlaces(this.options.platform, this.options.homeDir ?? os.homedir()),
+      'files.statOutside': ({ projectPath, path }) =>
+        this.filesCall(projectPath, () => statOutsidePath(path, this.options.platform)),
+      'files.linkTarget': ({ projectPath, path }) => this.linkTarget(projectPath, path),
+      'files.setEncoding': (params) => this.setFileEncoding(params),
+      'files.move': ({ projectPath, paths, folder }) =>
+        this.filesCall(projectPath, (root) => this.files.move(root, paths, folder)),
     }
   }
 

@@ -17,7 +17,6 @@ import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
-  MEMORY_ID,
   MEMORY_TITLE_CHARS,
   type MemoryBackendId,
   type MemoryBackendStatusResponse,
@@ -32,9 +31,16 @@ import {
   type MemoryOverview,
   type MemoryProject,
   type MemoryProvidersConfig,
+  type MemoryProvidersPatch,
+  type MemoryProvidersUpdate,
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
+import {
+  applyMemoryProvidersPatch,
+  cloneMemoryProvidersConfig,
+  memoryProvidersEqual,
+} from '@shared/memory-providers'
 import type { Platform } from '@shared/platform'
 import {
   BUILTIN_MEMORY_BACKEND_ID,
@@ -43,21 +49,27 @@ import {
   MEMORY_LAYERS,
   normalizeMemoryProvidersConfig,
   parsePluginMemoryBackendId,
+  PLUGIN_MEMORY_LIMITS,
   type PluginMemoryBackendInfo,
   type PluginMemoryCapabilities,
 } from '@shared/plugin-memory'
 import { pathKey } from '../../../common/node/paths'
-import { resolvePortableProjectKey } from '../projects/portable-project-key'
+import {
+  resolvePortableProjectKey,
+  buildPortableProjectIdentities,
+} from '../../../common/node/portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { writeFileAtomic, writeFileAtomicExclusive, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
-  contentKey,
+  findTitleConflict,
+  isValidBotMemoryId,
   readText,
-  sha256,
   type BuiltinLayer,
+  type DeletedEntry,
 } from './builtin-driver'
+import { contentKey, sha256 } from '../../../common/node/memory-content'
 import {
   ClaudeMemoryCache,
   claudeMemoryDir,
@@ -71,11 +83,17 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import { formatEntry, newId, normalizeBody, oneLine } from './entry-file'
+import {
+  formatEntry,
+  isValidBuiltinMemoryId,
+  normalizeBody,
+  oneLine,
+  parseEntry,
+} from './entry-file'
 import { MemoryError } from './errors'
 import {
+  botIndexText,
   botOnlyIndexText,
-  defangMemoryText,
   INDEX_BYTES,
   indexText,
   type LayerContextInput,
@@ -126,6 +144,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const OVERVIEW_CACHE_MS = 15_000
 /** Max concurrent directory/project filesystem operations during `importScan()`. */
 const IMPORT_SCAN_CONCURRENCY = 8
+/** Max pages fetched per scope when deduplicating against an external plugin backend on import. */
+const IMPORT_LIST_MAX_PAGES = 20
 /** `<time in base 36>-<8 hex>`, so undo record filenames sort chronologically. */
 const UNDO_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 const PLATFORM = process.platform as Platform
@@ -165,13 +185,19 @@ interface PluginUndoRecord {
 
 type UndoRecord = BuiltinUndoRecord | PluginUndoRecord
 
-/** What an import adds to a builtin layer, beside what the layer holds. */
+/** Planned additions for one target scope (global or a single project) during `import()`. */
 interface ImportPlan {
-  layer: BuiltinLayer
+  layer: 'global' | 'project'
+  driver: MemoryBackendDriver | null
+  driverScope: MemoryDriverScope
   entries: MemoryEntry[]
-  /** The title and body of every entry held or added, to skip copies. */
+  /** Normalized title and body of every entry held or scheduled for import, to skip copies. */
   held: Set<string>
   adds: Omit<MemoryEntry, 'id'>[]
+}
+
+function importContentKey(entry: { title: string; body: string }): string {
+  return contentKey({ title: oneLine(entry.title), body: normalizeBody(entry.body) })
 }
 
 interface ResolvedRoute {
@@ -190,27 +216,6 @@ function entryFingerprint(entry: Pick<MemoryEntry, 'title' | 'description' | 'bo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function cloneProvidersConfig(config: MemoryProvidersConfig): MemoryProvidersConfig {
-  const overrides: MemoryLayerOverrides = {}
-  if (config.layerOverrides) {
-    for (const layer of MEMORY_LAYERS) {
-      const value = config.layerOverrides[layer]
-      if (value) overrides[layer] = value
-    }
-  }
-  return Object.keys(overrides).length > 0
-    ? { defaultBackend: config.defaultBackend, layerOverrides: overrides }
-    : { defaultBackend: config.defaultBackend }
-}
-
-function providersEqual(a: MemoryProvidersConfig, b: MemoryProvidersConfig): boolean {
-  if (a.defaultBackend !== b.defaultBackend) return false
-  for (const layer of MEMORY_LAYERS) {
-    if ((a.layerOverrides?.[layer] ?? null) !== (b.layerOverrides?.[layer] ?? null)) return false
-  }
-  return true
 }
 
 export class MemoryService {
@@ -283,7 +288,7 @@ export class MemoryService {
     botEnabled?: boolean
     providers?: MemoryProvidersConfig
   }): Promise<void> {
-    const cleanProviders = cloneProvidersConfig(next?.providers ?? this.providers)
+    const cleanProviders = cloneMemoryProvidersConfig(next?.providers ?? this.providers)
     const payload = {
       version: SETTINGS_VERSION,
       enabled: next?.enabled ?? this.on,
@@ -396,52 +401,121 @@ export class MemoryService {
 
   /** Returns a defensive copy of the current backend routing configuration. */
   providersConfig(): MemoryProvidersConfig {
-    return cloneProvidersConfig(this.providers)
+    return cloneMemoryProvidersConfig(this.providers)
   }
 
-  /** Updates backend routing configuration (`defaultBackend` + `layerOverrides`) atomically without deleting local MD files. */
-  setProviders(input: MemoryProvidersConfig): Promise<MemoryProvidersConfig> {
+  /**
+   * Updates backend routing configuration (`defaultBackend` + `layerOverrides`) atomically without
+   * deleting local MD files. When `input.patch` is present, only the fields specified on the patch
+   * are merged onto the current configuration so concurrent independent edits never clobber one
+   * another; without `patch`, the payload replaces the full configuration for backward compatibility.
+   */
+  setProviders(input: MemoryProvidersUpdate): Promise<MemoryProvidersConfig> {
     return this.exclusive(async () => {
-      if (!isRecord(input) || !isValidMemoryBackendId(input.defaultBackend)) {
-        throw new MemoryError(
-          'invalid',
-          'defaultBackend must be "builtin" or a valid plugin backend id.',
-        )
-      }
-      if (input.defaultBackend !== this.providers.defaultBackend) {
-        this.assertKnownBackendForConfig(input.defaultBackend, null)
+      if (!isRecord(input)) {
+        throw new MemoryError('invalid', 'Memory providers update must be an object.')
       }
 
-      const overrides: MemoryLayerOverrides = {}
-      if (input.layerOverrides !== undefined) {
-        if (!isRecord(input.layerOverrides)) {
-          throw new MemoryError('invalid', 'layerOverrides must be an object.')
+      let next: MemoryProvidersConfig
+      if (input.patch !== undefined) {
+        if (!isRecord(input.patch)) {
+          throw new MemoryError('invalid', 'patch must be an object.')
         }
-        for (const [key, value] of Object.entries(input.layerOverrides)) {
-          if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
-            throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+        const validatedPatch: MemoryProvidersPatch = {}
+        let hasChange = false
+        if (input.patch.defaultBackend !== undefined) {
+          if (!isValidMemoryBackendId(input.patch.defaultBackend)) {
+            throw new MemoryError(
+              'invalid',
+              'defaultBackend must be "builtin" or a valid plugin backend id.',
+            )
           }
-          const layer = key as MemoryLayer
-          if (value === null || value === undefined) continue
-          if (!isValidMemoryBackendId(value)) {
-            throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+          if (input.patch.defaultBackend !== this.providers.defaultBackend) {
+            this.assertKnownBackendForConfig(input.patch.defaultBackend, null)
           }
-          if (value !== this.providers.layerOverrides?.[layer]) {
-            this.assertKnownBackendForConfig(value, layer)
-          }
-          overrides[layer] = value
+          validatedPatch.defaultBackend = input.patch.defaultBackend
+          hasChange = true
         }
+        if (input.patch.layerOverrides !== undefined) {
+          if (!isRecord(input.patch.layerOverrides)) {
+            throw new MemoryError('invalid', 'layerOverrides must be an object.')
+          }
+          const validatedOverrides: MemoryLayerOverrides = {}
+          for (const [key, value] of Object.entries(input.patch.layerOverrides)) {
+            if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
+              throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+            }
+            if (value === undefined) continue
+            const layer = key as MemoryLayer
+            if (value === null) {
+              validatedOverrides[layer] = null
+              hasChange = true
+              continue
+            }
+            if (!isValidMemoryBackendId(value)) {
+              throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+            }
+            if (value !== this.providers.layerOverrides?.[layer]) {
+              this.assertKnownBackendForConfig(value, layer)
+            }
+            validatedOverrides[layer] = value
+            hasChange = true
+          }
+          if (Object.keys(validatedOverrides).length > 0) {
+            validatedPatch.layerOverrides = validatedOverrides
+          }
+        }
+        if (!hasChange) {
+          throw new MemoryError(
+            'invalid',
+            'patch must specify defaultBackend or at least one layer override.',
+          )
+        }
+        next = applyMemoryProvidersPatch(this.providers, validatedPatch)
+      } else {
+        if (!('defaultBackend' in input) || !isValidMemoryBackendId(input.defaultBackend)) {
+          throw new MemoryError(
+            'invalid',
+            'defaultBackend must be "builtin" or a valid plugin backend id.',
+          )
+        }
+        if (input.defaultBackend !== this.providers.defaultBackend) {
+          this.assertKnownBackendForConfig(input.defaultBackend, null)
+        }
+
+        const overrides: MemoryLayerOverrides = {}
+        const rawOverrides = 'layerOverrides' in input ? input.layerOverrides : undefined
+        if (rawOverrides !== undefined) {
+          if (!isRecord(rawOverrides)) {
+            throw new MemoryError('invalid', 'layerOverrides must be an object.')
+          }
+          for (const [key, value] of Object.entries(rawOverrides)) {
+            if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
+              throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+            }
+            const layer = key as MemoryLayer
+            if (value === null || value === undefined) continue
+            if (!isValidMemoryBackendId(value)) {
+              throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+            }
+            if (value !== this.providers.layerOverrides?.[layer]) {
+              this.assertKnownBackendForConfig(value, layer)
+            }
+            overrides[layer] = value
+          }
+        }
+
+        next =
+          Object.keys(overrides).length > 0
+            ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
+            : { defaultBackend: input.defaultBackend }
       }
 
-      const next: MemoryProvidersConfig =
-        Object.keys(overrides).length > 0
-          ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
-          : { defaultBackend: input.defaultBackend }
       await this.persistSettings({ providers: next })
       this.providers = next
       this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
       this.changed()
-      return cloneProvidersConfig(this.providers)
+      return cloneMemoryProvidersConfig(this.providers)
     })
   }
 
@@ -449,7 +523,7 @@ export class MemoryService {
   syncApplyProviders(input: MemoryProvidersConfig): Promise<void> {
     return this.exclusive(async () => {
       const normalized = normalizeMemoryProvidersConfig(input)
-      if (providersEqual(this.providers, normalized)) return
+      if (memoryProvidersEqual(this.providers, normalized)) return
       await this.persistSettings({ providers: normalized })
       this.providers = normalized
       this.changed()
@@ -493,6 +567,24 @@ export class MemoryService {
         'info',
         `Memory routing reset layers from uninstalled plugin ${pluginId} back to builtin`,
       )
+      this.changed()
+      return true
+    })
+  }
+
+  /**
+   * Puts back the routing an undone uninstall reset, only while it is still `expected`, the
+   * routing the reset left: a change made since wins.
+   */
+  restoreProviders(
+    expected: MemoryProvidersConfig,
+    before: MemoryProvidersConfig,
+  ): Promise<boolean> {
+    return this.exclusive(async () => {
+      if (!memoryProvidersEqual(this.providers, expected)) return false
+      const next = normalizeMemoryProvidersConfig(before)
+      await this.persistSettings({ providers: next })
+      this.providers = next
       this.changed()
       return true
     })
@@ -816,23 +908,23 @@ export class MemoryService {
   /** Checks a write as `save` would and gives the cleaned draft without writing anything. */
   async check(scope: MemoryScope, id: string | null, draft: MemoryDraft): Promise<MemoryDraft> {
     const clean = this.clean(draft)
-    const { driver } = this.requireDriver(scope.layer)
-    if (id === null && !driver.capabilities.write) {
-      throw new MemoryError(
-        'read_only',
-        `${scope.layer} memory is read-only and does not allow creating entries.`,
-        'read_only',
-      )
-    }
-    if (id !== null && !driver.capabilities.update) {
-      throw new MemoryError(
-        'read_only',
-        `${scope.layer} memory does not allow updating entries.`,
-        'read_only',
-      )
-    }
-    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
+      const { driver } = this.requireDriver(scope.layer)
+      if (id === null && !driver.capabilities.write) {
+        throw new MemoryError(
+          'read_only',
+          `${scope.layer} memory is read-only and does not allow creating entries.`,
+          'read_only',
+        )
+      }
+      if (id !== null && !driver.capabilities.update) {
+        throw new MemoryError(
+          'read_only',
+          `${scope.layer} memory does not allow updating entries.`,
+          'read_only',
+        )
+      }
+      const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
       if (driver.isBuiltin) {
         await this.builtin.checkWrite(this.builtin.layerFor(driverScope), id, clean)
         return clean
@@ -912,14 +1004,22 @@ export class MemoryService {
       }
 
       const projectRoute = this.resolveLayerRoute('project')
+      let countFailed = false
       const readProjects = (): Promise<MemoryProject[]> =>
         Promise.all(
           this.deps.projects().map(async (project): Promise<MemoryProject> => {
             if (projectRoute.backendId === BUILTIN_MEMORY_BACKEND_ID) {
-              return {
-                path: project.path,
-                name: project.name,
-                count: (await this.builtin.ids(this.builtin.projectLayer(project))).length,
+              try {
+                const ids = await this.builtin.ids(this.builtin.projectLayer(project))
+                return { path: project.path, name: project.name, count: ids.length }
+              } catch (error) {
+                // One unreadable folder must not hide the memory of every other project.
+                countFailed = true
+                this.deps.log(
+                  'warn',
+                  `Could not count the memory of ${project.path}: ${(error as Error).message}`,
+                )
+                return { path: project.path, name: project.name, count: 0, countUnknown: true }
               }
             }
             // Avoid N fan-out HTTP calls to external backends when rendering overview.
@@ -959,11 +1059,11 @@ export class MemoryService {
         global,
         projects,
         importable,
-        providers: cloneProvidersConfig(this.providers),
+        providers: cloneMemoryProvidersConfig(this.providers),
         availableBackends,
         layers,
       }
-      if (this.overviewVersion === startVersion) {
+      if (this.overviewVersion === startVersion && !countFailed) {
         this.overviewCache = { at: this.now(), key, value }
       }
       return value
@@ -986,6 +1086,11 @@ export class MemoryService {
     return (await this.listPage(scope, options)).items
   }
 
+  /** The scope's builtin entries that were deleted here, which cloud sync may delete elsewhere. */
+  async deletions(scope: MemoryScope): Promise<DeletedEntry[]> {
+    return this.builtin.deletions(this.builtin.layerFor(await this.toDriverScope(scope, false)))
+  }
+
   async get(scope: MemoryScope, id: string): Promise<MemoryEntry | null> {
     const { driver } = this.requireDriver(scope.layer)
     if (!isMemoryEntryId(id)) return null
@@ -1003,23 +1108,23 @@ export class MemoryService {
     by: MemorySource,
   ): Promise<{ entry: MemoryEntry; undo: string | null }> {
     const clean = this.clean(draft)
-    const { route, driver } = this.requireDriver(scope.layer)
-    if (id === null && !driver.capabilities.write) {
-      throw new MemoryError(
-        'read_only',
-        `${scope.layer} memory is read-only and does not allow creating entries.`,
-        'read_only',
-      )
-    }
-    if (id !== null && !driver.capabilities.update) {
-      throw new MemoryError(
-        'read_only',
-        `${scope.layer} memory does not allow updating entries.`,
-        'read_only',
-      )
-    }
-    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
+      const { route, driver } = this.requireDriver(scope.layer)
+      if (id === null && !driver.capabilities.write) {
+        throw new MemoryError(
+          'read_only',
+          `${scope.layer} memory is read-only and does not allow creating entries.`,
+          'read_only',
+        )
+      }
+      if (id !== null && !driver.capabilities.update) {
+        throw new MemoryError(
+          'read_only',
+          `${scope.layer} memory does not allow updating entries.`,
+          'read_only',
+        )
+      }
+      const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
       if (driver.isBuiltin) {
         const layer = this.builtin.layerFor(driverScope)
         const { entry, existing, before, after } = await this.builtin.saveWithRaw(
@@ -1093,16 +1198,16 @@ export class MemoryService {
     id: string,
     by: MemorySource,
   ): Promise<{ undo: string | null; title: string }> {
-    const { route, driver } = this.requireDriver(scope.layer)
-    if (!driver.capabilities.delete) {
-      throw new MemoryError(
-        'read_only',
-        `${scope.layer} memory does not allow deleting entries.`,
-        'read_only',
-      )
-    }
-    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
+      const { route, driver } = this.requireDriver(scope.layer)
+      if (!driver.capabilities.delete) {
+        throw new MemoryError(
+          'read_only',
+          `${scope.layer} memory does not allow deleting entries.`,
+          'read_only',
+        )
+      }
+      const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
       if (driver.isBuiltin) {
         const layer = this.builtin.layerFor(driverScope)
         const { title, before } = await this.builtin.removeWithRaw(layer, id)
@@ -1159,7 +1264,7 @@ export class MemoryService {
       updatedAt: number
     },
   ): Promise<void> {
-    if (!MEMORY_ID.test(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) return
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1169,7 +1274,7 @@ export class MemoryService {
     })
     await this.exclusive(async () => {
       const entries = await this.builtin.readLayer(layer)
-      const existing = entries.find((other) => other.id === input.id)
+      const existing = await this.builtin.readEntry(layer, input.id)
       if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return
       const entry: MemoryEntry = {
         id: input.id,
@@ -1183,7 +1288,11 @@ export class MemoryService {
       }
       const file = path.join(layer.dir, `${entry.id}.md`)
       await this.builtin.prepare(layer)
-      await writeFileAtomic(file, formatEntry(entry))
+      if (existing) {
+        await writeFileAtomic(file, formatEntry(entry))
+      } else {
+        await writeFileAtomicExclusive(file, formatEntry(entry))
+      }
       await this.builtin.writeIndex(layer, [
         ...entries.filter((other) => other.id !== entry.id),
         entry,
@@ -1194,16 +1303,11 @@ export class MemoryService {
 
   /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
   async syncDelete(scope: MemoryScope, id: string): Promise<void> {
-    if (!MEMORY_ID.test(id)) return
+    if (!isValidBuiltinMemoryId(id)) return
     const driverScope = await this.toDriverScope(scope, false)
-    const layer = this.builtin.layerFor(driverScope)
     await this.exclusive(async () => {
-      const file = path.join(layer.dir, `${id}.md`)
-      const existing = await this.builtin.readEntry(layer, id)
-      if (!existing) return
-      await rm(file, { force: true })
-      const entries = await this.builtin.readLayer(layer)
-      await this.builtin.writeIndex(layer, entries)
+      const deleted = await this.builtin.delete(driverScope, id)
+      if (!deleted) return
       this.changed(scope)
     })
   }
@@ -1213,48 +1317,53 @@ export class MemoryService {
    * heterogeneous backends (`target create` -> `source delete`) when capabilities allow.
    */
   async moveToGlobal(project: string, id: string): Promise<MemoryEntry> {
-    const fromRoute = this.requireDriver('project')
-    const toRoute = this.requireDriver('global')
-    if (!toRoute.driver.capabilities.write) {
-      throw new MemoryError(
-        'read_only',
-        'Global memory is read-only and cannot accept moved entries.',
-        'read_only',
-      )
-    }
-    if (!fromRoute.driver.capabilities.delete) {
-      throw new MemoryError(
-        'read_only',
-        'Project memory does not allow deleting entries, so entries cannot be moved out of it.',
-        'read_only',
-      )
-    }
-    const fromScope = await this.toDriverScope(
-      { layer: 'project', project },
-      !fromRoute.driver.isBuiltin,
-    )
-    const toScope: MemoryDriverScope = { layer: 'global' }
-
     return this.exclusive(async () => {
+      const fromRoute = this.requireDriver('project')
+      const toRoute = this.requireDriver('global')
+      if (!toRoute.driver.capabilities.write) {
+        throw new MemoryError(
+          'read_only',
+          'Global memory is read-only and cannot accept moved entries.',
+          'read_only',
+        )
+      }
+      if (!fromRoute.driver.capabilities.delete) {
+        throw new MemoryError(
+          'read_only',
+          'Project memory does not allow deleting entries, so entries cannot be moved out of it.',
+          'read_only',
+        )
+      }
+      const fromScope = await this.toDriverScope(
+        { layer: 'project', project },
+        !fromRoute.driver.isBuiltin,
+      )
+      const toScope: MemoryDriverScope = { layer: 'global' }
+
       if (fromRoute.driver.isBuiltin && toRoute.driver.isBuiltin) {
         const from = this.builtin.layerFor(fromScope)
         const to = this.builtin.globalLayer()
         const entry = await this.builtin.readEntry(from, id)
         if (!entry) throw this.missing(id)
-        const global = await this.builtin.readLayer(to)
-        if (global.length >= MEMORY_ENTRIES_PER_LAYER) {
-          throw new MemoryError(
-            'full',
-            `Global memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
-          )
+        const moved = await this.builtin.createPreservingId(
+          to,
+          { title: entry.title, description: entry.description, body: entry.body },
+          entry.source,
+          id,
+          { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
+        )
+        try {
+          const deleted = await this.builtin.delete(fromScope, id)
+          if (!deleted) throw this.missing(id)
+        } catch (error) {
+          await this.builtin.delete(toScope, moved.id).catch((rollbackErr: unknown) => {
+            this.deps.log(
+              'warn',
+              `Failed to roll back moved memory entry ${moved.id}: ${(rollbackErr as Error).message}`,
+            )
+          })
+          throw error
         }
-        const taken = new Set(global.map((other) => other.id))
-        const moved = { ...entry, id: taken.has(id) ? newId(entry.title, taken) : id }
-        await this.builtin.prepare(to)
-        await writeFileAtomic(path.join(to.dir, `${moved.id}.md`), formatEntry(moved))
-        await rm(path.join(from.dir, `${id}.md`), { force: true })
-        await this.builtin.writeIndex(to, [...global, moved])
-        await this.builtin.writeIndex(from, await this.builtin.readLayer(from))
         this.changed()
         return moved
       }
@@ -1283,16 +1392,27 @@ export class MemoryService {
         : await toRoute.driver.create(toScope, clean, entry.source)
 
       try {
-        await fromRoute.driver.delete(fromScope, id)
+        const deleted = await fromRoute.driver.delete(fromScope, id)
+        if (!deleted) throw this.missing(id)
       } catch (error) {
         // Best-effort rollback of the newly created target entry if deleting the source fails.
         if (toRoute.driver.capabilities.delete) {
-          await toRoute.driver.delete(toScope, moved.id).catch((rollbackErr: unknown) => {
-            this.deps.log(
-              'warn',
-              `Failed to roll back moved memory entry ${moved.id}: ${(rollbackErr as Error).message}`,
-            )
-          })
+          await toRoute.driver
+            .delete(toScope, moved.id)
+            .then((rolledBack) => {
+              if (!rolledBack) {
+                this.deps.log(
+                  'warn',
+                  `Failed to roll back moved memory entry ${moved.id}: entry was not deleted`,
+                )
+              }
+            })
+            .catch((rollbackErr: unknown) => {
+              this.deps.log(
+                'warn',
+                `Failed to roll back moved memory entry ${moved.id}: ${(rollbackErr as Error).message}`,
+              )
+            })
         }
         throw error
       }
@@ -1307,14 +1427,30 @@ export class MemoryService {
     return path.join(this.deps.root, 'undo')
   }
 
-  private async recordBuiltinUndo(
+  private async writeUndoRecord(memoryId: string, record: UndoRecord): Promise<string | null> {
+    const now = this.now()
+    const id = `${now.toString(36).padStart(9, '0')}-${randomBytes(4).toString('hex')}`
+    try {
+      await writeFileAtomic(path.join(this.undoDir, `${id}.json`), `${JSON.stringify(record)}\n`)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not record memory undo for ${memoryId}: ${(error as Error).message}`,
+      )
+      return null
+    }
+    await this.pruneUndo(now).catch((error: unknown) => {
+      this.deps.log('warn', `Could not prune memory undo records: ${(error as Error).message}`)
+    })
+    return id
+  }
+
+  private recordBuiltinUndo(
     layer: BuiltinLayer,
     memoryId: string,
     before: string | null,
     after: string | null,
-  ): Promise<string> {
-    const now = this.now()
-    const id = `${now.toString(36).padStart(9, '0')}-${randomBytes(4).toString('hex')}`
+  ): Promise<string | null> {
     const record: BuiltinUndoRecord = {
       version: UNDO_BUILTIN_VERSION,
       layer: layer.project ? 'project' : layer.botId ? 'bot' : 'global',
@@ -1324,21 +1460,17 @@ export class MemoryService {
       before,
       after: after === null ? null : sha256(after),
     }
-    await writeFileAtomic(path.join(this.undoDir, `${id}.json`), `${JSON.stringify(record)}\n`)
-    await this.pruneUndo(now)
-    return id
+    return this.writeUndoRecord(memoryId, record)
   }
 
-  private async recordPluginUndo(input: {
+  private recordPluginUndo(input: {
     backend: MemoryBackendId
     scope: MemoryScope
     memoryId: string
     op: 'create' | 'update' | 'delete'
     beforeEntry: PluginUndoRecord['beforeEntry']
     afterHash: string | null
-  }): Promise<string> {
-    const now = this.now()
-    const id = `${now.toString(36).padStart(9, '0')}-${randomBytes(4).toString('hex')}`
+  }): Promise<string | null> {
     const record: PluginUndoRecord = {
       version: UNDO_PLUGIN_VERSION,
       backend: input.backend,
@@ -1350,9 +1482,7 @@ export class MemoryService {
       beforeEntry: input.beforeEntry,
       afterHash: input.afterHash,
     }
-    await writeFileAtomic(path.join(this.undoDir, `${id}.json`), `${JSON.stringify(record)}\n`)
-    await this.pruneUndo(now)
-    return id
+    return this.writeUndoRecord(input.memoryId, record)
   }
 
   /** Drops records older than 30 days and all but the newest 500. */
@@ -1376,8 +1506,23 @@ export class MemoryService {
       if (!isRecord(raw)) return null
       const layer = raw.layer
       if (layer !== 'global' && layer !== 'project' && layer !== 'bot') return null
-      if (layer === 'project' && typeof raw.project !== 'string') return null
-      if (layer === 'bot' && typeof raw.botId !== 'string') return null
+      if (
+        layer === 'project' &&
+        (typeof raw.project !== 'string' || raw.project.trim().length === 0)
+      ) {
+        return null
+      }
+      if (
+        layer === 'bot' &&
+        (typeof raw.botId !== 'string' ||
+          raw.botId.trim().length === 0 ||
+          !isValidBotMemoryId(raw.botId))
+      ) {
+        return null
+      }
+      if (layer === 'global' && raw.project !== null && raw.project !== undefined) {
+        return null
+      }
 
       if (raw.version === UNDO_PLUGIN_VERSION) {
         if (!isValidMemoryBackendId(raw.backend) || raw.backend === BUILTIN_MEMORY_BACKEND_ID) {
@@ -1400,9 +1545,10 @@ export class MemoryService {
         return raw as unknown as PluginUndoRecord
       }
 
+      if (raw.version !== UNDO_BUILTIN_VERSION && raw.version !== undefined) return null
       const validV1 =
         typeof raw.memoryId === 'string' &&
-        MEMORY_ID.test(raw.memoryId) &&
+        isValidBuiltinMemoryId(raw.memoryId) &&
         (raw.before === null || typeof raw.before === 'string') &&
         (raw.after === null || typeof raw.after === 'string')
       return validV1 ? (raw as unknown as BuiltinUndoRecord) : null
@@ -1417,22 +1563,29 @@ export class MemoryService {
       if (undoId === null || !UNDO_ID.test(undoId)) return 'gone'
       const record = await this.readUndo(undoId)
       if (!record) return 'gone'
-      const known = record.project === null ? null : this.knownProject(record.project)
-      if (record.layer === 'project' && !known) return 'gone'
-      const scope: MemoryScope =
-        record.layer === 'bot' && record.botId
-          ? { layer: 'bot', botId: record.botId }
-          : known
-            ? { layer: 'project', project: known.path }
-            : { layer: 'global' }
+      let scope: MemoryScope
+      let known: { path: string; name: string } | null = null
+      if (record.layer === 'bot') {
+        if (!record.botId || !isValidBotMemoryId(record.botId)) return 'gone'
+        scope = { layer: 'bot', botId: record.botId }
+      } else if (record.layer === 'project') {
+        if (!record.project || record.project.trim().length === 0) return 'gone'
+        known = this.knownProject(record.project)
+        if (!known) return 'gone'
+        scope = { layer: 'project', project: known.path }
+      } else {
+        scope = { layer: 'global' }
+      }
 
       if (record.version === UNDO_PLUGIN_VERSION) {
         return this.undoPluginRecord(undoId, record, scope)
       }
 
+      if (!this.isBuiltinLayer(record.layer)) return 'gone'
+
       const layer =
-        record.layer === 'bot' && record.botId
-          ? this.builtin.botLayer(record.botId)
+        record.layer === 'bot'
+          ? this.builtin.botLayer(record.botId!)
           : known
             ? this.builtin.projectLayer(known)
             : this.builtin.globalLayer()
@@ -1443,13 +1596,51 @@ export class MemoryService {
           ? current === null
           : current !== null && sha256(current) === record.after
       if (!asLeft) return 'changed'
-      if (record.before === null) await rm(file, { force: true })
-      else {
+      if (record.before === null) {
+        if (current !== null) {
+          await this.builtin.removeEntry(layer, record.memoryId)
+        } else {
+          await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+        }
+      } else {
+        const entries = await this.builtin.readLayer(layer)
+        if (current === null && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+          throw new MemoryError(
+            'full',
+            `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
+          )
+        }
+        const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
+        const currentTitle =
+          current === null ? null : parseEntry(record.memoryId, current).entry.title
+        const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
+        if (twin) {
+          throw new MemoryError('conflict', {
+            key: 'memory.sameTitle',
+            params: { id: twin.id },
+          })
+        }
         await this.builtin.prepare(layer)
-        await writeFileAtomic(file, record.before)
+        if (current === null) {
+          try {
+            await writeFileAtomicExclusive(file, record.before)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed'
+            throw error
+          }
+        } else {
+          await writeFileAtomic(file, record.before)
+        }
+        await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
       }
-      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
-      await rm(path.join(this.undoDir, `${undoId}.json`), { force: true })
+      await rm(path.join(this.undoDir, `${undoId}.json`), { force: true }).catch(
+        (error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not remove memory undo record ${undoId}: ${(error as Error).message}`,
+          )
+        },
+      )
       this.deps.log('info', `Memory undid a write to entry ${record.memoryId}`)
       this.changed(scope)
       return 'undone'
@@ -1472,7 +1663,8 @@ export class MemoryService {
     if (record.op === 'create') {
       if (!driver.capabilities.delete) return 'gone'
       if (!current || entryFingerprint(current) !== record.afterHash) return 'changed'
-      await driver.delete(driverScope, record.memoryId)
+      const deleted = await driver.delete(driverScope, record.memoryId)
+      if (!deleted) return 'changed'
     } else if (record.op === 'update') {
       if (!driver.capabilities.update || !record.beforeEntry) return 'gone'
       if (!current || entryFingerprint(current) !== record.afterHash) return 'changed'
@@ -1493,7 +1685,12 @@ export class MemoryService {
       await driver.create(driverScope, clean, record.beforeEntry.source)
     }
 
-    await rm(path.join(this.undoDir, `${undoId}.json`), { force: true })
+    await rm(path.join(this.undoDir, `${undoId}.json`), { force: true }).catch((error: unknown) => {
+      this.deps.log(
+        'warn',
+        `Could not remove memory undo record ${undoId}: ${(error as Error).message}`,
+      )
+    })
     this.deps.log('info', `Memory undid ${record.op} on ${record.memoryId} via ${record.backend}`)
     this.changed(scope)
     return 'undone'
@@ -1508,9 +1705,13 @@ export class MemoryService {
     const route = this.resolveLayerRoute(scope.layer)
     const capabilities = route.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
     if (!route.driver) {
+      const target =
+        scope.layer === 'bot'
+          ? `bot memory for ${scope.botId}`
+          : `${scope.layer} memory for session start`
       this.deps.log(
         'warn',
-        `Skipping ${scope.layer} memory for session start (${route.backendId}): ${route.error ?? route.state}`,
+        `Skipping ${target} (${route.backendId}): ${route.error ?? route.state}`,
       )
       return { unavailable: true, capabilities }
     }
@@ -1530,9 +1731,13 @@ export class MemoryService {
         capabilities,
       }
     } catch (error) {
+      const target =
+        scope.layer === 'bot'
+          ? `bot memory context for ${scope.botId}`
+          : `${scope.layer} memory context`
       this.deps.log(
         'warn',
-        `Failed to fetch ${scope.layer} memory context (${route.backendId}); failing open: ${(error as Error).message}`,
+        `Failed to fetch ${target} (${route.backendId}); failing open: ${(error as Error).message}`,
       )
       return { unavailable: true, capabilities }
     }
@@ -1593,46 +1798,9 @@ export class MemoryService {
   }
 
   /** Builds the Layer 3 Bot memory index injected into the Bot's conversation; fails open on error. */
-  async botIndex(botId: string): Promise<string> {
-    const route = this.resolveLayerRoute('bot')
-    if (!route.driver) {
-      this.deps.log(
-        'warn',
-        `Skipping bot memory for ${botId} (${route.backendId}): ${route.error ?? route.state}`,
-      )
-      return '(temporarily unavailable)'
-    }
-    try {
-      const driverScope = await this.toDriverScope({ layer: 'bot', botId }, !route.driver.isBuiltin)
-      const ctx = await route.driver.getSessionContext(driverScope, INDEX_BYTES)
-      if (ctx.kind === 'text') {
-        const cleaned = defangMemoryText(ctx.text.replace(/\r\n?/g, '\n').trim())
-        if (cleaned === '') return '(none yet)'
-        let out = ''
-        let used = 0
-        for (const ch of cleaned) {
-          const size = Buffer.byteLength(ch, 'utf8')
-          if (used + size > INDEX_BYTES) break
-          out += ch
-          used += size
-        }
-        return out
-      }
-      if (ctx.entries.length === 0) return '(none yet)'
-      return ctx.entries
-        .slice(0, 60)
-        .map((entry) => {
-          const desc = entry.description ? `: ${entry.description}` : ''
-          return defangMemoryText(`- [${entry.id}] ${entry.title}${desc}`)
-        })
-        .join('\n')
-    } catch (error) {
-      this.deps.log(
-        'warn',
-        `Failed to fetch bot memory context for ${botId} (${route.backendId}); failing open: ${(error as Error).message}`,
-      )
-      return '(temporarily unavailable)'
-    }
+  async botIndex(botId: string, tools: boolean | MemoryToolAccess = true): Promise<string> {
+    const layer = await this.fetchLayerContext({ layer: 'bot', botId }, INDEX_BYTES)
+    return botIndexText({ bot: layer, tools })
   }
 
   // Import from Claude Code's own memory.
@@ -1660,11 +1828,104 @@ export class MemoryService {
     }
   }
 
+  private async listAllEntries(
+    driver: MemoryBackendDriver,
+    scope: MemoryDriverScope,
+  ): Promise<MemoryEntry[]> {
+    if (driver.isBuiltin) {
+      return this.builtin.readLayer(this.builtin.layerFor(scope))
+    }
+    const items: MemoryEntry[] = []
+    const seenIds = new Set<string>()
+    const limit = PLUGIN_MEMORY_LIMITS.maxListLimit
+    let offset = 0
+    for (let page = 0; page < IMPORT_LIST_MAX_PAGES; page++) {
+      const res = await driver.list(scope, { offset, limit })
+      let added = 0
+      for (const entry of res.items) {
+        if (seenIds.has(entry.id)) continue
+        seenIds.add(entry.id)
+        items.push(entry)
+        added++
+      }
+      if (!res.hasMore || res.items.length === 0 || added === 0) break
+      offset += res.items.length
+    }
+    return items
+  }
+
+  private async resolveProjectKeys(
+    targets: readonly { path: string; name: string }[],
+    allProjects: readonly { path: string; name: string }[],
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>()
+    if (targets.length === 0) return result
+    const knownKeys = new Set(allProjects.map((project) => pathKey(project.path, PLATFORM)))
+    const combined = [...allProjects]
+    for (const target of targets) {
+      const canonical = pathKey(target.path, PLATFORM)
+      if (!knownKeys.has(canonical)) {
+        knownKeys.add(canonical)
+        combined.push(target)
+      }
+    }
+    const identities = await buildPortableProjectIdentities(
+      combined,
+      this.deps.resolveProjectRepoId,
+      PLATFORM,
+    )
+    const byPath = new Map(
+      identities.map((identity) => [pathKey(identity.project.path, PLATFORM), identity.activeKey]),
+    )
+    for (const target of targets) {
+      const canonical = pathKey(target.path, PLATFORM)
+      const activeKey = byPath.get(canonical)
+      result.set(
+        canonical,
+        activeKey ||
+          (await resolvePortableProjectKey(
+            target,
+            combined,
+            this.deps.resolveProjectRepoId,
+            PLATFORM,
+          )),
+      )
+    }
+    return result
+  }
+
+  private async readLayerEntriesForScan(
+    route: ResolvedRoute,
+    scope: MemoryDriverScope,
+  ): Promise<MemoryEntry[]> {
+    if (!route.driver) return []
+    if (route.driver.isBuiltin) {
+      return this.builtin.readLayer(this.builtin.layerFor(scope))
+    }
+    try {
+      return await this.listAllEntries(route.driver, scope)
+    } catch (error) {
+      const target = scope.project ? `${scope.layer} (${scope.project.name})` : scope.layer
+      this.deps.log(
+        'warn',
+        `Failed to read ${target} memory from ${route.backendId} during import scan: ${(error as Error).message}`,
+      )
+      return []
+    }
+  }
+
   async importScan(): Promise<MemoryImportScan> {
     const projects = this.deps.projects()
     const agents = this.deps.claudeAgents()
+    const globalRoute = this.resolveLayerRoute('global')
+    const projectRoute = this.resolveLayerRoute('project')
+    const routeKey = [
+      `${globalRoute.backendId}:${globalRoute.state}:${globalRoute.capabilities?.write ?? ''}`,
+      `${projectRoute.backendId}:${projectRoute.state}:${projectRoute.capabilities?.write ?? ''}`,
+    ].join('\0')
     const key = [
       String(this.overviewVersion),
+      routeKey,
       projects.map((project) => `${project.path}\0${project.name}`).join('\n'),
       agents.map((agent) => `${agent.agentId}\0${agent.configDir}`).join('\n'),
     ].join('\u0001')
@@ -1723,28 +1984,46 @@ export class MemoryService {
     const nonEmpty = scanned.filter((item) => item.memories.length > 0)
     if (nonEmpty.length === 0) return { sources: [] }
 
-    // Read global builtin memory once and each referenced project layer once with bounded concurrency.
+    // Deduplicate against each layer's active backend driver (never falling back to inactive builtin).
+    const globalRoute = this.resolveLayerRoute('global')
+    const projectRoute = this.resolveLayerRoute('project')
     const uniqueProjects = new Map<string, { path: string; name: string }>()
     for (const item of nonEmpty) {
-      uniqueProjects.set(item.target.project.path, item.target.project)
+      uniqueProjects.set(pathKey(item.target.project.path, PLATFORM), item.target.project)
     }
+    const projectKeys =
+      projectRoute.driver && !projectRoute.driver.isBuiltin
+        ? await this.resolveProjectKeys([...uniqueProjects.values()], projects)
+        : null
     const [globalEntries, projectHeldEntries] = await Promise.all([
-      this.builtin.readLayer(this.builtin.globalLayer()),
-      mapBounded([...uniqueProjects.values()], IMPORT_SCAN_CONCURRENCY, async (project) => {
-        const own = await this.builtin.readLayer(this.builtin.projectLayer(project))
-        return [project.path, new Set(own.map(contentKey))] as const
-      }),
+      this.readLayerEntriesForScan(globalRoute, { layer: 'global' }),
+      mapBounded(
+        [...uniqueProjects.entries()],
+        IMPORT_SCAN_CONCURRENCY,
+        async ([canonical, project]) => {
+          const driverScope: MemoryDriverScope = {
+            layer: 'project',
+            project: {
+              path: project.path,
+              name: project.name,
+              key: projectKeys?.get(canonical) ?? '',
+            },
+          }
+          const own = await this.readLayerEntriesForScan(projectRoute, driverScope)
+          return [canonical, new Set(own.map(importContentKey))] as const
+        },
+      ),
     ])
-    const globalHeld = new Set(globalEntries.map(contentKey))
+    const globalHeld = new Set(globalEntries.map(importContentKey))
     const projectHeld = new Map<string, Set<string>>(projectHeldEntries)
 
     const sources: MemoryImportSource[] = []
     for (const { target, memories } of nonEmpty) {
-      const ownHeld = projectHeld.get(target.project.path)
+      const ownHeld = projectHeld.get(pathKey(target.project.path, PLATFORM))
       const entries = memories.flatMap((memory) => {
         const draft = this.importable(target.folder, memory)
         if (!draft) return []
-        const content = contentKey(draft)
+        const content = importContentKey(draft)
         if (globalHeld.has(content) || ownHeld?.has(content)) return []
         return [
           {
@@ -1767,14 +2046,10 @@ export class MemoryService {
     return { sources }
   }
 
-  private async importPlan(layer: BuiltinLayer): Promise<ImportPlan> {
-    const entries = await this.builtin.readLayer(layer)
-    return { layer, entries, held: new Set(entries.map(contentKey)), adds: [] }
-  }
-
   /**
-   * Copies the sources' entries into their projects' memory, or global memory for the keys in
-   * `global`, skipping what is already there. Refuses the whole import when a layer would overflow.
+   * Copies the sources' entries into their projects' active memory backend, or global memory for
+   * the keys in `global`, skipping what is already there. Refuses the whole import before writing
+   * when a targeted backend is unavailable, read-only, or (for builtin storage) would overflow.
    */
   import(
     sources: { agentId: AgentId; project: string }[],
@@ -1783,72 +2058,227 @@ export class MemoryService {
     return this.exclusive(async () => {
       const toGlobal = new Set(global)
       const agents = this.deps.claudeAgents()
-      const globalPlan = await this.importPlan(this.builtin.globalLayer())
-      const plans = new Map<string, ImportPlan>([[globalPlan.layer.dir, globalPlan]])
-      const done = new Set<string>()
-      const result: MemoryImportResult = { imported: 0, skipped: 0, global: 0 }
+      const allProjects = this.deps.projects()
+      const seenSources = new Set<string>()
+      const uniqueProjects = new Map<string, { path: string; name: string }>()
+      const candidates: Array<{
+        agentId: AgentId
+        projectKey: string
+        draft: MemoryDraft
+        modifiedAt: number
+        targetGlobal: boolean
+      }> = []
+
       for (const source of sources) {
         const agent = agents.find((candidate) => candidate.agentId === source.agentId)
         const known = this.knownProject(source.project)
         if (!agent || !known) {
           throw new MemoryError('not_found', 'An import source names an unknown agent or project.')
         }
-        const layer = this.builtin.projectLayer(known)
-        if (done.has(`${agent.agentId}\u0000${layer.dir}`)) continue
-        done.add(`${agent.agentId}\u0000${layer.dir}`)
-        let own = plans.get(layer.dir)
-        if (!own) {
-          own = await this.importPlan(layer)
-          plans.set(layer.dir, own)
-        }
+        const canonicalProject = pathKey(known.path, PLATFORM)
+        const sourceKey = `${agent.agentId}\u0000${canonicalProject}`
+        if (seenSources.has(sourceKey)) continue
+        seenSources.add(sourceKey)
+        uniqueProjects.set(canonicalProject, known)
+
         const folder = claudeMemoryDir(agent.configDir, known.path)
         const memories = await readClaudeMemory(folder, this.deps.log, this.claudeCache)
         for (const memory of memories) {
           const draft = this.importable(folder, memory)
           if (!draft) continue
-          const content = contentKey(draft)
-          if (own.held.has(content) || globalPlan.held.has(content)) {
-            result.skipped++
-            continue
-          }
-          const into = toGlobal.has(this.importKey(agent.agentId, known.path, memory.file))
-            ? globalPlan
-            : own
-          const at = Math.min(memory.modifiedAt, this.now())
-          into.held.add(content)
-          into.adds.push({
-            ...draft,
-            createdAt: at,
-            updatedAt: at,
-            source: { agentId: agent.agentId, sessionId: null },
+          candidates.push({
+            agentId: agent.agentId,
+            projectKey: canonicalProject,
+            draft,
+            modifiedAt: memory.modifiedAt,
+            targetGlobal: toGlobal.has(this.importKey(agent.agentId, known.path, memory.file)),
           })
-          result.imported++
-          if (into === globalPlan) result.global++
         }
       }
-      for (const { layer, entries, adds } of plans.values()) {
-        if (entries.length + adds.length > MEMORY_ENTRIES_PER_LAYER) {
+
+      const result: MemoryImportResult = { imported: 0, skipped: 0, global: 0 }
+      if (candidates.length === 0) {
+        this.deps.log('info', 'Memory imported 0 entries, skipped 0')
+        return result
+      }
+
+      const needsGlobalWrite = candidates.some((candidate) => candidate.targetGlobal)
+      const globalRoute = this.resolveLayerRoute('global')
+      const projectRoute = this.resolveLayerRoute('project')
+
+      const readImportEntries = async (
+        route: ResolvedRoute,
+        scope: MemoryDriverScope,
+        strict: boolean,
+      ): Promise<MemoryEntry[]> => {
+        if (!route.driver) return []
+        if (strict || route.driver.isBuiltin) {
+          return this.listAllEntries(route.driver, scope)
+        }
+        return this.readLayerEntriesForScan(route, scope)
+      }
+
+      const globalScope: MemoryDriverScope = { layer: 'global' }
+      const globalEntries = await readImportEntries(globalRoute, globalScope, needsGlobalWrite)
+      const globalPlan: ImportPlan = {
+        layer: 'global',
+        driver: globalRoute.driver,
+        driverScope: globalScope,
+        entries: globalEntries,
+        held: new Set(globalEntries.map(importContentKey)),
+        adds: [],
+      }
+
+      const projectsNeedingWrite = new Set(
+        candidates
+          .filter(
+            (candidate) =>
+              !candidate.targetGlobal && !globalPlan.held.has(importContentKey(candidate.draft)),
+          )
+          .map((candidate) => candidate.projectKey),
+      )
+
+      const referencedProjects = [...uniqueProjects.entries()].filter(([canonical]) =>
+        candidates.some((candidate) => candidate.projectKey === canonical),
+      )
+      const portableProjectKeys =
+        projectRoute.driver && !projectRoute.driver.isBuiltin
+          ? await this.resolveProjectKeys(
+              referencedProjects.map(([, known]) => known),
+              allProjects,
+            )
+          : null
+
+      const projectPlans = new Map<string, ImportPlan>()
+      for (const [canonical, known] of referencedProjects) {
+        const driverScope: MemoryDriverScope = {
+          layer: 'project',
+          project: {
+            path: known.path,
+            name: known.name,
+            key: portableProjectKeys?.get(canonical) ?? '',
+          },
+        }
+        const entries = await readImportEntries(
+          projectRoute,
+          driverScope,
+          projectsNeedingWrite.has(canonical),
+        )
+        projectPlans.set(canonical, {
+          layer: 'project',
+          driver: projectRoute.driver,
+          driverScope,
+          entries,
+          held: new Set(entries.map(importContentKey)),
+          adds: [],
+        })
+      }
+
+      for (const candidate of candidates) {
+        const own = projectPlans.get(candidate.projectKey)!
+        const content = importContentKey(candidate.draft)
+        if (own.held.has(content) || globalPlan.held.has(content)) {
+          result.skipped++
+          continue
+        }
+        const into = candidate.targetGlobal ? globalPlan : own
+        const at = Math.min(candidate.modifiedAt, this.now())
+        into.held.add(content)
+        into.adds.push({
+          ...candidate.draft,
+          createdAt: at,
+          updatedAt: at,
+          source: { agentId: candidate.agentId, sessionId: null },
+        })
+      }
+
+      const plans: ImportPlan[] = [globalPlan, ...projectPlans.values()]
+      for (const plan of plans) {
+        if (plan.adds.length === 0) continue
+        const { driver } = this.requireDriver(plan.layer)
+        plan.driver = driver
+        if (!driver.capabilities.write) {
           throw new MemoryError(
-            'full',
-            `${layer.heading} would go past its limit of ${MEMORY_ENTRIES_PER_LAYER} entries. Remove some first.`,
+            'read_only',
+            `${plan.layer} memory is read-only and does not allow creating entries.`,
+            'read_only',
+          )
+        }
+        if (driver.isBuiltin) {
+          const builtinLayer = this.builtin.layerFor(plan.driverScope)
+          if (plan.entries.length + plan.adds.length > MEMORY_ENTRIES_PER_LAYER) {
+            throw new MemoryError(
+              'full',
+              `${builtinLayer.heading} would go past its limit of ${MEMORY_ENTRIES_PER_LAYER} entries. Remove some first.`,
+            )
+          }
+        } else if (
+          plan.layer === 'project' &&
+          plan.driverScope.project &&
+          !plan.driverScope.project.key
+        ) {
+          plan.driverScope = await this.toDriverScope(
+            { layer: 'project', project: plan.driverScope.project.path },
+            true,
           )
         }
       }
-      for (const { layer, entries, adds } of plans.values()) {
-        if (adds.length === 0) continue
-        const taken = new Set(entries.map((entry) => entry.id))
-        const written: MemoryEntry[] = []
-        await this.builtin.prepare(layer)
-        for (const add of adds) {
-          const entry = { id: newId(add.title, taken), ...add }
-          taken.add(entry.id)
-          await writeFileAtomic(path.join(layer.dir, `${entry.id}.md`), formatEntry(entry))
-          written.push(entry)
+
+      // Write external plugin targets before builtin layers so an immediate external failure
+      // leaves local Markdown files untouched.
+      const orderedPlans = [
+        ...plans.filter((plan) => plan.adds.length > 0 && !plan.driver!.isBuiltin),
+        ...plans.filter((plan) => plan.adds.length > 0 && plan.driver!.isBuiltin),
+      ]
+
+      try {
+        for (const plan of orderedPlans) {
+          const driver = plan.driver!
+          if (driver.isBuiltin) {
+            const builtinLayer = this.builtin.layerFor(plan.driverScope)
+            const taken = await this.builtin.occupiedIds(builtinLayer)
+            for (const entry of plan.entries) taken.add(entry.id)
+            const written: MemoryEntry[] = []
+            await this.builtin.prepare(builtinLayer)
+            for (const add of plan.adds) {
+              const { entry } = await this.builtin.createEntryFile(
+                builtinLayer,
+                { title: add.title, description: add.description, body: add.body },
+                add.source,
+                taken,
+                { createdAt: add.createdAt, updatedAt: add.updatedAt, prepared: true },
+              )
+              written.push(entry)
+              result.imported++
+              if (plan.layer === 'global') result.global++
+            }
+            await this.builtin.writeIndex(builtinLayer, [...plan.entries, ...written])
+            continue
+          }
+
+          for (const add of plan.adds) {
+            try {
+              await driver.create(
+                plan.driverScope,
+                { title: add.title, description: add.description, body: add.body },
+                add.source,
+              )
+              result.imported++
+              if (plan.layer === 'global') result.global++
+            } catch (error) {
+              if (error instanceof MemoryError && error.pluginCode === 'duplicate') {
+                result.skipped++
+                continue
+              }
+              throw error
+            }
+          }
         }
-        await this.builtin.writeIndex(layer, [...entries, ...written])
+      } finally {
+        if (result.imported > 0) this.changed()
       }
+
       this.deps.log('info', `Memory imported ${result.imported} entries, skipped ${result.skipped}`)
-      if (result.imported > 0) this.changed()
       return result
     })
   }

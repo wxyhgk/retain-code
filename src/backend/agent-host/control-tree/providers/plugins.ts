@@ -1,6 +1,7 @@
 // /plugins: the installed plugins, whether each is on, and the settings each declares. A secret
 // reads only as set or not set, and only the user's own page sets it.
 
+import { type PluginSettingType, settingFromScalar, settingTakes } from '@shared/plugin-settings'
 import type { ControlJson, ControlNode } from '@shared/control-tree'
 import { pluginState, type InstalledKettuPlugin, type PluginSetting } from '@shared/plugins'
 import { ControlError, type ControlProvider } from '../registry'
@@ -14,6 +15,12 @@ export interface PluginsProviderDeps {
   /** Whether the user left the Marketplace's tools on for agents. */
   on(): boolean
 }
+
+/**
+ * What only the user sets: secrets, where a plugin sends its requests and with them its secrets, and
+ * the files it may read.
+ */
+const USERS_OWN: ReadonlySet<PluginSettingType> = new Set(['secret', 'url', 'folder', 'file'])
 
 function settingNode(plugin: InstalledKettuPlugin, setting: PluginSetting): ControlNode {
   const path = `/plugins/${plugin.id}/settings/${setting.key}`
@@ -44,9 +51,26 @@ function settingNode(plugin: InstalledKettuPlugin, setting: PluginSetting): Cont
         schema: { type: 'string', maxLength: 4000 },
         writable: true,
       }
-    // Where a plugin sends its requests, and with them its secrets: the user's to set.
     case 'url':
+    case 'folder':
+    case 'file':
       return { path, kind: 'value', description, schema: { type: 'string' } }
+    case 'number':
+      return {
+        path,
+        kind: 'value',
+        description: `${description}. Takes ${settingTakes(setting)}`,
+        schema: { type: ['number', 'null'] },
+        writable: true,
+      }
+    default:
+      return {
+        path,
+        kind: 'value',
+        description: `${description}. Takes ${settingTakes(setting)}`,
+        schema: { type: ['string', 'null'], maxLength: 4000 },
+        writable: true,
+      }
   }
 }
 
@@ -128,10 +152,12 @@ export function pluginsProvider({ plugins, on }: PluginsProviderDeps): ControlPr
         return
       }
       const setting = settingOf(plugin, key)
-      if (part !== 'settings' || setting.type === 'secret' || setting.type === 'url') {
+      if (part !== 'settings' || USERS_OWN.has(setting.type)) {
         throw new ControlError('denied', 'Only the user changes that, on the plugin’s page.')
       }
-      await plugins.setSetting(plugin.id, setting.key, value)
+      const read = settingFromScalar(setting, value)
+      if ('error' in read) throw new ControlError('invalid_input', read.error)
+      await plugins.setSetting(plugin.id, setting.key, read.value)
     },
   }
 }

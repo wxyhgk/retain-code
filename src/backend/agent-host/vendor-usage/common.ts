@@ -1,9 +1,34 @@
+import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
+import { needsShell } from '../../../common/node/find-command'
+import { spawnWords, type SpawnWords } from '../../../common/node/windows-batch'
+
+export type VendorSpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess
+
+/** Resolves spawn arguments for vendor CLIs, running `.cmd` and `.bat` shims through cmd.exe. */
+export function vendorSpawnSpec(
+  command: string,
+  args: readonly string[],
+  platform: Platform = process.platform as Platform,
+): SpawnWords {
+  return spawnWords(command, args, needsShell(command, platform))
+}
 
 export interface VendorUsage {
   tier?: string
   /** 厂商在同一次用量/状态查询中一并返回的账号展示信息（不含凭据）。 */
   account?: AgentAccount
+  /** `AgentAccount.id` of the sign-in the usage was read with. */
+  accountId?: string
+  /** What is left to spend past the plan, above zero; absent when the reply does not tell. */
+  extraUsageLeft?: number
+  /** The ids of the models Cursor's Auto pool counts; absent when the reply does not tell. */
+  autoModels?: string[]
   limits: PlanLimit[]
   balances: ProviderBalance[]
 }
@@ -66,8 +91,13 @@ export function percentLimit(
   }
 }
 
-export function balance(label: string, amount: number, currency: string): ProviderBalance {
-  return { label, amount, currency }
+export function balance(
+  label: string,
+  amount: number,
+  currency: string,
+  expiresAt?: number | null,
+): ProviderBalance {
+  return expiresAt != null ? { label, amount, currency, expiresAt } : { label, amount, currency }
 }
 
 /** A response's text, refused past `maxBytes` without reading the rest. */

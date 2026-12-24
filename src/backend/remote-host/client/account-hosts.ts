@@ -138,6 +138,7 @@ export class ClientAccountHosts {
             `${target.url}${hostsPath()}`,
             bearer,
             target.pin,
+            target.own,
           )
           if (status === 401)
             return target.own ? ('own_unauthorized' as const) : ('unauthorized' as const)
@@ -237,7 +238,7 @@ export class ClientAccountHosts {
   ): void {
     let updatedAny = false
     for (const { host: known, relayId, relays } of spotted) {
-      if (known.removed || known.ssh) continue
+      if (known.removed || known.ssh || known.wsl) continue
       const link = this.core.links.get(known.id)
       if (link?.connection.state === 'online') continue
       if (
@@ -313,7 +314,7 @@ export class ClientAccountHosts {
     for (const { host: initial, relayId, relays } of spotted) {
       // Re-read fresh record in case `healOfflineHosts` just updated cloud URLs in the same pass.
       const known = this.options.hosts.get(initial.id)
-      if (!known || known.removed || known.ssh) continue
+      if (!known || known.removed || known.ssh || known.wsl) continue
       const link = this.core.links.get(known.id)
       if (link?.connection.state === 'online') continue
       if (
@@ -398,7 +399,7 @@ export class ClientAccountHosts {
   private hasOfflineNonSshHost(): boolean {
     const currentAccount = this.parts.account.account()
     for (const host of this.options.hosts.list()) {
-      if (host.removed || host.ssh || foldedHost(host, currentAccount)) continue
+      if (host.removed || host.ssh || host.wsl || foldedHost(host, currentAccount)) continue
       const link = this.core.links.get(host.id)
       if (link?.connection.state === 'offline') return true
     }

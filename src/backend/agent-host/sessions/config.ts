@@ -13,7 +13,12 @@ import {
   supportsOmpPlanMode,
   withOmpMode,
 } from '../acp/omp-access'
-import { isValueOf, resolveModelChoiceValue } from '../agent-config/agent-options'
+import {
+  isValueOf,
+  resolveModelChoiceValue,
+  startOrder,
+  resolveStartOption,
+} from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { peerSpeedOptionId } from '../codex/config'
 import { parseCodexResumeProviderError } from '../codex/connection'
@@ -21,18 +26,21 @@ import type { AgentConnection, OpenedSession } from '../connection'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 import { mergeConfig, modelOf, newTurnScope, SYNTHETIC_MODE_ID } from '../session-updates'
-import type { SessionRecord } from '../storage'
-import { isForkCarry, RECOVERED_CARRY_ID } from './carry'
+import type { SessionRecord, PendingCarry } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, PendingRequest } from './live'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { parseOmpModelRestoreError } from '../omp/session-restore'
+import { RECOVERED_CARRY_ID, isTakeoverCarry, FORK_CARRY_PREFIX } from './fork-values'
+import { busyError } from './notices'
+import { isRanked } from '../turns/started-mode'
+import { waitsForMessage, keepChoice } from './kept-choices'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
 
 export class SessionConfig {
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
-  private readonly configQueues = new Map<string, Promise<void>>()
+  readonly configQueues = new Map<string, Promise<void>>()
 
   constructor(
     private readonly deps: Pick<
@@ -44,12 +52,14 @@ export class SessionConfig {
       SessionParts,
       | 'activity'
       | 'attach'
-      | 'botAccess'
       | 'botSessions'
+      | 'botTargets'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
       | 'create'
       | 'failures'
+      | 'outsideTurns'
       | 'pages'
       | 'permissions'
       | 'promptPrefixes'
@@ -58,6 +68,7 @@ export class SessionConfig {
       | 'release'
       | 'startOptions'
       | 'switching'
+      | 'userActions'
       | 'worktrees'
     >,
   ) {}
@@ -92,14 +103,45 @@ export class SessionConfig {
     optionId: string,
     value: string | boolean,
   ): Promise<void> {
-    return this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
+    const before = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (before?.botOutsideOnly) {
+      // Taken back before the change, so no call from outside comes in between.
+      const live = await this.parts.release.revive(sessionId)
+      const option = live.thread.session.config.find((item) => item.id === optionId)
+      if (option?.category !== 'model' && option?.category !== 'thought_level') {
+        this.parts.botSessions.noteOwnerWidened(live)
+      }
+    }
+    await this.parts.userActions.during(sessionId, () =>
+      this.setConfigOptionInternal(sessionId, optionId, value, { remember: true, byOwner: true }),
+    )
+    this.noteModeChosen(sessionId, optionId)
+  }
+
+  /** Remembers that the user picked an unranked session's mode, which its start policy yields to. */
+  private noteModeChosen(sessionId: string, optionId: string): void {
+    const live = this.core.live.get(sessionId)
+    if (!live || live.record.modeChosen || isRanked(harnessOf(live.record.agentId))) return
+    if (!(live.taskPermission ?? live.record.permissionPolicy)) return
+    const option = live.thread.session.config.find((item) => item.id === optionId)
+    if (option?.category !== 'mode') return
+    live.record.modeChosen = true
+    if (live.saved) this.core.save(live)
   }
 
   async setConfigOptionInternal(
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts: { remember: boolean; fromBotLevel?: boolean; fromPendingSwitch?: boolean },
+    opts: {
+      remember: boolean
+      fromBotLevel?: boolean
+      fromPendingSwitch?: boolean
+      /** A turn is open but its prompt has not gone out, so the agent itself is idle. */
+      beforePrompt?: true
+      /** The owner picked it, for what they write themselves. */
+      byOwner?: true
+    },
   ): Promise<void> {
     this.parts.prompts.assertRegistered(sessionId)
     if (this.core.recordOf(sessionId).origin === 'subagent') {
@@ -206,12 +248,16 @@ export class SessionConfig {
         !opts.fromPendingSwitch &&
         harnessOf(live.record.agentId) === 'omp' &&
         parseOmpModelRestoreError(live.thread.session.error?.message) !== null
-      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel
+      // OMP names a model to go on with only as it opens.
+      const waits = (): boolean =>
+        opts.byOwner === true && !canRecoverOmpModel && waitsForMessage(live, option)
+      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel || waits()
       if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
       if (
         option.idleOnly &&
+        !opts.beforePrompt &&
         (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverModel))
       ) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
@@ -227,6 +273,19 @@ export class SessionConfig {
         if (!botModeAllowedByCeiling(live.record.agentId, value, ceiling)) {
           throw new HostError('forbidden', t('bot.channel.levelAboveCeiling'))
         }
+      }
+      if (
+        opts.byOwner &&
+        typeof value === 'string' &&
+        this.parts.outsideTurns.chooseOwn(live, optionId, value)
+      ) {
+        live.routineMode = null
+        if (live.record.botWorkPermission) delete live.record.botWorkPermission
+        live.record.botModeChosen = true
+        if (live.saved) this.core.save(live)
+        this.core.touch(live.id)
+        if (opts.remember) this.rememberOption(live, option, value, live.thread.session.config)
+        return
       }
       if (
         harnessOf(live.record.agentId) === 'antigravity' &&
@@ -256,55 +315,7 @@ export class SessionConfig {
         live.record.worktree?.removed === 'branch' &&
         !isWorktreeUnreadable(live.record.worktree)
       ) {
-        const previousConfig = live.thread.session.config
-        const rawNext = previousConfig.map((item): ConfigOption =>
-          item.id === optionId ? { ...item, value } : item,
-        )
-        const modelBefore = modelOf(previousConfig)
-        const modelAfter = modelOf(rawNext)
-        const modelChanged =
-          modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
-        const next =
-          option.category === 'model' && modelAfter !== null
-            ? this.parts.switching.reconcileConfigForModel(
-                live.record.agentId,
-                rawNext,
-                modelAfter,
-                {
-                  previousConfig,
-                  preferKnown: true,
-                },
-              ).config
-            : rawNext
-        if (modelChanged) {
-          live.contextRevision++
-          live.contextOverflowCompactTried = false
-          live.contextOverflowNoticeShown = false
-        }
-        const syncedProvider =
-          option.category === 'model'
-            ? this.parts.providers.syncProviderModelFromConfig(live, next)
-            : null
-        this.core.update(live, {
-          config: this.parts.switching.withPendingModel(live, next),
-          ...(syncedProvider ? { provider: syncedProvider } : {}),
-          ...(modelChanged
-            ? { context: { key: '', breakdown: null, loading: false, error: null } }
-            : {}),
-        })
-        if (
-          live.record.origin === 'task' &&
-          option.category === 'mode' &&
-          typeof value === 'string'
-        ) {
-          this.syncTaskModeOverride(live, value)
-        }
-        if (live.saved) this.core.persist(live)
-        this.core.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(live.record.agentId, option, value, next)
-        }
-        return
+        return this.setOptionLocally(live, option, value, opts.remember)
       }
       // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
       if (
@@ -324,6 +335,11 @@ export class SessionConfig {
         this.core.update(live, { config: this.parts.switching.withPendingModel(live, next) })
         if (live.record.origin === 'task') {
           this.syncTaskModeOverride(live, value)
+        } else if (!opts.fromBotLevel && live.record.origin === 'routine') {
+          live.routineScope = null
+          live.routineMode = null
+          live.routineUserTakenOver = true
+          this.syncTaskModeOverride(live, value)
         }
         if (live.saved) this.core.persist(live)
         if (
@@ -341,9 +357,7 @@ export class SessionConfig {
         }
         if (live.saved) await this.parts.checkpoints.flushed(live)
         this.core.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(live.record.agentId, option, value, next)
-        }
+        if (opts.remember) this.rememberOption(live, option, value, next)
         return
       }
       try {
@@ -402,6 +416,10 @@ export class SessionConfig {
           this.core.update(live, { status: 'closed', error: null })
           this.core.save(live)
         }
+        if (waits()) {
+          keepChoice(live.record, option.id, value)
+          return this.setOptionLocally(live, option, value, opts.remember)
+        }
         const attachFallbackModel =
           harnessOf(live.record.agentId) === 'omp' &&
           option.category === 'model' &&
@@ -428,6 +446,16 @@ export class SessionConfig {
           this.core.save(live)
           connection = await this.parts.connection.attachClosed(live, targetMode)
         }
+        if (live.proactiveCompact) {
+          await this.parts.compact.abortProactiveCompact(live)
+          if (
+            live.closing ||
+            this.core.live.get(sessionId) !== live ||
+            live.connection !== connection
+          ) {
+            return
+          }
+        }
         live.used = true
         if (optionId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
@@ -435,11 +463,15 @@ export class SessionConfig {
           const next = live.thread.session.config.map((o): ConfigOption =>
             o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
           )
+          if (isTakeoverCarry(live.record.carry)) {
+            live.record.carry = {
+              ...live.record.carry,
+              values: { ...live.record.carry.values, [SYNTHETIC_MODE_ID]: value },
+            }
+          }
           this.core.update(live, { config: this.parts.switching.withPendingModel(live, next) })
           if (live.saved) this.core.persist(live)
-          if (opts.remember && this.shouldRememberOption(live, option)) {
-            this.deps.options?.chose(live.record.agentId, option, value, next)
-          }
+          if (opts.remember) this.rememberOption(live, option, value, next)
         } else {
           const previousConfig = live.thread.session.config
           const liveOption = previousConfig.find((o) => o.id === optionId)
@@ -461,11 +493,17 @@ export class SessionConfig {
                 : null)
             if (resolved !== null) effectiveValue = resolved
           }
+          const currentOption = liveOption ?? option
           let config: ConfigOption[]
           let recreated = false
-          if (this.shouldRecreateEmptyAgyMode(live, connection, option, effectiveValue)) {
+          if (this.shouldRecreateEmptyAgyMode(live, connection, currentOption, effectiveValue)) {
             recreated = true
-            config = await this.recreateEmptyAgyMode(live, connection, option, effectiveValue)
+            config = await this.recreateEmptyAgyMode(
+              live,
+              connection,
+              currentOption,
+              effectiveValue,
+            )
           } else {
             try {
               config = await connection.setConfigOption(
@@ -555,6 +593,7 @@ export class SessionConfig {
             live.contextRevision++
             live.contextOverflowCompactTried = false
             live.contextOverflowNoticeShown = false
+            live.agyAutoCompact = createAgyAutoCompactState()
           }
           const syncedProvider =
             option.category === 'model'
@@ -576,16 +615,36 @@ export class SessionConfig {
             appliedOption.category === 'model' && typeof appliedOption.value === 'string'
               ? appliedOption.value
               : effectiveValue
-          if (opts.remember && this.shouldRememberOption(live, appliedOption)) {
-            this.deps.options?.chose(live.record.agentId, appliedOption, rememberedValue, next)
+          if (isTakeoverCarry(live.record.carry)) {
+            live.record.carry = {
+              ...live.record.carry,
+              values: { ...live.record.carry.values, [appliedOption.id]: rememberedValue },
+            }
+            if (live.saved) this.core.save(live)
           }
+          if (opts.remember) this.rememberOption(live, appliedOption, rememberedValue, next)
         }
-        // Keep workflow step permission policy synchronized when the user switches mode directly.
+        // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
+        // workflow step or an enforced Pi delegated user sub-session.
+        const isEnforcedPiUser =
+          harnessOf(live.record.agentId) === 'pi' &&
+          live.record.origin === 'user' &&
+          (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
         if (
-          live.record.origin === 'task' &&
+          (live.record.origin === 'task' || isEnforcedPiUser) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
+          this.syncTaskModeOverride(live, value)
+        } else if (
+          !opts.fromBotLevel &&
+          live.record.origin === 'routine' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          live.routineScope = null
+          live.routineMode = null
+          live.routineUserTakenOver = true
           this.syncTaskModeOverride(live, value)
         }
         // Bot 对话或 project 协作态 Bot 工作会话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
@@ -599,6 +658,11 @@ export class SessionConfig {
         ) {
           live.routineScope = null
           live.routineMode = null
+          if (live.outsideTurn) {
+            live.outsideTurn.before = live.outsideTurn.applied = null
+            delete live.record.botTurnRestore
+          }
+          if (live.record.botWorkPermission) delete live.record.botWorkPermission
           if (!live.record.botModeChosen) {
             live.record.botModeChosen = true
             if (live.saved) this.core.save(live)
@@ -606,7 +670,13 @@ export class SessionConfig {
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
         // 正阻塞等待确认的普通非 destructive 工具权限请求，跳过 destructive 高危卡片留待用户手动确认。
-        if (option.category === 'mode' && typeof value === 'string' && isFullAccessMode(value)) {
+        // One set for a turn of someone else's leaves what earlier work asked to its own answer.
+        if (
+          option.category === 'mode' &&
+          typeof value === 'string' &&
+          isFullAccessMode(value) &&
+          !opts.beforePrompt
+        ) {
           const updated = live.thread.session.config.find((o) => o.id === optionId)
           const activeOrPendingFull =
             (typeof updated?.value === 'string' && isFullAccessMode(updated.value)) ||
@@ -614,6 +684,7 @@ export class SessionConfig {
           if (activeOrPendingFull) this.parts.permissions.allowPendingForFullAccess(live)
         }
         if (live.prepared) {
+          if (option.category === 'mode') live.prepared.followNativeMode = false
           // Chosen again, so whatever the notice said of it (or its peer speed option) no longer holds.
           const peer = peerSpeedOptionId(optionId)
           live.prepared.notices = live.prepared.notices.filter(
@@ -640,15 +711,106 @@ export class SessionConfig {
     })
   }
 
+  /** Sets an option of a session its agent does not have open, which it gets as it attaches. */
+  setOptionLocally(
+    live: Live,
+    option: ConfigOption,
+    value: string | boolean,
+    remember: boolean,
+    from: { previousConfig?: ConfigOption[]; pickedEffort?: string | null } = {},
+  ): void {
+    const { previousConfig = live.thread.session.config, ...picked } = from
+    const rawNext = previousConfig.map((item): ConfigOption => {
+      if (item.id !== option.id) return item
+      const rest = { ...item, value } as ConfigOption
+      delete rest.pending
+      return rest
+    })
+    const modelBefore = modelOf(previousConfig)
+    const modelAfter = modelOf(rawNext)
+    const modelChanged = modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+    const next =
+      option.category === 'model' && modelAfter !== null
+        ? this.parts.switching.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
+            previousConfig,
+            preferKnown: true,
+            ...picked,
+          }).config
+        : rawNext
+    if (modelChanged) {
+      live.contextRevision++
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
+    }
+    const syncedProvider =
+      option.category === 'model'
+        ? this.parts.providers.syncProviderModelFromConfig(live, next)
+        : null
+    this.core.update(live, {
+      config: this.parts.switching.withPendingModel(live, next),
+      ...(syncedProvider ? { provider: syncedProvider } : {}),
+      ...(modelChanged
+        ? { context: { key: '', breakdown: null, loading: false, error: null } }
+        : {}),
+    })
+    if (live.record.origin === 'task' && option.category === 'mode' && typeof value === 'string') {
+      this.syncTaskModeOverride(live, value)
+    }
+    if (live.saved) this.core.persist(live)
+    this.core.touch(live.id)
+    if (remember) this.rememberOption(live, option, value, next)
+  }
+
   /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
   shouldRememberOption(live: Live, option: ConfigOption): boolean {
-    if (option.category !== 'mode') return true
+    if (live.record.provider !== undefined && option.category === 'model') return false
+    if (option.category !== 'mode') return this.parts.botSessions.isOwnRecord(live.record)
     return (
       live.routineScope === null &&
       live.routineMode === null &&
       live.record.origin !== 'task' &&
       live.record.origin !== 'bot_work'
     )
+  }
+
+  /** Records a value the user set, which the next session starts with when this one is their own. */
+  private rememberOption(
+    live: Live,
+    option: ConfigOption,
+    value: string | boolean,
+    config: readonly ConfigOption[],
+  ): void {
+    const { agentId } = live.record
+    if (this.shouldRememberOption(live, option)) {
+      this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, config))
+    } else if (live.record.provider === undefined) {
+      this.deps.options?.seen(agentId, config)
+    }
+  }
+
+  /**
+   * Remembers the model and level a takeover the user asked for started with, as a new session's
+   * are, so the next one goes on with them too.
+   */
+  rememberTakeover(live: Live, carry: PendingCarry): void {
+    const { record } = live
+    if (!live.userTurn || record.provider !== undefined || carry.maxRank !== undefined) return
+    if (!this.parts.botSessions.isOwnRecord(record)) return
+    const { config } = live.thread.session
+    const asked = { ...carry.fallbackValues, ...carry.values }
+    for (const id of startOrder(config, Object.keys(asked))) {
+      const option = resolveStartOption(config, id, asked[id]!)?.option
+      if (!option || option.category === 'mode' || option.category === 'other') continue
+      if (this.deps.options?.rememberedOf(record.agentId)[option.id] === option.value) continue
+      this.deps.options?.chose(record.agentId, option, option.value, config)
+    }
+  }
+
+  /** Strips provider-session model entries when recording non-model remembered choices. */
+  configForOptionRemember(live: Live, config: readonly ConfigOption[]): ConfigOption[] {
+    if (live.record.provider === undefined) return [...config]
+    return config.filter((option) => option.category !== 'model')
   }
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
@@ -670,8 +832,27 @@ export class SessionConfig {
   }
 
   /**
-   * 判断在未发过消息的空 Antigravity 会话（包含预热会话、新建空会话及复制出的空会话）上切换审批模式
-   * 是否跨越完全访问边界：此类会话尚未落盘，应通过 `session/new` 重建，而非调用必败的 `session/resume`。
+   * Returns whether `record.carry` points to a freshly created native session that has never
+   * received a prompt yet (fork carry, fresh takeover, or missing-history renewal).
+   */
+  private isUnpromptedCarry(record: SessionRecord): boolean {
+    const carry = record.carry
+    if (!carry) return false
+    if (carry.entryId.startsWith(FORK_CARRY_PREFIX)) return true
+    if (carry.fromTurn !== 1) return false
+    const resumedEarlier = Boolean(
+      record.acpSessionId &&
+      record.earlier?.some(
+        (item) => item.agentId === record.agentId && item.acpSessionId === record.acpSessionId,
+      ),
+    )
+    return !resumedEarlier
+  }
+
+  /**
+   * Returns whether switching approval mode across the Full access boundary on an unprompted
+   * Antigravity session (prepared, empty new, forked, or freshly taken-over) should recreate the
+   * session via `session/new` rather than calling `session/resume` on an unpersisted id.
    */
   shouldRecreateEmptyAgyMode(
     live: Live,
@@ -679,12 +860,12 @@ export class SessionConfig {
     option: ConfigOption,
     value: string | boolean,
   ): value is string {
-    const unprompted = live.thread.order.length === 0 || isForkCarry(live.record.carry)
+    const unpromptedCarry = this.isUnpromptedCarry(live.record)
+    const unprompted = (live.thread.order.length === 0 && !live.record.imported) || unpromptedCarry
     if (
-      live.record.imported ||
       live.turn !== null ||
       !unprompted ||
-      (live.setAside ?? []).length > 0 ||
+      (!unpromptedCarry && (live.setAside ?? []).length > 0) ||
       (!live.prepared && live.thread.session.status !== 'ready') ||
       !live.connection
     ) {
@@ -765,12 +946,18 @@ export class SessionConfig {
 
     if (live.prepared) {
       live.prepared.fullAccess = wantFull
+      live.prepared.followNativeMode = false
       this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
     }
     if (oldAcpSessionId) {
       connection.unregister(oldAcpSessionId, live.target)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.folderMoved
+    live.startOver = false
+    delete live.record.outsideTail
+    delete live.record.codexStuckCompactionModel
+    live.codexLastCompletedModel = null
     live.scope = newTurnScope()
     this.parts.connection.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.parts.connection.stampConfig(live.record)
@@ -851,6 +1038,7 @@ export class SessionConfig {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
+    if (this.parts.permissions.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 
@@ -863,7 +1051,7 @@ export class SessionConfig {
   private hasBlockingPromptForAgyAccessSwitch(root: Live, enteringFullAccess: boolean): boolean {
     const canAutoAllowToolRequests = enteringFullAccess && root.turn !== null && !root.turn.ended
     for (const target of this.fullAccessTargets(root)) {
-      this.parts.botAccess.reconcileBotTargetAccess(target)
+      this.parts.botTargets.reconcileBotTargetAccess(target)
       const blockingOrigins = Math.max(0, target.origins.size - target.lateCards.size)
       if (
         blockingOrigins > 0 ||

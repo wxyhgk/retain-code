@@ -6,6 +6,7 @@ import type { AgentId } from '@shared/agents'
 import type { Bot, BotMoveFile } from '@shared/bots'
 import { safeName } from '@shared/file-name'
 import type { RenderedTurn } from '../turns/carried-context'
+import { messageMarkdown } from '@shared/markdown-export'
 import { t } from '../i18n'
 
 export interface BotExportChat {
@@ -30,11 +31,11 @@ export function chatMarkdown(chat: BotExportChat, agentName: (agentId: AgentId) 
   const title = chat.title.trim() || t('bot.export.chat')
   const lines = [`# ${title}`, '', new Date(chat.createdAt).toISOString(), '']
   for (const turn of chat.turns) {
-    lines.push(`## ${t('bot.export.you')}`, '', turn.user.trim(), '')
+    lines.push(`## ${t('bot.export.you')}`, '', messageMarkdown(turn.user), '')
     lines.push(
       `## ${agentName(turn.agentId)}`,
       '',
-      turn.assistant.trim() || t('bot.export.noReply'),
+      messageMarkdown(turn.assistant) || t('bot.export.noReply'),
       '',
     )
   }

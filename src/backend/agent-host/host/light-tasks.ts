@@ -1,8 +1,8 @@
 // The small tasks Kettu asks an agent on its own account, in a hidden session: commit messages,
 // pull request drafts, workflows, problem reports, thought translations and pages' questions.
 
-import type { HostParams, HostResult } from '@shared/agent-host'
-import { harnessOf, type HarnessId } from '@shared/agents'
+import type { HostParams, HostResult, AgentOptions } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
 import { redactLogText } from '@shared/log/process-log'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
@@ -28,33 +28,36 @@ import {
   THOUGHT_TRANSLATION_ERROR_KEYS,
   type LightAgentCandidateInfo,
   type LightTarget,
+  MARKET_LISTING_ERROR_KEYS,
+  LISTING_TRANSLATION_ERROR_KEYS,
+  type HiddenLightErrorKeys,
 } from '../small-model/light-model'
 import { logText } from '../localized-error'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { writePullRequestDraft } from '../small-model/pull-request-draft'
 import { reportDraftPrompt, writeReportDraft } from '../small-model/report-draft'
-import { runThoughtTranslationWithFallback } from '../small-model/thought-translation'
+import {
+  runThoughtTranslationWithFallback,
+  listingTranslationPrompt,
+  translationFailureLog,
+} from '../small-model/thought-translation'
 import { writePlannedWorkflow } from '../workflow/planner'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
 import { hasUsableBoundProvider } from '@shared/agent-providers'
-import type { AgentOptions } from '@shared/agent-host'
 import { mergeProviderToolOptions } from '../providers/tool-options'
-
-/** The harnesses whose connection answers a page's question in a session with no tools at all. */
-const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
+import { QUESTION_HARNESSES } from './helpers'
+import { writeListing } from '../marketplace/listing-writer'
 
 export class HostLightTasks {
-  private readonly inFlightThoughtTranslations = new Map<
-    string,
-    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
-  >()
-
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'git' | 'providers' | 'workflows'>,
+    private readonly parts: Pick<
+      HostParts,
+      'agents' | 'git' | 'mcpRouter' | 'providers' | 'workflows'
+    >,
   ) {}
 
   /**
@@ -72,7 +75,7 @@ export class HostLightTasks {
    * The agent Kettu asks on its own account about `project`, null for No project: the agent new
    * sessions start with, else the one its latest session used; null when it is gone or off.
    */
-  private preferredAgent(project: string | null): AgentId | null {
+  preferredAgent(project: string | null): AgentId | null {
     let agentId = this.core.settings.defaultAgent
     if (agentId === null) {
       const sessions =
@@ -90,7 +93,7 @@ export class HostLightTasks {
   }
 
   /** Ordered fallback candidates for a project: extra hints, latest session agent, then host agents. */
-  private lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
+  lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
     const ordered: AgentId[] = []
     if (extra) {
       for (const id of extra) {
@@ -115,12 +118,12 @@ export class HostLightTasks {
   }
 
   /**
-   * Returns `AgentOptions` for session tools and `sessions.toolCatalog`, combining cached native
-   * options with routable bound Model API provider models while hiding disabled/signed-out
-   * official sources.
+   * Returns `AgentOptions` for session tools, routine tools, and `sessions.toolCatalog`,
+   * combining cached native options with routable bound Model API provider models while hiding
+   * disabled/signed-out official sources.
    */
   toolAgentOptions(agentId: AgentId): AgentOptions | null {
-    const cached = this.parts.agents.agentOptions.get(agentId)
+    const cached = this.parts.agents.agentOptions.withConfig(agentId)
     if (!this.parts.providers.agentProviders) return cached
     const status = this.core.agents.has(agentId) ? this.core.agents.status(agentId) : null
     return mergeProviderToolOptions({
@@ -133,7 +136,7 @@ export class HostLightTasks {
   }
 
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
-  private runLightWithProvider<T>(
+  runLightWithProvider<T>(
     target: LightTarget,
     preferredAgentId: AgentId | null,
     preferredProvider: { providerId: string; model?: string | null } | null,
@@ -202,6 +205,52 @@ export class HostLightTasks {
         `${agent}: could not write a commit message: ${logText(cause)}`,
       )
       throw new HostError('agent_error', t('git.commitMessageFailed', { agent, reason }))
+    }
+  }
+
+  /** The publish page's listing text, written by the lightweight model from the folder's files. */
+  async writeListingText(
+    request: HostParams<'market.writeListing'>,
+  ): Promise<HostResult<'market.writeListing'>> {
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    try {
+      const { value } = await runHiddenLightTask({
+        setting: this.core.settings.lightModel,
+        preferredAgentId: this.preferredAgent(null),
+        candidates: this.lightCandidates(null),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.core.agents.ensureReady(agentId),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+        run: async (runtime, target) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(target, null, null, (providerLaunch) =>
+            writeListing(runtime, {
+              dir,
+              request,
+              model: target.model,
+              log: (line) => this.core.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      return value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, MARKET_LISTING_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.core.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.core.diagnostics.log('warn', `${agent}: could not write listing text: ${logText(cause)}`)
+      throw new HostError('agent_error', t('marketPublish.writeFailed', { agent, reason }))
     }
   }
 
@@ -427,7 +476,7 @@ export class HostLightTasks {
   /**
    * Translates a displayed thinking summary for a session using the dedicated thinking translation
    * model (or falling back to the lightweight task model) without modifying the stored thread
-   * entry. Concurrent identical requests share one run.
+   * entry. Concurrent identical requests share one run, and an automatic one runs only once.
    */
   translateThought(
     params: HostParams<'sessions.translateThought'>,
@@ -437,16 +486,9 @@ export class HostLightTasks {
     }
     const digest = createHash('sha256').update(params.text).digest('hex')
     const key = `${params.sessionId}\0${params.entryId}\0${params.language}\0${digest}`
-    const existing = this.inFlightThoughtTranslations.get(key)
-    if (existing) return existing
-
-    const run = this.runThoughtTranslation(params).finally(() => {
-      if (this.inFlightThoughtTranslations.get(key) === run) {
-        this.inFlightThoughtTranslations.delete(key)
-      }
-    })
-    this.inFlightThoughtTranslations.set(key, run)
-    return run
+    return this.parts.mcpRouter.thoughtTranslations.run(key, params.auto === true, () =>
+      this.runThoughtTranslation(params),
+    )
   }
 
   private async runThoughtTranslation(
@@ -500,25 +542,131 @@ export class HostLightTasks {
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
       }
     } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          'agent_error',
-          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
-            this.core.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.core.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.core.diagnostics.log(
-        'warn',
-        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
-      )
-      throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
+      throw this.translationFailure(error, {
+        what: 'a thinking summary',
+        text: params.text,
+        activeAgentId,
+        keys: THOUGHT_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.translateFailed',
+        targetCode: params.auto ? 'unavailable' : 'agent_error',
+      })
     }
+  }
+
+  /**
+   * Translates a Marketplace listing's description into `language` with the lightweight model,
+   * for its page only: nothing is stored. Concurrent identical requests share one run.
+   */
+  translateListing(
+    params: HostParams<'market.translateListing'>,
+  ): Promise<{ translation: string }> {
+    const digest = createHash('sha256').update(params.text).digest('hex')
+    const key = `listing\0${params.language}\0${digest}`
+    const existing = this.parts.mcpRouter.inFlightListingTranslations.get(key)
+    if (existing) return existing
+    const run = this.runListingTranslation(params).finally(() => {
+      if (this.parts.mcpRouter.inFlightListingTranslations.get(key) === run) {
+        this.parts.mcpRouter.inFlightListingTranslations.delete(key)
+      }
+    })
+    this.parts.mcpRouter.inFlightListingTranslations.set(key, run)
+    return run
+  }
+
+  private async runListingTranslation(
+    params: HostParams<'market.translateListing'>,
+  ): Promise<{ translation: string }> {
+    const preferred = this.preferredAgent(null)
+    const lightAgents = this.core.sessions.lightAgents()
+    const anchorAgent = preferred ?? lightAgents[0]?.agentId ?? null
+    if (anchorAgent === null) {
+      throw this.translationFailure(new HiddenLightTargetError('no-agent'), {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId: null,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
+    }
+    const override =
+      this.core.settings.thinkingTranslationModel ??
+      DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideInfo =
+      override.mode === 'pinned' ? this.inspectLightAgent(override.agentId) : null
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    let activeAgentId: AgentId | null = null
+    try {
+      const result = await runThoughtTranslationWithFallback({
+        lightModel: this.core.settings.lightModel,
+        thinkingTranslationModel: override,
+        thinkingTranslationAgentAvailable:
+          overrideInfo !== null && overrideInfo.usable && supportsHiddenCandidate(overrideInfo),
+        sessionAgentId: anchorAgent,
+        sessionAgentAvailable: this.inspectLightAgent(anchorAgent)?.usable ?? false,
+        sessionModel: null,
+        preferredAgentId: preferred,
+        fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
+        fallbackCandidates: this.lightCandidates(null, [
+          preferred,
+          ...lightAgents.map((candidate) => candidate.agentId),
+        ]),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        dir,
+        text: params.text,
+        language: params.language,
+        prompt: listingTranslationPrompt,
+        ensureReady: async (agentId) => {
+          activeAgentId = agentId
+          await mkdir(dir, { recursive: true })
+          return this.core.agents.ensureReady(agentId)
+        },
+        runWithProvider: (target, execute) =>
+          this.runLightWithProvider(target, null, null, execute),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+      })
+      return { translation: result.translation }
+    } catch (error) {
+      throw this.translationFailure(error, {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
+    }
+  }
+
+  /** Logs why a translation failed, and gives the error its caller is told. */
+  private translationFailure(
+    error: unknown,
+    input: {
+      what: string
+      text: string
+      activeAgentId: AgentId | null
+      keys: HiddenLightErrorKeys
+      failed: 'thought.translateFailed' | 'thought.listingFailed'
+      /** The code when no agent or model can translate at all. */
+      targetCode: 'agent_error' | 'unavailable'
+    },
+  ): HostError {
+    const agentName = (id: AgentId): string => this.core.agents.name(id)
+    this.core.diagnostics.log('warn', translationFailureLog(error, { ...input, agentName }))
+    if (error instanceof HostError) return error
+    if (error instanceof HiddenLightTargetError) {
+      return new HostError(
+        input.targetCode,
+        formatHiddenLightTargetError(error, input.keys, agentName),
+      )
+    }
+    const failedId =
+      error instanceof HiddenLightExecutionError ? error.agentId : input.activeAgentId
+    const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+    const agent = failedId ? agentName(failedId) : ''
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    return new HostError('agent_error', t(input.failed, { agent, reason }))
   }
 
   /** A page's question to the agent, in a hidden session with no tools in the reports' folder. */

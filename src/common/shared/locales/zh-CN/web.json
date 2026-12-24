@@ -1,8 +1,8 @@
 {
   "pair": {
     "title": "在这个浏览器里用 Kettu",
-    "intro": "在电脑上的 Kettu 里，或在已经添加到它的设备上，打开 设置 › 远程访问 › 添加设备，选“浏览器”，用这台设备的相机扫它的二维码，或者把它的链接粘贴到这里。",
-    "introHosted": "选一台登录了同一个 Kettu 账号的电脑，或输入“添加设备” / `kettu pair` 显示的 8 位配对码或链接。",
+    "intro": "在电脑上的 Kettu 里，或在已经添加到它的设备上，打开 设置 › 远程控制 › 添加设备，选“浏览器”，用这台设备的相机扫它的二维码，或者把它的链接粘贴到这里。",
+    "introHosted": "选一台登录了同一个 Kettu 账号的电脑，或输入“添加设备” / `kettu pair --code` 显示的 8 位配对码或链接。",
     "introOwnService": "登录了这个账号的电脑都会显示在这里，不需要配对。",
     "introOwnRelay": "输入这台自建中继的访问密钥即可免账号发现所有在线电脑，也可以改用配对链接。",
     "linkLabel": "配对链接",
@@ -96,7 +96,7 @@
       "update_client": "这个页面比电脑上的 Kettu 旧，刷新一下页面。",
       "update_host": "电脑上的 Kettu 太旧了，更新电脑上的 Kettu。",
       "failed": "配对没有完成，再试一次。",
-      "relay_off": "这个配对码只用于电脑自己的网络：它没用中继。在它的设置 › 远程访问 › 中继里选 Kettu 中继，或者在同一网络里打开“添加设备”给的浏览器链接。",
+      "relay_off": "这个配对码只用于电脑自己的网络：它没用中继。在它的设置 › 远程控制 › 中继里选 Kettu 中继，或者在同一网络里打开“添加设备”给的浏览器链接。",
       "wrong_account": "电脑登录的是另一个 Kettu 账号。在这里用电脑登录的那个账号登录。",
       "other_account": "这台电脑属于另一个 Kettu 账号，用那个账号登录后才能用。",
       "host_offline": "电脑现在不在 Kettu 中继上。看看它是否开着、Kettu 是否在运行并打开了远程访问、是否登录了你的 Kettu 账号。",
@@ -141,12 +141,21 @@
       "title": "选择无项目会话根目录",
       "description": "输入 {{host}} 上新建无项目会话默认存放工作目录的文件夹路径。"
     },
+    "folder": {
+      "title": "选择文件夹",
+      "description": "输入 {{host}} 上一个文件夹的路径。"
+    },
+    "file": {
+      "title": "选择文件",
+      "description": "输入 {{host}} 上一个文件的路径。"
+    },
     "label": "{{host}} 上的路径",
     "start": "输入完整路径，或以 ~ 开头表示你的主目录。",
     "keys": "Tab 补全名字；↑ 和 ↓ 在列表里移动，Enter 选中当前那一项。",
     "list": "这里的文件夹和文件",
     "notFolder": "这是一个文件，请选文件夹。",
     "folderNotProgram": "这是一个文件夹，请选其中的程序。",
+    "folderNotFile": "这是一个文件夹，请选其中的文件。",
     "notRunnable": "{{host}} 不能运行这个文件。",
     "noMatch": "这里没有以“{{name}}”开头的。",
     "empty": "这个文件夹里没有可选的。",
@@ -155,6 +164,7 @@
     "choose": "选择"
   },
   "notifications": {
+    "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已打开。这个页面开着时，需要你的智能体会这样找到你。",
     "openOnly": "这个页面要在浏览器里开着才有通知，放在后台标签页也行；关掉的页面收不到。",
@@ -219,6 +229,75 @@
       "used": "上次使用：{{date}}",
       "end": "退出登录",
       "endNamed": "让 {{name}} 退出登录"
+    }
+  },
+  "lock": {
+    "showPassword": "显示密码",
+    "hidePassword": "隐藏密码",
+    "screen": {
+      "title": "Kettu 已锁定",
+      "intro": "输入此浏览器的锁屏密码以重新连接并继续使用。",
+      "placeholder": "锁屏密码",
+      "unlock": "解锁",
+      "forgot": "忘记密码？清除此浏览器数据"
+    },
+    "resetDialog": {
+      "title": "清除这个浏览器里的数据？",
+      "description": "清除后，可以重新配对这个浏览器。",
+      "confirm": "清除",
+      "goesLock": "锁屏密码",
+      "goesPaired": "已配对的电脑和登录状态",
+      "goesSettings": "浏览器设置",
+      "staysHost": "你电脑上的会话和数据"
+    },
+    "settings": {
+      "setPassword": "设置密码",
+      "lockNow": "立即锁定",
+      "lockNowHint": "立即锁定 Kettu（{{shortcut}}）",
+      "change": "修改密码",
+      "turnOff": "关闭密码",
+      "autoLockName": "无操作自动锁定"
+    },
+    "timeouts": {
+      "off": "关闭",
+      "minutes": "{{count}} 分钟"
+    },
+    "fields": {
+      "currentPassword": "当前密码",
+      "currentPlaceholder": "输入当前密码",
+      "newPassword": "新密码",
+      "newPlaceholder": "至少 {{min}} 位字符",
+      "confirmPassword": "确认密码",
+      "confirmPlaceholder": "再次输入密码"
+    },
+    "dialogs": {
+      "enable": {
+        "title": "设置网页端锁屏密码",
+        "description": "加密此浏览器保存的主机连接信息，离席时可一键锁定防止他人误用，无需重新配对。",
+        "confirm": "开启锁屏"
+      },
+      "change": {
+        "title": "修改锁屏密码",
+        "description": "输入当前密码，再为此浏览器设置一个新的锁屏密码。",
+        "confirm": "保存密码"
+      },
+      "disable": {
+        "title": "关闭网页端锁屏？",
+        "description": "输入当前密码以取消此浏览器的锁屏保护。",
+        "confirm": "关闭锁屏"
+      }
+    },
+    "errors": {
+      "wrongPassword": "密码错误，请重试。",
+      "cooldown": "密码错误次数过多，请在 {{seconds}} 秒后重试。",
+      "tooShort": "密码至少需要 {{min}} 位字符。",
+      "mismatch": "两次输入的密码不一致。",
+      "failed": "操作未能完成，请重试。"
+    },
+    "toast": {
+      "enabled": "已开启网页端锁屏密码",
+      "changed": "锁屏密码已更新",
+      "disabled": "已关闭网页端锁屏密码"
     }
   }
 }

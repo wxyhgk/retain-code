@@ -21,9 +21,9 @@ import {
   withHostSettings,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
-  type HostAdminParams,
   type HostAdminResult,
   type HostInfo,
   type HostSettingsPart,
@@ -47,10 +47,16 @@ import type {
 } from '@shared/themes'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
-import { host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
-import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
+import {
+  createAgentsStore,
+  setHostAgentOrder,
+  setHostAgents,
+  useAgentsStore,
+  type AgentsStoreHook,
+} from './agents'
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
@@ -59,6 +65,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  skillProgressed,
   marketPluginsChanged,
   useMarketplaceStore,
   type MarketplaceStoreHook,
@@ -66,12 +73,18 @@ import {
 import { marketPublishedChanged } from './market-published'
 import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
+import { startingAgent } from '@shared/agent-availability'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
-import { receiveProvidersChanged } from './providers'
+import { providersHostOpened, receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
-import { receiveThemes, useThemesStore } from './themes'
+import {
+  loadLocalThemes,
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from './themes'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -88,7 +101,9 @@ export interface ScopeApi {
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
     | 'choosePublishZip'
+    | 'choosePath'
     | 'chooseAgentBinary'
+    | 'useFoundBinary'
     | 'chooseShell'
     | 'openProject'
     | 'chooseScratchRoot'
@@ -246,7 +261,11 @@ interface OtherScope {
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
   diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
   themes: UseBoundStore<StoreApi<HostThemesState>>
-  themesLoading: { active: boolean }
+  themesLoading: {
+    promise: Promise<void> | null
+    force: boolean
+    pendingForce: Promise<void> | null
+  }
   adminListeners: Set<(event: HostAdminEvent) => void>
 }
 
@@ -262,10 +281,16 @@ export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): vo
   const other = scopes.get(hostId)
   if (!other) return
   const valid = filterValidAgentStatuses<AgentStatus>(statuses)
+  const preferredOrder = other.scope.useSettingsStore.getState().settings.agentOrder
   other.scope.useAgentsStore.setState({
     byId: Object.fromEntries(valid.map((s) => [s.id, s])),
-    order: sortAgentIds(valid.map((s) => s.id)),
+    order: sortAgentIds(
+      valid.map((s) => s.id),
+      preferredOrder,
+    ),
     loaded: true,
+    loadStatus: 'loaded',
+    loadError: null,
   })
 }
 
@@ -326,28 +351,72 @@ export function subscribeHostThemes(hostId: string | null, listener: () => void)
   return other.themes.subscribe(() => listener())
 }
 
+/** Subscribes to changes in usage scan status on `hostId`, initializing its remote scope if needed. */
+export function subscribeHostUsageStatus(hostId: string | null, listener: () => void): () => void {
+  if (hostId === null) {
+    return useUsageStore.subscribe((next, prev) => {
+      if (next.status !== prev.status) listener()
+    })
+  }
+  const other = ensureScope(hostId)
+  return other.usage.subscribe(() => listener())
+}
+
 /** Loads a host's installed themes list once (deduplicating concurrent reads). */
 export async function loadHostThemes(hostId: string | null, force = false): Promise<void> {
   if (hostId === null) {
     try {
-      receiveThemes(await window.kettu.themes.get())
+      await loadLocalThemes({ force })
     } catch {
       // Local themes are already bootstrapped at startup.
     }
     return
   }
   const other = ensureScope(hostId)
-  if (other.themesLoading.active) return
   if (!force && other.themes.getState().loaded) return
-  other.themesLoading.active = true
-  try {
-    const res = await adminCall(hostId)('themes.get')
-    other.themes.setState({ installed: res.installed, loaded: true })
-  } catch {
-    // Older hosts or transient disconnects leave cached themes intact.
-  } finally {
-    other.themesLoading.active = false
+  const runRemote = (forced: boolean): Promise<void> => {
+    const run = adminCall(hostId)('themes.get', forced ? { force: true } : undefined)
+      .then((res) => {
+        other.themes.setState({ installed: res.installed, loaded: true })
+      })
+      .catch(() => {
+        // Older hosts or transient disconnects leave cached themes intact.
+      })
+      .finally(() => {
+        if (other.themesLoading.promise === run) {
+          other.themesLoading.promise = null
+          other.themesLoading.force = false
+        }
+      })
+    other.themesLoading.promise = run
+    other.themesLoading.force = forced
+    return run
   }
+  if (other.themesLoading.promise) {
+    if (!force || other.themesLoading.force) {
+      await other.themesLoading.promise
+      return
+    }
+    if (!other.themesLoading.pendingForce) {
+      const waitFor = other.themesLoading.promise
+      const followUp = waitFor
+        .catch(() => undefined)
+        .then(() => {
+          if (other.themesLoading.pendingForce === followUp) {
+            other.themesLoading.pendingForce = null
+          }
+          return runRemote(true)
+        })
+      other.themesLoading.pendingForce = followUp
+    }
+    await other.themesLoading.pendingForce
+    return
+  }
+  if (other.themesLoading.pendingForce) {
+    await other.themesLoading.pendingForce
+    return
+  }
+  await runRemote(force)
 }
 
 /** Installs or updates a Marketplace theme listing on `hostId` (local or paired remote host). */
@@ -357,9 +426,10 @@ export async function installMarketplaceThemeOnHost(
   options?: { update?: boolean; use?: boolean },
 ): Promise<ThemeMarketplaceInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.installMarketplace(listingId, options)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -386,9 +456,10 @@ export async function replaceThemeOnHost(
   token: string,
 ): Promise<ThemeInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.replace(token)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -408,8 +479,9 @@ export async function replaceThemeOnHost(
 /** Removes an installed theme by id from `hostId`. */
 export async function removeThemeOnHost(hostId: string | null, id: string): Promise<void> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     await window.kettu.themes.remove(id)
-    receiveThemes(await window.kettu.themes.get())
+    await syncLocalThemesAfterMutation(pushVersion)
     return
   }
   const other = ensureScope(hostId)
@@ -445,7 +517,7 @@ export function cachedHostSettingsStateOf(hostId: string | null): {
   return { settings: state.settings, loaded: state.loaded }
 }
 
-/** Reactive read of a target host's configured `defaultAgent` and whether it is disabled. */
+/** Reactive read of the agent a target host's settings start new sessions with, and whether it is off. */
 export function useHostDefaultAgent(hostId: string | null): {
   defaultAgent: AgentId | null
   loaded: boolean
@@ -454,7 +526,7 @@ export function useHostDefaultAgent(hostId: string | null): {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   return scope.useSettingsStore(
     useShallow((s) => {
-      const defaultAgent = s.settings.general.defaultAgent
+      const defaultAgent = startingAgent(s.settings.general)
       return {
         defaultAgent,
         loaded: s.loaded,
@@ -474,6 +546,9 @@ export function useHostNewSessionWorkspace(hostId: string | null): NewSessionWor
 
 /** One of another host's events, for its scope, if Settings has shown it. */
 export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent): void {
+  if (isHostAdminEvent(event) && event.type === 'settings.changed') {
+    setHostAgentOrder(hostId, event.settings.agentOrder ?? [])
+  }
   const other = scopes.get(hostId)
   if (!other) return
   if (isHostAdminEvent(event)) return adminEvent(other, event)
@@ -500,14 +575,15 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       if (other.scope.useMarketplaceStore.getState().terminal)
         void other.scope.useMarketplaceStore.getState().loadTerminal()
       break
+    case 'market.skillProgress':
+      skillProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
       break
     case 'market.mcpCheckChanged':
-      other.scope.useMarketplaceStore.setState((state) => ({
-        mcpChecks: { ...state.mcpChecks, [event.serverId]: event.check },
-      }))
+      other.scope.useMarketplaceStore.getState().mcpCheckChanged(event.serverId, event.check)
       break
     case 'market.mcpToolsChanged':
       other.scope.useMarketplaceStore.getState().mcpToolsChanged(event.serverId, event.changes)
@@ -543,6 +619,13 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
   if (other) void load(other)
+  providersHostOpened(hostId)
+}
+
+/** Reads another host's settings again after they could not be read. */
+export async function retryHostScope(hostId: string): Promise<void> {
+  const other = scopes.get(hostId)
+  if (other) await load(other)
 }
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
@@ -569,8 +652,10 @@ async function load(other: OtherScope): Promise<void> {
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
       (error: unknown) => {
-        // Settings shows the defaults, as before it waited, rather than wait for good.
-        scope.useSettingsStore.setState({ loaded: true })
+        // Settings says why instead of showing the defaults as what the host has.
+        if (other.part.getState().part === null) {
+          scope.useSettingsStore.setState({ loaded: true, error: errorMessage(error) })
+        }
         throw error
       },
     ),
@@ -617,7 +702,7 @@ async function load(other: OtherScope): Promise<void> {
 
 type AdminCall = <M extends HostAdminMethod>(
   method: M,
-  ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+  ...params: HostAdminArgs<M>
 ) => Promise<HostAdminResult<M>>
 
 function adminCall(hostId: string): AdminCall {
@@ -680,7 +765,11 @@ function createScope(hostId: string): OtherScope {
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
   const themes = create<HostThemesState>()(() => ({ installed: [], loaded: false }))
-  const themesLoading = { active: false }
+  const themesLoading: OtherScope['themesLoading'] = {
+    promise: null,
+    force: false,
+    pendingForce: null,
+  }
   const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const listen = <T extends HostAdminEvent['type']>(
     type: T,
@@ -733,11 +822,23 @@ function createScope(hostId: string): OtherScope {
       if (split.client) await useSettingsStore.getState().update(split.client)
     },
   }))
-  const follow = (): void =>
+  const agents = createAgentsStore(request, {
+    onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    getAgentOrder: () => settings.getState().settings.agentOrder,
+  })
+  const follow = (): void => {
+    const nextSettings = merged()
+    const hasRemoteSettings = part.getState().part !== null || pending.length > 0
     settings.setState({
-      settings: merged(),
+      settings: nextSettings,
       loaded: part.getState().part !== null || settings.getState().loaded,
+      ...(part.getState().part !== null ? { error: null } : {}),
     })
+    if (hasRemoteSettings) {
+      agents.getState().setAgentOrder(nextSettings.agentOrder)
+      setHostAgentOrder(hostId, nextSettings.agentOrder)
+    }
+  }
   part.subscribe(follow)
   useSettingsStore.subscribe((state, previous) => {
     if (state.settings !== previous.settings) follow()
@@ -831,9 +932,12 @@ function createScope(hostId: string): OtherScope {
       return failed
     },
     removeDevice: (id) => admin('remote.removeDevice', { id }),
+    disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
     retryDirect: () => done(admin('remote.retryDirect')),
+    // Where another computer listens is only shown here, never changed.
+    listenChoices: () => Promise.resolve([]),
     retryRelay: () => done(admin('remote.retryRelay')),
     measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),
@@ -867,6 +971,9 @@ function createScope(hostId: string): OtherScope {
       Promise.reject(new Error('Native folder picker is only available on the host itself')),
     openInboxDir: () =>
       Promise.reject(new Error('Opening file manager is only available on the host itself')),
+    // Only the windows of the receiving computer itself are asked.
+    pendingInboxAsks: () => Promise.resolve([]),
+    answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
     listHostPorts: () => admin('forwards.listPorts').catch(() => []),
     downloadFile: (input) => window.kettu.remote.downloadFile(input),
     downloadArchive: (input) => window.kettu.remote.downloadArchive(input),
@@ -880,6 +987,7 @@ function createScope(hostId: string): OtherScope {
     onUserForwardsChanged: (listener) =>
       listen('forwards.changed', (event) => listener(event.status)),
     onInboxChanged: (listener) => listen('inbox.changed', (event) => listener(event.status)),
+    onInboxAsks: () => () => {},
     onTransferEvent: (listener) => window.kettu.remote.onTransferEvent(listener),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }
@@ -888,14 +996,24 @@ function createScope(hostId: string): OtherScope {
     refresh: () => admin('sharing.refresh'),
     connect: (token, accountId) => admin('sharing.connect', { token, accountId }),
     remove: () => admin('sharing.remove'),
-    publish: (id, version, target, access) =>
-      admin('sharing.publish', { id, version, target, access }),
+    publish: (id, version, target, access, code) =>
+      admin('sharing.publish', {
+        id,
+        version,
+        target,
+        access,
+        ...(code ? { code } : {}),
+      }),
     update: (id, version) => admin('sharing.update', { id, version }),
-    setAccess: (id, access) => admin('sharing.setAccess', { id, access }),
+    setAccess: (id, access, code) =>
+      admin('sharing.setAccess', { id, access, ...(code ? { code } : {}) }),
+    setCode: (id, code) => admin('sharing.setCode', { id, code }),
     newCode: (id) => admin('sharing.newCode', { id }),
     openLink: (id) => admin('sharing.openLink', { id }),
     visitors: (id) => admin('sharing.visitors', { id }),
     unpublish: (id) => admin('sharing.unpublish', { id }),
+    openPage: (ref) => admin('sharing.openPage', { ref }),
+    stopPage: (ref) => admin('sharing.stopPage', { ref }),
     setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
     onChanged: (listener) => listen('sharing.changed', (event) => listener(event.status)),
   }
@@ -925,6 +1043,7 @@ function createScope(hostId: string): OtherScope {
         chooseMcpbFile: () => Promise.resolve(null),
         chooseExtensionFile: () => Promise.resolve(null),
         choosePublishZip: () => Promise.resolve(null),
+        choosePath: (kind, current = null) => askPath(kind, current),
         openProject: () => askPath('project', null),
         chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
         chooseAgentBinary: (harnessId: HarnessId) =>
@@ -933,6 +1052,8 @@ function createScope(hostId: string): OtherScope {
             settings.getState().settings.agents[harnessId]?.binaryPath ?? null,
             async (path) => takePart(await admin('settings.setAgentBinary', { harnessId, path })),
           ),
+        useFoundBinary: async (harnessId, path) =>
+          takePart(await admin('settings.setAgentBinary', { harnessId, path })),
         chooseShell: () =>
           askPath('shell', settings.getState().settings.terminal.shellPath ?? null, async (path) =>
             takePart(await admin('settings.setShellPath', { path })),
@@ -987,9 +1108,7 @@ function createScope(hostId: string): OtherScope {
       },
     },
     useSettingsStore: settings,
-    useAgentsStore: createAgentsStore(request, {
-      onStatuses: (statuses) => setHostAgents(hostId, statuses),
-    }),
+    useAgentsStore: agents,
     useRemoteStore: remote,
     sharing: createSharing(() => sharingApi),
     useUsageStore: usage,

@@ -17,16 +17,19 @@ import {
   type CommandWords,
   displayCommand,
   userProgramFound,
+  type AgentDefinition,
 } from '../catalog'
 import { pruneStaleCodexSpendLimits } from '../codex/account'
 import { planWindow } from '../session-updates'
 import type { AgentsFile } from '../storage'
 import type { ToolListing } from '../turns/tool-gateway'
 import type { AgentManagerDeps, AgentRuntime, RunningConfig } from './deps'
-import { rememberedJson } from './remembered'
-import { Slot } from './slot'
+import { Slot, rememberedJson } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { Harness } from './slot'
+import { pruneFabricatedAntigravityLimits } from '../vendor-usage/antigravity'
+import { restoreLimitsOwner } from './limits-owner'
 
 export class AgentRoster {
   constructor(
@@ -38,13 +41,23 @@ export class AgentRoster {
       | 'homeDir'
       | 'nodeRuntime'
       | 'platform'
+      | 'removed'
       | 'sessionRouterPath'
       | 'settings'
     >,
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      'accounts' | 'detection' | 'launch' | 'limits' | 'options' | 'signIn' | 'status' | 'versions'
+      | 'accounts'
+      | 'configWatch'
+      | 'detection'
+      | 'installs'
+      | 'launch'
+      | 'limits'
+      | 'processes'
+      | 'status'
+      | 'usageLimits'
+      | 'versions'
     >,
   ) {}
 
@@ -85,6 +98,54 @@ export class AgentRoster {
     return removed
   }
 
+  pluginAgents(): AgentId[] {
+    return [...this.core.slots.values()].flatMap(({ id, def }) => (def.plugin ? [id] : []))
+  }
+
+  /** Whether an agent of a plugin is there and starts as `def` says. */
+  startsAs(agentId: AgentId, def: AgentDefinition): boolean {
+    const now = this.core.slots.get(agentId)?.def
+    const start = ({ launch, launchEnv }: AgentDefinition) => JSON.stringify([launch, launchEnv])
+    return now !== undefined && start(now) === start(def)
+  }
+
+  /**
+   * Adds an agent a plugin brings, at once, or gives the one there its new name and icon; what it
+   * answers with waits until its program was looked for, which takes the user's environment.
+   */
+  async addPluginAgent(agentId: AgentId, def: AgentDefinition): Promise<AgentStatus> {
+    const there = this.core.slots.get(agentId)
+    if (there) {
+      const renamed = JSON.stringify(there.def) !== JSON.stringify(def)
+      there.h.def = def
+      if (renamed) this.parts.status.emit(there)
+    } else {
+      const h = new Harness(def, agentId)
+      this.core.harnesses.set(agentId, h)
+      this.core.slots.set(agentId, new Slot(agentId, h, null))
+    }
+    // Before the first detection it is looked for with the others; after, on its own.
+    if (this.parts.detection.detected) {
+      await this.parts.detection.detected
+      const { h } = this.core.slot(agentId)
+      if (!h.detection) await (h.detecting ?? this.parts.detection.detect(h))
+    }
+    return this.parts.status.status(agentId)
+  }
+
+  /** Stops an agent a plugin brought and takes it off the list. */
+  async removePluginAgent(agentId: AgentId): Promise<void> {
+    const slot = this.core.slots.get(agentId)
+    if (!slot?.def.plugin) return
+    await slot.h.detecting?.catch(() => {})
+    if (this.core.slots.get(agentId) !== slot) return
+    this.core.slots.delete(agentId)
+    this.core.harnesses.delete(agentId)
+    await this.parts.processes.stopProcess(slot)
+    this.deps.removed?.(agentId)
+    void this.parts.installs.pluginTrees?.stopped(agentId)
+  }
+
   mcpServersByName(agentId: AgentId): boolean {
     return this.core.slots.get(agentId)?.def.mcpServersByName ?? false
   }
@@ -115,7 +176,12 @@ export class AgentRoster {
       }
       if (
         slot.def.id === 'claude-code' &&
-        (slot.signIn === 'required' || slot.account === null || slot.account.kind === 'none')
+        (slot.signIn === 'required' ||
+          slot.account === null ||
+          slot.account.kind === 'none' ||
+          (slot.account.kind === 'account' &&
+            !slot.claudeTokenIdentityAuthoritative &&
+            (slot.account.email !== null || slot.account.tier !== undefined)))
       ) {
         configuredChecks.push(this.parts.accounts.syncClaudeConfiguredAccount(slot))
       } else if (
@@ -130,7 +196,7 @@ export class AgentRoster {
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
-    void this.parts.options.refreshStaleConfigOptions()
+    void this.parts.configWatch.refreshStaleConfigOptions()
     return this.parts.status.statuses()
   }
 
@@ -271,28 +337,43 @@ export class AgentRoster {
       const slot = this.core.slots.get(agentId)
       if (!slot || !entry) continue
       slot.account = entry.account
+      slot.claudeTokenIdentityAuthoritative = false
+      slot.claudeAuthStatusOAuthToken = false
       // Drop persisted limits for harnesses that do not read plan limits, agents whose official
       // source is disabled, and any window an earlier run kept under one of Claude Code's other
       // names.
       const officialDisabled = this.parts.limits.isOfficialDisabled(agentId)
       const keptRaw =
-        !officialDisabled && this.parts.limits.hasLimits(agentId)
+        !officialDisabled && this.parts.usageLimits.hasLimits(agentId)
           ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
           : []
-      const kept = slot.def.id === 'codex' ? pruneStaleCodexSpendLimits(keptRaw) : keptRaw
+      const kept =
+        slot.def.id === 'codex'
+          ? pruneStaleCodexSpendLimits(keptRaw)
+          : slot.def.id === 'antigravity'
+            ? pruneFabricatedAntigravityLimits(keptRaw)
+            : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
       if (slot.def.id === 'antigravity' && kept.length > 0) {
         // Carry over the latest persisted reading timestamp so app restarts honor the cooldown.
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
       }
-      slot.balances = []
+      const keptBalances =
+        !officialDisabled && this.parts.usageLimits.hasLimits(agentId) ? (entry.balances ?? []) : []
+      if (keptBalances.length !== (entry.balances?.length ?? 0)) pruned = true
+      slot.balances = keptBalances
       this.parts.limits.resetCodexCreditsTracking(slot)
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
+      if (this.parts.usageLimits.sharesAntigravitySignIn(slot)) {
+        slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
+      }
+      restoreLimitsOwner(slot, entry.limitsOwner)
+      if (slot.limits.size !== kept.length) pruned = true
       slot.remembered = rememberedJson(slot, officialDisabled)
-      if (slot.def.id === 'antigravity') this.parts.signIn.decideSignIn(slot)
+      if (slot.def.id === 'antigravity') this.parts.usageLimits.decideSignIn(slot)
       this.parts.status.emit(slot)
     }
     if (pruned) this.parts.status.remember()

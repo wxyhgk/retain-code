@@ -43,10 +43,12 @@ import {
 import { installedTerminalApps } from '../marketplace/mcp-terminal-apps'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from '../marketplace/mcp-tools'
 import type { RouterCaller } from '../mcp-router/router'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
+import { missingSecrets } from '../marketplace/plugin-keys'
+import { approveForAgent } from '../workflow/agent-approval'
 
 export class HostMcpLibrary {
   private _mcpDiscovery!: McpDiscoveryService
@@ -69,7 +71,7 @@ export class HostMcpLibrary {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'externalMcp' | 'market' | 'mcpRouter' | 'plugins' | 'settings'
+      'externalMcp' | 'market' | 'mcpRouter' | 'plugins' | 'settings' | 'workflows'
     >,
   ) {}
 
@@ -106,6 +108,7 @@ export class HostMcpLibrary {
       logs: (serverId) => this.parts.mcpRouter.mcpLogs().filter((log) => log.serverId === serverId),
       mask: (serverId) => this.parts.mcpRouter.mcpMask(serverId),
       keysSet: (serverId) => this.parts.mcpRouter.keysSet(serverId),
+      waitsFor: (server) => missingSecrets(server, this.parts.mcpRouter.marketKeys.get(server.id)),
       agents: () => this.core.agents.statuses(),
       project: async (value) => {
         const found = this.core.projects.find(value)
@@ -131,7 +134,7 @@ export class HostMcpLibrary {
         })
       },
       directSwitch: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       recorded: (sessionId, ask, restore) =>
         this.core.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.core.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
@@ -164,23 +167,34 @@ export class HostMcpLibrary {
       mcpServers: () => this.core.settings.marketplace.mcp,
       listPlugins: () => this.parts.plugins.plugins.list(),
       inspectPlugin: (source) => this.parts.plugins.plugins.inspect(source),
-      installPlugin: (token) => this.parts.plugins.plugins.install(token),
+      pluginChanges: (token) => this.parts.plugins.plugins.changes(token),
+      installPlugin: async (token) => {
+        const plugin = await this.parts.plugins.plugins.install(token)
+        await this.parts.plugins.pluginScripts.whenReady()
+        // A script stopped for crashing runs again once its folder is loaded again.
+        if (plugin.contents.script) await this.parts.plugins.pluginHost.enable(plugin.id)
+        return this.parts.plugins.plugins.view(plugin.id)
+      },
+      startPlugin: async (id) => {
+        const script = this.parts.plugins.plugins.scripts().find((item) => item.id === id)
+        if (!script) return 'no-script'
+        const trigger = script.activation[0]
+        if (trigger === undefined) return 'no-trigger'
+        await this.parts.plugins.pluginHost.activate(id, trigger)
+        return 'started'
+      },
+      pluginLogs: (id) => this.parts.plugins.pluginHost.logs(id),
+      pluginView: (id, view, params) => this.parts.plugins.pluginViews.data(id, view, params),
+      pluginAction: (id, action) => this.parts.plugins.pluginViews.run(id, action),
       discardPlugin: (token) => this.parts.plugins.plugins.discard(token),
       uninstallPlugin: (id) => this.parts.plugins.plugins.uninstall(id),
-      setPluginEnabled: async (id, enabled) => {
-        const plugin = await this.parts.plugins.plugins.setEnabled(id, enabled)
-        await this.parts.plugins.pluginScripts.whenReady()
-        if (enabled) {
-          await this.parts.plugins.pluginHost.enable(id)
-          return this.parts.plugins.plugins.view(id)
-        }
-        return plugin
-      },
+      setPluginEnabled: (id, enabled) => this.parts.plugins.pluginNative.setEnabled(id, enabled),
       setPluginToolAgents: (id, agents) => this.parts.plugins.plugins.setToolAgents(id, agents),
       listSkills: () => this.core.settings.marketplace.skills,
       builtinSkills: () => this.parts.market.marketSkills.builtinSkills().skills,
       disabledBuiltinSkills: () => this.core.settings.marketplace.disabledBuiltinSkills ?? [],
       previewLocalSkill: (folder) => this.parts.market.marketSkills.previewLocalSkill(folder),
+      releaseLocalSkill: (folder) => this.parts.market.marketSkills.releaseLocal(folder),
       addSkill: (source) => this.parts.market.marketSkills.add(source),
       putSkills: async (skills) => {
         await this.parts.settings.settingsCall({
@@ -231,8 +245,20 @@ export class HostMcpLibrary {
       },
       agents: () => this.core.agents.statuses(),
       directAccess: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
+      gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
+      approvePluginWorkflows: (call, workflowIds, version) =>
+        approveForAgent(
+          {
+            library: this.parts.workflows.workflowLibrary,
+            record: (sessionId, approved) =>
+              this.core.sessions.workflowApproved(sessionId, approved),
+          },
+          call,
+          (entry) => workflowIds.includes(entry.id),
+          { version },
+        ),
       recorded: (sessionId, ask, outcome, restore) =>
         this.core.sessions.extensionRecorded(sessionId, ask, outcome, restore),
       ask: (sessionId, ask) => this.core.sessions.extensionAsked(sessionId, ask, EXTENSION_WAIT_MS),
@@ -266,7 +292,9 @@ export class HostMcpLibrary {
         void this._mcpTerminal.rows().catch(() => {})
       },
     })
+    const settingsUnread = (): boolean => this.core.settings.unread === true
     this._mcpTerminal = new McpTerminal({
+      settingsUnread,
       dataPath: options.userDataPath,
       log,
       ledger: terminalLedgerFile(options.userDataPath, log),
@@ -323,7 +351,7 @@ export class HostMcpLibrary {
   }
 
   /** Undo on the line of an agent's MCP switches: they go back, unless one changed again since. */
-  private async undoMcp(sessionId: string, entryId: string): Promise<void> {
+  async undoMcp(sessionId: string, entryId: string): Promise<void> {
     const restore = this.core.sessions.mcpChange(sessionId, entryId)
     try {
       await this._mcpTools.undo(restore)
@@ -338,7 +366,7 @@ export class HostMcpLibrary {
   }
 
   /** Undo on an extension install or switch line: reverts unless modified externally since. */
-  private async undoExtension(sessionId: string, entryId: string): Promise<void> {
+  async undoExtension(sessionId: string, entryId: string): Promise<void> {
     const restore = this.core.sessions.extensionChange(sessionId, entryId)
     try {
       await this._extensionTools.undo(restore)
@@ -352,7 +380,7 @@ export class HostMcpLibrary {
     this.core.sessions.extensionSettled(sessionId, entryId, { kind: 'done', undone: true })
   }
 
-  private previewMcp(text: string, portId: string): McpDiscoveryRow[] {
+  previewMcp(text: string, portId: string): McpDiscoveryRow[] {
     this.mcpDrafts.delete(portId)
     const drafts = new Map(parseMcpPaste(text).map((entry) => [mcpId(), entry]))
     this.mcpDrafts.set(portId, drafts)
@@ -369,7 +397,7 @@ export class HostMcpLibrary {
     }))
   }
 
-  private async addMcp(choices: McpImportChoice[], portId: string): Promise<string[]> {
+  async addMcp(choices: McpImportChoice[], portId: string): Promise<string[]> {
     const drafts = this.mcpDrafts.get(portId)
     const selected = new Set<string>()
     const entries = choices.map(({ id, name, agents }) => {
@@ -390,7 +418,7 @@ export class HostMcpLibrary {
     return ids
   }
 
-  private async installMcp(entries: PreparedMcpImport[]): Promise<string[]> {
+  async installMcp(entries: PreparedMcpImport[]): Promise<string[]> {
     const callId = this.nextMcpInstall++
     const error = await new Promise<string | null>((resolve) => {
       this.mcpInstallCalls.set(callId, resolve)
@@ -405,7 +433,7 @@ export class HostMcpLibrary {
   }
 
   /** A takeover call, its failures told apart: a file that changed, or one Kettu cannot write. */
-  private async mcpTerminalCall<T>(run: () => Promise<T>): Promise<T> {
+  async mcpTerminalCall<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run()
     } catch (error) {

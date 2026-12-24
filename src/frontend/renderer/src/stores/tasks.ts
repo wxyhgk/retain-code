@@ -2,29 +2,92 @@
 // full view of each task a page or card has read. The host sends the full view on every change.
 
 import { create } from 'zustand'
-import type { HostParams, SessionSummary } from '@shared/agent-host'
+import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
+import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
+import {
+  appendTaskStepDraftAttachments,
+  clearTaskDrafts,
+  clearTaskDraftVersions,
+  clearTaskStepDraft,
+  getTaskStepDraft,
+  getTaskStepDraftVersion,
+  mergeTaskStepDraftAttachments,
+  removeTaskStepDraftAttachment,
+  setTaskStepDraftAttachments,
+  setTaskStepDraftError,
+  setTaskStepDraftText,
+  setTaskStepDraftVersion,
+  type ClearTaskStepDraftOptions,
+  type TaskStepDraftMap,
+  type TaskStepDraftVersionMap,
+} from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
+import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { useSessionsStore } from './sessions'
+
+export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
 interface TasksStore {
   summaries: Record<string, TaskSummary>
   views: Record<string, TaskView>
   /** The host each task runs on, null being this computer. */
   hosts: Record<string, string | null>
+  /** Unsent step composer drafts keyed by `(taskId, stepId)`. */
+  stepDrafts: TaskStepDraftMap<TaskStepAttachmentDraft>
+  /** Monotonic per-`(taskId, stepId)` text edit versions for in-flight send/retrigger guards. */
+  stepDraftVersions: TaskStepDraftVersionMap
   /** This computer's list was read. */
   loaded: boolean
+  /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
+  remoteSettled: Record<string, true>
   error: string | null
   /** Reads the tasks of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
   /** Reads one task in full, for its page. */
   read(taskId: string): Promise<TaskView>
+  /**
+   * Sends a request that answers with a task's view and takes the answer, unless the task changed
+   * or was removed meanwhile. Resolves to the view to go on with.
+   */
+  request(hostId: string | null, send: () => Promise<TaskView>): Promise<TaskView>
+  /** Takes a view the host pushed; a request's answer goes through `request`. */
   receive(view: TaskView, hostId: string | null): void
   removed(taskId: string): void
-  /** Starts a task on the host of its project. */
-  start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
+  /**
+   * Starts a task on the host of its project. `onArrived` hears of a start that failed for want of
+   * an answer and had arrived.
+   */
+  start(
+    params: HostParams<'tasks.start'>,
+    hostId: string | null,
+    onArrived?: () => void,
+  ): Promise<TaskView>
+  setStepDraftText(taskId: string, stepId: string, text: string): void
+  setStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    attachments: readonly TaskStepAttachmentDraft[],
+  ): void
+  mergeStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    updated: readonly TaskStepAttachmentDraft[],
+  ): void
+  appendStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    incoming: readonly TaskStepAttachmentDraft[],
+    maxAttachments: number,
+  ): readonly TaskStepAttachmentDraft[]
+  removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
+  setStepDraftError(taskId: string, stepId: string, error: string | null): void
+  clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
 }
 
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
@@ -41,6 +104,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.pinnedAt !== b.pinnedAt ||
     a.archivedAt !== b.archivedAt ||
     a.unread !== b.unread ||
+    a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
     a.steps.length !== b.steps.length ||
     a.agents.length !== b.agents.length
@@ -84,41 +148,124 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   return true
 }
 
+let nextStepDraftTextVersion = 1
+
+interface PendingRequest {
+  hostId: string | null
+  /** The views when it was sent: one that differs since arrived while it was pending. */
+  before: Record<string, TaskView>
+  /** The tasks removed since. */
+  removed: Set<string>
+  /** The connection to its host ended since. */
+  closed: boolean
+}
+
+/** Requests in flight, so one that answers after a task was removed does not bring it back. */
+const pendingRequests = new Set<PendingRequest>()
+
+function trackRequest(hostId: string | null): PendingRequest {
+  const { views } = useTasksStore.getState()
+  const pending = { hostId, before: views, removed: new Set<string>(), closed: false }
+  pendingRequests.add(pending)
+  return pending
+}
+
+/** The view of the task that arrived from the same host while the request was pending, if any. */
+function arrivedSince(
+  { views, hosts }: Pick<TasksStore, 'views' | 'hosts'>,
+  pending: PendingRequest,
+  taskId: string,
+): TaskView | undefined {
+  const current = hosts[taskId] === pending.hostId ? views[taskId] : undefined
+  return current !== pending.before[taskId] ? current : undefined
+}
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
   hosts: {},
+  stepDrafts: {},
+  stepDraftVersions: {},
   loaded: false,
+  remoteSettled: {},
   error: null,
   async load(hostId = null) {
+    const pending = trackRequest(hostId)
     try {
       const list = await hostAt(hostId, 'tasks.list', undefined)
+      if (pending.closed) return
+      const listed = new Set(list.map((summary) => summary.id))
+      const current = get()
+      const missing = Object.keys(current.hosts).filter(
+        (id) =>
+          current.hosts[id] === hostId && !listed.has(id) && !arrivedSince(current, pending, id),
+      )
+      // Deleted on the host: a request still in flight must not bring one back.
+      for (const other of pendingRequests) {
+        if (other.hostId === hostId) for (const id of missing) other.removed.add(id)
+      }
       set((state) => {
         const summaries = { ...state.summaries }
+        const views = { ...state.views }
         const hosts = { ...state.hosts }
-        for (const [id, on] of Object.entries(hosts)) {
-          if (on === hostId) {
-            delete summaries[id]
-            delete hosts[id]
-          }
+        for (const id of missing) {
+          delete summaries[id]
+          delete views[id]
+          delete hosts[id]
         }
         for (const summary of list) {
+          if (pending.removed.has(summary.id)) continue
+          const arrived = arrivedSince(state, pending, summary.id)
+          if (arrived && arrived.updatedAt >= summary.updatedAt) continue
           summaries[summary.id] = summary
           hosts[summary.id] = hostId
           learnTaskHost(summary.id, hostId)
         }
         return hostId === null
-          ? { summaries, hosts, loaded: true, error: null }
-          : { summaries, hosts }
+          ? { summaries, views, hosts, loaded: true, error: null }
+          : {
+              summaries,
+              views,
+              hosts,
+              remoteSettled: state.remoteSettled[hostId]
+                ? state.remoteSettled
+                : { ...state.remoteSettled, [hostId]: true },
+            }
       })
     } catch (error) {
-      if (hostId === null) set({ loaded: true, error: errorMessage(error) })
+      if (hostId === null) {
+        set({ loaded: true, error: errorMessage(error) })
+      } else {
+        set((state) =>
+          state.remoteSettled[hostId]
+            ? state
+            : { remoteSettled: { ...state.remoteSettled, [hostId]: true } },
+        )
+      }
+    } finally {
+      pendingRequests.delete(pending)
     }
   },
   async read(taskId) {
-    const view = await hostAt(taskHost(taskId), 'tasks.get', { taskId })
-    get().receive(view, taskHost(taskId))
-    return view
+    const hostId = taskHost(taskId)
+    return get().request(hostId, () => hostAt(hostId, 'tasks.get', { taskId }))
+  },
+  async request(hostId, send) {
+    const pending = trackRequest(hostId)
+    try {
+      const view = await send()
+      if (pending.closed || pending.removed.has(view.id)) return view
+      const arrived = arrivedSince(get(), pending, view.id)
+      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
+      // while this request was pending wins.
+      if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+      get().receive(view, hostId)
+      return view
+    } catch (error) {
+      throw tooOldForTask(error)
+    } finally {
+      pendingRequests.delete(pending)
+    }
   },
   receive(view, hostId) {
     learnTaskHost(view.id, hostId)
@@ -133,6 +280,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     })
   },
   removed(taskId) {
+    for (const pending of pendingRequests) pending.removed.add(taskId)
     set((state) => {
       const summaries = { ...state.summaries }
       const views = { ...state.views }
@@ -140,14 +288,101 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       delete summaries[taskId]
       delete views[taskId]
       delete hosts[taskId]
-      return { summaries, views, hosts }
+      const stepDrafts = clearTaskDrafts(state.stepDrafts, taskId)
+      const stepDraftVersions = clearTaskDraftVersions(state.stepDraftVersions, taskId)
+      return { summaries, views, hosts, stepDrafts, stepDraftVersions }
     })
   },
-  async start(params, hostId) {
+  async start(params, hostId, onArrived) {
     const language = params.language ?? (i18n.language || undefined)
-    const view = await hostAt(hostId, 'tasks.start', language ? { ...params, language } : params)
-    get().receive(view, hostId)
-    return view
+    const sent = language ? { ...params, language } : params
+    return sendOnce({
+      place: 'task-start',
+      hostId,
+      scope: TASK_START_SCOPE,
+      sent: [hostId, sent],
+      send: (requestId) =>
+        get().request(hostId, () => hostAt(hostId, 'tasks.start', { ...sent, requestId })),
+      onArrived,
+    })
+  },
+  setStepDraftText(taskId, stepId, text) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftText(state.stepDrafts, taskId, stepId, text)
+      if (stepDrafts === state.stepDrafts) return state
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
+    })
+  },
+  setStepDraftAttachments(taskId, stepId, attachments) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, attachments)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  mergeStepDraftAttachments(taskId, stepId, updated) {
+    set((state) => {
+      const stepDrafts = mergeTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, updated)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  appendStepDraftAttachments(taskId, stepId, incoming, maxAttachments) {
+    let overflow: readonly TaskStepAttachmentDraft[] = []
+    set((state) => {
+      const result = appendTaskStepDraftAttachments(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        incoming,
+        maxAttachments,
+      )
+      overflow = result.overflow
+      return result.drafts === state.stepDrafts ? state : { stepDrafts: result.drafts }
+    })
+    return overflow
+  },
+  removeStepDraftAttachment(taskId, stepId, attachmentId) {
+    set((state) => {
+      const stepDrafts = removeTaskStepDraftAttachment(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        attachmentId,
+      )
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  setStepDraftError(taskId, stepId, error) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftError(state.stepDrafts, taskId, stepId, error)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  clearStepDraft(taskId, stepId, options) {
+    set((state) => {
+      const currentTextVersion = getTaskStepDraftVersion(state.stepDraftVersions, taskId, stepId)
+      const resolvedOptions: ClearTaskStepDraftOptions | undefined =
+        options && options.onlyIfTextVersion !== undefined
+          ? { ...options, currentTextVersion }
+          : options
+      const prevText = getTaskStepDraft(state.stepDrafts, taskId, stepId).text
+      const stepDrafts = clearTaskStepDraft(state.stepDrafts, taskId, stepId, resolvedOptions)
+      if (stepDrafts === state.stepDrafts) return state
+      const nextText = getTaskStepDraft(stepDrafts, taskId, stepId).text
+      if (nextText === prevText) return { stepDrafts }
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
+    })
   },
 }))
 
@@ -158,6 +393,9 @@ export function tasksHostOpened(hostId: string): void {
 
 /** The connection to another host ended: its tasks leave the sidebar. */
 export function tasksHostClosed(hostId: string): void {
+  for (const pending of pendingRequests) {
+    if (pending.hostId === hostId) pending.closed = true
+  }
   useTasksStore.setState((state) => {
     const summaries = { ...state.summaries }
     const views = { ...state.views }
@@ -168,7 +406,10 @@ export function tasksHostClosed(hostId: string): void {
       delete views[id]
       delete hosts[id]
     }
-    return { summaries, views, hosts }
+    if (!(hostId in state.remoteSettled)) return { summaries, views, hosts }
+    const remoteSettled = { ...state.remoteSettled }
+    delete remoteSettled[hostId]
+    return { summaries, views, hosts, remoteSettled }
   })
 }
 
@@ -182,12 +423,35 @@ export function listedTasks(
   summaries: Record<string, TaskSummary>,
   projectPath: string | readonly string[],
 ): TaskSummary[] {
-  const matches =
-    typeof projectPath === 'string'
-      ? (task: TaskSummary) => task.projectPath === projectPath
-      : (task: TaskSummary) => projectPath.includes(task.projectPath)
+  let matches: (task: TaskSummary) => boolean
+  if (typeof projectPath === 'string') {
+    const targetKey = normalizeProjectPathKey(projectPath)
+    matches = (task) => normalizeProjectPathKey(task.projectPath) === targetKey
+  } else {
+    const targetKeys = new Set(projectPath.map(normalizeProjectPathKey))
+    matches = (task) => targetKeys.has(normalizeProjectPathKey(task.projectPath))
+  }
   return Object.values(summaries)
     .filter((task) => matches(task) && !task.pinnedAt && !task.archivedAt)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/**
+ * The tasks belonging to `project` under primary-path precedence: neither pinned nor archived,
+ * excluding tasks whose `projectPath` belongs to another project's primary path.
+ */
+export function listedProjectTasks(
+  summaries: Record<string, TaskSummary>,
+  project: Pick<Project, 'path' | 'folders'>,
+  allProjects?: readonly Pick<Project, 'path' | 'folders'>[],
+): TaskSummary[] {
+  return Object.values(summaries)
+    .filter(
+      (task) =>
+        !task.pinnedAt &&
+        !task.archivedAt &&
+        pathBelongsToProject(task.projectPath, project, allProjects),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 

@@ -116,6 +116,7 @@ const messageOf = (error: unknown): string =>
 
 function answers(url: URL): Promise<boolean> {
   return new Promise((resolve) => {
+    // eslint-disable-next-line kettu/one-way-out -- the notes' server on this computer.
     const request = http.get(url, { timeout: 2_000 }, (response) => {
       response.resume()
       resolve(response.statusCode === 200)

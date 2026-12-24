@@ -12,6 +12,8 @@ import {
   type ThreadEntry,
   type ThreadState,
   type UserContent,
+  type InterSessionKind,
+  sessionReportFrom,
 } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import type { PromptBlock } from '../connection'
@@ -21,12 +23,16 @@ import { currentLocale, t } from '../i18n'
 import { sanitizedTitle } from '../small-model/session-titles'
 import { combineReportTexts, type ToolDelivery } from '../session-tools'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { canSend } from './records'
-import { knownUsed, steerRequeueContent } from './thread-entries'
-import { busyError } from './turn-errors'
+import type { Live, Turn } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { canSend } from './agent-tasks'
+import { knownUsed } from './usage-values'
+import { steerRequeueContent } from './prompt-queue'
+import { busyError } from './notices'
+import { mayShareTurn } from './outside-turns'
+import { droppedNotice } from './bot-turn-plan'
+import { harnessOf } from '@shared/agents'
 
 export class InterSessionMessages {
   constructor(
@@ -36,15 +42,22 @@ export class InterSessionMessages {
       SessionParts,
       | 'botContext'
       | 'botCopies'
+      | 'botEntries'
+      | 'botLevels'
       | 'botSessions'
       | 'cancel'
       | 'compact'
+      | 'followedBrowser'
+      | 'outsideTurns'
       | 'plans'
       | 'prompts'
       | 'queue'
+      | 'recovery'
+      | 'refresh'
       | 'release'
       | 'removal'
       | 'startTool'
+      | 'subagents'
       | 'suggestions'
       | 'summaries'
       | 'switching'
@@ -82,16 +95,42 @@ export class InterSessionMessages {
   }
 
   /**
-   * Whether a stored user entry belongs to an inter-session follow-up or completion report rather
-   * than a human prompt or a child session's initial task prompt.
+   * Classifies a stored user entry for retry replay:
+   * - `'notification'` for passive completion reports, handoff reports, and session-attributed events
+   * - `'directive'` for inter-session follow-up instructions (e.g. `send_message`) after round 1
+   * - `false` for human prompts, Kettu event markers without a sender session, and a child's initial prompt
    */
-  isInterSessionEntry(thread: ThreadState, entry: ThreadEntry): boolean {
+  interSessionKindOfEntry(thread: ThreadState, entry: ThreadEntry): false | InterSessionKind {
     if (entry.kind !== 'user' || !entry.from) return false
-    if (entry.from.ended !== undefined) return true
-    // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
-    if (entry.from.sessionId === '' && entry.from.event !== undefined) return false
+    if (entry.from.ended !== undefined || entry.from.handoff !== undefined) return 'notification'
+    if (entry.from.event !== undefined) {
+      // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
+      return entry.from.sessionId === '' ? false : 'notification'
+    }
+    if (sessionReportFrom(entry) !== null) return 'notification'
     const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
-    return entry.id !== firstUserId
+    return entry.id === firstUserId ? false : 'directive'
+  }
+
+  /** Resolves explicit or inferred inter-session delivery semantics for a queued item. */
+  interSessionKindOfItem(item: QueuedPrompt): InterSessionKind {
+    if (item.interSessionKind) return item.interSessionKind
+    if (
+      item.from?.ended !== undefined ||
+      item.from?.handoff !== undefined ||
+      item.from?.event !== undefined ||
+      sessionReportFrom(item) !== null
+    ) {
+      return 'notification'
+    }
+    return 'directive'
+  }
+
+  /** Resolves inter-session delivery semantics for a coalesced batch. */
+  private interSessionKindOfBatch(batch: readonly QueuedPrompt[]): InterSessionKind {
+    return batch.some((item) => this.interSessionKindOfItem(item) === 'notification')
+      ? 'notification'
+      : 'directive'
   }
 
   /** Whether the running turn currently has an active context compaction entry. */
@@ -120,10 +159,14 @@ export class InterSessionMessages {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      // A message that stops the turn starts the next one; it must not join the one it stops.
+      !(live.turn.cancelRequested && live.sendNextInterSession) &&
+      live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       live.connection !== null &&
       this.parts.compact.blockingWaitingCount(live) === 0 &&
       !this.hasActiveCompaction(live) &&
+      !this.parts.botLevels.isChatAboveCeiling(live) &&
       this.deps.agents.has(live.record.agentId) &&
       !this.deps.agents.isDisabled(live.record.agentId) &&
       this.deps.agents.status(live.record.agentId).capabilities.steering
@@ -172,7 +215,7 @@ export class InterSessionMessages {
     if (!first.from?.ended) return [first]
     const batch: QueuedPrompt[] = []
     for (const item of pending) {
-      if (!item.from?.ended) break
+      if (!item.from?.ended || !mayShareTurn(live.record, first, item)) break
       batch.push(item)
     }
     return batch
@@ -191,7 +234,10 @@ export class InterSessionMessages {
   }
 
   /** Appends (or prepends) an item to the independent inter-session channel and persists it. */
-  enqueueInterSession(live: Live, item: QueuedPrompt, front = false): void {
+  enqueueInterSession(live: Live, queued: QueuedPrompt, front = false): void {
+    const item = queued.from
+      ? { ...queued, from: this.parts.botSessions.withOrigin(queued.from) }
+      : queued
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
@@ -237,6 +283,8 @@ export class InterSessionMessages {
   drainInterSessionSync(live: Live): boolean {
     if (
       this.core.stopped ||
+      this.parts.worktrees.runsHeld() ||
+      this.parts.refresh.restartHoldsTurns(live) ||
       !this.parts.switching.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch !== null ||
       this.parts.switching.hasActiveTransition(live) ||
@@ -254,8 +302,12 @@ export class InterSessionMessages {
       clearTimeout(live.interSessionTimer)
       live.interSessionTimer = null
     }
+    if (this.parts.botLevels.isChatAboveCeiling(live)) {
+      void this.parts.botLevels.capChatThenDeliver(live)
+      return false
+    }
     const batch = this.takeInterSessionBatch(live)
-    if (batch.length === 0) return false
+    if (batch.length === 0 || this.parts.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
     if (isContextWindowFull(live.thread.session.usage) && this.parts.compact.canAutoCompact(live)) {
       this.parts.compact.startAutoCompact(live, { chosenInterSession: true })
       return true
@@ -266,13 +318,16 @@ export class InterSessionMessages {
     // carrying `from.bot` for attribution must not trigger user-session mode clamping.
     const needsBotClamp =
       bot !== undefined &&
+      this.parts.outsideTurns.levelFor(live, batch[0]!) === null &&
       !(
         live.record.origin === 'bot_work' &&
         live.record.bot?.botId === bot.id &&
         this.parts.botSessions.isBotWorkReadOnly(live.id)
       )
-    const plan = needsBotClamp ? this.parts.startTool.botTurnPlan(live, bot.level) : null
-    if (needsBotClamp && plan === null) {
+    const plan = needsBotClamp
+      ? this.parts.startTool.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
+      : null
+    if (needsBotClamp ? plan === null : this.parts.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
       this.syncPendingInterSessionView(live)
@@ -281,6 +336,9 @@ export class InterSessionMessages {
         'warn',
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
+      for (const item of batch) this.parts.botSessions.noteDroppedCall(live, item)
+      const notice = droppedNotice(batch, this.deps.agents.name(live.record.agentId))
+      if (notice) void this.parts.botEntries.addBotNotice(live.id, notice)
       const started = this.drainInterSessionSync(live)
       if (!started) this.core.touch(live.id)
       return started
@@ -296,10 +354,14 @@ export class InterSessionMessages {
     live.used = true
     live.userTurn = false
     live.channelTurn = false
+    this.parts.botSessions.noteTurnOrigin(
+      live,
+      batch.map((item) => ({ ...item, own: false })),
+    )
     const now = this.core.now()
-    let lastEntryId: string | null = null
-    for (const item of batch) {
-      lastEntryId = this.parts.prompts.addPrompt(
+    const sent = batch.map((item) => ({
+      item,
+      entryId: this.parts.prompts.addPrompt(
         live,
         item.content,
         now,
@@ -310,12 +372,41 @@ export class InterSessionMessages {
         undefined,
         undefined,
         { deferTouch: true },
-      )
-    }
+      ),
+    }))
     const wireContent = this.interSessionWireContent(batch)
+    const interSessionKind = this.interSessionKindOfBatch(batch)
     this.core.persist(live)
-    this.parts.turns.startTurn(live, wireContent, now, lastEntryId, null, true)
+    this.parts.turns.startTurn(live, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
+    if (live.turn) Object.assign(live.turn, { took: [...batchIds], batch: sent })
+    this.parts.recovery.syncRunningSnapshot()
     return true
+  }
+
+  /**
+   * Waits for a steer's answer, but not for long once its turn has ended: an agent that hangs may
+   * never answer, and the delivery lock its caller holds would keep every later message queued.
+   */
+  async steerUntilTurnEnds(
+    turn: Turn,
+    sent: Promise<'injected' | 'promptRequired'>,
+  ): Promise<'injected' | 'promptRequired'> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onTurnEnded = (): void => {}
+    const abandoned = new Promise<'promptRequired'>((resolve) => {
+      onTurnEnded = () => {
+        timer = setTimeout(() => resolve('promptRequired'), this.core.timings.steerSettleMs)
+        timer.unref?.()
+      }
+    })
+    turn.ends.push(onTurnEnded)
+    try {
+      return await Promise.race([sent, abandoned])
+    } finally {
+      clearTimeout(timer)
+      const index = turn.ends.indexOf(onTurnEnded)
+      if (index >= 0) turn.ends.splice(index, 1)
+    }
   }
 
   /**
@@ -329,11 +420,15 @@ export class InterSessionMessages {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
+    const interSessionKind = this.interSessionKindOfBatch(batch)
     const resolved = await this.parts.prompts.resolveAttachments(live, wireContent)
     const botContext = this.parts.botContext.steerNeedsBotContext(live, resolved.wire)
       ? await this.parts.botContext.botMainContextFor(live.id, live.record)
       : null
+    if (!(await this.parts.outsideTurns.join(live, batch[0]!))) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
+    // A question asked while this was prepared would take the report for its answer.
+    if (this.parts.compact.blockingWaitingCount(live) > 0) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.parts.waits.emitWaitingTurnEnd(live, live.turn, this.core.now())
     }
@@ -341,16 +436,23 @@ export class InterSessionMessages {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
-    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
-      interSession: true,
-      ...(requeueContent ? { requeueContent } : {}),
-    })
+    const outcome = await this.steerUntilTurnEnds(
+      live.turn,
+      live.connection.steer(live.record.acpSessionId, steerWire, {
+        interSession: true,
+        interSessionKind,
+        ...(requeueContent ? { requeueContent } : {}),
+      }),
+    )
     if (outcome === 'promptRequired') return 'promptRequired'
     if (botContext) this.parts.botContext.botContextSent(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
     const now = this.core.now()
+    if (fromWaiting && live.turn && !live.turn.ended) {
+      this.parts.subagents.recordTurnReportEntry(live, live.turn, live.turn.entryId)
+    }
     let lastEntryId: string | null = null
     for (const item of batch) {
       const entry: ThreadEntry = {
@@ -365,14 +467,8 @@ export class InterSessionMessages {
       this.core.emit(live, [{ op: 'entry.add', entry }])
       this.parts.prompts.keepOrigin(live, entry)
       lastEntryId = entry.id
-      if (
-        live.turn &&
-        !live.turn.ended &&
-        live.record.startedBy &&
-        item.from?.sessionId === live.record.startedBy &&
-        item.from.report !== false
-      ) {
-        live.turn.reportEntryId = entry.id
+      if (live.turn && !live.turn.ended) {
+        this.parts.subagents.recordTurnReportEntry(live, live.turn, entry.id)
       }
     }
     this.parts.prompts.commitAttachments(live, resolved)
@@ -380,6 +476,11 @@ export class InterSessionMessages {
     live.interruptibleWaits.clear()
     // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
+    this.parts.botSessions.noteTurnOrigin(
+      live,
+      batch.map((item) => ({ ...item, own: false })),
+      { joins: !fromWaiting },
+    )
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
       live.turn.content = wireContent
@@ -402,17 +503,48 @@ export class InterSessionMessages {
       ...(fromWaiting
         ? {
             waitingBackground: false,
+            modelWait: null,
             turnStartedAt: now,
             turnStartUsed: knownUsed(live.thread.session.usage),
             updatedAt: now,
           }
         : live.thread.session.waitingBackground
-          ? { waitingBackground: false }
-          : {}),
+          ? { waitingBackground: false, modelWait: null }
+          : live.thread.session.modelWait
+            ? { modelWait: null }
+            : {}),
     })
+    if (live.turn && !live.turn.ended) {
+      this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })
+    }
     this.core.persist(live)
     this.core.touch(live.id)
     return 'injected'
+  }
+
+  /**
+   * Whether OMP finished its reply and holds the prompt open only for background jobs. It refuses
+   * to steer then, and only a new prompt wakes it. Other agents refuse as their turn is ending.
+   */
+  private isIdleOmpWait(live: Live): boolean {
+    return (
+      harnessOf(live.record.agentId) === 'omp' &&
+      live.thread.session.status === 'running' &&
+      live.thread.session.waitingBackground === true &&
+      live.turn !== null &&
+      !live.turn.ended &&
+      !live.turn.cancelRequested &&
+      this.parts.compact.blockingWaitingCount(live) === 0
+    )
+  }
+
+  /** Ends OMP's held prompt, whose jobs run on, so the pending inter-session items go next. */
+  private async endOmpWaitForInterSession(live: Live, item: QueuedPrompt): Promise<ToolDelivery> {
+    const turn = live.turn
+    if (turn) turn.endedFromWait = true
+    const delivery = await this.interruptForInterSession(live, item, "a session's")
+    if (turn && delivery.delivered !== 'interrupted') turn.endedFromWait = false
+    return delivery
   }
 
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
@@ -423,6 +555,7 @@ export class InterSessionMessages {
     }
     if (
       this.core.stopped ||
+      this.parts.refresh.restartHoldsTurns(live) ||
       !this.parts.switching.isLiveCurrent(live.id, live) ||
       this.parts.switching.hasActiveTransition(live) ||
       this.parts.switching.isTeardownPending(live.id) ||
@@ -447,12 +580,14 @@ export class InterSessionMessages {
     const firstBot = batch[0]?.from?.bot
     const waitsForOwnBotTurn =
       firstBot !== undefined &&
+      this.parts.outsideTurns.levelFor(live, batch[0]!) === null &&
       !(
         live.record.origin === 'bot_work' &&
         live.record.bot?.botId === firstBot.id &&
         this.parts.botSessions.isBotWorkReadOnly(live.id)
       )
     if (batch.length === 0 || waitsForOwnBotTurn) return
+    if (!this.parts.outsideTurns.mayJoin(live, batch[0]!)) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -483,6 +618,7 @@ export class InterSessionMessages {
     if (live.pendingInterSession.length === 0) return
     if (outcome === 'promptRequired') {
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
+      else if (this.isIdleOmpWait(live)) await this.endOmpWaitForInterSession(live, batch[0]!)
       return
     }
     if (canSend(live.thread.session.status) || this.canSteerInterSession(live)) {
@@ -514,7 +650,7 @@ export class InterSessionMessages {
     }
     const content: UserContent[] = [{ type: 'text', text }]
     await this.parts.removal.unarchive(sessionId)
-    const live = await this.parts.release.revive(sessionId)
+    const live = await this.parts.release.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
@@ -525,11 +661,14 @@ export class InterSessionMessages {
         t('session.startedTokens', { limit: tokenLimit.toLocaleString(currentLocale()) }),
       )
     }
-    const effectiveFrom =
+    const givenFrom =
       from ??
       (live.record.origin === 'bot_work' && live.record.bot
         ? this.parts.botCopies.botWorkFromSession(live.record.bot)
         : undefined)
+    const effectiveFrom = givenFrom && this.parts.botSessions.withOrigin(givenFrom)
+    this.parts.followedBrowser.refresh(live, givenFrom)
+    if (canSend(live.thread.session.status)) await this.parts.botLevels.capChat(sessionId)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
     if (!canSend(status) && !working) {
@@ -542,8 +681,10 @@ export class InterSessionMessages {
       canSend(status) &&
       !busyTransition &&
       !this.parts.worktrees.waitsForWorktree(live) &&
-      live.pendingInterSession.length === 0
+      live.pendingInterSession.length === 0 &&
+      !this.parts.outsideTurns.waitsForHelpers(live, { from: effectiveFrom })
     ) {
+      this.parts.botSessions.refuseUnheld(live, { from: effectiveFrom }, true)
       this.parts.prompts.sendPrompt(
         live,
         content,
@@ -552,7 +693,7 @@ export class InterSessionMessages {
         undefined,
         undefined,
         undefined,
-        true,
+        'directive',
       )
       return { delivered: 'sent' }
     }
@@ -561,6 +702,7 @@ export class InterSessionMessages {
       content,
       at: this.core.now(),
       ...(effectiveFrom ? { from: effectiveFrom } : {}),
+      interSessionKind: 'directive',
     }
     if (canSend(status) && !this.parts.worktrees.waitsForWorktree(live)) {
       this.enqueueInterSession(live, item, now)
@@ -571,7 +713,7 @@ export class InterSessionMessages {
       return { delivered: 'queued' }
     }
     // Working session: try direct steering on the independent inter-session channel first.
-    if (this.canSteerInterSession(live)) {
+    if (this.canSteerInterSession(live) && this.parts.outsideTurns.mayJoin(live, item)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
@@ -592,6 +734,13 @@ export class InterSessionMessages {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
         if (!stillPending) return { delivered: 'sent' }
+      }
+      if (
+        outcome === 'promptRequired' &&
+        this.isIdleOmpWait(live) &&
+        live.pendingInterSession.some((pending) => pending.id === item.id)
+      ) {
+        return this.endOmpWaitForInterSession(live, item)
       }
       if (!now) {
         return { delivered: 'queued' }
@@ -643,6 +792,10 @@ export class InterSessionMessages {
     label: "a session's" | "a Bot's",
     priorReason?: string,
   ): Promise<ToolDelivery> {
+    // Stopping the turn would take the question from the user, which no plugin may answer.
+    if (item.from?.plugin && this.parts.compact.blockingWaitingCount(live) > 0) {
+      return { delivered: 'queued', reason: "it waits for the user's answer" }
+    }
     if (!live.turn || live.turn.ended) {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
@@ -705,7 +858,11 @@ export class InterSessionMessages {
     if (!canSend(status) && !working) {
       throw busyError(status, this.parts.summaries.sessionErrorForTool(live.record, live))
     }
-    const plan = this.parts.startTool.botTurnPlan(live, bot.level)
+    const plan = this.parts.startTool.botTurnPlan(
+      live,
+      bot.level,
+      this.parts.botSessions.isFromOutside(from),
+    )
     if (plan === null) {
       throw new HostError(
         'restricted',
@@ -719,6 +876,7 @@ export class InterSessionMessages {
       content: [{ type: 'text', text }],
       at: this.core.now(),
       from,
+      interSessionKind: 'directive',
     }
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh

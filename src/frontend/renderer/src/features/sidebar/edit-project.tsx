@@ -1,9 +1,8 @@
-import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
   Folder01Icon,
   FolderAddIcon,
-  FolderMinusIcon,
   GitBranchIcon,
   PlusSignIcon,
   RefreshIcon,
@@ -16,6 +15,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
@@ -39,6 +39,7 @@ import {
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { carryActiveNewSessionDraftToProject } from '@renderer/features/session/new-session/draft-transfer'
 import { chooseNewSessionProject, useViewStore } from '@renderer/stores/view'
+import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import {
   availableSuggestedFolders,
   buildProjectUpdatePatch,
@@ -50,11 +51,13 @@ import {
   type FolderValidationError,
 } from './edit-project-model'
 import { EditProjectMcpSection } from './edit-project-mcp'
+import { useProjectWorktreeSettings } from './project-menu-model'
 import { ProjectIconPicker } from './project-icon-picker'
 
 /**
- * Edits a sidebar project's display name, icon, discovered repositories, added source folders,
- * and `.code-workspace` external folder suggestions in one dialog.
+ * Project settings: a sidebar project's display name, icon, discovered repositories, added source
+ * folders, `.code-workspace` external folder suggestions and MCP in one dialog, and the way to its
+ * worktree settings.
  */
 export function EditProjectDialog({
   project,
@@ -67,14 +70,29 @@ export function EditProjectDialog({
   onOpenChange: (open: boolean) => void
   onRequestRemove: (project: Project) => void
 }) {
+  // Worktree settings open once this dialog has closed, so its focus return cannot take theirs.
+  const afterClose = useRef<(() => void) | null>(null)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-125">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (next) return
+        const run = afterClose.current
+        afterClose.current = null
+        run?.()
+      }}
+    >
+      <DialogContent showCloseButton={false} className="flex flex-col overflow-hidden">
         {open && (
           <EditProjectForm
             key={project.path}
             project={project}
             onClose={() => onOpenChange(false)}
+            onOpenWorktreeSettings={(target) => {
+              afterClose.current = () => openWorktreeSettings(target)
+              onOpenChange(false)
+            }}
             onRequestRemove={() => {
               onOpenChange(false)
               onRequestRemove(project)
@@ -89,10 +107,12 @@ export function EditProjectDialog({
 function EditProjectForm({
   project,
   onClose,
+  onOpenWorktreeSettings,
   onRequestRemove,
 }: {
   project: Project
   onClose: () => void
+  onOpenWorktreeSettings: (project: Project) => void
   onRequestRemove: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
@@ -107,11 +127,12 @@ function EditProjectForm({
   const statusMap = useGitStore((s) => s.status)
   const hostId = hostOfPath(project.path)
   const local = hostId === null
+  const worktreeSettings = useProjectWorktreeSettings(liveProject)
   const defaultName = basename(hostPath(project.path))
+  const [opened] = useState(project)
   const [name, setName] = useState(project.name)
   const [icon, setIcon] = useState<ProjectIcon | null>(() => project.icon ?? null)
   const [folders, setFolders] = useState<string[]>(() => projectFolders(project))
-  const [initialIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
   const [ignored, setIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
   const [typingPath, setTypingPath] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
@@ -254,12 +275,11 @@ function EditProjectForm({
     setSaving(true)
     setSubmitError(null)
     try {
-      const patch = buildProjectUpdatePatch({
+      const patch = buildProjectUpdatePatch(opened, {
         name,
         folders,
         icon,
         ignoreRepositories: ignored,
-        initialIgnored,
       })
       const updated = await useProjectsStore.getState().update(project.path, patch)
       if (needsRepositorySummaries(updated)) {
@@ -319,13 +339,13 @@ function EditProjectForm({
           void save()
         }}
       >
-        <DialogHeader className="shrink-0 px-5.5 pt-5 pb-3">
+        <DialogHeader>
           <DialogTitle>{t('project.edit.title')}</DialogTitle>
         </DialogHeader>
 
         <div
           data-slot="edit-project-body"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5.5 pb-4"
+          className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-1"
         >
           <label htmlFor={`${id}-name`} className="mb-1.5 text-control font-medium text-primary">
             {t('project.edit.nameLabel')}
@@ -411,17 +431,17 @@ function EditProjectForm({
                     <span className="truncate text-control font-medium text-primary">
                       {primaryLabel}
                     </span>
-                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary">
                       {t('project.edit.primary')}
                     </span>
                     {primaryMissing && (
-                      <span className="shrink-0 text-[11px] font-medium text-danger">
+                      <span className="shrink-0 text-[calc(11px*var(--ui-scale))] font-medium text-danger">
                         {t('project.missing')}
                       </span>
                     )}
                   </div>
                   <p
-                    className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                    className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                     title={primaryDisplayPath}
                   >
                     {primarySubtitle}
@@ -446,12 +466,12 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-primary">
                           {repo.name}
                         </span>
-                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[10.5px] font-medium text-control-on">
+                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-control-on">
                           {t('project.edit.discovered')}
                         </span>
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                         title={hostPath(repo.path)}
                       >
                         {subtitle}
@@ -494,17 +514,17 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-primary">
                           {label}
                         </span>
-                        <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                        <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-warning">
                           {t('project.edit.addedFolder')}
                         </span>
                         {missing && (
-                          <span className="shrink-0 text-[11px] font-medium text-danger">
+                          <span className="shrink-0 text-[calc(11px*var(--ui-scale))] font-medium text-danger">
                             {t('project.missing')}
                           </span>
                         )}
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                         title={displayPath}
                       >
                         {subtitle}
@@ -541,12 +561,12 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-tertiary line-through">
                           {label}
                         </span>
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary">
                           {t('project.edit.ignored')}
                         </span>
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-disabled"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-disabled"
                         title={relativePath}
                       >
                         {relativePath}
@@ -668,7 +688,7 @@ function EditProjectForm({
                             {item.name}
                           </span>
                           <p
-                            className="truncate font-mono text-[11px] leading-snug text-tertiary"
+                            className="truncate font-mono text-[calc(11px*var(--ui-scale))] leading-snug text-tertiary"
                             title={displayPath}
                           >
                             {compactDisplayPath(item.path)}
@@ -703,6 +723,32 @@ function EditProjectForm({
             onClose={onClose}
           />
 
+          {worktreeSettings && (
+            <div className="mt-4.5" data-slot="edit-project-worktrees">
+              <div className="mb-1.5 text-control font-medium text-primary">
+                {t('project.edit.worktreesLabel')}
+              </div>
+              <div className="flex items-center gap-2.5 rounded-[10px] border border-border bg-card px-3 py-2.5">
+                <span className="shrink-0 text-tertiary">
+                  <Glyph icon={GitBranchIcon} size={14} />
+                </span>
+                <p className="min-w-0 flex-1 text-small leading-normal text-tertiary">
+                  {t('project.edit.worktreesHint')}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={saving || liveProject.missing}
+                  onClick={() => onOpenWorktreeSettings(liveProject)}
+                  className="h-6 shrink-0 px-2 text-small"
+                >
+                  {t('project.edit.worktreeSettings')}
+                </Button>
+              </div>
+            </div>
+          )}
+
           {(folderError || submitError) && (
             <p role="alert" className="mt-2 text-small leading-normal wrap-anywhere text-danger">
               {folderError ?? submitError}
@@ -710,28 +756,25 @@ function EditProjectForm({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-5.5 py-4 *:data-[slot=button]:h-7.5">
+        <DialogFooter>
           <Button
             type="button"
-            variant="ghost"
-            size="compact"
+            variant="outline"
+            size="md"
             disabled={saving}
             onClick={onRequestRemove}
-            className="text-danger hover:bg-destructive/10 hover:text-danger"
+            className="sm:mr-auto"
           >
-            <Glyph icon={FolderMinusIcon} size={14} />
             {t('project.edit.removeProject')}
           </Button>
-          <div className="flex items-center gap-2 *:data-[slot=button]:h-7.5">
-            <DialogClose render={<Button type="button" variant="outline" size="compact" />}>
-              {t('common:actions.cancel')}
-            </DialogClose>
-            <Button type="submit" size="compact" disabled={saving}>
-              {saving && <Spinner data-icon="inline-start" />}
-              {t('project.edit.save')}
-            </Button>
-          </div>
-        </div>
+          <DialogClose render={<Button type="button" variant="outline" size="md" />}>
+            {t('common:actions.cancel')}
+          </DialogClose>
+          <Button type="submit" size="md" disabled={saving}>
+            {saving && <Spinner data-icon="inline-start" />}
+            {t('project.edit.save')}
+          </Button>
+        </DialogFooter>
       </form>
 
       {!local && (

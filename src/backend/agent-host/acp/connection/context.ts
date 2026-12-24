@@ -14,7 +14,7 @@ import type { AcpParts } from './parts'
 
 export class AcpContext {
   /** Per-session stabilized window state for agy (avoids ACP 1M vs disk 512K ping-pong). */
-  private readonly agyWindows = new Map<
+  readonly agyWindows = new Map<
     string,
     {
       model: string | null
@@ -27,7 +27,7 @@ export class AcpContext {
     }
   >()
   /** CodeBuddy 2.188+ 通过 `usage_update._meta['codebuddy.ai/usageByCategory']` 推送的最新上下文明细缓存。 */
-  private readonly codebuddyContext = new Map<string, ContextBreakdown>()
+  readonly codebuddyContext = new Map<string, ContextBreakdown>()
   /** Reads the skills and MCP tools an agy session can load; only on agy connections. */
   private readonly estimator: AgyContextEstimator | null = null
 
@@ -44,6 +44,7 @@ export class AcpContext {
       const directCli = agyDirectCli(hooks.spec)
       const directProgram = directCli?.program
       const printArgs = directCli?.args ?? []
+      const agyHome = core.agyHomeDir()
       this.estimator =
         hooks.agyContext ??
         new AgyContextEstimator({
@@ -51,8 +52,10 @@ export class AcpContext {
           args: printArgs,
           env: hooks.home && hooks.env ? withHome(hooks.env, hooks.home, platform) : hooks.env,
           platform,
-          ...(hooks.home ? { home: hooks.home } : {}),
+          ...(agyHome ? { home: agyHome } : {}),
+          ...(hooks.agyGeminiDir ? { geminiDir: hooks.agyGeminiDir } : {}),
           ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
+          ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
         })
     }
   }

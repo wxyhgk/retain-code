@@ -3,6 +3,7 @@
 import {
   hasActiveBackgroundWork,
   isActivelyRunning,
+  showsFailure,
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
@@ -14,7 +15,7 @@ import { buildWorkflowStepRows } from './workflow-step-rows'
 /** Minimal background activity shape aggregated across sessions inside a folder. */
 export type CollapsedFolderBackground = Pick<
   StillRunning,
-  'commands' | 'subagents' | 'monitors' | 'scheduled' | 'unnamed'
+  'commands' | 'subagents' | 'monitors' | 'workflows' | 'scheduled' | 'unnamed'
 >
 
 /** Minimal session summary fields needed by collapsed folder status and visible-order helpers. */
@@ -27,6 +28,7 @@ export type CollapsedSessionSummary = Pick<
   | 'phase'
   | 'attention'
   | 'permissionCount'
+  | 'folderAsk'
   | 'interrupted'
   | 'stillRunning'
   | 'workPending'
@@ -51,6 +53,7 @@ export interface CollapsedSessionNode<
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
+  | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
 export type CollapsedFolderIndicatorKind =
   'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
@@ -87,22 +90,25 @@ function hasActiveStillRunning(still: CollapsedFolderBackground | null | undefin
     still.commands > 0 ||
     still.subagents > 0 ||
     (still.monitors ?? 0) > 0 ||
+    (still.workflows ?? 0) > 0 ||
     (still.scheduled ?? 0) > 0 ||
     still.unnamed === true
   )
 }
 
-function isFailedSummary(summary: Pick<SessionSummary, 'status' | 'attention'>): boolean {
-  return summary.attention === 'error' || summary.status === 'failed'
-}
-
 function isBackgroundRunningSummary(
   summary: Pick<
     SessionSummary,
-    'status' | 'phase' | 'attention' | 'stillRunning' | 'workPending' | 'archivedAt'
+    | 'status'
+    | 'phase'
+    | 'attention'
+    | 'manualUnread'
+    | 'stillRunning'
+    | 'workPending'
+    | 'archivedAt'
   >,
 ): boolean {
-  if (summary.archivedAt != null || isFailedSummary(summary)) return false
+  if (summary.archivedAt != null || showsFailure(summary)) return false
   return summary.workPending === true || hasActiveBackgroundWork(summary)
 }
 
@@ -126,20 +132,23 @@ export function joinCollapsedBackground(
   let commands = 0
   let subagents = 0
   let monitors = 0
+  let workflows = 0
   let scheduled = 0
   let unnamed = forceUnnamed
   for (const item of items) {
     commands += item?.commands ?? 0
     subagents += item?.subagents ?? 0
     monitors += item?.monitors ?? 0
+    workflows += item?.workflows ?? 0
     scheduled += item?.scheduled ?? 0
     if (item?.unnamed) unnamed = true
   }
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }
@@ -157,10 +166,11 @@ export function classifyCollapsedFolderSession(
   // Bot work sessions are read-only for users; their own permission prompts are handled by the Bot
   // and count as running rather than waiting for user approval on the project folder.
   if (
-    summary.origin !== 'bot_work' &&
-    (ownPermissionCount > 0 ||
-      summary.attention === 'permission' ||
-      summary.status === 'awaiting_permission')
+    summary.folderAsk ||
+    (summary.origin !== 'bot_work' &&
+      (ownPermissionCount > 0 ||
+        summary.attention === 'permission' ||
+        summary.status === 'awaiting_permission'))
   ) {
     return 'waiting'
   }
@@ -181,13 +191,13 @@ export function classifyCollapsedFolderSession(
   if (isBackgroundRunningSummary(summary) || node.subagents.some(isBackgroundRunningSummary)) {
     return 'background'
   }
-  if (isFailedSummary(summary)) {
+  if (showsFailure(summary)) {
     return 'failed'
   }
   if (summary.interrupted) {
     return 'interrupted'
   }
-  if (summary.origin !== 'bot_work' && summary.attention === 'unread') {
+  if (summary.attention === 'unread') {
     return 'unread'
   }
   return null
@@ -245,10 +255,12 @@ export function collectCollapsedFolderStatus(
   let hasUnnamedBackground = false
   let hasConcurrentRunning = false
 
+  const seen = new Set<string>()
   const walk = (list: readonly CollapsedSessionNode[]) => {
     for (const node of list) {
       const { summary } = node
-      if (summary.archivedAt != null) continue
+      if (summary.archivedAt != null || seen.has(summary.id)) continue
+      seen.add(summary.id)
       const kind = classifyCollapsedFolderSession(node)
       if (kind) counts[kind]++
 
@@ -264,7 +276,7 @@ export function collectCollapsedFolderStatus(
         hasConcurrentRunning = true
       }
 
-      if (!isFailedSummary(summary)) {
+      if (!showsFailure(summary)) {
         if (hasActiveStillRunning(summary.stillRunning)) {
           backgroundItems.push(summary.stillRunning)
         } else if (hasActiveBackgroundWork(summary) || summary.workPending === true) {
@@ -272,7 +284,7 @@ export function collectCollapsedFolderStatus(
         }
       }
       for (const agent of node.subagents) {
-        if (agent.archivedAt != null || isFailedSummary(agent)) continue
+        if (agent.archivedAt != null || showsFailure(agent)) continue
         if (hasActiveStillRunning(agent.stillRunning)) {
           backgroundItems.push(agent.stillRunning)
         } else if (hasActiveBackgroundWork(agent) || agent.workPending === true) {
@@ -334,8 +346,8 @@ export interface VisibleOrderView {
   expandedParents: Readonly<Record<string, boolean>>
   hosts?: readonly (string | null)[] | null
   away?: readonly string[]
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
 }
 
 /** Pinned project or No-project folder entry in Pinned order. */
@@ -363,7 +375,6 @@ export interface VisibleOrderSources<
   TNode extends CollapsedSessionNode,
   TRow extends CollapsedSidebarRow<TNode>,
 > {
-  needsYouRows: () => readonly TRow[]
   pinnedFolders: () => readonly VisibleOrderPinnedFolder<TProject>[]
   /** The pinned sessions and tasks in Pinned order; with a host, only that host's. */
   pinnedRows: (hostId?: string | null) => readonly TRow[]
@@ -376,10 +387,10 @@ export interface VisibleOrderSources<
 }
 
 /**
- * Computes the deduplicated visible sidebar row ID order across Needs you, Pinned, and each host's
- * No project, named project groups, and projects. With host headings and `globalPins` off, each
+ * Computes the deduplicated visible sidebar row ID order across Pinned and each host's
+ * No project, named project groups, and projects. With host headings and `flat` off, each
  * host lists its own pins under its heading and there is no top-level Pinned group; with
- * `globalPins` on, all shown hosts' pins appear in the top-level Pinned group above the hosts. Any
+ * `flat` on there are no host headings and all shown hosts' pins sit above the projects. Any
  * collapsed container (Pinned, host, named project group, project folder, No-project folder,
  * parent session, or workflow task) hides all of its contents.
  */
@@ -390,13 +401,13 @@ export function collectVisibleSidebarOrder<
 >(view: VisibleOrderView, sources: VisibleOrderSources<TProject, TNode, TRow>): string[] {
   const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
-  const hasHostHeadings = hasMultiHostHeadings(view.hosts)
-  const pinsUnderHost = pinsUnderHostHeadings(view.hosts, view.globalPins)
+  const hasHostHeadings = hasMultiHostHeadings(view.hosts, view.flat)
+  const pinsUnderHost = pinsUnderHostHeadings(view.hosts, view.flat)
   const pinnedGroup = sources.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey
 
-  // A row Needs you lists is listed in its project as well; keyboard navigation visits it once.
+  // A pinned folder's rows may repeat in the host lists; keyboard navigation visits each once.
   const out: string[] = []
   const seen = new Set<string>()
   const push = (id: string) => {
@@ -416,6 +427,9 @@ export function collectVisibleSidebarOrder<
     for (const row of rows) {
       if (row.kind === 'session') {
         pushTree(row.node, open)
+      } else if (row.kind === 'bot-work') {
+        // A Bot's folded row is no session of its own: its sessions show once it opens.
+        if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)
       } else {
         push(row.id)
         if (open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)) {
@@ -438,8 +452,6 @@ export function collectVisibleSidebarOrder<
     if (folder.project) pushProjectRows(folder.project)
     else pushNoProjectRows(folder.hostId)
   }
-
-  if (view.hosts) pushRows(sources.needsYouRows(), false)
 
   if (!pinsUnderHost && !view.collapsedProjects[pinnedGroup]) {
     for (const folder of sources.pinnedFolders()) pushFolderRows(folder)
@@ -488,4 +500,166 @@ export function resolveParentRowExpansion(input: ParentRowExpansionInput): {
   const expanded = input.hasChildren && (input.userExpanded ?? autoExpand)
   const shouldLatch = input.hasChildren && autoExpand && input.userExpanded === undefined
   return { expanded, shouldLatch }
+}
+
+/**
+ * Minimal view state slice mutated when folding a single sidebar group or batch-collapsing /
+ * expanding visible groups in a scope.
+ */
+export interface SidebarCollapseState {
+  collapsedProjects: Readonly<Record<string, true>>
+  allRowsShown: Readonly<Record<string, true>>
+}
+
+export interface SidebarCollapsePatch {
+  collapsedProjects: Record<string, true>
+  allRowsShown?: Record<string, true>
+}
+
+/**
+ * Toggles a single sidebar group key in `collapsedProjects`. When folding a group, clears
+ * `allRowsShown[key]` so reopening the folder returns to the default 5 rows.
+ */
+export function toggleSidebarGroupCollapse(
+  state: SidebarCollapseState,
+  key: string,
+): SidebarCollapsePatch {
+  const collapsedProjects = { ...state.collapsedProjects }
+  if (collapsedProjects[key]) {
+    delete collapsedProjects[key]
+    return { collapsedProjects }
+  }
+  collapsedProjects[key] = true
+  if (!state.allRowsShown[key]) return { collapsedProjects }
+  const allRowsShown = { ...state.allRowsShown }
+  delete allRowsShown[key]
+  return { collapsedProjects, allRowsShown }
+}
+
+/** Visible collapsible group keys inside a sidebar scope (single-host or one host section). */
+export interface SidebarVisibleGroupsInput {
+  /** Collapse keys of projects shown in this scope (already filtered for archived / host / pins). */
+  projectKeys: readonly string[]
+  /** Collapse keys of custom project groups (`project-group:*`) in this scope. */
+  customGroupKeys: readonly string[]
+  /** Collapse keys of projects nested inside a custom group or collapsible Pinned header. */
+  nestedProjectKeys?: ReadonlySet<string>
+  /** Collapse key of the Pinned section when a collapsible Pinned header is visible in this scope. */
+  pinnedGroupKey?: string | null
+  /** Collapse key of the No project folder when visible in this scope. */
+  noProjectGroupKey?: string | null
+  /** Whether the visible No project folder sits inside the collapsible Pinned header. */
+  noProjectNestedInPinned?: boolean
+}
+
+export interface SidebarCollapsibleScope {
+  /** Every collapsible group key in this scope (used when collapsing or expanding all). */
+  allKeys: string[]
+  /**
+   * Top-level visible collapsible group keys whose open state determines whether any visible group
+   * is currently open (excludes folders hidden inside a collapsed custom group or collapsed Pinned).
+   */
+  topLevelKeys: string[]
+}
+
+/**
+ * Collects the collapsible group keys for a sidebar scope: projects, custom groups
+ * (`project-group:*`), Pinned (when rendered with its own collapsible header), and No project
+ * (when visible). Bots are intentionally excluded because Bots have their own header.
+ */
+export function collectSidebarCollapsibleScope(
+  input: SidebarVisibleGroupsInput,
+): SidebarCollapsibleScope {
+  const allKeys: string[] = []
+  const seenAll = new Set<string>()
+  const pushAll = (key: string | null | undefined) => {
+    if (!key || seenAll.has(key)) return
+    seenAll.add(key)
+    allKeys.push(key)
+  }
+
+  const topLevelKeys: string[] = []
+  const seenTop = new Set<string>()
+  const pushTop = (key: string | null | undefined) => {
+    if (!key || seenTop.has(key)) return
+    seenTop.add(key)
+    topLevelKeys.push(key)
+  }
+
+  const nested = input.nestedProjectKeys
+  if (input.pinnedGroupKey) {
+    pushAll(input.pinnedGroupKey)
+    pushTop(input.pinnedGroupKey)
+  }
+  for (const key of input.customGroupKeys) {
+    pushAll(key)
+    pushTop(key)
+  }
+  if (input.noProjectGroupKey) {
+    pushAll(input.noProjectGroupKey)
+    if (!input.noProjectNestedInPinned) pushTop(input.noProjectGroupKey)
+  }
+  for (const key of input.projectKeys) {
+    pushAll(key)
+    if (!nested?.has(key)) pushTop(key)
+  }
+
+  return { allKeys, topLevelKeys }
+}
+
+/**
+ * Returns whether at least one visible group in `scope` is currently expanded.
+ * Folders nested inside a collapsed custom group or collapsed Pinned header are represented by
+ * their parent container key in `topLevelKeys`.
+ */
+export function hasAnyOpenSidebarGroup(
+  collapsedProjects: Readonly<Record<string, true>>,
+  scope: Pick<SidebarCollapsibleScope, 'topLevelKeys'>,
+): boolean {
+  return scope.topLevelKeys.some((key) => !collapsedProjects[key])
+}
+
+/** Returns whether at least one group in `scope` is currently collapsed. */
+export function hasAnyCollapsedSidebarGroup(
+  collapsedProjects: Readonly<Record<string, true>>,
+  scope: Pick<SidebarCollapsibleScope, 'allKeys'>,
+): boolean {
+  return scope.allKeys.some((key) => Boolean(collapsedProjects[key]))
+}
+
+/**
+ * Shared state updater for collapsing or expanding every visible group in a scope.
+ * When collapsing (`collapsed === true`), clears `allRowsShown` for those keys so projects
+ * reopen at the default 5 rows. Leaves keys outside `keys` (such as Bots or other hosts) intact.
+ */
+export function setSidebarGroupsCollapsed(
+  state: SidebarCollapseState,
+  keys: readonly string[],
+  collapsed: boolean,
+): SidebarCollapsePatch | null {
+  if (keys.length === 0) return null
+  let collapsedProjects: Record<string, true> | undefined
+  let allRowsShown: Record<string, true> | undefined
+
+  for (const key of keys) {
+    if (collapsed) {
+      if (!state.collapsedProjects[key]) {
+        collapsedProjects ??= { ...state.collapsedProjects }
+        collapsedProjects[key] = true
+      }
+      if (state.allRowsShown[key]) {
+        allRowsShown ??= { ...state.allRowsShown }
+        delete allRowsShown[key]
+      }
+    } else if (state.collapsedProjects[key]) {
+      collapsedProjects ??= { ...state.collapsedProjects }
+      delete collapsedProjects[key]
+    }
+  }
+
+  if (collapsedProjects === undefined && allRowsShown === undefined) return null
+  return {
+    collapsedProjects: collapsedProjects ?? { ...state.collapsedProjects },
+    ...(allRowsShown !== undefined ? { allRowsShown } : {}),
+  }
 }

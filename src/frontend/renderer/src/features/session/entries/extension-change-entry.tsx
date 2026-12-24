@@ -213,6 +213,14 @@ function InstallRows({
   }
 
   if (install.kind === 'skill') {
+    const added = install.sourceKind === 'local' || install.sourceKind === 'github'
+    if (added && install.title !== install.name) {
+      rows.push({
+        label: t('session:extensionChange.installsAs'),
+        value: install.name,
+        mono: true,
+      })
+    }
     rows.push({
       label: t('session:extensionChange.agents'),
       value:
@@ -220,13 +228,6 @@ function InstallRows({
           ? t('session:mcpChange.everyAgent')
           : install.agents.map((id) => agentName(id, hostId)).join(', '),
     })
-    if (install.allowedTools && install.allowedTools.length > 0) {
-      rows.push({
-        label: t('session:extensionChange.allowedTools'),
-        value: install.allowedTools.join(', '),
-        mono: true,
-      })
-    }
   }
 
   if (install.kind === 'plugin') {
@@ -282,6 +283,14 @@ function InstallRows({
         value: labels.join(', '),
       })
     }
+  }
+
+  if (install.allowedTools && install.allowedTools.length > 0) {
+    rows.push({
+      label: t('session:extensionChange.allowedTools'),
+      value: install.allowedTools.join(', '),
+      mono: true,
+    })
   }
 
   const notes: string[] = []

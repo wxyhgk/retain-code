@@ -2,8 +2,13 @@
 // 4 source tabs (GitHub Repository, Local Folder/File, MCP Server, Import from Agents)
 // with automatic single/multi-package detection across plugins, themes, Skills, workflows, and MCPs.
 
-import { useState, type FormEvent } from 'react'
-import { Alert02Icon, Folder01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  Alert02Icon,
+  Folder01Icon,
+  InformationCircleIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type {
   MarketInspectGithubResult,
@@ -23,26 +28,25 @@ import {
   SettingsDialogHeader,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { releaseLocalItems } from './actions'
 import { homeShort } from './model'
-import { kettuPluginSubject, skillSubject, workflowSubject } from './tile-art'
+import { kettuPluginSubject, skillSubject, themeSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
-export type SmartAddTab = 'github' | 'local' | 'mcp' | 'import'
+const glideItems = pageGlide('.mx-inspect-row:not(:disabled)')
+
+export type SmartAddTab = 'github' | 'local' | 'mcp'
 
 export interface SmartAddDialogProps {
   open: boolean
   initialTab?: SmartAddTab
   onOpenChange: (open: boolean) => void
-  computerName: string
-  importCount: number
-  importAgentsText: string
   onInstallGithubItems: (items: MarketInspectItem[], canonicalUrl: string) => void
   onInstallLocalItems: (items: MarketInspectItem[]) => void
-  onSwitchToPublishGithub: (url: string) => void
   onOpenMcpPaste: (initialText: string) => void
-  onOpenImport: () => void
   onPickWebTheme?: () => void
   onPickWebWorkflow?: () => void
 }
@@ -77,6 +81,9 @@ function InspectItemTile({ item }: { item: MarketInspectItem }) {
       />
     )
   }
+  if (item.kind === 'avatar-pack') {
+    return <ItemTile subject={themeSubject(item.slug ?? item.name)} size="compact" />
+  }
   return (
     <ItemTile subject={{ kind: 'mcp', id: item.slug ?? item.name, brand: null }} size="compact" />
   )
@@ -106,15 +113,21 @@ function InspectRow({
     }
     if (item.kind === 'skill') return t('kind.skill')
     if (item.kind === 'workflow') return t('kind.workflow')
+    if (item.kind === 'avatar-pack') return t('kind.avatarPack')
     return t('kind.mcp')
   })()
 
   const summaryBits: string[] = []
   if (item.subpath) summaryBits.push(item.subpath)
-  else if (item.localPath) summaryBits.push(homeShort(item.localPath))
+  else if (item.localPath) summaryBits.push(homeShort(item.unpackedFrom ?? item.localPath))
 
-  if (!item.valid && item.problem) {
-    summaryBits.push(item.problem)
+  if (item.valid && item.installName) {
+    summaryBits.push(t('skills.localPreview.installsAs', { name: item.installName }))
+  }
+
+  const problem = item.valid ? null : item.problem
+  if (problem) {
+    // Shown in full under the row instead.
   } else if (item.kind === 'agent-plugin' && item.summary) {
     if (item.summary.tools) {
       summaryBits.push(t('redesign.smartAdd.summaryTools', { count: item.summary.tools }))
@@ -154,45 +167,52 @@ function InspectRow({
   }
 
   return (
-    <button
-      type="button"
-      className="mx-inspect-row"
-      data-invalid={!item.valid || undefined}
-      disabled={!selectable || !item.valid}
-      onClick={onToggle}
-    >
-      {selectable && (
-        <span
-          className="mx-chk"
-          data-checked={checked && item.valid ? 'true' : undefined}
-          aria-hidden="true"
-        >
-          {checked && item.valid && <Icon icon={Tick02Icon} size={11} />}
-        </span>
-      )}
-      <InspectItemTile item={item} />
-      <span className="mx-inspect-row__body">
-        <span className="mx-inspect-row__title">
-          <b>{item.name}</b>
-          <span className="mx-tag" data-tone={item.kind === 'agent-plugin' ? 'blue' : undefined}>
-            {kindBadge}
+    <>
+      <button
+        type="button"
+        className="mx-inspect-row"
+        data-invalid={!item.valid || undefined}
+        disabled={!selectable || !item.valid}
+        onClick={onToggle}
+      >
+        {selectable && (
+          <span
+            className="mx-chk"
+            data-checked={checked && item.valid ? 'true' : undefined}
+            aria-hidden="true"
+          >
+            {checked && item.valid && <Icon icon={Tick02Icon} size={11} />}
           </span>
-          {item.version && <span className="mx-tag mx-mono">v{item.version}</span>}
+        )}
+        <InspectItemTile item={item} />
+        <span className="mx-inspect-row__body">
+          <span className="mx-inspect-row__title">
+            <b>{item.name}</b>
+            <span className="mx-tag" data-tone={item.kind === 'agent-plugin' ? 'blue' : undefined}>
+              {kindBadge}
+            </span>
+            {item.version && <span className="mx-tag mx-mono">v{item.version}</span>}
+          </span>
+          <span className="mx-inspect-row__sub">{summaryBits.join(' · ')}</span>
         </span>
-        <span className="mx-inspect-row__sub">{summaryBits.join(' · ')}</span>
-      </span>
-      {!selectable && item.valid && (
-        <span className="mx-tag" data-tone="success">
-          {t('redesign.smartAdd.manifestValid')}
-        </span>
+        {!selectable && item.valid && (
+          <span className="mx-tag" data-tone="success">
+            {t('redesign.smartAdd.manifestValid')}
+          </span>
+        )}
+        {!item.valid && (
+          <span className="mx-tag" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            {t('redesign.smartAdd.invalid')}
+          </span>
+        )}
+      </button>
+      {problem && (
+        <p className="mx-inspect-problem" data-selectable="">
+          {problem}
+        </p>
       )}
-      {!item.valid && (
-        <span className="mx-tag" data-tone="warn">
-          <Icon icon={Alert02Icon} size={12} />
-          {t('redesign.smartAdd.invalid')}
-        </span>
-      )}
-    </button>
+    </>
   )
 }
 
@@ -209,14 +229,9 @@ export function SmartAddDialog(props: SmartAddDialogProps) {
 function SmartAddBody({
   initialTab = 'github',
   onOpenChange,
-  computerName,
-  importCount,
-  importAgentsText,
   onInstallGithubItems,
   onInstallLocalItems,
-  onSwitchToPublishGithub,
   onOpenMcpPaste,
-  onOpenImport,
   onPickWebTheme,
   onPickWebWorkflow,
 }: SmartAddDialogProps) {
@@ -236,6 +251,18 @@ function SmartAddBody({
   const [localError, setLocalError] = useState<string | null>(null)
   const [localResult, setLocalResult] = useState<MarketInspectLocalResult | null>(null)
   const [localSelected, setLocalSelected] = useState<Set<string>>(() => new Set())
+  // What the last check unpacked, until it is handed on to be installed.
+  const unpacked = useRef<readonly MarketInspectItem[]>([])
+  const live = useRef(true)
+
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+      releaseLocalItems(scope, unpacked.current)
+      unpacked.current = []
+    }
+  }, [scope])
 
   // MCP paste state
   const [mcpText, setMcpText] = useState('')
@@ -271,13 +298,20 @@ function SmartAddBody({
     setLocalError(null)
     setLocalResult(null)
     setLocalSelected(new Set())
+    releaseLocalItems(scope, unpacked.current)
+    unpacked.current = []
     try {
       const inspected = await scope.request('market.inspectLocal', { path: targetPath })
+      if (!live.current) {
+        releaseLocalItems(scope, inspected.items)
+        return
+      }
+      unpacked.current = inspected.items
       setLocalResult(inspected)
       const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
       setLocalSelected(new Set(validKeys))
       if (inspected.items.length === 0) {
-        setLocalError(t('marketplace:redesign.smartAdd.localEmpty'))
+        setLocalError(inspected.problem ?? t('marketplace:redesign.smartAdd.localEmpty'))
       }
     } catch (error) {
       setLocalError(errorMessage(error))
@@ -318,9 +352,7 @@ function SmartAddBody({
       ? githubChosenItems.length > 0
       : tab === 'local'
         ? localChosenItems.length > 0
-        : tab === 'mcp'
-          ? mcpText.trim().length > 0
-          : true
+        : mcpText.trim().length > 0
 
   const submitLabel =
     tab === 'github'
@@ -331,9 +363,7 @@ function SmartAddBody({
         ? localChosenItems.length > 0
           ? t('marketplace:redesign.smartAdd.continueCount', { count: localChosenItems.length })
           : t('marketplace:redesign.smartAdd.selectAtLeastOne')
-        : tab === 'mcp'
-          ? t('marketplace:redesign.smartAdd.parseMcp')
-          : t('marketplace:redesign.smartAdd.reviewImport')
+        : t('marketplace:redesign.smartAdd.parseMcp')
 
   const handleSubmit = () => {
     if (!canSubmit) return
@@ -343,54 +373,28 @@ function SmartAddBody({
       return
     }
     if (tab === 'local') {
+      unpacked.current = []
       close()
       onInstallLocalItems(localChosenItems)
       return
     }
-    if (tab === 'mcp') {
-      const raw = mcpText.trim()
-      close()
-      onOpenMcpPaste(raw)
-      return
-    }
+    const raw = mcpText.trim()
     close()
-    onOpenImport()
+    onOpenMcpPaste(raw)
   }
 
-  const tabs: { id: SmartAddTab; title: string; sub: string }[] = [
-    {
-      id: 'github',
-      title: t('marketplace:redesign.smartAdd.tabGithub'),
-      sub: t('marketplace:redesign.smartAdd.tabGithubSub'),
-    },
-    {
-      id: 'local',
-      title: t('marketplace:redesign.smartAdd.tabLocal'),
-      sub: t('marketplace:redesign.smartAdd.tabLocalSub'),
-    },
-    {
-      id: 'mcp',
-      title: t('marketplace:redesign.smartAdd.tabMcp'),
-      sub: t('marketplace:redesign.smartAdd.tabMcpSub'),
-    },
-    {
-      id: 'import',
-      title: t('marketplace:redesign.smartAdd.tabImport'),
-      sub:
-        importCount > 0
-          ? t('marketplace:redesign.smartAdd.tabImportFound', { count: importCount })
-          : t('marketplace:redesign.smartAdd.tabImportNone'),
-    },
+  const tabs: { id: SmartAddTab; title: string }[] = [
+    { id: 'github', title: t('marketplace:v5.add.tabGithub') },
+    { id: 'local', title: t('marketplace:v5.add.tabLocal') },
+    { id: 'mcp', title: t('marketplace:v5.add.tabMcp') },
   ]
 
   const localDesktop = !isWeb && scope.hostId === null
 
   return (
     <>
-      <SettingsDialogHeader
-        title={t('marketplace:redesign.smartAdd.title', { computer: computerName })}
-      >
-        {t('marketplace:redesign.smartAdd.subtitle')}
+      <SettingsDialogHeader title={t('marketplace:v5.add.title')}>
+        {t('marketplace:v5.add.subtitle')}
       </SettingsDialogHeader>
 
       <SettingsDialogBody className="mx-smart-add-body">
@@ -406,7 +410,6 @@ function SmartAddBody({
               onClick={() => setTab(item.id)}
             >
               <b>{item.title}</b>
-              <small>{item.sub}</small>
             </button>
           ))}
         </div>
@@ -492,7 +495,7 @@ function SmartAddBody({
                   )}
                 </div>
 
-                <div className="mx-inspect-list">
+                <div ref={glideItems} className="mx-inspect-list">
                   {githubResult.items.map((item) => (
                     <InspectRow
                       key={item.key}
@@ -505,22 +508,6 @@ function SmartAddBody({
                 </div>
               </>
             )}
-
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:redesign.smartAdd.authorBanner')}</span>
-              <SetButton
-                size="sm"
-                variant="ghost"
-                className="mx-quiet-banner__link"
-                onClick={() => {
-                  const url = githubResult?.canonicalUrl || githubInput.trim()
-                  close()
-                  onSwitchToPublishGithub(url)
-                }}
-              >
-                {t('marketplace:redesign.smartAdd.switchToPublish')}
-              </SetButton>
-            </div>
           </div>
         )}
 
@@ -629,7 +616,7 @@ function SmartAddBody({
                     )}
                   </div>
                 )}
-                <div className="mx-inspect-list">
+                <div ref={glideItems} className="mx-inspect-list">
                   {localResult.items.map((item) => (
                     <InspectRow
                       key={item.key}
@@ -665,32 +652,13 @@ function SmartAddBody({
           </div>
         )}
 
-        {tab === 'import' && (
-          <div className="mx-smart-panel">
-            <div className="mx-quiet-banner">
-              <span>
-                {importCount > 0
-                  ? importAgentsText
-                    ? t('marketplace:redesign.smartAdd.importFoundAgents', {
-                        count: importCount,
-                        agents: importAgentsText,
-                      })
-                    : t('marketplace:redesign.add.importFoundGeneric', { count: importCount })
-                  : t('marketplace:redesign.add.importNone')}
-              </span>
-              <SetButton
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  close()
-                  onOpenImport()
-                }}
-              >
-                {t('marketplace:redesign.smartAdd.reviewImport')}
-              </SetButton>
-            </div>
-          </div>
-        )}
+        <p className="mx-add-note">
+          <Icon icon={InformationCircleIcon} size={15} />
+          <span>
+            <b>{t('marketplace:v5.add.agentSkillsTitle')}</b>
+            <small>{t('marketplace:v5.add.agentSkillsBody')}</small>
+          </span>
+        </p>
       </SettingsDialogBody>
 
       <SettingsDialogFooter
@@ -703,11 +671,9 @@ function SmartAddBody({
         <DialogClose render={<SetButton size="md" variant="ghost" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        {tab !== 'import' && (
-          <SetButton size="md" variant="primary" disabled={!canSubmit} onClick={handleSubmit}>
-            {submitLabel}
-          </SetButton>
-        )}
+        <SetButton size="md" variant="primary" disabled={!canSubmit} onClick={handleSubmit}>
+          {submitLabel}
+        </SetButton>
       </SettingsDialogFooter>
     </>
   )

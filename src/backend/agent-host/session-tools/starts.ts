@@ -22,8 +22,10 @@ import {
   STARTED_MAX,
   unrankedCeiling,
   unrankedModeAllowed,
+  startedMode,
+  defaultMode,
 } from '../turns/started-mode'
-import type { StartPick } from '../turns/started-options'
+import { type StartPick, remotePickedValues } from '../turns/started-options'
 import {
   afterArg,
   agent,
@@ -41,23 +43,28 @@ import {
   title,
   visibilityArg,
   worktreeArg,
+  omitted,
+  detachArg,
+  baseBranchArg,
 } from './args'
 import type { StartedTask } from './child-slots'
-import type { SessionToolsDeps, ToolMode, ToolSession } from './deps'
-import { invalid, mapHostError, notFound, SessionToolError } from './errors'
+import { invalid, mapHostError, notFound, SessionToolError, listed, notAllowed } from './errors'
 import type { SessionToolParts } from './parts'
+import type { SessionToolsDeps, ToolMode, ToolSession } from './types'
 import {
   basenameOf,
   choicesText,
   infoOf,
-  listed,
   modeText,
   result,
   titleOf,
   worktreeText,
-} from './results'
-import { summaryToToolSession, toolAgentStatus } from './rules'
-import { remotePickedValues } from '../turns/started-options'
+  summaryToToolSession,
+} from './text'
+import { toolAgentStatus } from './status'
+import { callingPlugin, pastCeiling } from './plugin-caller'
+import type { Platform } from '@shared/platform'
+import { CROSS_PROJECT_ARTIFACT_HINT, CROSS_HOST_ARTIFACT_HINT } from './limits'
 
 export class SessionStarts {
   constructor(
@@ -74,10 +81,10 @@ export class SessionStarts {
       | 'dispatcher'
       | 'held'
       | 'info'
+      | 'isDirectUserTurn'
       | 'mode'
       | 'role'
       | 'start'
-      | 'starterRank'
     >,
     private readonly parts: Pick<
       SessionToolParts,
@@ -89,7 +96,7 @@ export class SessionStarts {
     const ownerId = this.parts.targets.ownerId(caller)
     const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
-    const value = o.title === undefined || o.title === null ? undefined : title(o)
+    const value = omitted(o.title) ? undefined : title(o)
     const asked = agent(o)
     const pick: StartPick = {
       model: option(o, 'model'),
@@ -97,17 +104,35 @@ export class SessionStarts {
       serviceTier: option(o, 'service_tier'),
     }
     const rawWantedMode = mode(o)
-    // 外部 MCP 无法接收 Kettu 内部回合完成回调，始终关闭 report 并指引外部按需查询。
-    const reported = external ? false : report(o)
+    const detach = detachArg(o)
+    const explicitReport = o.report === undefined || o.report === null ? undefined : report(o)
+    // External MCP callers cannot receive turn-end reports, and detached top-level sessions never
+    // report back to a parent; always disable reporting for both.
+    const reported = external || detach ? false : (explicitReport ?? true)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const explicitWorktreeFalse = o.worktree === false
     const repositories = repositoriesArg(o)
+    const baseBranch = baseBranchArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
     const replaces = replacesArg(o)
+
+    if (detach && explicitReport === true) {
+      throw invalid(
+        'detach: true cannot be combined with report: true; detached top-level sessions never report back.',
+      )
+    }
+    if (detach && replaces) {
+      throw invalid('detach: true cannot be combined with replaces.')
+    }
+    if (detach && external) {
+      throw notAllowed(
+        'detach: true is only allowed during a direct user prompt inside a Kettu user session, not external MCP clients.',
+      )
+    }
 
     const callerInfo = external ? null : this.deps.info(caller.sessionId)
     if (!external && !callerInfo) throw notFound(caller.sessionId)
@@ -133,10 +158,26 @@ export class SessionStarts {
       this.deps.botFolderWork?.(caller.sessionId) === true
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
+
+    if (detach) {
+      const callerOrigin = callerInfo?.origin ?? 'user'
+      if (callerOrigin !== 'user' || botMainId !== null || botFolderId !== null) {
+        throw notAllowed(
+          'detach: true is only available in regular user sessions during a direct user-prompt turn, not Bot conversations, Bot work sessions, routines, or automated tasks.',
+        )
+      }
+      if (this.deps.isDirectUserTurn?.(caller.sessionId) !== true) {
+        throw notAllowed(
+          'start_session with detach: true is only allowed during a turn started directly by a human user prompt, not an unattended, delegated, inter-session, or automated turn.',
+        )
+      }
+    }
+
     const remoteHost = await this.parts.targets.resolveRemoteHost(
       hostArg(o),
       botMainId === null && botFolderId === null,
       caller,
+      true,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat;
     // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
@@ -149,6 +190,9 @@ export class SessionStarts {
 
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
+    if (baseBranch !== undefined && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'baseBranch cannot be combined with worktree: false.')
     }
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
@@ -168,10 +212,12 @@ export class SessionStarts {
         worktree: useWorktree,
         explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
+        ...(baseBranch !== undefined ? { baseBranch } : {}),
         ...(visibility ? { visibility } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
         ...(replaces ? { replaces } : {}),
+        report: explicitReport !== false,
       })
     }
     if (retryOf) {
@@ -183,10 +229,16 @@ export class SessionStarts {
     if (visibility) {
       throw new SessionToolError('invalid', 'visibility applies only to work a Bot starts.')
     }
-    const effectiveWorktree = useWorktree || repositories !== undefined
+    if (baseBranch !== undefined && projectParam === null) {
+      throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
+    }
+    const effectiveWorktree = useWorktree || repositories !== undefined || baseBranch !== undefined
 
-    // A started session may not start another, which rules out loops across hosts; a Bot work
-    // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
+    // A started or child session may not spawn nested sub-sessions (max depth is 1), which rules
+    // out loops across hosts; only a regular user session on a direct human user-prompt turn may
+    // pass `detach: true` to create an independent top-level session with no parent/report chain.
+    // A Bot work session (or Bot-bound Routine in a project) may start only a local sub-session
+    // in that project.
     const isProjectBotRoutine =
       callerInfo?.origin === 'routine' &&
       this.deps.botIdOfSession?.(caller.sessionId) !== null &&
@@ -198,23 +250,32 @@ export class SessionStarts {
           "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
-    } else if (callerInfo && callerInfo.startedBy !== null) {
+    } else if (
+      !detach &&
+      callerInfo &&
+      (callerInfo.startedBy !== null || callerInfo.parentId !== null)
+    ) {
+      const isUserChild = callerInfo.origin === undefined || callerInfo.origin === 'user'
       throw new SessionToolError(
         'not_allowed',
-        'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
+        isUserChild
+          ? 'A child or derived session cannot start nested sub-sessions (max depth is 1). During a direct user-prompt turn, pass detach: true to start an independent top-level session instead.'
+          : 'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
       )
     }
 
-    // Check optional working concurrency and unarchived child limits.
+    // Check optional working concurrency and unarchived child limits (detached top-level sessions
+    // are not owned child sessions of the caller and bypass per-parent child limits).
     // Idle owned children named in `replaces` will be archived right after the replacement starts,
     // so exclude them from the pre-flight unarchived count only when they are actually eligible.
     const replaceableLocalIds = new Set<string>()
-    if (replaces && replaces.length > 0) {
+    if (!detach && replaces && replaces.length > 0) {
       for (const targetId of replaces) {
         const check = await this.parts.archive.checkOwnedIdleChildLocal(caller, ownerId, targetId)
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
+    // How many sessions a plugin may have is set on its page, and counted before its call gets here.
     const task: StartedTask = {
       ownerId,
       where: JSON.stringify([
@@ -226,7 +287,10 @@ export class SessionStarts {
       ]),
       prompt,
     }
-    const startSlot = await this.parts.slots.reserveStartSlot(ownerId, replaceableLocalIds, task)
+    const startSlot =
+      detach || callingPlugin(caller) !== null
+        ? null
+        : await this.parts.slots.reserveStartSlot(ownerId, replaceableLocalIds, task)
 
     if (remoteHost && remoteHost.hostId) {
       try {
@@ -240,15 +304,17 @@ export class SessionStarts {
           roleRef: named,
           worktree: effectiveWorktree,
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
           ...(replaces ? { replaces } : {}),
+          ...(detach ? { detach: true } : {}),
           report: reported,
           onStarted: (sessionId) => {
             this.parts.slots.noteStarted(sessionId, task)
-            this.parts.slots.releaseChildSlot(startSlot)
+            if (startSlot) this.parts.slots.releaseChildSlot(startSlot)
           },
         })
       } finally {
-        this.parts.slots.releaseChildSlot(startSlot)
+        if (startSlot) this.parts.slots.releaseChildSlot(startSlot)
       }
     }
 
@@ -266,8 +332,7 @@ export class SessionStarts {
           targetProjectPath = null
         } else if (this.deps.dispatcher) {
           try {
-            const targets = await this.deps.dispatcher.listTargets()
-            const local = targets[0]!
+            const local = await this.deps.dispatcher.localTarget()
             const resolved = this.deps.dispatcher.resolveProject(
               local,
               projectParam,
@@ -285,8 +350,8 @@ export class SessionStarts {
           targetProjectPath = caller.project
         } else {
           throw invalid(
-            'project is required when calling start_session from external MCP without a project ' +
-              'directory. Pass a registered project path or name from list_targets, or null for a ' +
+            'project is required when start_session is called without a project of its own. ' +
+              'Pass a registered project path or name from list_targets, or null for a ' +
               'no-project scratch session.',
           )
         }
@@ -346,10 +411,10 @@ export class SessionStarts {
           : await this.parts.picks.resolveWantedMode(
               target,
               rawWantedMode,
-              this.deps.starterRank(caller.sessionId),
-              this.parts.picks.scopeOf(caller, {
+              await this.parts.picks.standing(caller, target, {
                 projectPath: targetProjectPath === undefined ? caller.project : targetProjectPath,
               }),
+              caller,
             )
       wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
       const carried = external ? {} : this.deps.carried(caller.sessionId, target)
@@ -393,6 +458,8 @@ export class SessionStarts {
           ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
           ...(effectiveWorktree ? { worktree: true } : {}),
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
+          ...(detach ? { detach: true } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           options,
           report: reported,
@@ -410,17 +477,21 @@ export class SessionStarts {
         throw error
       }
     } finally {
-      this.parts.slots.releaseChildSlot(startSlot)
+      if (startSlot) this.parts.slots.releaseChildSlot(startSlot)
     }
     const session = this.deps.info(started)
     if (!session) throw notFound(started)
     const current = await this.deps.mode(started)
     const choices = await this.deps.choices(started)
-    const scope = this.parts.picks.scopeOf(caller, { projectPath: session.projectPath })
     const lowered = wanted !== undefined && current !== null && current.id !== wanted
     const loweredNote =
       lowered && wanted !== undefined
-        ? await this.parts.picks.loweredText(caller, target, wanted, scope)
+        ? await this.parts.picks.loweredText(
+            caller,
+            target,
+            wanted,
+            await this.parts.picks.standing(caller, target, { projectPath: session.projectPath }),
+          )
         : ''
     const held = this.deps.held(started)
     const replaced = await this.parts.archive.archiveReplacedSubsessions(
@@ -430,8 +501,16 @@ export class SessionStarts {
       started,
       null,
     )
+    const targetProject = session.projectOwner ?? session.projectPath
+    const crossProject =
+      !external &&
+      caller.project !== '' &&
+      (session.scratch === true ||
+        (targetProject !== '' &&
+          !samePath(targetProject, caller.project, process.platform as Platform)))
+    const artifactHint = crossProject ? CROSS_PROJECT_ARTIFACT_HINT : ''
     return result(
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
+      `Started ${detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
         (role && left.length > 0
           ? ` The role ${role.title} suggested ${listed(left)}, which is not available here, ` +
@@ -441,12 +520,16 @@ export class SessionStarts {
         (held
           ? ' Kettu could not set every value it starts with, so its first message waits for ' +
             'the user in that session, and no report comes until they send it.'
-          : external
-            ? ' Use get_session or read_session_history to check progress and read the reply.'
-            : '') +
-        replaced.textNote,
+          : detach
+            ? ' It runs as an independent top-level session with no parent or report link.'
+            : external
+              ? ' Use get_session or read_session_history to check progress and read the reply.'
+              : '') +
+        replaced.textNote +
+        artifactHint,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
+        ...(detach ? { detached: true } : {}),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
@@ -471,7 +554,9 @@ export class SessionStarts {
       roleRef?: string
       worktree: boolean
       repositories?: string[]
+      baseBranch?: string
       replaces?: string[]
+      detach?: boolean
       report: boolean
       onStarted?: (sessionId: string) => void
     },
@@ -536,8 +621,9 @@ export class SessionStarts {
     // Permission mode: honor explicit mode within caller ceiling and target capabilities;
     // when omitted, inherit the caller's effective permission tier (including Full access).
     let resolvedMode: ToolMode | null = null
-    const scope = this.parts.picks.scopeOf(caller, { hostId: remoteHost.hostId })
-    const starter = this.deps.starterRank(caller.sessionId)
+    const { starter, scope } = await this.parts.picks.standing(caller, chosenAgent.id, {
+      hostId: remoteHost.hostId,
+    })
     const rankedTarget = this.parts.picks.isRankedTarget(targetHarness, chosenAgent)
     const allowRemoteFull = scope === 'same-scope' && chosenAgent.offersFullAccess
     const remoteCeiling: ModeRank =
@@ -569,7 +655,7 @@ export class SessionStarts {
         if (!unrankedModeAllowed(matched.id, unrankedCap)) {
           throw new SessionToolError(
             'not_allowed',
-            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} exceeds your session's permission ceiling.`,
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
           )
         }
         options.mode = matched.id
@@ -599,15 +685,24 @@ export class SessionStarts {
         resolvedMode = { id: effective, name: modeLabel(targetHarness, effective).name }
         remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, effective) ?? 1)
       }
-    } else if (rankedTarget && starter !== null) {
-      const inherited = inheritedMode(targetHarness, remoteCeiling, {
-        allowFullAccess: allowRemoteFull,
-      })
-      options.mode = inherited
-      resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+    } else if (rankedTarget && (starter !== null || params.detach)) {
+      // A plugin's session starts as the user's own would there; an agent's, as the agent works.
+      const inherited =
+        callingPlugin(caller) === null
+          ? inheritedMode(targetHarness, remoteCeiling, { allowFullAccess: allowRemoteFull })
+          : startedMode(
+              targetHarness,
+              chosenAgent.startMode ?? defaultMode(targetHarness),
+              remoteCeiling,
+              { allowFullAccess: allowRemoteFull },
+            )
+      if (starter !== null) {
+        options.mode = inherited
+        resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      }
       remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, inherited) ?? 1)
     } else if (!rankedTarget) {
-      if (starter !== null || harnessOf(chosenAgent.id) === 'pi') {
+      if (starter !== null || harnessOf(chosenAgent.id) === 'pi' || params.detach) {
         remotePermissionMode = workflowPermissionForRank(unrankedCap)
       }
     }
@@ -638,6 +733,8 @@ export class SessionStarts {
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
         ...(params.repositories ? { repositories: params.repositories } : {}),
+        ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
+        ...(params.detach ? { detach: true } : {}),
         report: params.report,
       })
       this.parts.botMainStarts.noteStartSuccess(remoteFailureKey)
@@ -648,7 +745,7 @@ export class SessionStarts {
       mapHostError(error, { host: remoteHost })
     }
 
-    const session = summaryToToolSession(created, true, ownerId)
+    const session = summaryToToolSession(created, !params.detach, ownerId)
     const effectiveProjectName =
       resolvedProject.path === null || created.scratch
         ? null
@@ -666,18 +763,23 @@ export class SessionStarts {
       created.id,
       remoteHost,
     )
+    const artifactHint = !external && caller.project !== '' ? CROSS_HOST_ARTIFACT_HINT : ''
     const text =
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
+      `Started ${params.detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
-      (external
-        ? 'Use get_session or read_session_history to check progress and read the reply.'
-        : 'Kettu will report back when its turn ends; do not poll in a loop.') +
-      replaced.textNote
+      (params.detach
+        ? 'It runs as an independent top-level session with no parent or report link.'
+        : external
+          ? 'Use get_session or read_session_history to check progress and read the reply.'
+          : 'Kettu will report back when its turn ends; do not poll in a loop.') +
+      replaced.textNote +
+      artifactHint
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
+      ...(params.detach ? { detached: true } : {}),
       ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
       ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
     })

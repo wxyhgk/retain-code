@@ -1,4 +1,4 @@
-// Settings › Roles host section: manage custom roles (`marketplace/roles/*.md`) and copy plugin roles.
+// Settings › Roles host section: manage custom roles (`marketplace/roles/*.md`) and copy them or plugin roles.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -6,13 +6,14 @@ import {
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
+  MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
   UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { EditableKettuRole } from '@shared/agent-host'
-import { Icon } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,7 +32,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { CONFIRM, ControlError, IconAction, Pill, SetButton } from '../controls'
+import { ControlError, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
@@ -74,6 +75,7 @@ export type RolesHostState =
       status: 'ready'
       roles: EditableKettuRole[]
       rolesDir: string | null
+      occupiedSlugs?: string[]
       error: null
     }
   | {
@@ -88,6 +90,7 @@ export interface RolesViewState {
   status: 'loading' | 'ready' | 'error'
   roles: EditableKettuRole[]
   rolesDir: string | null
+  occupiedSlugs?: string[]
   error: string | null
 }
 
@@ -99,7 +102,13 @@ export function resolveRolesViewState(
 ): RolesViewState {
   if (state !== null && state.hostId === hostId) {
     return state.status === 'ready'
-      ? { status: 'ready', roles: state.roles, rolesDir: state.rolesDir, error: null }
+      ? {
+          status: 'ready',
+          roles: state.roles,
+          rolesDir: state.rolesDir,
+          ...(state.occupiedSlugs ? { occupiedSlugs: state.occupiedSlugs } : {}),
+          error: null,
+        }
       : { status: 'error', roles: [], rolesDir: null, error: state.error }
   }
   return {
@@ -152,6 +161,7 @@ export function useRolesSection(): SectionDef {
           status: 'ready',
           roles: result.roles,
           rolesDir: result.rolesDir,
+          ...(result.occupiedSlugs ? { occupiedSlugs: result.occupiedSlugs } : {}),
           error: null,
         })
         setActionError(null)
@@ -185,6 +195,7 @@ export function useRolesSection(): SectionDef {
           status: 'ready',
           roles: result.roles,
           rolesDir: result.rolesDir,
+          ...(result.occupiedSlugs ? { occupiedSlugs: result.occupiedSlugs } : {}),
           error: null,
         })
         setActionError(null)
@@ -275,18 +286,26 @@ export function useRolesSection(): SectionDef {
     icon: UserStar01Icon,
     hero,
     itemPage: (item: string) => (
-      <RoleEditorPage key={hostId ?? 'local'} item={item} roles={roles} onChanged={refresh} />
+      <RoleEditorPage
+        key={hostId ?? 'local'}
+        item={item}
+        roles={roles}
+        occupiedSlugs={view.occupiedSlugs}
+        onChanged={refresh}
+      />
     ),
   }
 
   const confirmDialog = (
     <AlertDialog
+      protected
+      surface="confirm"
       open={activeDeleteTarget !== null}
       onOpenChange={(open) => {
         if (!open) setDeleteTarget(null)
       }}
     >
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('roles.deleteConfirm.title', { title: activeDeleteTarget?.title ?? '' })}
@@ -405,11 +424,33 @@ export function useRolesSection(): SectionDef {
                     {t('roles.actions.edit')}
                   </SetButton>
                   {!isWeb && hostId === null && role.file && <PlaceAction path={role.file} icon />}
-                  <IconAction
-                    label={t('roles.actions.deleteAria', { title: role.title })}
-                    icon={Delete02Icon}
-                    danger
-                    onClick={() => setDeleteTarget({ hostId, role })}
+                  <Dropdown
+                    align="end"
+                    items={[
+                      {
+                        label: t('roles.actions.duplicate'),
+                        icon: Copy01Icon,
+                        onSelect: () => openSettingsItem('roles', roleCopyItem(role.ref)),
+                      },
+                      {
+                        label: t('roles.actions.delete'),
+                        icon: Delete02Icon,
+                        danger: true,
+                        divider: true,
+                        onSelect: () => setDeleteTarget({ hostId, role }),
+                      },
+                    ]}
+                    trigger={({ open, toggle }) => (
+                      <SetButton
+                        variant="ghost"
+                        size="md"
+                        aria-label={t('roles.actions.moreAria', { title: role.title })}
+                        aria-haspopup="menu"
+                        aria-expanded={open}
+                        icon={<Icon icon={MoreHorizontalIcon} size={15} />}
+                        onClick={toggle}
+                      />
+                    )}
                   />
                 </RowLine>
               </div>

@@ -38,6 +38,7 @@ export class HostClients {
       | 'memory'
       | 'plugins'
       | 'providers'
+      | 'remote'
       | 'routines'
       | 'sessions'
       | 'settings'
@@ -57,6 +58,10 @@ export class HostClients {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: (event) => {
+        this.parts.remote.syncedChanges.saw(event)
+        this.parts.plugins.pluginWorkspace.saw(event)
+      },
       log,
     })
     this.core.projects.setActivityLookup(() => {
@@ -142,6 +147,7 @@ export class HostClients {
     this.parts.artifacts.consents.portClosed(portId)
     this.parts.web.pluginProjectAdds.portClosed()
     this.parts.browser.deviceBrowser.portClosed(portId)
+    this.parts.ssh.sshSignIns.portClosed(portId)
     this.parts.browser.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.parts.browser.browserTabs.clearSource(portId, (id) =>
       this.parts.browser.browserTabSource(id),

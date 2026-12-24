@@ -11,7 +11,7 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { parseResolvedConfig, systemResolve, type Resolve } from '../../../common/node/ssh-config'
-import { inspectLocalSshKeyFile, resolveLocalSshKeyPath } from '../ssh-key-file'
+import { inspectLocalSshKeyFile, resolveLocalSshKeyPath } from '../../../common/node/ssh-key-file'
 import { deriveSshKeyFingerprint } from '../../../common/node/ssh-secrets'
 
 /** `ssh -G` runs once per server in this long, as a sync runs often and the file seldom changes. */

@@ -34,6 +34,7 @@ import {
   rescanProjectRepositories,
   selectProjectRepository,
   setGitPaneTab,
+  setLeftOut,
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
@@ -49,6 +50,7 @@ import {
   resolveActiveRepository,
   sameRepoPath,
   statusChangedCount,
+  taskRepositoryBranch,
   type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -59,7 +61,7 @@ import { BADGE } from '../pr-text'
 import { useChanges } from '../use-git-data'
 import { ChangesPage } from './changes-page'
 import { CommitBox } from './commit-box'
-import { committable } from './commit-selection'
+import { committable, followChanges } from './commit-selection'
 import { CommitsPage } from './commits-page'
 import { Note } from './pane-ui'
 import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
@@ -130,7 +132,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
           : { kind: 'relative', text: '' },
         branch: liveReady
           ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
-          : (summary?.branch ?? taskWorktree.branch),
+          : taskRepositoryBranch(summary, taskWorktree.branch),
         upstream: liveReady ? (live.upstream?.name ?? null) : (summary?.upstream ?? null),
         ahead: liveReady ? (live.upstream?.ahead ?? 0) : (summary?.ahead ?? 0),
         behind: liveReady ? (live.upstream?.behind ?? 0) : (summary?.behind ?? 0),
@@ -278,7 +280,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
-  const changes = useChanges(activeRepoRoot ?? projectPath, repo)
+  const changesPath = status?.projectPath ?? activeRepoRoot ?? ''
+  const changes = useChanges(changesPath, repo)
+
+  // Files left out of the commit stay left out while they are staged, unstaged or renamed.
+  useEffect(() => {
+    if (!changes.data || changes.error !== null) return
+    const current = useGitStore.getState().leftOut[changesPath]
+    if (!current) return
+    const next = followChanges(changes.data, current)
+    if (next !== current) setLeftOut(changesPath, [...next])
+  }, [changes, changesPath])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
   const shouldLoadSummaries =
@@ -516,6 +528,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
               <TabsContent value="changes" className={PAGE}>
                 <ChangesPage
+                  key={status.projectPath}
                   panel={panel}
                   panelProjectPath={projectPath}
                   status={status}
@@ -533,17 +546,28 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   pr={pr}
                   gh={gh}
                   glab={glab}
+                  files={files}
+                  changesError={changes.error}
                   panel={panel}
                   onHandOff={handOff}
                 />
               </TabsContent>
+              {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
               {tab === 'changes' && (
-                <StashSection key={status.projectPath} status={status} saveTrigger={stashTrigger} />
+                <StashSection
+                  key={`stash:${status.projectPath}`}
+                  status={status}
+                  files={files}
+                  changesError={changes.error}
+                  saveTrigger={stashTrigger}
+                />
               )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
+                  key={`commit:${status.projectPath}`}
                   status={status}
                   files={files}
+                  changesError={changes.error}
                   panel={panel}
                   textarea={textarea}
                   repoName={activeRepoName}

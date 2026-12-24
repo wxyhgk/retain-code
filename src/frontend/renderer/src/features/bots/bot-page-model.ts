@@ -1,19 +1,11 @@
 // What New Bot and a Bot's settings read and work out: the computers and SSH servers a Bot can be
-// granted, the agents that can run it, level words and a role's summary.
+// granted, the agents that can run it and a role's summary.
 
 import { useEffect, useMemo } from 'react'
-import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { deduplicateBotGrants } from '@shared/bot-grants'
-import {
-  BOT_DESCRIPTION_CHARS,
-  type BotChannelView,
-  type BotGrant,
-  type BotGrantLevel,
-  type BotHostTarget,
-  type BotSshGrantLevel,
-} from '@shared/bots'
+import { type BotChannelView, type BotGrant, type BotHostTarget } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { canStart, menuAgents } from '@renderer/features/session/new-session/start-options'
@@ -57,14 +49,6 @@ export function useSshServers(home: string | null): ManagedSshServer[] {
   return useMemo(() => (snapshot?.servers ?? []).filter((s) => !s.deletedAt), [snapshot])
 }
 
-export function useLevelWords() {
-  const { t } = useTranslation('bots')
-  return {
-    level: (level: BotGrantLevel) => t(`grants.levels.${level}`),
-    ssh: (level: BotSshGrantLevel) => t(`grants.sshLevels.${level}`),
-  }
-}
-
 /**
  * Adds grants to a list, one per resource, collapsing same-path folder + project pairs into
  * a single project grant without downgrading its level.
@@ -94,12 +78,4 @@ export function useBotAgentChoices(hostId: string | null): AgentStatus[] {
       )
     }),
   )
-}
-
-/** A role's first sentence, which is the Bot's summary. */
-export function summaryOf(role: string): string {
-  const text = role.trim().replace(/^#+\s*/, '')
-  const end = text.search(/[。．.!?！？\n]/)
-  const first = (end === -1 ? text : text.slice(0, end + (text[end] === '\n' ? 0 : 1))).trim()
-  return first.slice(0, BOT_DESCRIPTION_CHARS)
 }

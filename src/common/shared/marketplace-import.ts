@@ -1,7 +1,7 @@
 // Pure helpers for summarizing and selecting external agent MCP servers and skills to import.
 
 import type { AgentId } from '@shared/agents'
-import type { AgentOwnSkill, MarketSkill } from '@shared/marketplace'
+import { resolveSkillName, type AgentOwnSkill, type MarketSkill } from '@shared/marketplace'
 import type { McpDiscovery, McpDiscoveryRow } from '@shared/mcp-discovery'
 
 export interface ExternalSkillCandidate {
@@ -10,6 +10,8 @@ export interface ExternalSkillCandidate {
   folder: string
   folderShort: string
   name: string
+  /** The name it installs under; null when the user has to give one. */
+  installName: string | null
   description: string
   agents: AgentId[]
 }
@@ -26,6 +28,7 @@ export interface AgentImportSummary {
   skills: ExternalSkillCandidate[]
   total: number
   sourceNames: string[]
+  agentIds: AgentId[]
 }
 
 export interface ImportSelectionOverrides {
@@ -58,6 +61,11 @@ export function parentPath(path: string): string {
   return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
 }
 
+/** The last part of a POSIX or Windows path. */
+function folderName(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+}
+
 /** Merge external agent skills by directory, skipping plugin-owned or already-managed skill names. */
 export function collectExternalSkills(
   own: readonly AgentOwnSkill[] | undefined,
@@ -65,6 +73,7 @@ export function collectExternalSkills(
 ): ExternalSkillCandidate[] {
   if (!own || own.length === 0) return []
   const keptNames = new Set(keptSkills.map((skill) => skill.name))
+  const keptShown = new Set(keptSkills.flatMap((skill) => skill.displayName ?? []))
   const byDir = new Map<string, ExternalSkillCandidate>()
   for (const item of own) {
     if (item.plugin) continue
@@ -75,6 +84,8 @@ export function collectExternalSkills(
       if (!existing.agents.includes(item.agentId)) existing.agents.push(item.agentId)
       continue
     }
+    const { name: installName, displayName } = resolveSkillName(item.name, folderName(skillDir))
+    if (displayName !== null && keptShown.has(displayName)) continue
     const container = parentPath(skillDir) || skillDir
     byDir.set(skillDir, {
       key: `skill:${skillDir}`,
@@ -82,6 +93,7 @@ export function collectExternalSkills(
       folder: skillDir,
       folderShort: homeShort(container),
       name: item.name,
+      installName,
       description: item.description,
       agents: [item.agentId],
     })
@@ -100,6 +112,7 @@ export function buildAgentImportSummary(
 ): AgentImportSummary {
   const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
   const sourceNames = new Set<string>()
+  const agentIds = new Set<AgentId>()
   const mcp: ExternalMcpCandidate[] = []
 
   const actionableRows = (discovery?.servers ?? []).filter(
@@ -114,6 +127,9 @@ export function buildAgentImportSummary(
   }
 
   for (const row of actionableRows) {
+    for (const source of row.sources) {
+      if (source.agentId) agentIds.add(source.agentId)
+    }
     const rowSources = [
       ...new Set(
         row.sources.map((source) =>
@@ -138,7 +154,10 @@ export function buildAgentImportSummary(
 
   const skills = collectExternalSkills(ownSkills, keptSkills)
   for (const skill of skills) {
-    for (const id of skill.agents) sourceNames.add(agentName(id))
+    for (const id of skill.agents) {
+      agentIds.add(id)
+      sourceNames.add(agentName(id))
+    }
   }
 
   return {
@@ -146,6 +165,7 @@ export function buildAgentImportSummary(
     skills,
     total: mcp.length + skills.length,
     sourceNames: [...sourceNames],
+    agentIds: [...agentIds],
   }
 }
 

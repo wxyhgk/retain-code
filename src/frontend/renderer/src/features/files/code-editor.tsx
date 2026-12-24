@@ -32,7 +32,7 @@ import {
   fileNameFromPath,
   fileNameWithLowercaseExtension,
 } from '@shared/code-language'
-import { isMarkdownPath, type FileContent } from '@shared/files'
+import { isMarkdownPath, type FileContent, resolveCodeEditorLineAtClientY } from '@shared/files'
 import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -41,8 +41,21 @@ import { moveFileReviews, type FileReviewItem } from '@renderer/stores/file-revi
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
+import {
+  createLineBreaksExtension,
+  createReloadSpec,
+  editorLineBreaks,
+  isEditorStateDirty,
+  serializeEditorState,
+  setEditorLineBreaks,
+} from './code-editor-line-breaks'
 import { noteRange } from './code-note-mark'
-import { lineBreakOf, lineChanges } from './editor-text'
+import {
+  lineChanges,
+  splitEditorText,
+  type LineBreak,
+  preserveEditorLineBreaks,
+} from './editor-text'
 import { pastePictures } from './paste-picture'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
@@ -107,7 +120,7 @@ const chrome = EditorView.theme({
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
     fontFamily: 'var(--font-mono)',
-    fontVariantLigatures: 'none',
+    fontVariantLigatures: 'var(--code-ligatures)',
     lineHeight: 'var(--code-line-height)',
     overscrollBehavior: 'contain',
   },
@@ -179,7 +192,7 @@ const chrome = EditorView.theme({
     gap: '6px',
     padding: '6px 8px 6px 12px',
     fontFamily: 'var(--font-sans)',
-    fontSize: '12px',
+    fontSize: 'calc(12px * var(--ui-scale))',
   },
   '.cm-panel.cm-search input, .cm-panel.cm-search button, .cm-panel.cm-search label': {
     margin: 0,
@@ -188,25 +201,25 @@ const chrome = EditorView.theme({
   '.cm-panel.cm-search .cm-textfield': { flex: '1 1 140px', minWidth: 0 },
   '.cm-panel.cm-search input[type=checkbox]': { margin: 0, accentColor: 'var(--primary)' },
   '.cm-panel.cm-search label': {
-    fontSize: '12px',
+    fontSize: 'calc(12px * var(--ui-scale))',
     display: 'inline-flex',
     alignItems: 'center',
     gap: '4px',
     color: 'var(--muted-foreground)',
   },
   '.cm-textfield': {
-    height: '24px',
+    height: 'calc(24px * var(--ui-scale))',
     margin: 0,
     padding: '0 8px',
     border: '1px solid var(--border)',
     borderRadius: 'calc(var(--radius) * 0.8)',
     backgroundColor: 'transparent',
     color: 'var(--foreground)',
-    fontSize: '12px',
+    fontSize: 'calc(12px * var(--ui-scale))',
   },
   '.cm-textfield:focus': { outline: 'none', borderColor: 'var(--focus)' },
   '.cm-button': {
-    height: '24px',
+    height: 'calc(24px * var(--ui-scale))',
     margin: 0,
     padding: '0 8px',
     border: '1px solid var(--border)',
@@ -214,7 +227,7 @@ const chrome = EditorView.theme({
     backgroundImage: 'none',
     backgroundColor: 'transparent',
     color: 'var(--foreground)',
-    fontSize: '12px',
+    fontSize: 'calc(12px * var(--ui-scale))',
   },
   '.cm-button:hover': { backgroundColor: 'var(--accent)' },
   '.cm-button:active': { backgroundImage: 'none', backgroundColor: 'var(--pressed)' },
@@ -224,8 +237,8 @@ const chrome = EditorView.theme({
     marginLeft: 'auto',
     padding: '0 4px',
     color: 'var(--muted-foreground)',
-    fontSize: '16px',
-    lineHeight: '24px',
+    fontSize: 'calc(16px * var(--ui-scale))',
+    lineHeight: 'calc(24px * var(--ui-scale))',
   },
   '.cm-tooltip': {
     border: 'none',
@@ -451,11 +464,26 @@ function createBuffer(
   colors: Extension,
   filenamePath = path,
 ): Buffer {
+  const parsed = splitEditorText(content.text)
+  let baseBreaks: readonly LineBreak[] = parsed.breaks
   const buffer: Buffer = {
     path,
     version: content.version,
+    encoding: content.encoding?.used,
     base: Text.empty,
     state: EditorState.create(),
+    serialize: (state) => serializeEditorState(state),
+    isDirty: (state, base) => isEditorStateDirty(state, base, baseBreaks),
+    markSaved: (state) => {
+      baseBreaks = editorLineBreaks(state)
+    },
+    merged: (disk, lines) => {
+      baseBreaks = splitEditorText(disk).breaks
+      const { breaks, defaultBreak } = splitEditorText(
+        preserveEditorLineBreaks(disk, lines.join('\n')),
+      )
+      return setEditorLineBreaks.of({ breaks, defaultBreak })
+    },
     scroll: null,
     jumped: -1,
   }
@@ -466,8 +494,9 @@ function createBuffer(
     EditorState.phrases.of(phrases()),
     keymap.of([indentWithTab]),
     EditorView.lineWrapping,
-    // The file's own line break, so saving writes back the bytes it read.
-    EditorState.lineSeparator.of(lineBreakOf(content.text)),
+    // Track each physical line break separately so CodeMirror splits mixed CRLF/LF/CR files into
+    // true lines without rewriting untouched disk line endings on save.
+    createLineBreaksExtension(parsed),
     theme.of(colors),
     language.of([]),
     loadLanguage(matchEditorLanguage(filenamePath)),
@@ -482,10 +511,10 @@ function createBuffer(
       buffer.state = update.state
       if (!update.docChanged || update.transactions.some((tr) => tr.annotation(fromDisk))) return
       // The buffer's path, which follows the file when it is renamed or moved.
-      setDirty(projectPath, buffer.path, !update.state.doc.eq(buffer.base))
+      setDirty(projectPath, buffer.path, isEditorStateDirty(update.state, buffer.base, baseBreaks))
     }),
   ]
-  buffer.state = EditorState.create({ doc: content.text, extensions })
+  buffer.state = EditorState.create({ doc: Text.of(parsed.lines), extensions })
   buffer.base = buffer.state.doc
   return buffer
 }
@@ -513,7 +542,7 @@ export function editBufferText(
   if (changes.length > 0 && buffer.view) {
     buffer.view.dispatch({ changes, userEvent: 'input' })
   } else if (changes.length > 0) buffer.state = state.update({ changes }).state
-  setDirty(projectPath, path, !buffer.state.doc.eq(buffer.base))
+  setDirty(projectPath, path, buffer.isDirty!(buffer.state, buffer.base))
 }
 
 const textChanges = (state: EditorState, lines: string[]) =>
@@ -522,51 +551,23 @@ const textChanges = (state: EditorState, lines: string[]) =>
     insert: Text.of(change.insert),
   }))
 
-/** Starts the file's buffer over from `content` and shows it in `editor`. */
-function startBuffer(
-  editor: EditorView,
-  projectPath: string,
-  path: string,
-  content: TextContent,
-  colors: Extension,
-  filenamePath = path,
-): void {
-  const buffer = createBuffer(projectPath, path, content, colors, filenamePath)
-  buffer.view = editor
-  putBuffer(projectPath, buffer)
-  editor.setState(buffer.state)
-}
-
 /** The text on disk changed and there are no edits: take it, keeping what did not change. */
-function reload(
-  view: EditorView,
-  projectPath: string,
-  buffer: Buffer,
-  content: TextContent,
-  colors: Extension,
-  filenamePath = buffer.path,
-): void {
-  const { state } = view
-  if (lineBreakOf(content.text) !== state.lineBreak) {
-    startBuffer(view, projectPath, buffer.path, content, colors, filenamePath)
-    return
-  }
+function reload(view: EditorView, buffer: Buffer, content: TextContent): void {
+  const spec = createReloadSpec(view.state.doc, content.text)
   view.dispatch({
-    changes: textChanges(state, content.text.split(state.lineBreak)),
-    effects: readOnly.reconfigure(EditorState.readOnly.of(!content.editable)),
+    ...(spec.changes && { changes: spec.changes }),
+    effects: [readOnly.reconfigure(EditorState.readOnly.of(!content.editable)), spec.effect],
     annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)],
   })
   buffer.version = content.version
+  buffer.encoding = content.encoding?.used
   buffer.base = view.state.doc
+  buffer.markSaved?.(view.state)
 }
 
 /** Resolves the 1-based line number at viewport coordinate `clientY`. */
 function lineNumberAtY(editor: EditorView, clientY: number): number | null {
-  if (editor.state.doc.lines === 0) return null
-  const rect = editor.scrollDOM.getBoundingClientRect()
-  const y = clientY - rect.top + editor.scrollDOM.scrollTop - editor.documentTop + rect.top
-  const block = editor.lineBlockAtHeight(Math.max(0, y))
-  return editor.state.doc.lineAt(block.from).number
+  return resolveCodeEditorLineAtClientY(editor, clientY)
 }
 
 /** Viewport bounding box of lines `startLine..endLine`, used to anchor the review popover. */
@@ -801,10 +802,13 @@ export default function CodeEditor({
     const editor = view.current
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.dirty) return
-    if (content.version !== buffer.version) {
-      reload(editor, projectPath, buffer, content, colors.current, file.relativePath ?? file.path)
+    if (
+      content.version !== buffer.version ||
+      (content.encoding && content.encoding.used !== buffer.encoding)
+    ) {
+      reload(editor, buffer, content)
     }
-  }, [projectPath, file.path, file.relativePath, file.dirty, content])
+  }, [projectPath, file.path, file.dirty, content])
 
   // Sync inline review highlights, hovered review emphasis, and active gutter-drag/draft selection.
   useEffect(() => {

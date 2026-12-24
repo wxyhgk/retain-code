@@ -9,6 +9,7 @@ import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
+import { InboxAsks } from './inbox-asks'
 import { startRemoteHost } from './start'
 
 startHostLog('remote-host')
@@ -42,6 +43,8 @@ function askPort(request: (requestId: number) => RemoteHostToMain): Promise<Port
   })
 }
 
+const inboxAsks = new InboxAsks((message) => parentPort.postMessage(message))
+
 const started = startRemoteHost(
   {
     send: (message) => parentPort.postMessage(message),
@@ -64,6 +67,10 @@ const started = startRemoteHost(
           } else {
             port?.close()
           }
+          return
+        }
+        if (message?.type === 'remote-host:inbox-answer') {
+          inboxAsks.answer(message.askId, message.receive === true)
           return
         }
         if (message?.type !== 'remote-host:port' && message?.type !== 'remote-host:host-port') {
@@ -101,6 +108,7 @@ const started = startRemoteHost(
       })) as Promise<PortChannel<
         import('../main/remote-desktop/host-service').RemoteDesktopLanePortMessage
       > | null>,
+    confirmInboxOffer: (offer, device, signal) => inboxAsks.confirm(offer, device, signal),
     openMainPort: (hostId) =>
       askPort((requestId) => ({ type: 'remote-host:open-host-port', requestId, hostId })),
   },

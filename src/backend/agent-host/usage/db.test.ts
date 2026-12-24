@@ -1,12 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
+import { eachLine, type ByteSource } from './lines'
 import { UsageManager } from './manager'
-import { priceFor, type LogReader, type UsageRow } from './model'
+import {
+  normalizeModel,
+  priceFor,
+  PRICES,
+  QUARTER_MS,
+  type LogReader,
+  type UsageRow,
+} from './model'
+import { claudeReader } from './readers/claude'
+import { recordRows, repriceTurnUsage } from './record'
 import { keepsNewer } from './rows'
 import { startUsageService } from './service'
 import { UsageStore } from './store'
@@ -77,8 +87,110 @@ describe('priceFor variant matching', () => {
     expect(priceFor('claude-opus-5-5-max')).toEqual(priceFor('claude-opus-5-5'))
     expect(priceFor('gemini-3.8-flash-n')).toEqual(priceFor('gemini-3.8-flash'))
     expect(priceFor('gemini-3.7-flash-tiered')).toEqual(priceFor('gemini-3.7-flash'))
-    expect(priceFor('gemini-3-flash-a')).toEqual(priceFor('gemini-3-flash-preview'))
+    expect(priceFor('gemini-3-flash-a')).toEqual(priceFor('gemini-3-flash'))
+    const previewOnly = Object.keys(PRICES.models).find(
+      (k) => k.endsWith('-preview') && !PRICES.models[k.slice(0, -'-preview'.length)],
+    )
+    expect(previewOnly).toBeDefined()
+    expect(priceFor(`${previewOnly!.slice(0, -'-preview'.length)}-a`)).toEqual(
+      priceFor(previewOnly!),
+    )
     expect(priceFor('non-existent-model-xyz')).toBeNull()
+  })
+
+  it('normalizes and prices Codex persistent effort variants and hyphenated version spellings (#7580)', () => {
+    const base = priceFor('gpt-6.3-astra')
+    expect(base).not.toBeNull()
+
+    expect(normalizeModel('gpt-6.3-astra/persistent')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/gpt-6.3-astra/persistent')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('gpt-6.3-astra (persistent)')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('GPT-6.3-Astra (Persistent)[1m]')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/gpt-6.3-astra/x-high')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/deepseek-v4/off')).toBe('deepseek-v4')
+    expect(normalizeModel('persistent')).toBe('persistent')
+
+    expect(priceFor('gpt-6.3-astra-persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra:persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra/persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra (persistent)')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra-2026-12-01-persistent')).toEqual(base)
+    expect(priceFor('gpt-6-3-astra-medium')).toEqual(base)
+    expect(priceFor('gpt-6-3-astra-persistent')).toEqual(base)
+
+    // Exact matches remain preferred when both hyphenated and dotted entries exist.
+    expect(priceFor('claude-3-5-sonnet')).toEqual(PRICES.models['claude-3-5-sonnet'])
+  })
+
+  it('reprices stale unpriced TurnUsage models while preserving already-priced entries (#7580)', () => {
+    const stale = {
+      models: [
+        {
+          model: 'gpt-6.3-astra-persistent',
+          input: 20_195,
+          output: 697,
+          cacheRead: 80_000,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: null,
+      subscription: true,
+    }
+    const repriced = repriceTurnUsage(stale)
+    expect(repriced).not.toBe(stale)
+    expect(repriced.costUsd).toBeGreaterThan(0)
+    expect(repriced.partialCost).toBeUndefined()
+    expect(repriced.subscription).toBe(true)
+    expect(repriced.pricesAsOf).toBe(PRICES.asOf)
+    expect(repriced.models[0]?.costUsd).toBe(repriced.costUsd)
+
+    // Calling repriceTurnUsage again on a fully priced turn returns the same reference.
+    expect(repriceTurnUsage(repriced)).toBe(repriced)
+
+    // Partial turns preserve existing priced costs and clear partialCost once all models price.
+    const partial = {
+      models: [
+        {
+          model: 'claude-sonnet-4-6',
+          input: 1_000,
+          output: 200,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: 0.42,
+        },
+        {
+          model: 'gpt-6.3-astra (persistent)',
+          input: 10_000,
+          output: 500,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: 0.42,
+      partialCost: true as const,
+    }
+    const completed = repriceTurnUsage(partial)
+    expect(completed.partialCost).toBeUndefined()
+    expect(completed.costUsd).toBeGreaterThan(0.42)
+    expect(completed.models.find((m) => m.model === 'claude-sonnet-4-6')?.costUsd).toBe(0.42)
+
+    // Turns whose unpriced models remain unlisted stay unchanged.
+    const unknown = {
+      models: [
+        {
+          model: 'private-local-model',
+          input: 5_000,
+          output: 1_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: null,
+    }
+    expect(repriceTurnUsage(unknown)).toBe(unknown)
   })
 })
 
@@ -474,6 +586,78 @@ describe('UsageDb.sessionTurnUsage', () => {
       await store.close()
     }
   })
+
+  it('aggregates Antigravity ob-sub:<agentId>:<acpSessionId>: rows via subagentTurnUsage for cost estimation (#7521)', async () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    try {
+      const at = Date.UTC(2026, 11, 18, 12, 0, 0)
+      db.write([
+        {
+          key: 'ob-sub:antigravity:child-uuid-1:1',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-1',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at,
+          input: 100_000,
+          output: 20_000,
+          reasoning: null,
+          cacheRead: 50_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        {
+          key: 'ob-sub:antigravity:child-uuid-1:2',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-1',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at: at + 1000,
+          input: 50_000,
+          output: 10_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        {
+          key: 'ob-sub:antigravity:child-uuid-2:1',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-2',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at: at + 2000,
+          input: 999_000,
+          output: 100_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+
+      const sub = db.subagentTurnUsage('antigravity', 'CHILD-UUID-1')
+      expect(sub).not.toBeNull()
+      expect(sub!.models).toHaveLength(1)
+      expect(sub!.models[0]).toMatchObject({
+        model: 'gemini-3-pro',
+        input: 150_000,
+        output: 30_000,
+        cacheRead: 50_000,
+      })
+      expect(sub!.costUsd).toBeGreaterThan(0)
+      expect(db.subagentTurnUsage('antigravity', 'missing-child')).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
 })
 
 describe('placeholder model overwrite and usage.db v5 migration', () => {
@@ -653,7 +837,7 @@ describe('placeholder model overwrite and usage.db v5 migration', () => {
         VALUES (?, ?, 100, 1000, 100, NULL, NULL, 1000)
       `)
       insCursor.run('/path/to/s1.db', 'antigravity')
-      insCursor.run('/path/to/claude.jsonl', 'claude-code')
+      insCursor.run('/path/to/rollout.jsonl', 'codex')
     } finally {
       raw.close()
     }
@@ -662,7 +846,7 @@ describe('placeholder model overwrite and usage.db v5 migration', () => {
     try {
       expect(db.status).toBe('ok')
       expect(db.cursor('/path/to/s1.db')).toBeNull()
-      expect(db.cursor('/path/to/claude.jsonl')).not.toBeNull()
+      expect(db.cursor('/path/to/rollout.jsonl')).not.toBeNull()
 
       const summary = db.summary(
         [Date.parse('2026-11-28T00:00:00.000Z'), Date.parse('2026-11-29T00:00:00.000Z')],
@@ -796,6 +980,177 @@ describe('UsageDb.summary drill-down filters', () => {
       expect(empty.clock).toEqual([])
       expect(empty.models).toEqual([])
       expect(empty.projects).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('normalizes clockBuckets and filteredClockBuckets hours into 0..23 for at <= 0 and negative UTC offsets (#8319)', () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    const dayMs = 86_400_000
+    try {
+      db.write([
+        // at = 0 (quarter 0): 1970-01-01T00:00Z -> UTC-5 is hour 19, UTC-3:30 is hour 20, UTC-12 is hour 12
+        {
+          key: 'neg:zero',
+          source: 'log',
+          agentId: 'opencode',
+          sessionId: 's1',
+          project: '/work/a',
+          model: 'claude-sonnet-4-6',
+          at: 0,
+          input: 100,
+          output: 10,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        // Same UTC hour on next day (quarter 96): must merge into hour 19 under UTC-5 instead of splitting from -5
+        {
+          key: 'neg:next-day',
+          source: 'log',
+          agentId: 'opencode',
+          sessionId: 's2',
+          project: '/work/a',
+          model: 'claude-sonnet-4-6',
+          at: dayMs,
+          input: 200,
+          output: 20,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        // Positive at with quarter + offsetQuarters < 0 (quarter 2, 00:30Z -> UTC-5 is hour 19)
+        {
+          key: 'neg:small-pos',
+          source: 'log',
+          agentId: 'opencode',
+          sessionId: 's3',
+          project: '/work/b',
+          model: 'gpt-5.4',
+          at: 1_800_000,
+          input: 50,
+          output: 5,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        // Negative timestamp just before epoch (quarter -1): UTC is hour 23, UTC-5 is hour 18, UTC+1 is hour 0
+        {
+          key: 'neg:before-epoch',
+          source: 'log',
+          agentId: 'opencode',
+          sessionId: 's4',
+          project: '/work/a',
+          model: 'claude-sonnet-4-6',
+          at: -1,
+          input: 70,
+          output: 7,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        // Exact negative multiple of 96 quarters (quarter -96): UTC is hour 0, UTC-5 is hour 19
+        {
+          key: 'neg:exact-day-before',
+          source: 'log',
+          agentId: 'opencode',
+          sessionId: 's5',
+          project: '/work/b',
+          model: 'gpt-5.4',
+          at: -dayMs,
+          input: 30,
+          output: 3,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+
+      const sources = { opencode: 'log' } as const
+      const from = -dayMs
+      const to = 2 * dayMs
+
+      // UTC-5 (offset = -300 min = -20 quarters): unfiltered clockBuckets
+      const utcMinus5 = db.summary([from, to], from, to, sources, {
+        from,
+        to,
+        zones: [{ from, offset: -300 }],
+      })
+      const byHourMinus5 = new Map(utcMinus5.clock.map((row) => [row.hour, row]))
+      expect([...byHourMinus5.keys()].sort((a, b) => a - b)).toEqual([18, 19])
+      expect(byHourMinus5.get(18)).toMatchObject({ hour: 18, input: 70, requests: 1 })
+      // quarter 0 (100) + quarter 96 (200) + quarter 2 (50) + quarter -96 (30) = 380
+      expect(byHourMinus5.get(19)).toMatchObject({ hour: 19, input: 380, requests: 4 })
+
+      // UTC-5 with drill-down filter: filteredClockBuckets
+      const utcMinus5Filtered = db.summary(
+        [from, to],
+        from,
+        to,
+        sources,
+        { from, to, zones: [{ from, offset: -300 }] },
+        { model: 'claude-sonnet-4-6', projects: ['/work/a'] },
+      )
+      const byHourFiltered = new Map(utcMinus5Filtered.clock.map((row) => [row.hour, row]))
+      expect([...byHourFiltered.keys()].sort((a, b) => a - b)).toEqual([18, 19])
+      expect(byHourFiltered.get(18)).toMatchObject({ hour: 18, input: 70, requests: 1 })
+      expect(byHourFiltered.get(19)).toMatchObject({ hour: 19, input: 300, requests: 2 })
+
+      // Half-hour negative offset UTC-3:30 (offset = -210 min = -14 quarters) on at = 0 only
+      const utcMinus330 = db.summary([0, 900_000], 0, 900_000, sources, {
+        from: 0,
+        to: 900_000,
+        zones: [{ from: 0, offset: -210 }],
+      })
+      expect(utcMinus330.clock).toHaveLength(1)
+      expect(utcMinus330.clock[0]).toMatchObject({ hour: 20, input: 100 })
+
+      // UTC-12 (offset = -720 min = -48 quarters) on at = 0 with filteredClockBuckets
+      const utcMinus12 = db.summary(
+        [0, 900_000],
+        0,
+        900_000,
+        sources,
+        { from: 0, to: 900_000, zones: [{ from: 0, offset: -720 }] },
+        { model: 'claude-sonnet-4-6' },
+      )
+      expect(utcMinus12.clock).toHaveLength(1)
+      expect(utcMinus12.clock[0]).toMatchObject({ hour: 12, input: 100 })
+
+      // Negative timestamps under UTC (0) and UTC+1 (+60 min)
+      const utcZero = db.summary([from, 0], from, 0, sources, {
+        from,
+        to: 0,
+        zones: [{ from, offset: 0 }],
+      })
+      expect(
+        utcZero.clock
+          .map((row) => ({ hour: row.hour, input: row.input }))
+          .sort((a, b) => a.hour - b.hour),
+      ).toEqual([
+        { hour: 0, input: 30 },
+        { hour: 23, input: 70 },
+      ])
+
+      const utcPlus1 = db.summary([-900_000, 0], -900_000, 0, sources, {
+        from: -900_000,
+        to: 0,
+        zones: [{ from: -900_000, offset: 60 }],
+      })
+      expect(utcPlus1.clock).toHaveLength(1)
+      expect(utcPlus1.clock[0]).toMatchObject({ hour: 0, input: 70 })
     } finally {
       db.close()
     }
@@ -1247,7 +1602,7 @@ describe('usage.db incremental freelist reclamation', () => {
         state TEXT, seen_at INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX cursors_by_agent ON cursors (agent_id);
-      PRAGMA user_version = ${SCHEMA_VERSION};
+      PRAGMA user_version = 8;
     `)
     raw.close()
 
@@ -1353,5 +1708,449 @@ describe('usage.db incremental freelist reclamation', () => {
     expect(finalFreelist).toBe(0)
     expect(remainingKettu).toBe(600)
     expect(statSync(file).size).toBeLessThan(bloatedBytes * 0.6)
+  })
+})
+
+describe('usage pricing, incremental import, and aggregation accuracy', () => {
+  it('counts gemini-4-helium and gemini-helium as one priced model, stored rows included (#8571)', () => {
+    const price = priceFor('gemini-helium')
+    expect(price).not.toBeNull()
+    for (const name of ['gemini-4-helium', 'google/gemini-4-helium', 'Gemini-4-Helium (high)']) {
+      expect(normalizeModel(name), name).toBe('gemini-helium')
+      expect(priceFor(name), name).toEqual(price)
+    }
+    expect(priceFor('gemini-4-helium-high')).toEqual(price)
+    expect(normalizeModel('gemini-4-helium-eap')).toBe('gemini-4-helium-eap')
+    expect(normalizeModel('gemini-4-hydrogen')).toBe('gemini-4-hydrogen')
+
+    const dayStart = Date.UTC(2026, 11, 20)
+    const dayEnd = Date.UTC(2026, 11, 21)
+    // Rows as earlier versions stored them, under both names.
+    const row = (model: string, input: number): UsageRow => ({
+      key: `ob:s1:e:1:${model}`,
+      source: 'kettu',
+      agentId: 'omp',
+      sessionId: 'acp-1',
+      project: '/repo',
+      model,
+      at: dayStart + 3_600_000,
+      input,
+      output: 0,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+      turn: 0,
+    })
+    const file = tempFile()
+    const writer = UsageDb.open(file, () => {})
+    writer.write([
+      row('gemini-4-helium', 1_000),
+      row('gemini-helium', 200),
+      row('gemini-4-neon', 30),
+    ])
+    writer.close()
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      const summary = (model?: string) =>
+        db.summary(
+          [dayStart, dayEnd],
+          dayStart,
+          dayEnd,
+          { omp: 'kettu' },
+          undefined,
+          model === undefined ? undefined : { model },
+        )
+      const helium = summary().models.filter((m) => m.model.includes('helium'))
+      expect(helium).toHaveLength(1)
+      expect(helium[0]).toMatchObject({ model: 'gemini-helium', input: 1_200, unpricedTokens: 0 })
+      expect(helium[0]!.cost).toBeCloseTo(1_200 * price!.input, 12)
+      for (const name of ['gemini-helium', 'gemini-4-helium']) {
+        expect(summary(name).days[0]?.input, name).toBe(1_200)
+        expect(summary(name).models, name).toHaveLength(1)
+      }
+      const turn = db.sessionTurnUsage('s1')['e:1']
+      expect(turn?.models.map((m) => [m.model, m.input]).sort()).toEqual([
+        ['gemini-4-neon', 30],
+        ['gemini-helium', 1_200],
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('prices suffixed variant models in SQL summary and totals via priceFor (#7246)', () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 18, 8, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+    const variantModel = 'claude-opus-5-5-high'
+    const resolved = priceFor(variantModel)
+    expect(resolved).not.toBeNull()
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      db.write([
+        {
+          key: 'k:variant:1',
+          source: 'log',
+          agentId: 'antigravity~work',
+          sessionId: 's1',
+          project: '/repo',
+          model: variantModel,
+          at,
+          input: 100_000,
+          output: 20_000,
+          reasoning: null,
+          cacheRead: 500_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+      const liveSummary = db.summary([dayStart, dayEnd], dayStart, dayEnd, {
+        'antigravity~work': 'log',
+      })
+      expect(liveSummary.models[0]?.cost).toBeGreaterThan(0)
+      expect(liveSummary.models[0]?.unpricedTokens).toBe(0)
+      expect(liveSummary.models[0]?.cacheSaved).toBeGreaterThan(0)
+    } finally {
+      db.close()
+    }
+
+    // Reopening from disk must also resolve stored variant models from buckets into temp.prices.
+    const reopened = UsageDb.open(file, () => {})
+    try {
+      const totals = reopened.totals(dayStart, dayEnd, { 'antigravity~work': 'log' })
+      expect(totals[0]?.cost).toBeGreaterThan(0)
+      expect(totals[0]?.unpricedTokens).toBe(0)
+      expect(totals[0]?.cacheSaved).toBeGreaterThan(0)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('preserves final cacheWrite1h breakdown across incremental Claude log imports (#7565)', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'kettu-claude-1h-'))
+    dirs.push(root)
+    const projectDir = path.join(root, 'projects', 'demo')
+    mkdirSync(projectDir, { recursive: true })
+    const logFile = path.join(projectDir, 'sess.jsonl')
+    const line1 = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-18T10:00:00.000Z',
+      sessionId: 's1',
+      cwd: '/repo',
+      message: {
+        id: 'msg-1h',
+        model: 'claude-sonnet-5-5',
+        stop_reason: null,
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 1200,
+          cache_creation: { ephemeral_1h_input_tokens: 0 },
+        },
+      },
+    })
+    const line2 = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-18T10:00:01.000Z',
+      sessionId: 's1',
+      cwd: '/repo',
+      message: {
+        id: 'msg-1h',
+        model: 'claude-sonnet-5-5',
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 1200,
+          cache_creation: { ephemeral_1h_input_tokens: 1200 },
+        },
+      },
+    })
+
+    const splitFile = tempFile()
+    const freshFile = tempFile()
+    const scanOnce = async (db: UsageDb): Promise<void> => {
+      await claudeReader.scan({
+        env: { CLAUDE_CONFIG_DIR: root },
+        home: root,
+        platform: process.platform,
+        signal: new AbortController().signal,
+        cursor: (id) => db.cursor(id),
+        commit: (rows, cursor) => {
+          db.write(rows, cursor)
+        },
+        plan: () => {},
+        done: () => {},
+        log: () => {},
+      })
+    }
+
+    const splitDb = UsageDb.open(splitFile, () => {})
+    const freshDb = UsageDb.open(freshFile, () => {})
+    try {
+      writeFileSync(logFile, `${line1}\n`)
+      await scanOnce(splitDb)
+      writeFileSync(logFile, `${line1}\n${line2}\n`)
+      await scanOnce(splitDb)
+      await scanOnce(freshDb)
+
+      const from = Date.UTC(2026, 11, 18, 0, 0, 0)
+      const to = Date.UTC(2026, 11, 19, 0, 0, 0)
+      const splitTotals = splitDb.totals(from, to, { 'claude-code': 'log' })
+      const freshTotals = freshDb.totals(from, to, { 'claude-code': 'log' })
+      expect(splitTotals[0]?.cost).toBeCloseTo(freshTotals[0]?.cost ?? -1, 10)
+    } finally {
+      splitDb.close()
+      freshDb.close()
+    }
+
+    const baseRow: UsageRow = {
+      key: 'claude:m',
+      source: 'log',
+      agentId: 'claude-code',
+      sessionId: 's1',
+      project: '/repo',
+      model: 'claude-sonnet-5-5',
+      at: 1000,
+      input: 10,
+      output: 5,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 1200,
+      cacheWrite1h: 0,
+      turn: 0,
+    }
+    expect(keepsNewer(baseRow, { ...baseRow, cacheWrite1h: 1200 })).toBe(true)
+    expect(keepsNewer({ ...baseRow, cacheWrite1h: 1200 }, baseRow)).toBe(false)
+  })
+
+  it('eachLine avoids quadratic buffer copying, catches split needles, and preserves incomplete tail offset (#7564)', async () => {
+    const chunkBytes = 1024 * 64
+    const chunkCount = 32
+    const chunks: Buffer[] = Array.from({ length: chunkCount }, () =>
+      Buffer.alloc(chunkBytes, 0x61),
+    )
+    chunks.push(Buffer.from('\n'))
+    const source: ByteSource = {
+      length: chunkBytes * chunkCount + 1,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        for (const chunk of chunks) yield chunk
+      },
+    }
+
+    let copiedBytes = 0
+    const origConcat = Buffer.concat
+    const spy = vi.spyOn(Buffer, 'concat').mockImplementation((list, totalLength) => {
+      const res = origConcat(list, totalLength)
+      copiedBytes += res.length
+      return res
+    })
+    const seen: string[] = []
+    try {
+      const end = await eachLine(source, 0, (text) => seen.push(text), { contains: '"usage"' })
+      expect(seen).toHaveLength(0)
+      expect(end).toBe(chunkBytes * chunkCount + 1)
+      // Unmatched multi-chunk lines only inspect small needle overlaps, never quadratic copies.
+      expect(copiedBytes).toBeLessThan(chunkBytes)
+    } finally {
+      spy.mockRestore()
+    }
+
+    // Needle spanning a chunk boundary and an incomplete trailing line without newline.
+    const splitParts = [Buffer.from('{"a":"xx"us'), Buffer.from('age":1}\n{"partial":true')]
+    const splitSource: ByteSource = {
+      length: splitParts[0]!.length + splitParts[1]!.length,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        for (const part of splitParts) yield part
+      },
+    }
+    const matched: { text: string; end: number }[] = []
+    const offset = await eachLine(splitSource, 0, (text, end) => matched.push({ text, end }), {
+      contains: '"usage"',
+    })
+    expect(matched).toEqual([{ text: '{"a":"xx"usage":1}', end: 19 }])
+    expect(offset).toBe(19)
+  })
+
+  it('merges worktree cacheSaved in UsageManager.summary and counts reasoning apart for opencode~* (#7415)', async () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 18, 9, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+
+    const directDb = UsageDb.open(file, () => {})
+    try {
+      directDb.write([
+        {
+          key: 'k:wt:1',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's1',
+          project: '/repo-wt-1',
+          model: 'claude-sonnet-5-5',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 100_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'k:wt:2',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's2',
+          project: '/repo-wt-2',
+          model: 'claude-sonnet-5-5',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 200_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+    } finally {
+      directDb.close()
+    }
+
+    const store = new UsageStore({
+      file,
+      createWorker: (dbFile) => inUsageWorker(dbFile, []),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    let statsLoaded!: () => void
+    const ready = new Promise<void>((resolve) => {
+      statsLoaded = resolve
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [],
+      fromComputer: false,
+      platform: 'darwin',
+      home: '/home/u',
+      env: async () => ({}),
+      isScratch: () => false,
+      worktreeProject: (folder) => (folder.startsWith('/repo-wt-') ? '/repo' : null),
+      log: () => {},
+      changed: () => {},
+      status: (st) => {
+        if (st.recordSince !== null) statsLoaded()
+      },
+      timings: { firstScanMs: 60_000, intervalMs: 60_000 },
+    })
+    try {
+      manager.start()
+      await ready
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'kettu')
+      expect(summary.projects).toHaveLength(1)
+      expect(summary.projects[0]?.project).toBe('/repo')
+      expect(summary.projects[0]?.cacheSaved).toBeCloseTo(summary.days[0]?.cacheSaved ?? -1, 10)
+    } finally {
+      await manager.close()
+    }
+
+    const rows = recordRows({
+      sessionId: 's-oc',
+      acpSessionId: 'acp-oc',
+      agentId: 'opencode~work',
+      project: '/repo',
+      turnEntryId: 'e1',
+      at,
+      tokens: {
+        total: 1500,
+        input: 1000,
+        output: 300,
+        thought: 200,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+      models: [],
+      model: 'claude-sonnet-5-5',
+    })
+    expect(rows[0]?.reasoning).toBe(200)
+  })
+})
+
+describe('UsageDb.buckets', () => {
+  it('pages whole quarter hours, each row once, by agent, source and folder', () => {
+    const db = UsageDb.open(tempFile(), () => {})
+    const usage = (key: string, quarter: number, extra: Partial<UsageRow> = {}): UsageRow => ({
+      key,
+      source: 'kettu',
+      agentId: 'claude-code',
+      sessionId: 's',
+      project: '/work/alpha',
+      model: 'claude-opus-4-6',
+      at: quarter * QUARTER_MS + 60_000,
+      input: 100,
+      output: 10,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+      turn: 1,
+      ...extra,
+    })
+    try {
+      db.write([
+        usage('a', 10),
+        usage('b', 10, { input: 50 }),
+        usage('c', 10, { project: null }),
+        usage('d', 10, { agentId: 'codex', model: 'gpt-5.4' }),
+        usage('e', 11, { source: 'log' }),
+        usage('f', 13, { model: 'no-such-model' }),
+      ])
+      const range = { from: 0, to: 100 }
+      const all = db.buckets({ ...range, limit: 100 })
+      expect(all.next).toBeNull()
+      expect(all.rows.map((row) => [row.quarter, row.agentId, row.project, row.input])).toEqual([
+        [10, 'claude-code', '', 100],
+        [10, 'claude-code', '/work/alpha', 150],
+        [10, 'codex', '/work/alpha', 100],
+        [11, 'claude-code', '/work/alpha', 100],
+        [13, 'claude-code', '/work/alpha', 100],
+      ])
+      expect(all.rows[0]!.cost).toBeGreaterThan(0)
+      expect(all.rows.at(-1)!.cost).toBeNull()
+
+      // A page never ends inside a quarter hour, even when one alone is more than was asked for.
+      for (const limit of [1, 2, 3, 4]) {
+        const rows = []
+        let from: number | null = range.from
+        while (from !== null) {
+          const page = db.buckets({ ...range, from, limit })
+          const last = page.rows.at(-1)?.quarter
+          expect(page.next === null || page.next > last!).toBe(true)
+          rows.push(...page.rows)
+          from = page.next
+        }
+        expect(rows, `limit ${limit}`).toEqual(all.rows)
+      }
+
+      const quarters = (query: Partial<Parameters<UsageDb['buckets']>[0]>) =>
+        db.buckets({ ...range, limit: 100, ...query }).rows.map((row) => row.quarter)
+      expect(quarters({ from: 11, to: 13 })).toEqual([11])
+      expect(quarters({ agentId: 'codex' })).toEqual([10])
+      expect(quarters({ source: 'log' })).toEqual([11])
+      expect(quarters({ projects: [''] })).toEqual([10])
+      expect(quarters({ projects: [] })).toEqual([])
+    } finally {
+      db.close()
+    }
   })
 })

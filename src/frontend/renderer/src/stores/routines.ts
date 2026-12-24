@@ -1,32 +1,38 @@
 // Routines and their runs, as each host reports them: this computer's, and those of the other
 // hosts it connects to, kept after a host's connection ends so its page shows what was last read.
-// The pages read this store.
+// Synced routines have one id on every computer, so another host's are kept under `routineKey`, which
+// `lib/host` gives every id it reads. The pages read this store.
 
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
-import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import type { OverviewLoadResult } from '@shared/home-inbox'
+import type { RoutineChat } from '@shared/routine-delivery'
 import {
   isActiveRun,
-  type KeptRunSessions,
-  type PermissionScope,
+  isOutdatedRoutine,
   type RoutineChanges,
   type RoutineDraft,
   type RoutineRun,
   type RoutineView,
   type RunView,
   type RoutinesProblem,
-  type Schedule,
-  type TimeLimitMinutes,
 } from '@shared/routines'
-import type { AgentId } from '@shared/thread'
 import {
   createRoutineDraftSaver,
   type RoutineDraftSaver,
   type RoutineEditingDraft,
 } from '@shared/routine-editing-draft'
+import {
+  getScopedNewRoutineDraft,
+  newRoutineHostScope,
+  pruneHostNewRoutineDrafts,
+  putScopedNewRoutineDraft,
+  removeScopedNewRoutineDraft,
+  type NewRoutineFormDraft,
+} from '@shared/routine-new-draft'
 import { withScheduleTimeZone } from '@shared/schedule'
-import { errorMessage, host, hostAt, learnRoutineHost, routineHost } from '@renderer/lib/host'
-import type { OptionValues } from './agent-options'
+import { errorMessage, host, hostAt, routineHost } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { otherHosts, useHostsStore } from './hosts'
 
 export interface RunsState {
@@ -60,31 +66,10 @@ interface OtherRoutines extends RoutinesRead {
   timeZone: string | null
 }
 
-/** 新建例程页未提交的表单草稿（切去其他会话再返回例程时恢复，非持久化）。 */
-export interface NewRoutineFormDraft {
-  key: string
-  name: string
-  prompt: string
-  projectPath: string | null
-  projectChosen: boolean
-  agentId: AgentId | null
-  userPickedAgent: boolean
-  values: OptionValues
-  timeLimit: TimeLimitMinutes
-  kept: KeptRunSessions
-  scope: PermissionScope
-  readRoots: string[]
-  permissionMode: WorkflowPermissionMode | null
-  allowSubsessions: boolean
-  quiet: boolean
-  botId: string | null
-  schedule: Schedule
-}
-
-export type { RoutineEditingDraft }
+export type { NewRoutineFormDraft, RoutineEditingDraft }
 
 interface RoutinesStore {
-  /** Every host's routines, this computer's first. */
+  /** Every host's routines, this computer's first, each by its `routineKey`. */
   byId: Record<string, RoutineView>
   order: string[]
   /** This computer's read, as the rest of the window waits for it. */
@@ -98,12 +83,12 @@ interface RoutinesStore {
   others: Record<string, OtherRoutines>
   runs: Record<string, RunsState>
   ending: RunEnding | null
-  /** 新建例程页未提交的表单草稿。 */
-  newDraft: NewRoutineFormDraft | null
+  /** 新建例程页按主机作用域与入口键隔离的未提交表单草稿。 */
+  newDrafts: Record<string, NewRoutineFormDraft>
   /** 已有例程详情页未失焦保存的临时编辑草稿。 */
   editingDrafts: Record<string, RoutineEditingDraft>
   /** Reads the routines of the host named, null being this computer. */
-  load(hostId?: string | null): Promise<void>
+  load(hostId?: string | null): Promise<OverviewLoadResult>
   receive(routine: RoutineView, hostId?: string | null): void
   removed(routineId: string, hostId?: string | null): void
   receiveRun(run: RoutineRun, hostId?: string | null): void
@@ -114,6 +99,8 @@ interface RoutinesStore {
   /** Creates the routine on the host named, null being this computer. */
   create(draft: RoutineDraft, hostId?: string | null): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
+  /** Sets the chat the results go to, null for none. */
+  setDelivery(routineId: string, to: RoutineChat | null): Promise<RoutineView>
   remove(routineId: string): Promise<void>
   markSeen(routineId: string): Promise<void>
   markAllSeen(routineIds: readonly string[]): Promise<void>
@@ -143,7 +130,7 @@ function withHostList(
   routines: RoutineView[],
 ): Pick<State, 'byId' | 'order' | 'runs'> & { ids: string[] } {
   const before = new Set(idsOn(state, hostId))
-  const taken = routines.filter((routine) => learnRoutineHost(routine.id, hostId))
+  const taken = routines.filter((routine) => routineHost(routine.id) === hostId)
   const ids = taken.map((routine) => routine.id)
   const kept = new Set(ids)
   const byId = { ...state.byId }
@@ -168,7 +155,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   others: {},
   runs: {},
   ending: null,
-  newDraft: null,
+  newDrafts: {},
   editingDrafts: {},
 
   async load(hostId = null) {
@@ -195,6 +182,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
         }
         return { ...lists, others: { ...state.others, [hostId]: read } }
       })
+      return { ok: true }
     } catch (error) {
       const message = errorMessage(error)
       if (hostId === null) set({ loaded: true, error: message })
@@ -206,12 +194,15 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
           },
         }))
       }
+      return { ok: false, error: message }
     }
   },
 
   receive(routine, hostId = null) {
-    if (!learnRoutineHost(routine.id, hostId)) return
+    if (routineHost(routine.id) !== hostId) return
     set((state) => {
+      // Answers and events may arrive out of order: an earlier change never replaces a later one.
+      if (isOutdatedRoutine(state.byId[routine.id], routine)) return state
       const known = state.order.includes(routine.id)
       const others =
         hostId === null || state.others[hostId]?.ids.includes(routine.id)
@@ -393,6 +384,13 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
     }
   },
 
+  async setDelivery(routineId, to) {
+    const chat = to && { botId: to.botId, channelKey: to.channelKey, chatId: to.chatId }
+    const routine = await host('routines.setDelivery', { routineId, to: chat })
+    get().receive(routine, routineHost(routineId))
+    return routine
+  },
+
   async remove(routineId) {
     await host('routines.delete', { routineId })
     get().removed(routineId, routineHost(routineId))
@@ -480,7 +478,9 @@ export function routinesHostClosed(hostId: string): void {
   if (otherHosts(useHostsStore.getState()).some((h) => h.id === hostId)) return
   useRoutinesStore.setState((state) => {
     const own = state.others[hostId]
-    if (!own) return state
+    const newDrafts = pruneHostNewRoutineDrafts(state.newDrafts, hostId, hostOfPath)
+    if (!own && newDrafts === state.newDrafts) return state
+    if (!own) return { newDrafts }
     const gone = new Set(own.ids)
     const byId = { ...state.byId }
     const runs = { ...state.runs }
@@ -497,20 +497,42 @@ export function routinesHostClosed(hostId: string): void {
     }
     const others = { ...state.others }
     delete others[hostId]
-    return { byId, runs, editingDrafts, others, order: state.order.filter((id) => !gone.has(id)) }
+    return {
+      byId,
+      runs,
+      newDrafts,
+      editingDrafts,
+      others,
+      order: state.order.filter((id) => !gone.has(id)),
+    }
   })
 }
 
-/** 保存新建例程页未提交的表单草稿。 */
-export function setNewRoutineDraft(newDraft: NewRoutineFormDraft): void {
-  useRoutinesStore.setState({ newDraft })
+/** 按主机作用域读取新建例程页未提交的表单草稿。 */
+export function getNewRoutineDraft(
+  key: string,
+  fixedHost: string | null | undefined,
+): NewRoutineFormDraft | null {
+  return getScopedNewRoutineDraft(
+    useRoutinesStore.getState().newDrafts,
+    key,
+    newRoutineHostScope(fixedHost),
+  )
 }
 
-/** 清空新建例程页草稿（创建成功、点击取消或开启全新新建流程时调用）。 */
-export function clearNewRoutineDraft(): void {
-  if (useRoutinesStore.getState().newDraft !== null) {
-    useRoutinesStore.setState({ newDraft: null })
-  }
+/** 保存新建例程页未提交的表单草稿（按草稿键与主机作用域隔离）。 */
+export function setNewRoutineDraft(newDraft: NewRoutineFormDraft): void {
+  useRoutinesStore.setState((state) => ({
+    newDrafts: putScopedNewRoutineDraft(state.newDrafts, newDraft),
+  }))
+}
+
+/** 清空指定作用域的新建例程页草稿；未传键时清空全部新建草稿。 */
+export function clearNewRoutineDraft(key?: string): void {
+  useRoutinesStore.setState((state) => {
+    const newDrafts = removeScopedNewRoutineDraft(state.newDrafts, key)
+    return newDrafts === state.newDrafts ? state : { newDrafts }
+  })
 }
 
 const draftSavers = new Map<string, RoutineDraftSaver>()

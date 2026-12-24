@@ -4,11 +4,11 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Caller } from '../artifacts/tools'
 import { type Args, hostArg, id, title, visibilityArg } from './args'
-import type { SessionToolsDeps, ToolMarkReadResult } from './deps'
 import { mapHostError, notAllowed } from './errors'
 import type { SessionToolParts } from './parts'
-import { infoOf, result, titleOf } from './results'
-import { isAncestorOf, summaryToToolSession } from './rules'
+import type { SessionToolsDeps, ToolMarkReadResult } from './types'
+import { infoOf, result, titleOf, summaryToToolSession, sessionActiveWork } from './text'
+import { isAncestorOf } from './status'
 
 export class SessionEdits {
   constructor(
@@ -16,7 +16,7 @@ export class SessionEdits {
       SessionToolsDeps,
       'dispatcher' | 'info' | 'markRead' | 'rename' | 'setBotWorkVisibility'
     >,
-    private readonly parts: Pick<SessionToolParts, 'bots' | 'targets'>,
+    private readonly parts: Pick<SessionToolParts, 'botMainStarts' | 'bots' | 'targets'>,
   ) {}
 
   async rename(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -55,10 +55,20 @@ export class SessionEdits {
         )
         return result(
           `Renamed session ${updated.id} on "${remoteHost.name}" to "${value}".`,
-          infoOf(updated, ownerId, undefined, undefined, undefined, {
-            hostId: remoteHost.hostId,
-            hostName: remoteHost.name,
-          }),
+          infoOf(
+            updated,
+            ownerId,
+            undefined,
+            undefined,
+            undefined,
+            {
+              hostId: remoteHost.hostId,
+              hostName: remoteHost.name,
+            },
+            undefined,
+            undefined,
+            sessionActiveWork(updated, inspected.runningWork),
+          ),
         )
       } catch (error) {
         mapHostError(error)
@@ -78,13 +88,37 @@ export class SessionEdits {
     else this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
     const actual = titleOf(updated)
+    const updatedWork = sessionActiveWork(updated, this.parts.botMainStarts.localWork(updated.id))
     if (!ownSession && actual !== normalized && updated.title !== null) {
       return result(
         `Kept the user's title "${actual}" for session ${updated.id} (user titles take precedence over agent renames of other sessions).`,
-        infoOf(updated, ownerId),
+        infoOf(
+          updated,
+          ownerId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          updatedWork,
+        ),
       )
     }
-    return result(`Renamed session ${updated.id} to "${actual}".`, infoOf(updated, ownerId))
+    return result(
+      `Renamed session ${updated.id} to "${actual}".`,
+      infoOf(
+        updated,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        updatedWork,
+      ),
+    )
   }
 
   /** 受控清除目标会话的未读状态（支持本机与已配对远端主机，严禁清除待审批或报错状态）。 */

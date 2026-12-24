@@ -8,14 +8,13 @@ import type { StoppedSessionRef, ToolStopResult } from '../session-tools'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { WORKING_STATUSES } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { effectiveRecordTitle } from './titles'
+import { WORKING_STATUSES } from './constants'
 
 export class SessionStop {
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
-  private readonly reportStopEpoch = new Map<string, number>()
+  readonly reportStopEpoch = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'diagnostics'>,
@@ -23,12 +22,14 @@ export class SessionStop {
     private readonly parts: Pick<
       SessionParts,
       | 'botAccess'
+      | 'botTargets'
       | 'cancel'
       | 'interSession'
       | 'limits'
       | 'permissions'
       | 'queue'
       | 'release'
+      | 'replays'
       | 'reports'
       | 'subagents'
       | 'toolSessions'
@@ -75,6 +76,12 @@ export class SessionStop {
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {
       if (item.startedBy) starterIds.add(item.startedBy)
+      const itemLive = this.core.live.get(item.id)
+      if (itemLive?.turn) {
+        for (const target of this.parts.subagents.turnReportTargets(itemLive, itemLive.turn)) {
+          starterIds.add(target.starterId)
+        }
+      }
     }
     for (const starterId of starterIds) {
       this.parts.toolSessions.dropPendingReports(starterId, stoppedSessionIds, null)
@@ -112,7 +119,7 @@ export class SessionStop {
         })
         const root = this.core.rootOf(subLive)
         if (root) stoppedSubagentRoots.add(root.id)
-        this.parts.permissions.clearPermissions(subLive, 'cancelled')
+        this.parts.permissions.clearPermissions(subLive, 'cancelled', false, 'interrupted')
         const canCancel = subLive.thread.session.subagent?.canCancel === true
         if (canCancel && subLive.connection && subLive.record.acpSessionId) {
           await subLive.connection.cancel(subLive.record.acpSessionId).catch((error: unknown) => {
@@ -152,7 +159,7 @@ export class SessionStop {
             id: childLive.id,
             title:
               childLive.record.customTitle ??
-              effectiveRecordTitle(
+              this.core.effectiveRecordTitle(
                 childLive.record,
                 childLive.thread.session.title ?? childLive.record.title,
               ) ??
@@ -251,6 +258,7 @@ export class SessionStop {
   private clearQueuedForStop(sessionId: string): number {
     this.parts.limits.dropContinue(sessionId)
     void this.parts.queue.discardHeldUnqueued(sessionId)
+    this.parts.queue.discardHeldEdit(sessionId)
     const live = this.core.live.get(sessionId)
     if (!live) {
       const stored = this.core.records.get(sessionId)
@@ -344,6 +352,10 @@ export class SessionStop {
     const hadFirst = live.first !== null
     if (hadFirst) live.first = null
     const activeTurn = live.turn && !live.turn.ended ? live.turn : null
+    if (!activeTurn && this.parts.replays.stop([live.id])) {
+      await this.parts.cancel.letGoReplayed(live.record)
+      return true
+    }
     const hadWaiting = this.parts.botAccess.waitingCountOf(live) > 0
     const wasWorking =
       activeTurn !== null ||
@@ -352,11 +364,11 @@ export class SessionStop {
       hadWaiting ||
       WORKING_STATUSES.has(live.thread.session.status)
     if (!wasWorking) {
-      this.parts.botAccess.reconcileBotTargetAccess(live, { force: 'ended' })
+      this.parts.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
       return false
     }
 
-    if (hadWaiting) this.parts.permissions.clearPermissions(live, 'cancelled')
+    if (hadWaiting) this.parts.permissions.clearPermissions(live, 'cancelled', false, 'interrupted')
     if (activeTurn) {
       activeTurn.suppressReport = true
       const ended = new Promise<void>((resolve) => activeTurn.ends.push(resolve))
@@ -413,9 +425,9 @@ export class SessionStop {
     }
     // Settle any remaining non-blocking permission cards after the turn ends.
     if (this.parts.botAccess.waitingCountOf(live) > 0)
-      this.parts.permissions.clearPermissions(live, 'cancelled')
+      this.parts.permissions.clearPermissions(live, 'cancelled', false, 'interrupted')
     if (hadFirst) this.parts.release.refreshRelease(live)
-    this.parts.botAccess.reconcileBotTargetAccess(live, { force: 'ended' })
+    this.parts.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
     return true
   }
 }

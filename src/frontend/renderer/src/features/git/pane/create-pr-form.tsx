@@ -8,12 +8,10 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  defaultBranchPendingWork,
-  isSamePullRequestBranch,
-  isSameRepoDefaultBranch,
   planDefaultBranchPrSteps,
   suggestPrBranchName,
   validatePrBranchName,
+  type ChangedFile,
   type DefaultBranchPrStep,
   type GitStatus,
 } from '@shared/git'
@@ -38,18 +36,29 @@ import { cn } from '@renderer/lib/utils'
 import {
   clearPullRequestForm,
   createPullRequest,
-  EMPTY_PULL_REQUEST_FORM,
+  pullRequestDraftBranch,
   runGitOperation,
   setGitPaneTab,
   updatePullRequestForm,
   useGitStore,
-  type PullRequestForm,
 } from '@renderer/stores/git'
+import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 import { panelSession } from '@renderer/stores/view'
-import { pushRequest, showCreatedPr } from '../steps'
-import { lastLine, pullRequestHead, pushTargetOf } from '../sync'
-import { committable } from './commit-selection'
+import { showCreatedPr } from '../steps'
+import { lastLine, pullRequestHead, pushRequest, pushTargetOf } from '../sync'
+import { checkSelection, notIncluded, tickedFiles, type CommitSelection } from './commit-selection'
+import { CreateFailure } from './create-failure'
 import { Field, Note, PAGE_PAD } from './pane-ui'
+import {
+  isPullRequestGuideLockActive,
+  resolveCreatePullRequestFormKey,
+  usePullRequestDraft,
+  type PullRequestGuideLock,
+} from './pr-draft'
+import { guideCommits, NO_PROGRESS, refusalOf, runPrGuide } from './pr-guide'
+
+const NO_PATHS: readonly string[] = []
+const NO_FILES: readonly ChangedFile[] = []
 
 /**
  * The pull request to open from this branch, in the pane in place of one. The agent's small model
@@ -57,20 +66,59 @@ import { Field, Note, PAGE_PAD } from './pane-ui'
  * When opened on the default branch with uncommitted edits or unpushed commits, guides the user
  * through creating a feature branch, committing, pushing, and then auto-drafting the PR.
  */
-export function CreatePullRequest({ status, panel }: { status: GitStatus; panel: string }) {
-  return <CreatePullRequestForm key={status.projectPath} status={status} panel={panel} />
+export function CreatePullRequest({
+  status,
+  files,
+  changesError,
+  panel,
+}: {
+  status: GitStatus
+  /** Every changed file, null while they load. */
+  files: readonly ChangedFile[] | null
+  changesError: string | null
+  panel: string
+}) {
+  const [guideLock, setGuideLock] = useState<PullRequestGuideLock | null>(null)
+  const effectiveGuideLock = isPullRequestGuideLockActive(status, guideLock) ? guideLock : null
+  if (guideLock !== null && effectiveGuideLock === null) {
+    setGuideLock(null)
+  }
+  const projectKey = normalizeRepoPathKey(status.projectPath)
+  return (
+    <CreatePullRequestForm
+      key={resolveCreatePullRequestFormKey(status, effectiveGuideLock)}
+      status={status}
+      files={files}
+      changesError={changesError}
+      panel={panel}
+      onGuideStart={(fromBranch, targetBranch) =>
+        setGuideLock({ projectKey, fromBranch, targetBranch })
+      }
+      onGuideEnd={() => setGuideLock(null)}
+    />
+  )
 }
 
-function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: string }) {
+function CreatePullRequestForm({
+  status,
+  files,
+  changesError,
+  panel,
+  onGuideStart,
+  onGuideEnd,
+}: {
+  status: GitStatus
+  files: readonly ChangedFile[] | null
+  changesError: string | null
+  panel: string
+  onGuideStart: (fromBranch: string, targetBranch: string) => void
+  onGuideEnd: () => void
+}) {
   const { t } = useTranslation(['git', 'common'])
   const { projectPath } = status
-  const form = useGitStore((s) => s.pullRequestForm[projectPath] ?? EMPTY_PULL_REQUEST_FORM)
   const target = pushTargetOf(status)
-  const headBranch = target?.branch ?? status.head.branch ?? ''
-  const base = form.base ?? status.defaultBranch ?? ''
   const [branches, setBranches] = useState<string[]>([])
   const [branchesLoaded, setBranchesLoaded] = useState(false)
-  const { drafting, draftError } = form
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -81,10 +129,25 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
   const [writingCommit, setWritingCommit] = useState(false)
   const [commitDraftError, setCommitDraftError] = useState<string | null>(null)
   const [guidePhase, setGuidePhase] = useState<DefaultBranchPrStep | null>(null)
-  const [guideDone, setGuideDone] = useState<DefaultBranchPrStep[]>([])
+  const [progress, setProgress] = useState(NO_PROGRESS)
+  const guideDone = progress.done
   const [guideFailedStep, setGuideFailedStep] = useState<DefaultBranchPrStep | null>(null)
   const [guideError, setGuideError] = useState<string | null>(null)
   const alive = useRef(true)
+
+  const guideActive = guidePhase !== null || guideError !== null
+  const {
+    branchScope,
+    headBranch,
+    base,
+    sameBranch,
+    pending,
+    canGuideDefault,
+    showGuide,
+    drafted,
+    form,
+  } = usePullRequestDraft(status, guideActive)
+  const { drafting, draftError } = form
 
   useEffect(() => {
     alive.current = true
@@ -110,93 +173,58 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
     }
   }, [projectPath])
 
-  const sameBranch = isSamePullRequestBranch(status, base, headBranch)
-  const onSameRepoDefault = isSameRepoDefaultBranch(status)
-  const pending = defaultBranchPendingWork(status)
-  const canGuideDefault =
-    sameBranch &&
-    onSameRepoDefault &&
-    !pending.hasConflicts &&
-    !pending.hasOperation &&
-    (pending.committableCount > 0 || pending.aheadCount > 0)
-  const guideActive = guidePhase !== null || guideError !== null
-  const showGuide = canGuideDefault || guideActive
-
   const suggestedBranch = useMemo(
     () => (canGuideDefault && branchesLoaded ? suggestPrBranchName(status, branches) : ''),
     [canGuideDefault, branchesLoaded, status, branches],
   )
   const newBranch = branchDraft ?? suggestedBranch
 
-  // Once for each base the user looks at; skip while source === base or guided preparation runs.
-  useEffect(() => {
-    if (showGuide || sameBranch) return
-    const now = useGitStore.getState().pullRequestForm[projectPath] ?? EMPTY_PULL_REQUEST_FORM
-    if (base === '' || now.draftedFor === base) return
-    updatePullRequestForm(projectPath, {
-      draftedFor: base,
-      drafting: true,
-      draftError: null,
-      draftFallback: null,
-    })
-    // The form lives in the store, so a draft that lands after the page was left still shows.
-    const current = (): PullRequestForm | null => {
-      const stored = useGitStore.getState().pullRequestForm[projectPath]
-      return stored?.draftedFor === base ? stored : null
-    }
-    host('git.pullRequestDraft', { projectPath, base }).then(
-      (draft) => {
-        const typed = current()
-        if (!typed) return
-        updatePullRequestForm(projectPath, {
-          ...(typed.titleEdited ? {} : { title: draft.title }),
-          ...(typed.bodyEdited ? {} : { body: draft.body }),
-          drafting: false,
-          draftFallback:
-            draft.fallbackFrom && draft.agent
-              ? { agent: draft.agent, from: draft.fallbackFrom }
-              : null,
-        })
-      },
-      (failure: unknown) => {
-        if (current()) {
-          updatePullRequestForm(projectPath, { drafting: false, draftError: errorMessage(failure) })
-        }
-      },
-    )
-  }, [projectPath, base, headBranch, sameBranch, showGuide])
-
   // Unpublished, or with commits the remote does not have yet, it is pushed before it is opened.
   const pushesFirst = !!target && (target.setUpstream || (status.upstream?.ahead ?? 0) > 0)
   const valid = target !== null && form.title.trim() !== '' && base.trim() !== '' && !sameBranch
   const choices = [...new Set([base, ...branches.filter((b) => b !== headBranch)])].filter(Boolean)
-  const drafted = !sameBranch && form.draftedFor === base && !drafting && draftError === null
 
   const remainingSteps = useMemo(() => planDefaultBranchPrSteps(status), [status])
   const needsBranchStep = remainingSteps.includes('createBranch')
-  const needsCommitStep = remainingSteps.includes('commit')
+  const needsCommitStep = guideCommits(status, progress)
+  const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
+  // A retry keeps what the first try took, whatever is ticked or changed since.
+  const selection = useMemo<CommitSelection>(
+    () => progress.selection ?? { ticked: files ? tickedFiles(files, leftOut) : NO_FILES, leftOut },
+    [progress.selection, files, leftOut],
+  )
+  const leftOutCount = files ? notIncluded(selection.ticked, files).length : 0
+  const filesProblem =
+    !needsCommitStep || progress.selection
+      ? null
+      : changesError !== null
+        ? lastLine(changesError) || t('pane.stale')
+        : files && selection.ticked.length === 0
+          ? t('dialog.createPr.guide.nothingTicked')
+          : null
   const branchValidation = needsBranchStep
     ? validatePrBranchName(newBranch, branches, base || status.defaultBranch)
     : 'ok'
   const guideValid =
     remainingSteps.length > 0 &&
     branchValidation === 'ok' &&
-    (!needsCommitStep || commitMsg.trim() !== '') &&
+    (!needsCommitStep || (commitMsg.trim() !== '' && files !== null && filesProblem === null)) &&
     !pending.hasConflicts &&
     !pending.hasOperation
 
-  const finishGuide = (targetBase: string): void => {
+  const finishGuide = (targetBase: string, targetHead: string): void => {
     setGuidePhase(null)
     setGuideError(null)
     setGuideFailedStep(null)
-    setGuideDone([])
-    updatePullRequestForm(projectPath, {
+    setProgress(NO_PROGRESS)
+    updatePullRequestForm(projectPath, targetHead, {
       base: targetBase || null,
       draftedFor: null,
       drafting: false,
       draftError: null,
       draftFallback: null,
     })
+    onGuideEnd()
   }
 
   const draftCommitMessage = async (): Promise<void> => {
@@ -205,12 +233,13 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
     setCommitDraftError(null)
     try {
       const changed = await host('git.changes', { projectPath })
-      const paths = committable(changed).map((file) => file.path)
-      if (paths.length === 0) {
+      const check = checkSelection(selection, changed)
+      if (check.kind !== 'ok') throw new Error(refusalOf(check))
+      if (check.paths.length === 0) {
         if (alive.current) setWritingCommit(false)
         return
       }
-      const written = await host('git.commitMessage', { projectPath, paths })
+      const written = await host('git.commitMessage', { projectPath, paths: check.paths })
       if (!alive.current) return
       setCommitMsg(written)
       setWritingCommit(false)
@@ -222,12 +251,12 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
   }
 
   const runGuidedFlow = async (): Promise<void> => {
-    if (guidePhase !== null || writingCommit) return
+    if (guidePhase !== null || writingCommit || !guideValid) return
     const latestStart = useGitStore.getState().status[projectPath] ?? status
     const stepsToRun = planDefaultBranchPrSteps(latestStart)
     const targetBase = latestStart.defaultBranch ?? base
     if (stepsToRun.length === 0) {
-      finishGuide(targetBase)
+      finishGuide(targetBase, pullRequestDraftBranch(latestStart))
       return
     }
     const branchCandidate = newBranch.trim()
@@ -237,96 +266,45 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
     ) {
       return
     }
-    const trimmedMessage = commitMsg.trim()
-    if (stepsToRun.includes('commit') && trimmedMessage === '') return
+    const message = commitMsg.trim()
+    if (guideCommits(latestStart, progress) && (message === '' || filesProblem !== null)) return
 
     setGuideError(null)
     setGuideFailedStep(null)
-    const completed = new Set<DefaultBranchPrStep>(guideDone)
-    let currentStatus = latestStart
-
-    if (stepsToRun.includes('createBranch')) {
-      setGuidePhase('createBranch')
-      const switched = await runGitOperation(projectPath, {
-        kind: 'switch',
-        branch: branchCandidate,
-        create: true,
-      })
-      if (!alive.current) return
-      if (!switched) {
-        setGuidePhase(null)
-        setGuideFailedStep('createBranch')
-        setGuideError(
-          useGitStore.getState().failed[projectPath]?.log ||
-            t('dialog.createPr.guide.failedBranch'),
-        )
-        return
-      }
-      currentStatus = switched.status
-      completed.add('createBranch')
-      setGuideDone([...completed])
-      setBranches((prev) => (prev.includes(branchCandidate) ? prev : [branchCandidate, ...prev]))
-    }
-
-    const afterSwitchPending = defaultBranchPendingWork(currentStatus)
-    if (afterSwitchPending.committableCount > 0) {
-      setGuidePhase('commit')
-      try {
-        const changed = await host('git.changes', { projectPath })
+    // Busy from the first check on, so a second click starts nothing.
+    setGuidePhase(stepsToRun[0]!)
+    const result = await runPrGuide({
+      status: latestStart,
+      branch: branchCandidate,
+      message,
+      shown: selection,
+      progress,
+      onProgress: (next) => {
         if (!alive.current) return
-        const paths = committable(changed).map((file) => file.path)
-        if (paths.length > 0) {
-          const committed = await runGitOperation(projectPath, {
-            kind: 'commit',
-            message: trimmedMessage,
-            paths,
-          })
-          if (!alive.current) return
-          if (!committed) {
-            setGuidePhase(null)
-            setGuideFailedStep('commit')
-            setGuideError(
-              useGitStore.getState().failed[projectPath]?.log ||
-                t('dialog.createPr.guide.failedCommit'),
-            )
-            return
-          }
-          currentStatus = committed.status
+        setProgress(next)
+        if (next.done.includes('createBranch')) {
+          setBranches((prev) =>
+            prev.includes(branchCandidate) ? prev : [branchCandidate, ...prev],
+          )
         }
-      } catch (failure) {
-        if (!alive.current) return
-        setGuidePhase(null)
-        setGuideFailedStep('commit')
-        setGuideError(errorMessage(failure))
-        return
-      }
-      completed.add('commit')
-      setGuideDone([...completed])
-    }
-
-    const req = pushRequest(currentStatus)
-    if (req) {
-      setGuidePhase('push')
-      const pushed = await runGitOperation(projectPath, req)
-      if (!alive.current) return
-      if (!pushed) {
-        setGuidePhase(null)
-        setGuideFailedStep('push')
-        setGuideError(
-          useGitStore.getState().failed[projectPath]?.log || t('dialog.createPr.guide.failedPush'),
-        )
-        return
-      }
-      completed.add('push')
-      setGuideDone([...completed])
-    } else if (pushTargetOf(currentStatus) === null) {
+      },
+      onStep: (step) => {
+        if (step === 'createBranch') {
+          onGuideStart(pullRequestDraftBranch(latestStart), branchCandidate)
+        }
+        setGuidePhase(step)
+      },
+      isAlive: () => alive.current,
+    })
+    if (result.kind === 'stopped') return
+    if (result.kind === 'failed') {
+      if (result.step === 'createBranch') onGuideEnd()
       setGuidePhase(null)
-      setGuideFailedStep('push')
-      setGuideError(t('pane.box.cannotPush'))
+      setGuideFailedStep(result.step)
+      setGuideError(result.error)
       return
     }
-
-    finishGuide(targetBase)
+    finishGuide(targetBase, pullRequestDraftBranch(result.status))
   }
 
   const submit = async (): Promise<void> => {
@@ -337,30 +315,34 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
       if (pushesFirst) {
         const request = pushRequest(status)
         if (!request || !(await runGitOperation(projectPath, request))) {
-          setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+          if (alive.current) setError(useGitStore.getState().failed[projectPath]?.log ?? '')
           return
         }
       }
-      if (!pullRequestHead(useGitStore.getState().status[projectPath] ?? status)) {
-        setError(t('dialog.createPr.notOnGitHub'))
+      const latestStatus = useGitStore.getState().status[projectPath] ?? status
+      if (pullRequestDraftBranch(latestStatus) !== branchScope) return
+      if (!pullRequestHead(latestStatus)) {
+        if (alive.current) setError(t('dialog.createPr.notOnGitHub'))
         return
       }
-      const pr = await createPullRequest(projectPath, {
+      const { pr, existing } = await createPullRequest(projectPath, {
         title: form.title.trim(),
         body: form.body,
         base: base.trim(),
         draft: form.draft,
       })
-      clearPullRequestForm(projectPath)
-      showCreatedPr(projectPath, pr.number, panelSession(panel))
+      // One that was already open has its own words, so what was typed here is kept.
+      if (!existing) clearPullRequestForm(projectPath, branchScope)
+      showCreatedPr(projectPath, pr.number, panelSession(panel), existing)
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (alive.current) setError(errorMessage(failure))
     } finally {
-      setBusy(false)
+      if (alive.current) setBusy(false)
     }
   }
 
   const guideSummaryText = (() => {
+    if (!needsBranchStep) return t('dialog.createPr.guide.summaryResume', { branch: headBranch })
     const branch = status.defaultBranch ?? headBranch
     if (pending.committableCount > 0 && pending.aheadCount > 0) {
       return t('dialog.createPr.guide.summaryBoth', {
@@ -388,9 +370,11 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
     const ordered: DefaultBranchPrStep[] = ['createBranch', 'commit', 'push']
     return ordered.filter(
       (step) =>
-        remainingSteps.includes(step) || guideDone.includes(step) || guideFailedStep === step,
+        (step === 'commit' ? needsCommitStep : remainingSteps.includes(step)) ||
+        guideDone.includes(step) ||
+        guideFailedStep === step,
     )
-  }, [remainingSteps, guideDone, guideFailedStep])
+  }, [remainingSteps, needsCommitStep, guideDone, guideFailedStep])
 
   const branchValidationText =
     branchValidation === 'invalid'
@@ -419,7 +403,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
             value={base}
             items={choices.map((name) => ({ value: name, label: name }))}
             onValueChange={(next) =>
-              next && updatePullRequestForm(projectPath, { base: next as string })
+              next && updatePullRequestForm(projectPath, branchScope, { base: next as string })
             }
           >
             <SelectTrigger
@@ -521,6 +505,16 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
               </span>
             </div>
 
+            {(filesProblem !== null || leftOutCount > 0) && (
+              <p
+                role="status"
+                title={filesProblem === null ? undefined : (changesError ?? undefined)}
+                className="mt-2.5 text-small leading-normal text-secondary [overflow-wrap:anywhere]"
+              >
+                {filesProblem ?? t('dialog.createPr.guide.notIncluded', { count: leftOutCount })}
+              </p>
+            )}
+
             {needsBranchStep && (
               <Field label={t('dialog.createPr.guide.branchLabel')} htmlFor="pr-guide-branch">
                 <Input
@@ -573,7 +567,12 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                           variant="quiet"
                           size="icon-xs"
                           aria-label={t('dialog.commit.write')}
-                          disabled={writingCommit || guidePhase !== null}
+                          disabled={
+                            writingCommit ||
+                            guidePhase !== null ||
+                            changesError !== null ||
+                            selection.ticked.length === 0
+                          }
                           onClick={() => void draftCommitMessage()}
                           className="absolute top-1.5 right-1.5 text-tertiary"
                         />
@@ -621,7 +620,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                   variant="outline"
                   size="sm"
                   disabled={guidePhase !== null}
-                  onClick={() => finishGuide(status.defaultBranch ?? base)}
+                  onClick={() => finishGuide(status.defaultBranch ?? base, branchScope)}
                 >
                   {t('dialog.createPr.guide.continueToForm')}
                 </Button>
@@ -632,7 +631,8 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                 size="sm"
                 disabled={guidePhase !== null}
                 onClick={() => {
-                  clearPullRequestForm(projectPath)
+                  onGuideEnd()
+                  clearPullRequestForm(projectPath, branchScope)
                   setGitPaneTab(panel, 'changes')
                 }}
               >
@@ -674,7 +674,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                 }
                 className="h-8.5 text-control"
                 onChange={(event) =>
-                  updatePullRequestForm(projectPath, {
+                  updatePullRequestForm(projectPath, branchScope, {
                     title: event.target.value,
                     titleEdited: true,
                   })
@@ -695,7 +695,10 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                 }
                 className="max-h-72 min-h-32 resize-none text-control leading-[1.55]"
                 onChange={(event) =>
-                  updatePullRequestForm(projectPath, { body: event.target.value, bodyEdited: true })
+                  updatePullRequestForm(projectPath, branchScope, {
+                    body: event.target.value,
+                    bodyEdited: true,
+                  })
                 }
               />
             </Field>
@@ -710,19 +713,13 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
             <label className="mt-3 flex items-center gap-2.25 text-control text-primary">
               <Checkbox
                 checked={form.draft}
-                onCheckedChange={(on) => updatePullRequestForm(projectPath, { draft: on })}
+                onCheckedChange={(on) =>
+                  updatePullRequestForm(projectPath, branchScope, { draft: on })
+                }
               />
               {t('dialog.createPr.draft')}
             </label>
-            {error !== null && (
-              <p
-                role="alert"
-                title={error}
-                className="mt-3 text-small leading-normal text-danger [overflow-wrap:anywhere]"
-              >
-                {lastLine(error)}
-              </p>
-            )}
+            {error !== null && <CreateFailure log={error} />}
             <div className="mt-3.5 flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-hint text-tertiary">
                 {!sameBranch && pushesFirst ? t('dialog.createPr.pushesFirst') : ''}
@@ -732,7 +729,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  clearPullRequestForm(projectPath)
+                  clearPullRequestForm(projectPath, branchScope)
                   setGitPaneTab(panel, 'changes')
                 }}
               >

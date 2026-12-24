@@ -7,12 +7,13 @@ import { AgyMetrics, agyStepReader } from '../agy-metrics'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { codebuddyCallSpeed } from '../codebuddy-tools'
 
 export class AcpTurnMetrics {
   /** Per-step timing and transcript metrics reader for Antigravity (agy) sessions. */
-  private readonly agyMetrics: AgyMetrics | null = null
+  readonly agyMetrics: AgyMetrics | null = null
   /** Generic stream timing and token metrics tracker for all non-agy ACP harnesses. */
-  private readonly acpMetrics: AcpMetrics | null = null
+  readonly acpMetrics: AcpMetrics | null = null
 
   constructor(
     deps: Pick<AcpDeps, 'hooks'>,
@@ -22,6 +23,7 @@ export class AcpTurnMetrics {
     if (!core.agy) {
       this.acpMetrics = new AcpMetrics({
         target: (id) => this.core.targets.get(id),
+        ...(deps.hooks.requestLog ? { log: deps.hooks.requestLog } : {}),
       })
     }
     if (core.agy) {
@@ -44,8 +46,8 @@ export class AcpTurnMetrics {
   }
 
   /** Reads where agy's transcript stands before a turn, when agy is the agent. */
-  preparePrompt(sessionId: string): Promise<void> | undefined {
-    return this.agyMetrics?.preparePrompt(sessionId)
+  preparePrompt(sessionId: string, abandoned: () => boolean): Promise<void> | undefined {
+    return this.agyMetrics?.preparePrompt(sessionId, abandoned)
   }
 
   onPromptStart(sessionId: string): void {
@@ -64,13 +66,20 @@ export class AcpTurnMetrics {
         update.sessionUpdate === 'agent_message_chunk' ||
         update.sessionUpdate === 'agent_thought_chunk'
       ) {
-        this.acpMetrics.onOutput(sessionId)
+        this.acpMetrics.onOutput(sessionId, update.sessionUpdate === 'agent_thought_chunk')
       } else if (
         update.sessionUpdate === 'tool_call' ||
         update.sessionUpdate === 'tool_call_update'
       ) {
         const done = update.status === 'completed' || update.status === 'failed'
         this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+      } else if (
+        this.core.codebuddy &&
+        update.sessionUpdate === 'usage_update' &&
+        this.core.prompting.has(sessionId)
+      ) {
+        const call = codebuddyCallSpeed(update, this.acpMetrics.showedThought(sessionId))
+        if (call) this.acpMetrics.onTimedCall(sessionId, call)
       }
     }
   }

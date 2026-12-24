@@ -1,5 +1,6 @@
 {
   "actions": {
+    "back": "Back",
     "cancel": "Cancel",
     "clear": "Clear",
     "close": "Close",
@@ -10,8 +11,22 @@
     "done": "Done",
     "hidePassword": "Hide password",
     "retry": "Retry",
-    "showPassword": "Show password"
+    "showPassword": "Show password",
+    "undo": "Undo"
   },
+  "copyFailed": "Copying is not allowed here, so nothing was copied.",
+  "clipboard": {
+    "pasteByKeys": "The browser doesn’t let this page read the clipboard. Press {{keys}} to paste.",
+    "pasteByHolding": "The browser doesn’t let this page read the clipboard. Press and hold to paste.",
+    "noPictures": "The browser can’t copy pictures here. Save it instead.",
+    "savePicture": "Save image"
+  },
+  "listFailed": {
+    "stale": "Couldn’t refresh, so this list may be out of date: {{error}}",
+    "retry": "Try again"
+  },
+  "removedPlugin": "A removed plugin",
+  "somePlugin": "A plugin",
   "untitledSession": "Untitled session",
   "loading": "Loading",
   "time": {
@@ -43,6 +58,7 @@
     "hostRestarted": "A background process of Kettu restarted. Try again.",
     "hostOffline": "The host is not connected. Try again once it is back.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
+    "sendUnsure": "Kettu got no answer in time and cannot tell yet whether the message arrived.",
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
     "windowRevoked": "This window lost access to Kettu and needs to reload. Background tasks are not affected.",
     "windowRevokedTitle": "This window lost access to Kettu",
@@ -74,6 +90,8 @@
     "tokens": "Tokens",
     "usage": "Usage",
     "unlimited": "Unlimited",
+    "resource_pack": "Resource pack",
+    "org_resource_pack": "Org resource pack",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -88,6 +106,8 @@
     "budget": "monthly budget",
     "usage": "usage",
     "unlimited": "unlimited",
+    "resource_pack": "resource pack",
+    "org_resource_pack": "org resource pack",
     "scoped": "{{scope}} {{window}}"
   },
   "planPool": {
@@ -146,12 +166,29 @@
     "keepBuiltin": "Keep built-in theme",
     "restoreTheme": "Restore theme"
   },
+  "deepLink": {
+    "sessionNotFound": "That session could not be found in Kettu.",
+    "projectNotFound": "That project is not registered in Kettu.",
+    "projectArchived": "That project is archived in Kettu.",
+    "projectAmbiguous": "Multiple registered projects match that name; use the project path instead.",
+    "hostUnavailable": "That paired host is offline or unavailable.",
+    "loadFailed": "Could not load data to open that link.",
+    "timedOut": "Timed out waiting for Kettu data to load."
+  },
   "unsaved": {
     "title": "Save changes to “{{name}}”?",
-    "description": "Your changes are lost if you don't save them.",
-    "dontSave": "Don't save",
+    "description": "Your changes will be lost if you don’t save them.",
+    "dontSave": "Don’t save",
     "save": "Save",
     "saving": "Saving…",
     "indicator": "Unsaved changes"
+  },
+  "dialog": {
+    "goes": "Removed",
+    "stays": "Kept",
+    "deleted": "Deleted",
+    "cleared": "Cleared",
+    "unaffected": "Not affected",
+    "listSep": ", "
   }
 }

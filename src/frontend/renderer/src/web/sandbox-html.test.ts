@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { ARTIFACT_CDNS, SANDBOX_DIRECTIVE, sandboxFrameCsp } from '@shared/artifact-policy'
 import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import { SOURCE_ATTRIBUTE } from '@shared/artifact-source'
-import { assembleHtml, assembleViewerHtml, resolveArtifactPath } from './sandbox-html'
+import { resolveArtifactPath } from '@shared/inline-html'
+import { assembleHtml, assembleViewerHtml } from './sandbox-html'
 import { createVirtualFrames } from './virtual-frames'
 import type { HostLink } from '@shared/remote/link'
 
@@ -122,6 +123,7 @@ describe('assembleHtml', () => {
     expect(assembled).toMatch(
       new RegExp(`<h1 ${SOURCE_ATTRIBUTE}="[a-z0-9]{8}:${h1Offset}" id="title">`),
     )
+    expect(assembled).toContain('<meta http-equiv="x-dns-prefetch-control" content="off">')
     // Verify the sandbox shim runs before page-runtime.
     expect(assembled.indexOf('__kettuSandboxShim.start')).toBeGreaterThan(-1)
     expect(assembled.indexOf('__kettuRuntime.start')).toBeGreaterThan(

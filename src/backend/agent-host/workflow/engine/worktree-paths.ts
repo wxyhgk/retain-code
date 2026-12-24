@@ -6,17 +6,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isInside, pathKey, samePath } from '../../../../common/node/paths'
 import type { WorktreeRecord } from '../../storage'
-
-type MultiRepoWorktree = WorktreeRecord & {
-  repositories: NonNullable<WorktreeRecord['repositories']>
-}
-
-/** 判断 worktree 记录是否为包含子仓库列表的多仓库任务容器。 */
-export function isMultiRepoWorktree(
-  worktree: WorktreeRecord | null | undefined,
-): worktree is MultiRepoWorktree {
-  return Boolean(worktree?.repositories && worktree.repositories.length > 0)
-}
+import { isMultiRepoWorktree, repoLabel, repoKey, pathPlatformFor } from '../step-paths'
 
 /** 返回 worktree 对应的实际工作目录，与会话层 `workDir` 保持一致。 */
 export function worktreeWorkDir(worktree: WorktreeRecord): string {
@@ -27,22 +17,6 @@ export function worktreeWorkDir(worktree: WorktreeRecord): string {
 export function worktreeKey(worktree: WorktreeRecord): string {
   if (!isMultiRepoWorktree(worktree)) return worktree.path
   return `${worktree.path}\0${worktree.repositories.map((entry) => entry.path).join('\0')}`
-}
-
-/** 规范化源仓库路径键，兼容 Windows 盘符与 POSIX 路径比对。 */
-function repoKey(value: string): string {
-  const platform: Platform = /^[A-Za-z]:[\\/]/.test(value)
-    ? 'win32'
-    : (process.platform as Platform)
-  return pathKey(value, platform)
-}
-
-/** 计算多仓库容器内子仓库的可读前缀，便于区分未提交或冲突文件所属仓库。 */
-export function repoLabel(containerPath: string, repoPath: string): string {
-  if (repoKey(containerPath) === repoKey(repoPath)) return ''
-  const rel = path.relative(containerPath, repoPath).replace(/\\/g, '/')
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel
-  return path.basename(repoPath)
 }
 
 export function scopeRepoPath(containerPath: string, repoPath: string, file: string): string {
@@ -69,11 +43,6 @@ export interface WorktreePathMapping {
   to: string | null
   fromKey: string
   platform: Platform
-}
-
-function pathPlatformFor(value: string): Platform {
-  if (/^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]/.test(value)) return 'win32'
-  return process.platform as Platform
 }
 
 function pathApiFor(platform: Platform): path.PlatformPath {

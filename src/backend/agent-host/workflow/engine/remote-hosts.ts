@@ -1,11 +1,23 @@
 // The other hosts a step can run on: the targets they offer, the calls to them, and whether their
 // events are needed.
 
-import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
-import type { BlockedReason, WorkflowStep } from '@shared/workflow'
+import type { TaskParts } from './parts'
+import {
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+  type HostBridgeTarget,
+  STEP_PATHS_TIMEOUT_MS,
+} from '@shared/host-dispatch'
+import type { BlockedReason, WorkflowStep, StuckReason } from '@shared/workflow'
 import { stepOf } from '../graph'
 import type { TaskRecord } from '../model'
-import { findRemoteTarget, isSelfHostRef, resolveRemoteProject, stepTargetSpecs } from '../remote'
+import {
+  findRemoteTarget,
+  isSelfHostRef,
+  resolveRemoteProject,
+  stepTargetSpecs,
+  remoteSessionKey,
+} from '../remote'
 import { LIVE } from '../views'
 import type { TaskEngineDeps } from './deps'
 import type { TaskCore } from './core'
@@ -22,8 +34,11 @@ const REMOTE_CALL_TIMEOUT_MS = 15_000
 /** Bound remote session launch calls, allowing a connecting host time to open. */
 const REMOTE_LAUNCH_TIMEOUT_MS = 30_000
 
+/** Longer than a paired computer gives itself to record or compare a step's files. */
+const REMOTE_PATHS_TIMEOUT_MS = STEP_PATHS_TIMEOUT_MS + 30_000
+
 export class RemoteHosts {
-  private remoteTargets: HostBridgeTarget[] = []
+  remoteTargets: HostBridgeTarget[] = []
   private remoteTargetsFetchedAt = 0
   private remoteTargetsInFlight: Promise<boolean> | null = null
   private remoteEventsNeeded = false
@@ -33,6 +48,7 @@ export class RemoteHosts {
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'library' | 'log' | 'remote'>,
     private readonly core: TaskCore,
+    private readonly parts: Pick<TaskParts, 'flow' | 'remote'>,
   ) {}
 
   /** The target the host offered when its targets were last read. */
@@ -107,12 +123,20 @@ export class RemoteHosts {
         refresh: stale,
       }
     }
+    const resolvedProject = resolveRemoteProject(target, specs.project, task.projectPath)
+    if ('blocked' in resolvedProject) {
+      return {
+        kind: 'blocked',
+        reason: resolvedProject.blocked,
+        refresh: stale,
+      }
+    }
     return {
       kind: 'remote',
       target,
       hostId: target.hostId,
       hostName: target.name,
-      projectPath: resolveRemoteProject(target, specs.project, task.projectPath),
+      projectPath: resolvedProject.projectPath,
     }
   }
 
@@ -126,6 +150,10 @@ export class RemoteHosts {
 
   remoteLaunchTimeoutMs(): number {
     return this.deps.remote?.callTimeoutMs ?? REMOTE_LAUNCH_TIMEOUT_MS
+  }
+
+  remotePathsTimeoutMs(): number {
+    return this.deps.remote?.callTimeoutMs ?? REMOTE_PATHS_TIMEOUT_MS
   }
 
   /** Executes a cross-host bridge call with a hard timeout and clean close() cancellation. */
@@ -161,6 +189,7 @@ export class RemoteHosts {
           ok: false,
           code: 'offline',
           message: `Remote bridge call "${call.kind}" timed out after ${timeoutMs} ms.`,
+          remoteCode: 'timeout',
         })
       }, timeoutMs)
       timer.unref?.()
@@ -235,7 +264,11 @@ export class RemoteHosts {
         }
         if (
           task.waiting.some((w) => {
-            if (w.blocked?.kind === 'host_offline' || w.blocked?.kind === 'host_unknown') {
+            if (
+              w.blocked?.kind === 'host_offline' ||
+              w.blocked?.kind === 'host_unknown' ||
+              w.blocked?.kind === 'project_unknown'
+            ) {
               return true
             }
             const step = stepOf(task.workflow, w.stepId)
@@ -252,15 +285,81 @@ export class RemoteHosts {
     remote.onEventsNeeded?.(needed)
   }
 
-  async sendRemoteMessage(hostId: string, sessionId: string, text: string): Promise<void> {
-    if (!this.deps.remote || this.core.closed) return
+  async sendRemoteMessage(
+    hostId: string,
+    sessionId: string,
+    text: string,
+  ): Promise<HostBridgeAnswer> {
+    if (this.core.closed) {
+      return {
+        ok: false,
+        code: 'offline',
+        message: 'Task engine is closed.',
+      }
+    }
+    const ref = this.parts.remote.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
+    const task = ref && this.core.tasks.get(ref.taskId)
+    const from = task?.outside ? { from: this.parts.remote.remoteStepFrom(task) } : {}
     const answer = await this.callRemote(
-      { kind: 'send_session', hostId, sessionId, text },
+      { kind: 'send_session', hostId, sessionId, text, ...from },
       this.remoteCallTimeoutMs(),
     )
-    if (!answer.ok) {
+    if (!answer.ok && !this.core.closed) {
       this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
     }
+    return answer
+  }
+
+  async deliverRemoteRoundMessage(
+    taskId: string,
+    roundId: string,
+    hostId: string,
+    sessionId: string,
+    text: string,
+    options?: { sendToken?: number; onlyOnNotFound?: boolean },
+  ): Promise<HostBridgeAnswer> {
+    const answer = await this.sendRemoteMessage(hostId, sessionId, text)
+    if (this.core.closed || answer.ok) return answer
+    if (options?.onlyOnNotFound && answer.code !== 'not_found') return answer
+    await this.core.locked(() => {
+      if (this.core.closed) return
+      const found = this.core.roundOf(taskId, roundId)
+      if (!found || found.task.status !== 'running') return
+      const { task, round } = found
+      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+      if (round.state !== 'working' && round.state !== 'picking') return
+      if (round.hostId !== hostId || round.sessionId !== sessionId) return
+      if (answer.code === 'not_found') {
+        this.parts.remote.interruptedRemoteOnBoot.delete(round.id)
+        this.parts.remote.byRemoteSession.delete(remoteSessionKey(hostId, sessionId))
+        round.sessionId = null
+        this.parts.flow.stick(round, 'session_gone', null)
+      } else {
+        const rt = this.parts.remote.remoteRuntime.get(round.id)
+        if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
+        // An RPC timeout can lose the ack after the remote session already began executing.
+        if (answer.code === 'offline' && rt && ((rt.sawActive && !round.asking) || rt.inspecting)) {
+          return
+        }
+        this.parts.remote.interruptedRemoteOnBoot.delete(round.id)
+        const reason: StuckReason =
+          answer.code === 'offline' && this.deps.remote
+            ? round.picks
+              ? 'no_pick'
+              : 'no_report'
+            : 'start_failed'
+        const hostLabel = round.hostName ?? hostId
+        const detail =
+          answer.code === 'offline' && this.deps.remote
+            ? `Could not reach remote host "${hostLabel}" (${answer.message}).`
+            : answer.message || `Could not message remote step session on "${hostLabel}".`
+        this.parts.flow.stick(round, reason, detail)
+      }
+      this.core.save(task)
+      this.syncRemoteEvents()
+      this.parts.flow.pump()
+    })
+    return answer
   }
 
   async stopRemoteSession(hostId: string, sessionId: string): Promise<void> {

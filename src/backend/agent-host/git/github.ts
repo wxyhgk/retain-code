@@ -37,16 +37,25 @@ export function viewArgs(url?: string): string[] {
   return ['pr', 'view', ...(url ? [url] : []), '--json', PULL_REQUEST_FIELDS]
 }
 
-export const LIST_ARGS = [
-  'pr',
-  'list',
-  '--state',
-  'all',
-  '--limit',
-  '50',
-  '--json',
-  'number,title,state,isDraft,url,headRefName,statusCheckRollup',
-]
+/** Arguments of `gh pr view` for `head` in the repository `repo` names, as `--repo` takes it. */
+export function viewHeadArgs(repo: string, head: string): string[] {
+  return ['pr', 'view', `--repo=${repo}`, '--json', PULL_REQUEST_FIELDS, '--', head]
+}
+
+/** Arguments of `gh pr list` for the repository `repo` names, as `--repo` takes it. */
+export function listArgs(repo: string): string[] {
+  return [
+    'pr',
+    'list',
+    `--repo=${repo}`,
+    '--state',
+    'all',
+    '--limit',
+    '50',
+    '--json',
+    'number,title,state,isDraft,url,headRefName,headRepositoryOwner,statusCheckRollup',
+  ]
+}
 
 export const AUTH_STATUS_ARGS = ['auth', 'status', '--hostname', 'github.com']
 export const AUTH_STATUS_JSON_ARGS = [...AUTH_STATUS_ARGS, '--json', 'hosts']
@@ -285,6 +294,20 @@ export function issueArgs(url: string): string[] {
   ]
 }
 
+/** Arguments of `gh api` for where the issue at `url` lives now: REST follows a transfer. */
+export function issueLocationArgs(url: string): string[] {
+  const parts = GITHUB_ISSUE_URL.exec(url)
+  if (!parts) throw new LocalizedError({ key: 'git.notIssueUrl' })
+  return [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${parts[1]}/${parts[2]}/issues/${parts[3]}`,
+    '--jq',
+    '.html_url',
+  ]
+}
+
 function graphAuthor(value: unknown): PullRequestAuthor | null {
   if (!isObject(value)) return null
   const bot = value.__typename === 'Bot'
@@ -510,27 +533,30 @@ export function mapPullRequestStack(raw: unknown, url: string): PullRequestStack
   }
 }
 
-/**
- * Maps the JSON of `gh pr list` to a branch lookup. When several pull requests share a
- * head branch, an open one wins over a closed one, then the first (newest) one.
- */
-export function mapBranchPullRequests(raw: unknown): Map<string, BranchPullRequest> {
+/** A listed pull request with its head: the branch, and the account whose repository has it. */
+export interface PullRequestHead {
+  branch: string
+  /** Empty when the head repository is gone. */
+  owner: string
+  pullRequest: BranchPullRequest
+}
+
+/** Maps the JSON of `gh pr list`, newest first. */
+export function mapPullRequestHeads(raw: unknown): PullRequestHead[] {
   if (!Array.isArray(raw)) throw new LocalizedError({ key: 'git.unexpected.pullRequestList' })
-  const byBranch = new Map<string, BranchPullRequest>()
+  const heads: PullRequestHead[] = []
   for (const item of raw) {
     if (!isObject(item)) continue
     const branch = text(item.headRefName)
     const url = text(item.url)
     const number = typeof item.number === 'number' ? item.number : NaN
     if (!branch || !url || Number.isNaN(number)) continue
+    const owner = isObject(item.headRepositoryOwner) ? text(item.headRepositoryOwner.login) : ''
     const state = pullRequestState(item)
     const failing = state === 'open' && summarizeChecks(item.statusCheckRollup).state === 'failing'
-    const entry = { number, state, url, failing }
-    const existing = byBranch.get(branch)
-    const live = (state: PullRequestState): boolean => state === 'open' || state === 'draft'
-    if (!existing || (!live(existing.state) && live(entry.state))) byBranch.set(branch, entry)
+    heads.push({ branch, owner, pullRequest: { number, state, url, failing } })
   }
-  return byBranch
+  return heads
 }
 
 /** How long a live session/board waits before polling its branch PR again. */

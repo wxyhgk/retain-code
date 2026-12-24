@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,11 +6,22 @@ import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { MAX_SESSION_TABS, type BrowserBounds, type BrowserState } from '@shared/browser'
+import {
+  BROWSER_DIALOG_LIMITS,
+  BROWSER_TOOL_NAMES,
+  MAX_SESSION_TABS,
+  type BrowserBounds,
+  type BrowserFindResult,
+  type BrowserOriginAnswer,
+  type BrowserState,
+} from '@shared/browser'
 import type { SurfaceControl } from '@shared/control'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
+  readonly commands: { method: string; params?: Record<string, unknown> }[] = []
+  sendCommandHandler:
+    ((method: string, params?: Record<string, unknown>) => Promise<unknown>) | null = null
 
   isAttached(): boolean {
     return this.attached
@@ -23,7 +35,9 @@ class FakeDebugger extends EventEmitter {
     this.attached = false
   }
 
-  async sendCommand(): Promise<unknown> {
+  async sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    this.commands.push({ method, params })
+    if (this.sendCommandHandler) return this.sendCommandHandler(method, params)
     return {}
   }
 }
@@ -35,11 +49,27 @@ class FakeWebContents extends EventEmitter {
   readonly debugger = new FakeDebugger()
   readonly ipc = new EventEmitter() as EventEmitter & { handle: ReturnType<typeof vi.fn> }
   readonly mainFrame = { url: 'file:///overlay.html' }
+  historyEntries: { url: string }[] = []
+  historyIndex = -1
+  goBackCount = 0
+  goBackHandler: (() => void) | null = null
+  goForwardCount = 0
+  reloadCount = 0
+  reloadIgnoringCacheCount = 0
+  reloadHandler: (() => void) | null = null
   readonly navigationHistory = {
-    canGoBack: () => false,
-    canGoForward: () => false,
-    goBack: () => {},
-    goForward: () => {},
+    canGoBack: () => this.historyIndex > 0,
+    canGoForward: () =>
+      this.historyIndex >= 0 && this.historyIndex < this.historyEntries.length - 1,
+    getActiveIndex: () => this.historyIndex,
+    getEntryAtIndex: (index: number) => this.historyEntries[index],
+    goBack: () => {
+      this.goBackCount += 1
+      this.goBackHandler?.()
+    },
+    goForward: () => {
+      this.goForwardCount += 1
+    },
   }
   readonly loadedUrls: string[] = []
   url = ''
@@ -63,6 +93,8 @@ class FakeWebContents extends EventEmitter {
   constructor() {
     super()
     this.ipc.handle = vi.fn()
+    // Simulate Electron's default `-run-dialog` listener installed on every new WebContents.
+    this.on('-run-dialog', () => {})
   }
 
   async loadURL(url: string): Promise<void> {
@@ -72,6 +104,16 @@ class FakeWebContents extends EventEmitter {
 
   async loadFile(path: string): Promise<void> {
     this.loadedUrls.push(path)
+  }
+
+  reload(): void {
+    this.reloadCount += 1
+    this.reloadHandler?.()
+  }
+
+  reloadIgnoringCache(): void {
+    this.reloadIgnoringCacheCount += 1
+    this.reloadHandler?.()
   }
 
   send(): void {}
@@ -161,6 +203,13 @@ class FakeWebContents extends EventEmitter {
   }
 
   stopFindInPage = vi.fn()
+  nextFindRequestId = 1
+  readonly findCalls: { text: string; options: Electron.FindInPageOptions }[] = []
+
+  findInPage(text: string, options: Electron.FindInPageOptions = {}): number {
+    this.findCalls.push({ text, options })
+    return this.nextFindRequestId++
+  }
 
   close(): void {
     if (!this.destroyed) {
@@ -231,6 +280,7 @@ class FakeBrowserWindow extends EventEmitter {
 }
 
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
+const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('electron', () => ({
   BrowserWindow: FakeBrowserWindow,
@@ -252,6 +302,7 @@ vi.mock('electron', () => ({
       setPermissionCheckHandler: () => {},
       setDevicePermissionHandler: () => {},
       on: () => {},
+      closeAllConnections: closeAllConnectionsSpy,
       clearStorageData: async () => {},
       clearCache: async () => {},
     }),
@@ -263,30 +314,40 @@ vi.mock('electron', () => ({
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 const { BrowserOriginStore } = await import('./origins')
-const { BrowserViews } = await import('./views')
+const { BrowserViews, NAVIGATION_TIMEOUT_MS } = await import('./views')
 const { ExternalBrowserManager } = await import('./external')
 const { BrowserTools } = await import('./tools')
+const { createPanelWindow, markPanel } = await import('../window')
 
 describe('BrowserViews host window re-attachment across engine switches (#5852)', () => {
   const cleanups: (() => Promise<void> | void)[] = []
 
   afterEach(async () => {
     createdViews.length = 0
+    closeAllConnectionsSpy.mockClear()
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
   })
 
-  async function setup(initialWindow: FakeBrowserWindow | null = null) {
+  async function setup(
+    initialWindow: FakeBrowserWindow | null = null,
+    options?: { idleReleaseMs?: number; linkControl?: boolean },
+  ) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-views-reattach-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const origins = await BrowserOriginStore.load(dir)
     let activeWindow: FakeBrowserWindow | null = initialWindow
     let currentControl: SurfaceControl = { kind: 'idle' }
+    const injectingTabs = new Set<string>()
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
+    const findResults: BrowserFindResult[] = []
+    const dialogsOpened: { tabId: string; type: string; accepted: boolean }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
+    const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
 
+    const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
     const views = new BrowserViews({
       window: () => activeWindow as unknown as BrowserWindow | null,
       ensureWindow: () => {
@@ -300,10 +361,23 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       originAsked: (request) => {
         originRequests.push(request)
       },
-      control: () => currentControl,
+      originAnswered: (request) => {
+        originAnswers.push(request)
+      },
+      dialogOpened: (tabId, type, accepted) => {
+        dialogsOpened.push({ tabId, type, accepted })
+      },
+      control: (sessionId) =>
+        options?.linkControl ? toolsRef.current!.control(sessionId) : currentControl,
+      created: (tabId, contents) => toolsRef.current!.watch(tabId, contents),
+      isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
       },
+      findResult: (result) => {
+        findResults.push(result)
+      },
+      ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
 
     const external = new ExternalBrowserManager({
@@ -341,10 +415,13 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const tools = new BrowserTools({
       views,
       external,
-      controlChanged: () => {},
+      controlChanged: (sessionId) => {
+        if (options?.linkControl) views.controlChanged(sessionId)
+      },
       opened: () => {},
       log: () => {},
     })
+    toolsRef.current = tools
 
     cleanups.push(() => {
       external.disconnect()
@@ -356,13 +433,20 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       external,
       tools,
       states,
+      findResults,
+      dialogsOpened,
       hiddenWindows,
       originRequests,
+      originAnswers,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
       },
       setControl(next: SurfaceControl) {
         currentControl = next
+      },
+      setInjecting(tabId: string, active: boolean) {
+        if (active) injectingTabs.add(tabId)
+        else injectingTabs.delete(tabId)
       },
     }
   }
@@ -902,5 +986,1507 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     views.setDevToolsBounds(sessionId, null)
     views.setDevToolsBounds(sessionId, dtBounds)
     expect(dtView.visible).toBe(true)
+  })
+
+  it('load() returns closed error without allocating an orphan WebContentsView when the tab closes during askFor() (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, originAnswers } = await setup(win)
+    const sessionId = 'sess-load-close-during-ask'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+
+    // Keep a second tab open so closing the agent tab hits the multi-tab closeTab() path.
+    expect(views.newTab(sessionId)).toBeTruthy()
+    const agentTabId = views.agentNewTab(sessionId)!
+    expect(agentTabId).toBeTruthy()
+    expect(createdViews).toHaveLength(0)
+
+    // 1. Closing the agent tab while askFor() is pending cancels its prompt and never creates a view.
+    const pendingClose = views.load(sessionId, 'https://closed-during-ask.example/page')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(1)
+    const firstReq = originRequests[0]!
+    expect(views.origins.requestOf(sessionId)?.id).toBe(firstReq.id)
+
+    views.closeTab(sessionId, agentTabId)
+    expect(await pendingClose).toEqual({ ok: false, error: 'The page closed.' })
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: firstReq.id, sessionId, decision: 'deny' }),
+    )
+    expect(views.origins.requestOf(sessionId)).toBeNull()
+    expect(createdViews).toHaveLength(0)
+    expect(win.childViews.size).toBe(0)
+
+    // A stale Allow click for the cancelled request must neither grant the origin nor allocate a view.
+    views.answerOrigin(sessionId, firstReq.id, 'session')
+    expect(views.origins.needsAsking(sessionId, 'https://closed-during-ask.example/other')).toBe(
+      true,
+    )
+    expect(createdViews).toHaveLength(0)
+
+    // 2. Same-turn race where Allow resolves right before closeTab() runs: still returns closed
+    // without calling create(tab) or attaching an orphan WebContentsView.
+    const agentTab2 = views.agentNewTab(sessionId)!
+    const pendingRace = views.load(sessionId, 'https://approved-then-closed.example/page')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(2)
+    const secondReq = originRequests[1]!
+
+    views.answerOrigin(sessionId, secondReq.id, 'session')
+    views.closeTab(sessionId, agentTab2)
+    expect(await pendingRace).toEqual({ ok: false, error: 'The page closed.' })
+    expect(createdViews).toHaveLength(0)
+    expect(win.childViews.size).toBe(0)
+  })
+
+  it('load() returns closed error before prompting if the tab closes during fix() sizing (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win)
+    const sessionId = 'sess-load-fix-race'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 640, height: 720, radius: 10 })
+
+    // Open a user tab (choice: fit) and promote it to agent target without running fix() yet,
+    // plus a second tab so closing tabA takes the multi-tab path.
+    const tabA = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/a')
+    views.allowTab(sessionId, tabA, true)
+    expect(views.newTab(sessionId)).toBeTruthy()
+    views.selectTab(sessionId, tabA)
+    expect(views.agentTab(sessionId)).toBe(tabA)
+
+    const viewA = createdViews.find((v) => v.webContents.url === 'http://127.0.0.1:3000/a')!
+    let resolveSizing: (() => void) | null = null
+    viewA.webContents.debugger.sendCommandHandler = (method) => {
+      if (method === 'Emulation.setDeviceMetricsOverride') {
+        return new Promise((resolve) => {
+          resolveSizing = () => resolve({})
+        })
+      }
+      return Promise.resolve({})
+    }
+
+    const viewsBefore = createdViews.length
+    const pending = views.load(sessionId, 'https://never-asked.example/page')
+    expect(resolveSizing).not.toBeNull()
+    views.closeTab(sessionId, tabA)
+    resolveSizing!()
+
+    expect(await pending).toEqual({ ok: false, error: 'The page closed.' })
+    expect(originRequests.filter((r) => r.sessionId === sessionId)).toHaveLength(0)
+    expect(createdViews).toHaveLength(viewsBefore)
+  })
+
+  it('reloadAndWait() handles tab close, self-close, idle release during askFor(), and reload() throws without TypeError or leaking 30s timers (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-reload-liveness'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 200, y: 40, width: 800, height: 700, radius: 8 })
+
+    function trackNavigationTimers() {
+      const active = new Set<ReturnType<typeof setTimeout>>()
+      const realSetTimeout = globalThis.setTimeout
+      const realClearTimeout = globalThis.clearTimeout
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        ...args: unknown[]
+      ) => {
+        const handle = Reflect.apply(realSetTimeout, globalThis, args) as ReturnType<
+          typeof setTimeout
+        >
+        if (args[1] === NAVIGATION_TIMEOUT_MS) active.add(handle)
+        return handle
+      }) as typeof setTimeout)
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+        handle: ReturnType<typeof setTimeout> | undefined,
+      ) => {
+        if (handle !== undefined) active.delete(handle)
+        return realClearTimeout(handle)
+      }) as typeof clearTimeout)
+      return {
+        active,
+        delay: (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms)),
+        restore: () => {
+          setTimeoutSpy.mockRestore()
+          clearTimeoutSpy.mockRestore()
+        },
+      }
+    }
+
+    const navTimers = trackNavigationTimers()
+
+    try {
+      // Keep a background user tab so single-tab closes stay on the multi-tab path.
+      const keepTabId = views.newTab(sessionId)!
+
+      // 1. Tab closed via closeTab() while reloadAndWait() awaits askFor().
+      const tab1 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-close.example/app')
+      const view1 = createdViews.at(-1)!
+      views.setStrictOrigins(sessionId, true)
+
+      const pendingClose = views.reloadAndWait(sessionId)
+      expect(originRequests).toHaveLength(1)
+      views.closeTab(sessionId, tab1)
+      expect(await pendingClose).toEqual({ ok: false, error: 'The page closed.' })
+      expect(view1.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+
+      // 2. Allow-then-self-close race (contents.close() -> closedItself()) before askFor() resumes.
+      const tab2 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-self-close.example/app')
+      const view2 = createdViews.at(-1)!
+      views.setStrictOrigins(sessionId, true)
+
+      const pendingSelfClose = views.reloadAndWait(sessionId)
+      const req2 = originRequests.at(-1)!
+      views.answerOrigin(sessionId, req2.id, 'session')
+      view2.webContents.close()
+      expect(await pendingSelfClose).toEqual({ ok: false, error: 'The page closed.' })
+      expect(view2.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+      expect(views.agentTabs(sessionId).tabs.some((t) => t.id === tab2)).toBe(false)
+
+      // 3. Tab idle-released (tab.view === null, tab.released === true) while awaiting askFor().
+      const tab3 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-idle.example/app')
+      const view3 = createdViews.at(-1)!
+      view3.webContents.emit('did-stop-loading')
+      views.setStrictOrigins(sessionId, true)
+
+      // Switch visible selection to keepTabId so tab3 is hidden and eligible for idle release.
+      views.selectTab(sessionId, keepTabId)
+      const pendingIdle = views.reloadAndWait(sessionId)
+      const req3 = originRequests.at(-1)!
+
+      // Wait for idleReleaseMs (50ms) to release tab3's view while askFor() is pending.
+      await navTimers.delay(90)
+      expect(views.tabContents(tab3)).toBeNull()
+
+      views.answerOrigin(sessionId, req3.id, 'session')
+      expect(await pendingIdle).toEqual({
+        ok: false,
+        error: 'The page was released to save memory.',
+      })
+      expect(view3.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+
+      // 4. Synchronous reload() failure settles and clears its 30s navigation timeout immediately.
+      const tab4 = views.agentNewTab(sessionId)!
+      views.selectTab(sessionId, tab4)
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'http://127.0.0.1:3000/reload-throw')
+      const view4 = createdViews.at(-1)!
+      view4.webContents.reloadHandler = () => {
+        throw new Error('reload exploded')
+      }
+      expect(await views.reloadAndWait(sessionId)).toEqual({
+        ok: false,
+        error: 'reload exploded',
+      })
+      expect(navTimers.active.size).toBe(0)
+      expect(views.agentTabs(sessionId).tabs.some((t) => t.id === tab4)).toBe(true)
+    } finally {
+      navTimers.restore()
+    }
+  })
+
+  it('backAndWait() handles tab close, idle release, destroyed webContents, lost history, and goBack() throws without leaking 30s timers (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-back-liveness'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 200, y: 40, width: 800, height: 700, radius: 8 })
+
+    const activeNavTimers = new Set<ReturnType<typeof setTimeout>>()
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      const handle = Reflect.apply(realSetTimeout, globalThis, args) as ReturnType<
+        typeof setTimeout
+      >
+      if (args[1] === NAVIGATION_TIMEOUT_MS) activeNavTimers.add(handle)
+      return handle
+    }) as typeof setTimeout)
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+      handle: ReturnType<typeof setTimeout> | undefined,
+    ) => {
+      if (handle !== undefined) activeNavTimers.delete(handle)
+      return realClearTimeout(handle)
+    }) as typeof clearTimeout)
+
+    const makeHistoryTab = (prevUrl: string) => {
+      const tabId = views.agentNewTab(sessionId)!
+      views.selectTab(sessionId, tabId)
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'http://127.0.0.1:3000/current')
+      const view = createdViews.at(-1)!
+      view.webContents.emit('did-stop-loading')
+      view.webContents.historyEntries = [{ url: prevUrl }, { url: 'http://127.0.0.1:3000/current' }]
+      view.webContents.historyIndex = 1
+      views.setStrictOrigins(sessionId, true)
+      return { tabId, view }
+    }
+
+    try {
+      const keepTabId = views.newTab(sessionId)!
+
+      // 1. Tab closed via closeTab() during askFor().
+      const c1 = makeHistoryTab('https://back-close.example/prev')
+      const pending1 = views.backAndWait(sessionId)
+      views.closeTab(sessionId, c1.tabId)
+      expect(await pending1).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c1.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 2. Allow-then-close same-turn race during askFor().
+      const c2 = makeHistoryTab('https://back-race.example/prev')
+      const pending2 = views.backAndWait(sessionId)
+      const req2 = originRequests.at(-1)!
+      views.answerOrigin(sessionId, req2.id, 'session')
+      views.closeTab(sessionId, c2.tabId)
+      expect(await pending2).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c2.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 3. Tab idle-released (tab.view === null) during askFor() before approval.
+      const c3 = makeHistoryTab('https://back-idle.example/prev')
+      views.selectTab(sessionId, keepTabId)
+      const pending3 = views.backAndWait(sessionId)
+      const req3 = originRequests.at(-1)!
+      await new Promise((resolve) => realSetTimeout(resolve, 90))
+      expect(views.tabContents(c3.tabId)).toBeNull()
+      views.answerOrigin(sessionId, req3.id, 'session')
+      expect(await pending3).toEqual({
+        ok: false,
+        error: 'The page was released to save memory.',
+      })
+      expect(c3.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 4. WebContents marked destroyed without removing the tab during askFor().
+      const c4 = makeHistoryTab('https://back-destroyed.example/prev')
+      const pending4 = views.backAndWait(sessionId)
+      const req4 = originRequests.at(-1)!
+      c4.view.webContents.destroyed = true
+      views.answerOrigin(sessionId, req4.id, 'session')
+      expect(await pending4).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c4.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 5. History no longer has a previous entry by the time askFor() is approved.
+      const c5 = makeHistoryTab('https://back-empty-history.example/prev')
+      const pending5 = views.backAndWait(sessionId)
+      const req5 = originRequests.at(-1)!
+      c5.view.webContents.historyIndex = 0
+      views.answerOrigin(sessionId, req5.id, 'session')
+      expect(await pending5).toEqual({ ok: false, error: 'There is no page before this one.' })
+      expect(c5.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 6. Synchronous goBack() failure settles cleanly and clears its 30s timer immediately.
+      const c6 = makeHistoryTab('http://127.0.0.1:3000/prev')
+      c6.view.webContents.goBackHandler = () => {
+        throw new Error('goBack exploded')
+      }
+      expect(await views.backAndWait(sessionId)).toEqual({
+        ok: false,
+        error: 'goBack exploded',
+      })
+      expect(activeNavTimers.size).toBe(0)
+    } finally {
+      setTimeoutSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('cancels only the closed tab prompt in navigationWanted() and preserves shared-origin approval for other live tabs (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, originAnswers, setControl } = await setup(win)
+    const sessionId = 'sess-shared-origin-cancel'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    // Tab 1 opens a local page and triggers navigationWanted() for a shared external origin.
+    const tab1 = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/tab1')
+    const view1 = createdViews.at(-1)!
+    const navEvent = { preventDefault: vi.fn() }
+    view1.webContents.emit('will-navigate', navEvent, 'https://shared.example/from-tab1')
+    expect(navEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(originRequests).toHaveLength(1)
+    const tab1Req = originRequests[0]!
+
+    // Tab 2 awaits load() on the exact same shared origin, overwriting the pane's active prompt.
+    const tab2 = views.agentNewTab(sessionId)!
+    const pendingTab2 = views.load(sessionId, 'https://shared.example/from-tab2')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(2)
+    const tab2Req = originRequests[1]!
+    expect(views.origins.requestOf(sessionId)?.id).toBe(tab2Req.id)
+
+    const viewsBeforeClose = createdViews.length
+    // Closing Tab 2 cancels only Tab 2's prompt and restores Tab 1's prompt without touching Tab 1.
+    views.closeTab(sessionId, tab2)
+    expect(await pendingTab2).toEqual({ ok: false, error: 'The page closed.' })
+    expect(createdViews).toHaveLength(viewsBeforeClose)
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: tab2Req.id, sessionId, decision: 'deny' }),
+    )
+    expect(views.origins.requestOf(sessionId)).toEqual({
+      id: tab1Req.id,
+      origin: 'https://shared.example',
+      decision: null,
+    })
+
+    // Approving Tab 1's restored prompt opens the shared origin in Tab 1 cleanly.
+    views.answerOrigin(sessionId, tab1Req.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view1.webContents.loadedUrls.at(-1)).toBe('https://shared.example/from-tab1')
+    expect(views.origins.needsAsking(sessionId, 'https://shared.example/another')).toBe(false)
+    expect(views.agentTabs(sessionId).tabs.map((t) => t.id)).toEqual([tab1])
+
+    // Self-closing Tab 1 while another tab stays open cancels Tab 1's navigationWanted() prompt
+    // and never allocates an orphan view even if Allow raced with close in the same turn.
+    expect(views.newTab(sessionId)).toBeTruthy()
+    const navEvent2 = { preventDefault: vi.fn() }
+    view1.webContents.emit('will-navigate', navEvent2, 'https://self-closed-nav.example/next')
+    const nav2Req = originRequests.at(-1)!
+    expect(nav2Req.origin).toBe('https://self-closed-nav.example')
+    const viewsBeforeSelfClose = createdViews.length
+    view1.webContents.close()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(views.origins.requestOf(sessionId)).toBeNull()
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: nav2Req.id, sessionId, decision: 'deny' }),
+    )
+    expect(createdViews).toHaveLength(viewsBeforeSelfClose)
+  })
+
+  it('presents interactive alert, confirm, prompt, and beforeunload dialogs during manual browsing (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, dialogsOpened } = await setup(win)
+    const sessionId = 'sess-js-dialog-manual'
+    const bounds: BrowserBounds = { x: 400, y: 60, width: 720, height: 640, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, bounds)
+    const tabId = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://app.example.com/settings')
+
+    const view = createdViews[0]!
+    const dbg = view.webContents.debugger
+    const dialogCommands = () =>
+      dbg.commands.filter((cmd) => cmd.method === 'Page.handleJavaScriptDialog')
+
+    // Electron's default `-run-dialog` listener is removed once CDP attaches so native OS modals
+    // and synchronous prompt() cancellation cannot conflict with CDP handling.
+    expect(view.webContents.listenerCount('-run-dialog')).toBe(0)
+
+    // 1. window.alert() waits interactively, shifts focus to host window, and accepts via answerDialog.
+    win.webContents.focused = false
+    view.webContents.focused = true
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Saved changes',
+      url: 'https://app.example.com/settings',
+    })
+    expect(dialogCommands()).toHaveLength(0)
+    expect(dialogsOpened).toHaveLength(0)
+    expect(win.webContents.focused).toBe(true)
+    const alertDialog = states.at(-1)?.dialog
+    expect(alertDialog).toMatchObject({
+      tabId,
+      type: 'alert',
+      message: 'Saved changes',
+      defaultPrompt: '',
+      url: 'https://app.example.com/settings',
+    })
+
+    // Answering with an unknown id is a safe no-op.
+    expect(views.answerDialog(sessionId, alertDialog!.id + 99, true)).toBe(false)
+    expect(dialogCommands()).toHaveLength(0)
+
+    // Answering alert always sends accept: true and clears state; duplicate clicks are ignored.
+    expect(views.answerDialog(sessionId, alertDialog!.id, false)).toBe(true)
+    expect(views.answerDialog(sessionId, alertDialog!.id, true)).toBe(false)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommands()).toEqual([
+      { method: 'Page.handleJavaScriptDialog', params: { accept: true } },
+    ])
+
+    // 2. window.confirm() supports both accept (true) and cancel (false) plus long-message clamping.
+    const hugeMessage = 'x'.repeat(BROWSER_DIALOG_LIMITS.message + 200)
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: hugeMessage,
+      url: 'https://app.example.com/settings',
+    })
+    const confirmAccept = states.at(-1)?.dialog
+    expect(confirmAccept?.type).toBe('confirm')
+    expect(confirmAccept?.message.length).toBe(BROWSER_DIALOG_LIMITS.message)
+    expect(views.answerDialog(sessionId, confirmAccept!.id, true)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Delete item?',
+      url: 'https://app.example.com/settings',
+    })
+    const confirmCancel = states.at(-1)?.dialog
+    expect(confirmCancel?.id).toBeGreaterThan(confirmAccept!.id)
+    expect(views.answerDialog(sessionId, confirmCancel!.id, false)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    // 3. window.prompt() preserves defaultPrompt, forwards custom text or empty string, and cancels without promptText.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Rename workspace',
+      defaultPrompt: 'Untitled',
+      url: 'https://app.example.com/settings',
+    })
+    const promptCustom = states.at(-1)?.dialog
+    expect(promptCustom).toMatchObject({
+      type: 'prompt',
+      message: 'Rename workspace',
+      defaultPrompt: 'Untitled',
+    })
+    expect(views.answerDialog(sessionId, promptCustom!.id, true, 'Production')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true, promptText: 'Production' })
+
+    // Empty string submitted on OK must send `promptText: ''`, NOT fall back to defaultPrompt.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Optional note',
+      defaultPrompt: 'Default note',
+      url: 'https://app.example.com/settings',
+    })
+    const promptEmpty = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, promptEmpty!.id, true, '')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true, promptText: '' })
+
+    // Cancelling prompt sends `{ accept: false }` with no promptText so JS receives null.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Enter token',
+      defaultPrompt: 'abc',
+      url: 'https://app.example.com/settings',
+    })
+    const promptCancel = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, promptCancel!.id, false, 'ignored')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    // 4. beforeunload presents Leave (accept: true) and Stay (accept: false) interactively,
+    // and will-prevent-unload clears any pending beforeunload prompt without trapping unload.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    const buStay = states.at(-1)?.dialog
+    expect(buStay?.type).toBe('beforeunload')
+    expect(views.answerDialog(sessionId, buStay!.id, false)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    const buLeave = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, buLeave!.id, true)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    expect(states.at(-1)?.dialog?.type).toBe('beforeunload')
+    const unloadEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-prevent-unload', unloadEvent)
+    expect(unloadEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 5. Chained dialogs triggered synchronously inside handleJavaScriptDialog stay intact.
+    dbg.sendCommandHandler = async (method) => {
+      if (method === 'Page.handleJavaScriptDialog') {
+        dbg.sendCommandHandler = null
+        dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'alert',
+          message: 'Step 2',
+          url: 'https://app.example.com/settings',
+        })
+      }
+      return {}
+    }
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Step 1?',
+      url: 'https://app.example.com/settings',
+    })
+    const step1 = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, step1!.id, true)).toBe(true)
+    const step2 = states.at(-1)?.dialog
+    expect(step2).toMatchObject({ type: 'alert', message: 'Step 2' })
+    expect(views.answerDialog(sessionId, step2!.id, true)).toBe(true)
+    expect(states.at(-1)?.dialog).toBeNull()
+  })
+
+  it('auto-handles dialogs for agent-controlled, headless, and read-only tabs while keeping takeover and user tabs interactive (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, dialogsOpened, setControl, setInjecting, setVisibleWindow } =
+      await setup(win)
+    const sessionId = 'sess-js-dialog-modes'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 60, width: 720, height: 640, radius: 10 })
+
+    // Create an agent tab (tabA) and a separate manual user tab (tabB).
+    const tabA = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/agent')
+    const viewA = createdViews.at(-1)!
+    const tabB = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/user')
+    const viewB = createdViews.at(-1)!
+
+    const dialogCommandsOf = (view: FakeWebContentsView) =>
+      view.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === 'Page.handleJavaScriptDialog',
+      )
+
+    // 1. While agent actively controls tabA, dialogs on tabA auto-handle immediately,
+    // while manual tabB in the same session still presents an interactive dialog.
+    setControl({ kind: 'agent', acting: true })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Agent alert',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Agent confirm',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Agent prompt',
+      defaultPrompt: 'x',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+    })
+
+    expect(dialogCommandsOf(viewA).map((c) => c.params)).toEqual([
+      { accept: true },
+      { accept: false },
+      { accept: false },
+      { accept: true },
+    ])
+    expect(dialogsOpened).toEqual([
+      { tabId: tabA, type: 'alert', accepted: true },
+      { tabId: tabA, type: 'confirm', accepted: false },
+      { tabId: tabA, type: 'prompt', accepted: false },
+      { tabId: tabA, type: 'beforeunload', accepted: true },
+    ])
+
+    // tabB is selected and NOT the agent tab -> interactive dialog stays pending.
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Manual tabB confirm?',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(0)
+    expect(states.at(-1)?.dialog).toMatchObject({ tabId: tabB, message: 'Manual tabB confirm?' })
+
+    // Switching tabs hides tabB's dialog bar and shows tabA (null), switching back restores tabB's dialog.
+    views.selectTab(sessionId, tabA)
+    expect(states.at(-1)?.dialog).toBeNull()
+    views.selectTab(sessionId, tabB)
+    expect(states.at(-1)?.dialog).toMatchObject({ tabId: tabB, message: 'Manual tabB confirm?' })
+    expect(views.answerDialog(sessionId, states.at(-1)!.dialog!.id, true)).toBe(true)
+
+    // 2. When the user takes over (`you`) or answers `browser_ask_user` (`asks`), tabA becomes interactive!
+    views.selectTab(sessionId, tabA)
+    setControl({ kind: 'you', since: Date.now() })
+    views.controlChanged(sessionId)
+    const beforeTakeoverCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Confirm while taken over?',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeTakeoverCount)
+    expect(states.at(-1)?.dialog).toMatchObject({
+      tabId: tabA,
+      message: 'Confirm while taken over?',
+    })
+
+    // Handing control back to the agent auto-dismisses the pending manual dialog so the agent never hangs!
+    setControl({ kind: 'agent', acting: false })
+    views.controlChanged(sessionId)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: false })
+    expect(dialogsOpened.at(-1)).toEqual({ tabId: tabA, type: 'confirm', accepted: false })
+
+    // `asks` state also lets the user answer dialogs interactively.
+    setControl({
+      kind: 'asks',
+      ask: { id: 1, step: 'sign_in', target: '127.0.0.1:3000', reason: 'Sign in' },
+    })
+    views.controlChanged(sessionId)
+    const beforeAskCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: '2FA code',
+      defaultPrompt: '',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeAskCount)
+    const askDialog = states.at(-1)?.dialog
+    expect(askDialog).toMatchObject({ tabId: tabA, type: 'prompt', message: '2FA code' })
+    expect(views.answerDialog(sessionId, askDialog!.id, true, '123456')).toBe(true)
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: true, promptText: '123456' })
+
+    // 3. Active input injection (`isInjecting`) auto-handles even when session control is idle.
+    setControl({ kind: 'idle' })
+    views.controlChanged(sessionId)
+    setInjecting(tabB, true)
+    const beforeInjectCount = dialogCommandsOf(viewB).length
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Injected click confirm',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(beforeInjectCount + 1)
+    expect(dialogCommandsOf(viewB).at(-1)?.params).toEqual({ accept: false })
+    setInjecting(tabB, false)
+
+    // 4. Read-only Bot work session auto-handles immediately and dismisses any prior dialog.
+    views.show(sessionId, null, true)
+    const beforeRoCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Read-only confirm',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeRoCount + 1)
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: false })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 5. Headless / no visible window auto-handles immediately so background tabs never stall.
+    views.show(sessionId, null, false)
+    setVisibleWindow(null)
+    const beforeHeadlessCount = dialogCommandsOf(viewB).length
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Headless prompt',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(beforeHeadlessCount + 1)
+    expect(dialogCommandsOf(viewB).at(-1)?.params).toEqual({ accept: false })
+  })
+
+  it('cleans up pending JS dialogs on tab close, navigation, reload, history step, window close, CDP close, and crash (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-js-dialog-cleanup'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 60, width: 720, height: 640, radius: 10 })
+
+    const dialogCommandsOf = (view: FakeWebContentsView) =>
+      view.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === 'Page.handleJavaScriptDialog',
+      )
+
+    // 1. Tab close dismisses confirm (accept: false) and ignores CDP errors cleanly;
+    // closing a tab with a pending beforeunload sends accept: true.
+    const keepTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/keep')
+    const keepView = createdViews.at(-1)!
+    keepView.webContents.emit('did-stop-loading')
+
+    const closeConfirmTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/close-confirm')
+    const closeConfirmView = createdViews.at(-1)!
+    closeConfirmView.webContents.debugger.sendCommandHandler = async (method) => {
+      if (method === 'Page.handleJavaScriptDialog') throw new Error('No dialog is showing')
+      return {}
+    }
+    closeConfirmView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Close while open?',
+    })
+    expect(states.at(-1)?.dialog?.tabId).toBe(closeConfirmTab)
+    expect(() => views.closeTab(sessionId, closeConfirmTab)).not.toThrow()
+    expect(dialogCommandsOf(closeConfirmView).at(-1)?.params).toEqual({ accept: false })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    const closeUnloadTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/close-unload')
+    const closeUnloadView = createdViews.at(-1)!
+    closeUnloadView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+    })
+    views.closeTab(sessionId, closeUnloadTab)
+    expect(dialogCommandsOf(closeUnloadView).at(-1)?.params).toEqual({ accept: true })
+
+    // 2. Navigation, reload, back/forward, CDP Page.javascriptDialogClosed, and Electron -cancel-dialogs clear cleanly.
+    views.selectTab(sessionId, keepTab)
+    keepView.webContents.historyEntries = [
+      { url: 'http://127.0.0.1:3000/prev' },
+      { url: 'http://127.0.0.1:3000/keep' },
+      { url: 'http://127.0.0.1:3000/next' },
+    ]
+    keepView.webContents.historyIndex = 1
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before navigate',
+    })
+    expect(states.at(-1)?.dialog).not.toBeNull()
+    views.navigate(sessionId, 'http://127.0.0.1:3000/other')
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Before reload',
+    })
+    views.reload(sessionId)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before back',
+    })
+    views.back(sessionId)
+    expect(keepView.webContents.goBackCount).toBe(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before forward',
+    })
+    views.forward(sessionId)
+    expect(keepView.webContents.goForwardCount).toBe(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    // External CDP close clears pending dialog without sending another handleJavaScriptDialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Closed externally',
+    })
+    const countBeforeClosed = dialogCommandsOf(keepView).length
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+      result: true,
+      userInput: '',
+    })
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView)).toHaveLength(countBeforeClosed)
+
+    // Electron `-cancel-dialogs` dismisses and clears pending dialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Cancelled by Chromium',
+    })
+    keepView.webContents.emit('-cancel-dialogs', { resetState: true })
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    // Renderer-initiated navigation (`did-navigate`) and crash (`render-process-gone`) clear stale dialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Navigated away',
+    })
+    keepView.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/committed', 200)
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before crash',
+    })
+    keepView.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 3. Background tab with a pending interactive dialog is preserved across idle release until answered.
+    const bgTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/bg-dialog')
+    const bgView = createdViews.at(-1)!
+    bgView.webContents.emit('did-stop-loading')
+    bgView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Keep me alive',
+    })
+    views.selectTab(sessionId, keepTab)
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(views.tabContents(bgTab)).not.toBeNull()
+
+    // 4. Closing the host window (`detachWindow`) dismisses all pending dialogs cleanly.
+    views.detachWindow(win as unknown as BrowserWindow)
+    expect(dialogCommandsOf(bgView).at(-1)?.params).toEqual({ accept: false })
+  })
+
+  it('handles TLS certificate errors per-(origin, sha256) in memory, revokes immediately, blocks agents from auto-accepting, and offers HTTP fallback on private IP SSL errors (#3536)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, setControl } = await setup(win)
+    const sessionId = 'sess-cert-3536'
+    const bounds: BrowserBounds = { x: 420, y: 48, width: 640, height: 720, radius: 12 }
+    views.show(sessionId, null)
+    views.setBounds(sessionId, bounds)
+
+    const makeCert = (seed: string, subjectName = '192.168.1.50', issuerName = 'Internal CA') => {
+      const digest = createHash('sha256').update(seed).digest()
+      const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0').toUpperCase()).join(':')
+      return {
+        hex,
+        cert: {
+          data: '',
+          fingerprint: `sha256/${digest.toString('base64')}`,
+          subjectName,
+          issuerName,
+          serialNumber: '01',
+          validStart: 1_700_000_000,
+          validExpiry: 1_800_000_000,
+          subject: {
+            commonName: subjectName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+          issuer: {
+            commonName: issuerName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+        },
+      }
+    }
+
+    const emitCertError = (
+      view: FakeWebContentsView,
+      url: string,
+      cert: ReturnType<typeof makeCert>['cert'],
+      error = 'net::ERR_CERT_AUTHORITY_INVALID',
+      isMainFrame = true,
+    ) => {
+      let prevented = false
+      let trusted: boolean | null = null
+      view.webContents.emit(
+        'certificate-error',
+        {
+          preventDefault: () => {
+            prevented = true
+          },
+        },
+        url,
+        error,
+        cert,
+        (ok: boolean) => {
+          trusted = ok
+        },
+        isMainFrame,
+      )
+      return { prevented, trusted }
+    }
+
+    const cert1 = makeCert('lan-cert-v1')
+    const cert2 = makeCert('lan-cert-v2')
+    const targetUrl = 'https://192.168.1.50:8443/dashboard'
+    const origin = 'https://192.168.1.50:8443'
+
+    // 1. Manual navigation hitting an untrusted cert rejects by default and surfaces cert-error details.
+    views.navigate(sessionId, targetUrl)
+    const view = createdViews.at(-1)!
+    const firstAttempt = emitCertError(view, targetUrl, cert1.cert)
+    expect(firstAttempt).toEqual({ prevented: true, trusted: false })
+
+    // Subsequent did-fail-load preserves the cert-error banner rather than degrading to generic load-failed.
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterFail = states.at(-1)!
+    expect(afterFail.certException).toBeNull()
+    expect(afterFail.notice?.kind).toBe('cert-error')
+    if (afterFail.notice?.kind !== 'cert-error') throw new Error('expected cert-error notice')
+    expect(afterFail.notice.error).toMatchObject({
+      origin,
+      url: targetUrl,
+      error: 'ERR_CERT_AUTHORITY_INVALID',
+      subject: '192.168.1.50 (Lab)',
+      issuer: 'Internal CA (Lab)',
+      validStart: 1_700_000_000_000,
+      validExpiry: 1_800_000_000_000,
+      fingerprint: cert1.hex,
+    })
+
+    // Wrong / stale certErrorId is ignored.
+    const certErrorId = afterFail.notice.error.id
+    expect(views.acceptCertError(sessionId, certErrorId + 99)).toBe(false)
+
+    // 2. Explicit user acceptance grants exact (origin, sha256) in memory and reloads targetUrl.
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(true)
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(false)
+    expect(view.webContents.loadedUrls.at(-1)).toBe(targetUrl)
+
+    // Matching (origin, sha256) on main frame and same-origin subresource now passes.
+    expect(
+      emitCertError(view, targetUrl, cert1.cert, 'net::ERR_CERT_AUTHORITY_INVALID', true),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    expect(
+      emitCertError(
+        view,
+        `${origin}/api/health`,
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    view.webContents.emit('did-navigate', {}, targetUrl, 200)
+    view.webContents.emit('did-stop-loading')
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException).toMatchObject({
+      origin,
+      fingerprint: cert1.hex,
+    })
+
+    // 3. Different origin (different port) and subresource from another origin are still rejected
+    // without spoofing the main page's notice.
+    expect(
+      emitCertError(
+        view,
+        'https://192.168.1.50:9443/sub.js',
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({ prevented: true, trusted: false })
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException?.origin).toBe(origin)
+
+    // 4. Rotated certificate fingerprint on the same origin is rejected AND invalidates the stale exception.
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterRotate = states.at(-1)!
+    expect(afterRotate.certException).toBeNull()
+    expect(afterRotate.notice?.kind).toBe('cert-error')
+    if (afterRotate.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error after rotation')
+    expect(afterRotate.notice.error.fingerprint).toBe(cert2.hex)
+
+    // Re-accept cert2, then verify revoke immediately clears exception, closes pooled connections,
+    // reloads ignoring cache, and blocks subsequent TLS attempts.
+    expect(views.acceptCertError(sessionId, afterRotate.notice.error.id)).toBe(true)
+    expect(states.at(-1)?.certException?.fingerprint).toBe(cert2.hex)
+
+    const reloadsBeforeRevoke = view.webContents.reloadIgnoringCacheCount
+    expect(await views.revokeCertException(sessionId, origin)).toBe(true)
+    expect(closeAllConnectionsSpy).toHaveBeenCalledTimes(1)
+    expect(view.webContents.reloadIgnoringCacheCount).toBe(reloadsBeforeRevoke + 1)
+    expect(states.at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+
+    // 5. Agent security boundary: agent-controlled tabs NEVER auto-accept cert errors, navigation
+    // fails cleanly, acceptCertError is rejected while agent holds input, and no agent tool can grant exceptions.
+    expect(BROWSER_TOOL_NAMES.some((name) => name.includes('cert'))).toBe(false)
+    const agentSession = 'sess-agent-cert-3536'
+    views.show(agentSession, null)
+    views.setBounds(agentSession, bounds)
+    views.setStrictOrigins(agentSession, false)
+    setControl({ kind: 'agent', acting: true })
+    const agentUrl = 'https://10.0.0.42:8443/internal'
+    const loadPromise = views.load(agentSession, agentUrl)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const agentTabId = views.agentTab(agentSession)!
+    const agentContents = views.tabContents(agentTabId) as unknown as FakeWebContents
+    const agentView = createdViews.find((candidate) => candidate.webContents === agentContents)!
+    expect(agentView).toBeDefined()
+    const agentCertAttempt = emitCertError(agentView, agentUrl, cert1.cert)
+    expect(agentCertAttempt).toEqual({ prevented: true, trusted: false })
+    agentView.webContents.emit(
+      'did-fail-load',
+      {},
+      -202,
+      'ERR_CERT_AUTHORITY_INVALID',
+      agentUrl,
+      true,
+    )
+    const agentResult = await loadPromise
+    expect(agentResult).toEqual({ ok: false, error: 'ERR_CERT_AUTHORITY_INVALID' })
+    const agentState = states.filter((s) => s.sessionId === agentSession).at(-1)!
+    expect(agentState.notice?.kind).toBe('cert-error')
+    if (agentState.notice?.kind === 'cert-error') {
+      // Blocked while agent owns the tab.
+      expect(views.acceptCertError(agentSession, agentState.notice.error.id)).toBe(false)
+    }
+
+    // Read-only Bot sessions cannot grant or revoke certificate exceptions.
+    setControl({ kind: 'idle' })
+    const roSession = 'sess-ro-cert-3536'
+    views.show(roSession, null, true)
+    views.setBounds(roSession, bounds)
+    views.navigate(roSession, targetUrl)
+    const roView = createdViews.at(-1)!
+    emitCertError(roView, targetUrl, cert1.cert)
+    const roState = states.filter((s) => s.sessionId === roSession).at(-1)!
+    if (roState.notice?.kind === 'cert-error') {
+      expect(views.acceptCertError(roSession, roState.notice.error.id)).toBe(false)
+    }
+    expect(await views.revokeCertException(roSession, origin)).toBe(false)
+
+    // 6. ERR_SSL_PROTOCOL_ERROR on private/LAN IP offers httpFallbackUrl; public IP does NOT.
+    views.navigate(sessionId, 'https://192.168.1.50:8080/app?x=1')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://192.168.1.50:8080/app?x=1',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+      httpFallbackUrl: 'http://192.168.1.50:8080/app?x=1',
+    })
+
+    views.navigate(sessionId, 'https://8.8.8.8:8443/app')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://8.8.8.8:8443/app',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+    })
+
+    // 7. clearData() clears all in-memory certificate exceptions and closes connections.
+    views.navigate(sessionId, targetUrl)
+    emitCertError(view, targetUrl, cert1.cert)
+    const beforeClear = states.filter((s) => s.sessionId === sessionId).at(-1)!
+    if (beforeClear.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error before clear')
+    expect(views.acceptCertError(sessionId, beforeClear.notice.error.id)).toBe(true)
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).not.toBeNull()
+    await views.clearData()
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert1.cert)).toEqual({ prevented: true, trusted: false })
+  })
+
+  it('forwards Electron findNext semantics and relays found-in-page results (#7179)', async () => {
+    const window = new FakeBrowserWindow()
+    const { views, findResults } = await setup(window)
+    const sessionId = 'sess-find-7179'
+
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 720, height: 600, radius: 8 })
+    views.navigate(sessionId, 'https://example.com/find')
+    const view = createdViews.at(-1)!
+
+    // Default findInPage call begins a new finding session (findNext: true).
+    const defaultReq = views.findInPage(sessionId, 'foo')
+    expect(defaultReq).toBe(1)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: true, findNext: true, matchCase: false },
+    })
+
+    // Explicit start and step calls preserve Electron's findNext flag accurately.
+    const startReq = views.findInPage(sessionId, 'foo', {
+      forward: true,
+      findNext: true,
+      matchCase: true,
+    })
+    expect(startReq).toBe(2)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: true, findNext: true, matchCase: true },
+    })
+
+    const stepReq = views.findInPage(sessionId, 'foo', {
+      forward: false,
+      findNext: false,
+      matchCase: true,
+    })
+    expect(stepReq).toBe(3)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: false, findNext: false, matchCase: true },
+    })
+
+    view.webContents.emit(
+      'found-in-page',
+      {},
+      {
+        requestId: stepReq,
+        activeMatchOrdinal: 2,
+        matches: 4,
+        finalUpdate: true,
+      },
+    )
+    expect(findResults.at(-1)).toMatchObject({
+      sessionId,
+      requestId: stepReq,
+      activeMatchOrdinal: 2,
+      matches: 4,
+      finalUpdate: true,
+    })
+
+    views.stopFindInPage(sessionId)
+    expect(view.webContents.stopFindInPage).toHaveBeenCalledWith('clearSelection')
+  })
+
+  it('hides native page or docked DevTools views when their split slot shrinks below minimum thresholds and restores them once space returns (#7181)', async () => {
+    const window = new FakeBrowserWindow()
+    const { views } = await setup(window)
+    const sessionId = 'sess-split-7181'
+    const initialPageBounds: BrowserBounds = { x: 400, y: 80, width: 720, height: 120, radius: 0 }
+    const initialDtBounds: BrowserBounds = { x: 400, y: 230, width: 720, height: 120, radius: 8 }
+
+    // Transient pre-frame degenerate bounds before framing remain ignored (#3255).
+    views.show(sessionId)
+    views.navigate(sessionId, 'https://example.com/split')
+    const pageView = createdViews.at(-1)!
+    views.setBounds(sessionId, { x: 400, y: 80, width: 8, height: 600, radius: 0 })
+    expect(pageView.visible).toBe(false)
+
+    // Settle initial bounds and dock DevTools.
+    views.setBounds(sessionId, initialPageBounds)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.bounds).toEqual({ x: 400, y: 80, width: 720, height: 120 })
+
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    const dtView = createdViews.at(-1)!
+    views.setDevToolsBounds(sessionId, initialDtBounds)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.bounds).toEqual({ x: 400, y: 230, width: 720, height: 120 })
+
+    // Path 1: Find bar opens inside a 120px upper pane, shrinking page slot to 77px (< 120px).
+    // Native page view hides so it cannot overlap the find bar, while docked DevTools stays visible.
+    views.setBounds(sessionId, { x: 400, y: 123, width: 720, height: 77, radius: 0 })
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(true)
+
+    // Navigating or opening a tab while the page slot is too small must not unhide the native view.
+    views.navigate(sessionId, 'https://example.com/split-next')
+    expect(pageView.visible).toBe(false)
+
+    // Expanding the upper pane to 180px restores visibility and syncs exact bounds.
+    const restoredPageBounds: BrowserBounds = { x: 400, y: 123, width: 720, height: 180, radius: 0 }
+    views.setBounds(sessionId, restoredPageBounds)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.bounds).toEqual({ x: 400, y: 123, width: 720, height: 180 })
+
+    // Explicit null bounds from renderer also hide only the page view cleanly.
+    views.setBounds(sessionId, null)
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(true)
+    views.setBounds(sessionId, restoredPageBounds)
+    expect(pageView.visible).toBe(true)
+
+    // Path 2: Expanding 4 console errors shrinks DevTools body to 8px (< 40px).
+    // Native DevTools view hides so it cannot cover the error list, while page view stays visible.
+    views.setDevToolsBounds(sessionId, { x: 400, y: 445, width: 720, height: 8, radius: 8 })
+    expect(dtView.visible).toBe(false)
+    expect(pageView.visible).toBe(true)
+
+    // Enlarging the DevTools pane or collapsing errors restores DevTools visibility and bounds.
+    const restoredDtBounds: BrowserBounds = { x: 400, y: 380, width: 720, height: 160, radius: 8 }
+    views.setDevToolsBounds(sessionId, restoredDtBounds)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.bounds).toEqual({ x: 400, y: 380, width: 720, height: 160 })
+  })
+
+  it('refuses to attach built-in browser views or docked DevTools onto TrayPanel windows (#8302)', async () => {
+    const mainWindow = new FakeBrowserWindow()
+    const { views } = await setup(mainWindow)
+    const sessionId = 'sess-tray-guard-8302'
+
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 320, y: 40, width: 640, height: 480, radius: 8 })
+    views.navigate(sessionId, 'https://example.com/app')
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    views.setDevToolsBounds(sessionId, { x: 320, y: 520, width: 640, height: 220, radius: 8 })
+
+    const pageView = createdViews[0]!
+    const dtView = createdViews[1]!
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+
+    const trayWindow = createPanelWindow({
+      width: 340,
+      height: 420,
+      show: false,
+    }) as unknown as FakeBrowserWindow
+    views.attachWindow(trayWindow as unknown as BrowserWindow)
+
+    const markedPanelWindow = new FakeBrowserWindow()
+    markPanel(markedPanelWindow as unknown as BrowserWindow)
+    views.attachWindow(markedPanelWindow as unknown as BrowserWindow)
+
+    // Both page view and docked DevTools stay attached to the main window, never moved to tray panel.
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+    expect(trayWindow.childViews.size).toBe(0)
+    expect(markedPanelWindow.childViews.size).toBe(0)
+  })
+
+  it('restores a page in a tab of its own while another tab is selected (#8724)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-restore-8724'
+    const other = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://user.example.com/')
+    const restored = views.restoreTab(sessionId, 'https://saved.example.com/')
+
+    const state = states.at(-1)!
+    expect(state.selected).toBe(other)
+    expect(state.tabs.map((tab) => [tab.id, tab.url])).toEqual([
+      [other, 'https://user.example.com/'],
+      [restored, 'https://saved.example.com/'],
+    ])
+    expect(() => views.restoreTab(sessionId, 'file:///etc/hosts')).toThrow()
+  })
+
+  it('opens an address in a new selected tab whatever the user selects meanwhile (#8895)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-open-8895'
+    const other = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://user.example.com/')
+    const opened = views.newTab(sessionId, 'http://127.0.0.1:4000/index.html')!
+    expect(states.at(-1)!.selected).toBe(opened)
+
+    views.selectTab(sessionId, other)
+    const state = states.at(-1)!
+    expect(state.selected).toBe(other)
+    expect(state.tabs.map((tab) => [tab.id, tab.url])).toEqual([
+      [other, 'https://user.example.com/'],
+      [opened, 'http://127.0.0.1:4000/index.html'],
+    ])
+    expect(() => views.newTab(sessionId, 'file:///etc/hosts')).toThrow()
+    expect(states.at(-1)!.tabs).toHaveLength(2)
+  })
+
+  it('answers null at the tab limit and leaves every tab at its address (#8895)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-open-limit-8895'
+    for (let i = 0; i < MAX_SESSION_TABS; i++) {
+      views.newTab(sessionId, `https://user.example.com/${i}`)
+    }
+    const before = states.at(-1)!
+
+    expect(views.newTab(sessionId, 'http://127.0.0.1:4000/index.html')).toBeNull()
+    const after = states.at(-1)!
+    expect(after.selected).toBe(before.selected)
+    expect(after.tabs.map((tab) => tab.url)).toEqual(
+      Array.from({ length: MAX_SESSION_TABS }, (_, i) => `https://user.example.com/${i}`),
+    )
+  })
+
+  /** A page with one button at (630, 415) that zooms by a pinch as Chromium does. */
+  function pinchPage(contents: FakeWebContents) {
+    const page = {
+      scale: 1,
+      max: 1,
+      offset: { x: 0, y: 0 },
+      /** Where each mouse event landed in the page's own pixels. */
+      landed: [] as { type: unknown; x: number; y: number }[],
+      onMouse: null as ((type: unknown) => void) | null,
+      pinch(scale: number) {
+        contents.emit('input-event', {}, { type: 'gesturePinchUpdate' })
+        page.zoom(Math.min(page.max, Math.max(1, scale)))
+      },
+      zoom(scale: number) {
+        page.scale = scale
+        page.offset = scale === 1 ? { x: 0, y: 0 } : { x: 250, y: 150 }
+      },
+    }
+    contents.setVisualZoomLevelLimits = vi.fn(async (...[, max]: number[]) => {
+      await Promise.resolve()
+      page.max = max!
+      if (page.scale > page.max) page.zoom(page.max)
+    }) as unknown as typeof contents.setVisualZoomLevelLimits
+    contents.debugger.sendCommandHandler = async (method, params = {}) => {
+      switch (method) {
+        case 'Accessibility.getFullAXTree':
+          return {
+            nodes: [
+              { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'] },
+              {
+                nodeId: '2',
+                parentId: '1',
+                role: { value: 'button' },
+                name: { value: 'Save' },
+                backendDOMNodeId: 7,
+              },
+            ],
+          }
+        case 'DOM.resolveNode':
+          return { object: { objectId: 'button' } }
+        case 'Runtime.callFunctionOn':
+          return { result: { value: { x: 630, y: 415, covered: null, inside: true } } }
+        case 'Page.getLayoutMetrics':
+          return {
+            cssVisualViewport: {
+              clientWidth: 1280 / page.scale,
+              clientHeight: 800 / page.scale,
+            },
+          }
+        case 'Page.captureScreenshot':
+          return { data: `${1280 / page.scale}x${800 / page.scale}@${page.offset.x}` }
+        case 'Emulation.resetPageScaleFactor':
+          page.zoom(1)
+          return {}
+        case 'Input.dispatchMouseEvent':
+          page.landed.push({
+            type: params.type,
+            x: Number(params.x) / page.scale + page.offset.x,
+            y: Number(params.y) / page.scale + page.offset.y,
+          })
+          page.onMouse?.(params.type)
+          return {}
+        default:
+          return {}
+      }
+    }
+    return page
+  }
+
+  const commit = (contents: FakeWebContents, url: string) => {
+    contents.url = url
+    contents.emit('did-navigate', {}, url, 200)
+    contents.emit('dom-ready')
+    contents.emit('did-stop-loading')
+  }
+
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('brings a pinched page back to 1 for the agent, so its points and screenshots hold (#8570)', async () => {
+    const { views, tools } = await setup(new FakeBrowserWindow(), { linkControl: true })
+    const sessionId = 'sess-pinch-agent-8570'
+    const url = 'http://127.0.0.1:3000/'
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1280, height: 800, radius: 0 })
+    const tabId = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, url)
+    const contents = createdViews[0]!.webContents
+    const page = pinchPage(contents)
+    commit(contents, url)
+    await settled()
+
+    let callId = 1
+    const call = async (tool: string, args: Record<string, unknown> = {}) => {
+      const answer = await tools.call(callId++, sessionId, tool, args)
+      if ('error' in answer) throw new Error(JSON.stringify(answer.error))
+      return answer.result
+    }
+    const at1 = {
+      image: (await call('browser_take_screenshot')).image,
+      snapshot: (await call('browser_snapshot')).value.snapshot,
+    }
+    expect(at1.image).toBe('1280x800@0')
+    const ref = /\[?(e\d+)\]?/.exec(String(at1.snapshot))![1]!
+
+    // Between two turns the page is the user's.
+    tools.turnEnded(sessionId)
+    await settled()
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+
+    expect((await call('browser_take_screenshot')).image).toBe(at1.image)
+    expect((await call('browser_snapshot')).value.snapshot).toBe(at1.snapshot)
+    tools.turnEnded(sessionId)
+    await settled()
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+
+    // A pinch during the click changes nothing, nor does one while the user takes over in it.
+    let moves = 0
+    page.onMouse = (type) => {
+      if (type !== 'mouseMoved' || moves++ > 0) return
+      page.pinch(2)
+      expect(page.scale).toBe(1)
+      expect(tools.takeOver(sessionId, tabId)).toBe(true)
+      setTimeout(() => {
+        page.pinch(2)
+        expect(page.scale).toBe(2)
+        tools.handBack(sessionId, tabId)
+      }, 5)
+    }
+    await call('browser_click', { ref })
+    expect(moves).toBe(1)
+    expect(page.landed).toEqual([
+      { type: 'mouseMoved', x: 630, y: 415 },
+      { type: 'mousePressed', x: 630, y: 415 },
+      { type: 'mouseReleased', x: 630, y: 415 },
+    ])
+
+    // A phone's page takes no limits, so it is brought back by its own scale.
+    page.onMouse = null
+    await call('browser_resize', { size: 'phone' })
+    page.landed.length = 0
+    page.max = 5
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+    await call('browser_click', {
+      ref: /\[?(e\d+)\]?/.exec(String((await call('browser_snapshot')).value.snapshot))![1]!,
+    })
+    expect(page.scale).toBe(1)
+    expect(page.landed.every(({ x, y }) => x > 0 && x <= 630 && y > 0 && y <= 415)).toBe(true)
+  }, 20_000)
+
+  it('zooms each tab by a pinch of its own, up to 3, until a double tap or a new page (#8570)', async () => {
+    const { views } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-pinch-user-8570'
+    views.show(sessionId)
+    views.newTab(sessionId, 'http://127.0.0.1:3000/a')
+    views.newTab(sessionId, 'http://127.0.0.1:3000/b')
+    const [a, b] = createdViews.map((view) => view.webContents)
+    const pages = [pinchPage(a!), pinchPage(b!)] as const
+    commit(a!, 'http://127.0.0.1:3000/a')
+    commit(b!, 'http://127.0.0.1:3000/b')
+    await settled()
+
+    pages[0].pinch(9)
+    expect(pages.map((page) => page.scale)).toEqual([3, 1])
+
+    a!.emit('input-event', {}, { type: 'gestureDoubleTap' })
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    await vi.waitFor(() => expect(pages[0].max).toBe(3))
+
+    pages[0].pinch(2)
+    a!.emit('did-navigate', {}, 'http://127.0.0.1:3000/c', 200)
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    // Going back or reloading, Chromium restores the zoom the page had, here before the end of its
+    // load; one restored just after it finds the limit still at 1.
+    a!.emit('dom-ready')
+    await settled()
+    pages[0].zoom(2)
+    a!.emit('did-stop-loading')
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    expect(pages[0].max).toBe(1)
+    await vi.waitFor(() => expect(pages[0].max).toBe(3))
+    expect(pages.map((page) => [page.scale, page.max])).toEqual([
+      [1, 3],
+      [1, 3],
+    ])
   })
 })

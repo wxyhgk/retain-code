@@ -3,7 +3,8 @@
 // under Node.js.
 
 import { readFile } from 'node:fs/promises'
-import { writeLog } from '@shared/log/process-log'
+import { addLogSecret, writeLog } from '@shared/log/process-log'
+import { isPluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   isPluginScript,
@@ -29,6 +30,7 @@ export interface StartedPluginHost {
 }
 
 interface Forwarded {
+  name: string
   resolve(value: unknown): void
   reject(error: Error): void
   timer: NodeJS.Timeout
@@ -37,6 +39,17 @@ interface Forwarded {
 function asError(error: unknown): PluginError {
   if (error instanceof PluginRequestError) return { code: error.code, message: error.message }
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) }
+}
+
+/**
+ * The secret in what a host function answered, which this process's log has to know before the
+ * script can log it.
+ */
+function secretIn(name: string, result: unknown): string {
+  if (name === 'settings.secret') return typeof result === 'string' ? result : ''
+  if (name !== 'network.listen') return ''
+  const url = (result as { url?: unknown } | null)?.url
+  return typeof url === 'string' ? url.slice(url.lastIndexOf('/') + 1) : ''
 }
 
 /** Serves the agent host's requests on `port` from `manager`. */
@@ -86,7 +99,8 @@ function servePort(
           if (
             !isPluginId(message.pluginId) ||
             typeof message.name !== 'string' ||
-            !Array.isArray(message.args)
+            !Array.isArray(message.args) ||
+            !(message.asked ?? []).every(isPluginAsked)
           ) {
             return invalid('The call is not valid')
           }
@@ -99,6 +113,7 @@ function servePort(
               : message.deadline === 'action'
                 ? 'action'
                 : 'call',
+            message.asked,
           )
         case 'event':
           if (!isPluginId(message.pluginId) || typeof message.name !== 'string') {
@@ -180,7 +195,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
   const manager = new PluginManager({
     engine: options.engine,
     functions: HOST_FUNCTIONS,
-    forward: (pluginId, name, args) => {
+    forward: (pluginId, name, args, asked) => {
       const to = port
       if (!to) return Promise.reject(new Error('The host function cannot be reached'))
       return new Promise((resolve, reject) => {
@@ -192,8 +207,15 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
           emitLog(pluginId, 'error', msg, 'host')
           reject(new Error(`"${name}" did not answer`))
         }, timeoutMs)
-        forwarded.set(callId, { resolve, reject, timer })
-        to.send({ type: 'function-call', callId, pluginId, name, args })
+        forwarded.set(callId, { name, resolve, reject, timer })
+        to.send({
+          type: 'function-call',
+          callId,
+          pluginId,
+          name,
+          args,
+          ...(asked.length > 0 ? { asked } : {}),
+        })
       })
     },
     readScript: options.readScript,
@@ -221,7 +243,10 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
         forwarded.delete(callId)
         clearTimeout(call.timer)
         if ('error' in answer) call.reject(new Error(answer.error.message))
-        else call.resolve(answer.result)
+        else {
+          addLogSecret(secretIn(call.name, answer.result))
+          call.resolve(answer.result)
+        }
       })
     },
     stop: () => {

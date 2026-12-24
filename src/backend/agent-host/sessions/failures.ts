@@ -2,9 +2,9 @@
 // and let go of, and Retry. Also giving up an Antigravity process whose model table is broken, so
 // that the next try starts a new one.
 
-import type { RetrySwitchAgentParams } from '@shared/agent-host'
+import type { RetrySwitchAgentParams, LastTurn } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
-import { isNonLimitTurnError } from '@shared/plan-limits'
+import { isNonLimitTurnError, classifyTurnError } from '@shared/plan-limits'
 import {
   failedAfterTurnEnd,
   harnessOf,
@@ -15,6 +15,7 @@ import {
   type AgentId,
   type ConfigOption,
   type ThreadEntry,
+  type InterSessionKind,
 } from '@shared/thread'
 import { pathKey } from '../../../common/node/paths'
 import { mergePreservedConfig } from '../acp/agy-access'
@@ -27,7 +28,7 @@ import {
 import type { ExitInfo } from '../system/agent-process'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import type { AgentConnection, SessionOptions } from '../connection'
+import { type AgentConnection, type SessionOptions, AgentRequestError } from '../connection'
 import { isContextOverflowError } from '../turns/context-overflow'
 import { HostError, invalidParams } from '../errors'
 import type { AgentExitDetail } from '../turns/exit-reason'
@@ -37,18 +38,16 @@ import { newTurnScope } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
-import { canSend, CONNECTED } from './records'
-import {
-  ACCOUNT_CHANGED_REASON,
-  agentAddedNothing,
-  busyError,
-  RETRY_CONTINUE_PROMPT,
-  retryContinueFrom,
-  stoppedNotice,
-} from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { isCodexLimitRejectionError } from '../codex/account'
+import { canSend } from './agent-tasks'
+import { CONNECTED, ACCOUNT_CHANGED_REASON } from './constants'
+import { agentAddedNothing } from './thread-activity'
+import { busyError, stoppedNotice, normalizeTransientAuthError } from './notices'
+import { RETRY_CONTINUE_PROMPT, retryContinueFrom } from './resume'
+import { classifySessionFailure } from '../session-failure'
+import type { PreSendAccountSwitchReason } from '@shared/limit-account-fallback'
 
 export class SessionFailures {
   constructor(
@@ -59,17 +58,18 @@ export class SessionFailures {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'upstreamTitles'
       | 'activity'
       | 'attach'
       | 'botAccess'
       | 'botSessions'
+      | 'botTargets'
       | 'cancel'
       | 'checkpoints'
       | 'compact'
       | 'connection'
       | 'create'
-      | 'decisions'
+      | 'decisionsUnit'
+      | 'effects'
       | 'interSession'
       | 'limits'
       | 'models'
@@ -87,6 +87,7 @@ export class SessionFailures {
       | 'subagents'
       | 'switching'
       | 'turns'
+      | 'upstreamTitles'
       | 'viewers'
       | 'worktrees'
     >,
@@ -109,6 +110,7 @@ export class SessionFailures {
    * the agent, so a crash never brings back sessions no one is using.
    */
   agentExited(agentId: AgentId, info?: ExitInfo): void {
+    this.parts.effects.invalidateCommandProbeCache(agentId)
     const name = this.deps.agents.name(agentId)
     const notice = stoppedNotice(name, this.exitDetailOf(agentId, info))
     const held: SessionRecord[] = []
@@ -132,8 +134,10 @@ export class SessionFailures {
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
-        if (status !== 'starting')
-          this.parts.botAccess.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (status === 'starting') continue
+        this.parts.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (this.parts.botAccess.waitingCountOf(live) > 0)
+          this.parts.permissions.clearPermissions(live, 'withdrawn')
         continue
       }
       const turn = live.turn?.ended === false ? live.turn : null
@@ -150,7 +154,7 @@ export class SessionFailures {
       } else if (turn) {
         const givenBack = agentAddedNothing(live.thread, turn.entryId)
         if (givenBack) turn.attachments = []
-        this.parts.turns.finishTurn(live, turn, null)
+        this.parts.turns.finishTurn(live, turn, null, null, { reason: 'agent_stopped' })
         live.cutNoticeId = null
         this.core.emit(live, [
           {
@@ -210,11 +214,23 @@ export class SessionFailures {
           ...(notice.description ? { detail: notice.description } : {}),
         }
         if (turn) {
-          live.record.lastTurn = this.parts.turns.failedTurn(
+          const cutLastTurn = this.parts.turns.failedTurn(
             live,
             notice.description ? `${notice.title}: ${notice.description}` : notice.title,
             now,
           )
+          const cutFailure = classifySessionFailure({
+            lastTurn: cutLastTurn,
+            agentStopped: true,
+            now,
+          })
+          live.record.lastTurn = cutFailure
+            ? {
+                ...cutLastTurn,
+                failureReason: cutFailure.reason,
+                ...(cutFailure.retryAt !== undefined ? { retryAt: cutFailure.retryAt } : {}),
+              }
+            : cutLastTurn
           this.parts.limits.planContinue(live.record)
         }
         this.core.persist(live)
@@ -260,6 +276,8 @@ export class SessionFailures {
    */
   async accountChanged(agentId: AgentId): Promise<void> {
     this.parts.models.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
+    this.parts.effects.invalidateCommandProbeCache(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.core.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
@@ -430,6 +448,35 @@ export class SessionFailures {
     })
   }
 
+  /**
+   * Removes an intermediate error notice attached to a retried poisoned-process turn error so
+   * auto-retry leaves no stale error card when a subsequent attempt succeeds.
+   */
+  clearAgyPoisonRetryNotice(live: Live, turn: Turn, error: unknown): void {
+    const noticeId = error instanceof AgentRequestError ? error.noticeId : null
+    if (!noticeId) return
+    const entry = live.thread.byId[noticeId]
+    if (entry?.kind !== 'notice' || entry.severity !== 'error') return
+    const noticeIdx = live.thread.order.indexOf(noticeId)
+    if (noticeIdx < 0) return
+    if (turn.entryId !== null) {
+      const turnIdx = live.thread.order.indexOf(turn.entryId)
+      if (turnIdx >= 0 && noticeIdx <= turnIdx) return
+    }
+    const cutPos = live.positions.get(noticeId)
+    const tailEntries = live.thread.order
+      .slice(noticeIdx + 1)
+      .map((id) => live.thread.byId[id])
+      .filter((item): item is ThreadEntry => item !== undefined)
+    const hadOutputBefore = turn.hadOutput
+    this.core.emit(live, [
+      { op: 'thread.truncate', id: noticeId },
+      ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
+    ])
+    if (cutPos !== undefined) this.parts.checkpoints.rewriteFrom(live, cutPos)
+    if (!hadOutputBefore) turn.hadOutput = false
+  }
+
   async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
     if (live.record.provider || harnessOf(live.record.agentId) !== 'antigravity') return
     live.agyPoisonedProcess = false
@@ -461,6 +508,8 @@ export class SessionFailures {
   }
 
   agentSignedIn(agentId: AgentId): void {
+    this.deps.agents.refusedLightModels?.clear(agentId)
+    this.parts.effects.invalidateCommandProbeCache(agentId)
     for (const live of [...this.core.live.values()]) {
       if (live.record.agentId !== agentId) continue
       this.settleSignInNotices(live)
@@ -504,6 +553,33 @@ export class SessionFailures {
   }
 
   /**
+   * Goes on in a new conversation of the agent, given the saved one, where the agent did not take a
+   * session up after its project got another folder and did not say why. The agent's own session
+   * stays the record's until the new one is open.
+   */
+  async startOver(sessionId: string, portId?: string): Promise<void> {
+    this.parts.worktrees.refuseWhileHeld()
+    this.parts.prompts.assertRegistered(sessionId)
+    const live = this.core.live.get(sessionId)
+    if (
+      !live?.record.folderMoved ||
+      live.record.origin === 'subagent' ||
+      live.thread.session.status !== 'failed' ||
+      live.opening ||
+      this.parts.switching.hasActiveTransition(live) ||
+      this.parts.switching.isTeardownPending(sessionId)
+    ) {
+      throw busyError(live?.thread.session.status ?? 'closed')
+    }
+    live.startOver = true
+    if (live.failure?.action === 'prompt') return this.retry(sessionId, portId)
+    // Nothing waits to be sent, so the next message opens the new conversation.
+    live.failure = null
+    this.core.update(live, { status: 'closed', error: null })
+    this.core.touch(sessionId)
+  }
+
+  /**
    * Retries a failed turn on a `bot_work` session in place, allowing recovery of a clean worktree
    * removed on failure. Returns true when a retry turn or reopen actually started.
    */
@@ -516,13 +592,18 @@ export class SessionFailures {
     portId?: string,
     options?: { recoverGoneWorktree?: boolean; switchAgent?: RetrySwitchAgentParams },
   ): Promise<boolean> {
-    this.parts.prompts.assertRegistered(sessionId)
+    this.parts.worktrees.refuseWhileHeld()
+    const switchAgent = options?.switchAgent
+    if (switchAgent) {
+      this.parts.prompts.assertRegistered(sessionId)
+    } else {
+      this.parts.limits.assertRegisteredOrPreSendRescuable(sessionId)
+    }
     // A subagent recovers with its parent; its own failures are the agent's to retry.
     if (this.core.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noRetry'))
     }
     this.parts.limits.endRelayChain(sessionId)
-    const switchAgent = options?.switchAgent
     if (switchAgent) {
       return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
     }
@@ -564,6 +645,125 @@ export class SessionFailures {
     }
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
+    const hasTrailing = !failed && canSend(status) && trailingRetryableNotice(live.thread) !== null
+    const hadLimitLastTurn = live.record.lastTurn?.reason === 'limit'
+    const prevFailure = live.failure
+    if (
+      failed ||
+      hasTrailing ||
+      hadLimitLastTurn ||
+      status === 'failed' ||
+      status === 'auth_required'
+    ) {
+      const prevFailedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
+      const prevHadNoAgentOutput = failed
+        ? agentAddedNothing(live.thread, failed.prompt.id)
+        : prevFailure?.action === 'prompt'
+          ? agentAddedNothing(live.thread, prevFailure.entryId)
+          : false
+      const prevIsInterSession: false | InterSessionKind = failed
+        ? this.parts.interSession.interSessionKindOfEntry(live.thread, failed.prompt)
+        : prevFailure?.action === 'prompt'
+          ? (prevFailure.interSession ?? false)
+          : false
+      const preSwitched = await this.parts.limits.tryPreSendAutoSwitch(live)
+      if (preSwitched) {
+        if (
+          !this.parts.switching.isLiveCurrent(sessionId, live) ||
+          live.opening ||
+          this.parts.switching.hasActiveTransition(live) ||
+          this.parts.switching.isTeardownPending(sessionId)
+        ) {
+          return false
+        }
+        if (live.thread.session.queuePaused) this.core.update(live, { queuePaused: false })
+        live.used = true
+        delete live.record.cancelledLimit
+        if (failed) {
+          if (prevHadNoAgentOutput && !prevFailedAfterEnd) {
+            this.parts.prepared.clearReturnedForRetry(sessionId, failed.prompt.content)
+            this.parts.turns.startTurn(
+              live,
+              failed.prompt.content,
+              this.core.now(),
+              failed.prompt.id,
+              portId,
+              prevIsInterSession,
+              options?.recoverGoneWorktree,
+            )
+            return true
+          }
+          this.parts.prompts.sendPrompt(
+            live,
+            [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+            retryContinueFrom(),
+            portId,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            options?.recoverGoneWorktree,
+          )
+          return true
+        }
+        if (hasTrailing || hadLimitLastTurn) {
+          this.parts.prompts.sendPrompt(
+            live,
+            [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+            retryContinueFrom(),
+            portId,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            options?.recoverGoneWorktree,
+          )
+          return true
+        }
+        if (prevFailure?.action === 'prompt') {
+          if (prevHadNoAgentOutput) {
+            this.parts.prepared.clearReturnedForRetry(sessionId, prevFailure.content)
+            this.parts.turns.startTurn(
+              live,
+              prevFailure.content,
+              this.core.now(),
+              prevFailure.entryId,
+              portId,
+              prevIsInterSession,
+              options?.recoverGoneWorktree,
+            )
+            return true
+          }
+          this.parts.prompts.sendPrompt(
+            live,
+            [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+            retryContinueFrom(),
+            portId,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            options?.recoverGoneWorktree,
+          )
+          return true
+        }
+        if (!live.record.acpSessionId) {
+          this.core.update(live, { status: 'starting', error: null })
+          this.core.touch(live.id)
+          await this.parts.create.startNew(live).catch(() => {})
+        } else {
+          await this.parts.connection.runOpening(live)
+        }
+        return true
+      }
+      this.deps.agents.assertEnabled(live.record.agentId)
+    }
     if (failed) {
       await this.recoverMissingStartOptionsForRetry(live)
       if (
@@ -605,7 +805,7 @@ export class SessionFailures {
         this.core.now(),
         failed.prompt.id,
         portId,
-        this.parts.interSession.isInterSessionEntry(live.thread, failed.prompt),
+        this.parts.interSession.interSessionKindOfEntry(live.thread, failed.prompt),
         options?.recoverGoneWorktree,
         failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
       )
@@ -661,6 +861,37 @@ export class SessionFailures {
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
         if (live.closing || this.core.live.get(sessionId) !== live || live.opening) return false
+        if (
+          !live.startOver &&
+          this.parts.release.sharedOutside(live.record) &&
+          (await this.parts.release.writtenOutside(live.record))
+        ) {
+          await this.parts.connection.runOpening(live)
+          if (live.closing || this.core.live.get(sessionId) !== live) return false
+          if (live.thread.session.status !== 'ready') {
+            live.failure = failure
+            return true
+          }
+          this.parts.prepared.clearReturnedForRetry(sessionId, failure.content)
+          if (live.thread.session.queuePaused) this.core.update(live, { queuePaused: false })
+          // Sent again as the message it was, so it keeps who wrote it and what they may do.
+          const failed = failure.entryId ? live.thread.byId[failure.entryId] : undefined
+          const sent = failed?.kind === 'user' ? failed : undefined
+          this.parts.prompts.sendPrompt(
+            live,
+            failure.content,
+            sent?.from,
+            portId,
+            sent?.device,
+            sent?.approval,
+            sent?.kettu,
+            failure.interSession || undefined,
+            undefined,
+            sent?.channel,
+            options?.recoverGoneWorktree,
+          )
+          return true
+        }
         this.parts.prepared.clearReturnedForRetry(sessionId, failure.content)
         this.core.update(live, {
           status: 'ready',
@@ -673,7 +904,7 @@ export class SessionFailures {
           this.core.now(),
           failure.entryId,
           portId,
-          failure.interSession === true,
+          failure.interSession ?? false,
           options?.recoverGoneWorktree,
         )
         return true
@@ -748,10 +979,10 @@ export class SessionFailures {
       : prevFailure?.action === 'prompt'
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
-    const isInterSession = failed
-      ? this.parts.interSession.isInterSessionEntry(live.thread, failed.prompt)
+    const isInterSession: false | InterSessionKind = failed
+      ? this.parts.interSession.interSessionKindOfEntry(live.thread, failed.prompt)
       : prevFailure?.action === 'prompt'
-        ? prevFailure.interSession === true
+        ? (prevFailure.interSession ?? false)
         : false
 
     const roleTransition = await this.parts.startOptions.resolveRoleTransition(
@@ -1037,6 +1268,14 @@ export class SessionFailures {
           ) {
             attach = { ...attach, fullAccess: true }
           }
+          const rebuildInitialMode = await this.parts.startOptions.explicitInitialMode(
+            live,
+            targetValues,
+            cwd,
+          )
+          if (rebuildInitialMode !== undefined) {
+            attach = { ...attach, initialMode: rebuildInitialMode }
+          }
           const setup = await runtime.connection.newSession(cwd, attach)
           if (gone()) {
             attach.providerLaunch?.bridgeLease?.release()
@@ -1080,15 +1319,29 @@ export class SessionFailures {
           this.parts.attach.attach(live, runtime.connection)
           this.parts.release.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
-          this.deps.options?.started(
-            agentId,
-            setup.config,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-          )
-          if (setup.config.length > 0) {
-            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+          if (live.record.provider === undefined) {
+            const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+            const rebuildCacheConfig =
+              attach.fullAccess || attach.initialMode !== undefined
+                ? this.parts.startOptions.defaultConfigForCache(
+                    agentId,
+                    setup.config,
+                    cachedForRebuild,
+                    {
+                      explicitMode: attach.initialMode !== undefined,
+                    },
+                  )
+                : setup.config
+            this.deps.options?.started(
+              agentId,
+              rebuildCacheConfig,
+              pathKey(live.record.projectPath, this.deps.platform),
+              setup.modelLevels,
+              setup.modelSpeeds,
+            )
+            if (setup.config.length > 0) {
+              void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+            }
           }
           this.core.update(live, {
             acpSessionId: setup.sessionId,
@@ -1219,12 +1472,14 @@ export class SessionFailures {
           },
         },
       ])
+      const pendingRewound = this.parts.rewind.pendingRewoundView(live)
       this.core.update(live, {
         status: 'ready',
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
         error: { message: description },
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
       this.parts.cancel.logCancelCompleted(live, turn, 'failed')
       this.parts.queue.pauseQueue(live)
@@ -1248,7 +1503,7 @@ export class SessionFailures {
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.core.titleOf(live), description)
       }
-      this.parts.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
+      this.parts.decisionsUnit.maybeEmitAutoTurnFailedInbox(live, turn, {
         title,
         description,
         error: `${title}: ${description}`,
@@ -1256,56 +1511,100 @@ export class SessionFailures {
       })
       return
     }
-    this.parts.turns.finishTurn(live, turn, null)
-    this.core.update(live, { turnStartedAt: null, turnStartUsed: null })
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mappedConnect = normalizeTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+    )
+    const rawConnectError = error instanceof Error ? error.message : undefined
+    const connectErrorClass = classifyTurnError({
+      message: mappedConnect.message,
+      code: mappedConnect.code,
+      data: mappedConnect.data ?? (error instanceof AgentRequestError ? error.data : undefined),
+      rawMessage: rawConnectError,
+    })
+    const allowLimit =
+      mappedConnect.code !== 'auth_required' &&
+      connectErrorClass.kind !== 'content_restricted' &&
+      connectErrorClass.kind !== 'concurrency_limit' &&
+      connectErrorClass.kind !== 'account_disabled_or_revoked' &&
+      !isNonLimitTurnError(mappedConnect.message) &&
+      !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
+    const failedAt = this.core.now()
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mappedConnect)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, failedAt)
+      }
+    }
+    const rawConnectLastTurn = this.parts.turns.failedTurn(live, mappedConnect.message, failedAt, {
+      allowLimit,
+    })
+    const connectFailure = classifySessionFailure({
+      error,
+      mapped: mappedConnect,
+      lastTurn: rawConnectLastTurn,
+      agentStopped: mappedConnect.code === 'agent_unavailable',
+      now: failedAt,
+    })
+    const nextConnectLastTurn: LastTurn = connectFailure
+      ? {
+          ...rawConnectLastTurn,
+          failureReason: connectFailure.reason,
+          ...(connectFailure.retryAt !== undefined ? { retryAt: connectFailure.retryAt } : {}),
+        }
+      : rawConnectLastTurn
+    this.parts.turns.finishTurn(live, turn, null, null, connectFailure)
+    const pendingRewound = this.parts.rewind.pendingRewoundView(live)
+    this.core.update(live, {
+      turnStartedAt: null,
+      turnStartUsed: null,
+      ...(pendingRewound ? { rewound: pendingRewound } : {}),
+    })
     this.parts.queue.pauseQueue(live)
     this.parts.activity.cancelInterSessionTimer(live)
     const failure = this.parts.connection.failStart(live, error, {
       action: 'prompt',
       content: turn.content,
       entryId: turn.entryId,
-      ...(turn.interSession ? { interSession: true } : {}),
+      ...(turn.interSession ? { interSession: turn.interSession } : {}),
     })
-    const rawConnectError = error instanceof Error ? error.message : undefined
-    const allowLimit =
-      failure.code !== 'auth_required' &&
-      !isNonLimitTurnError(failure.message) &&
-      !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
-    const failedAt = this.core.now()
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, failure)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
-    }
-    live.record.lastTurn = this.parts.turns.failedTurn(live, failure.message, failedAt, {
-      allowLimit,
-    })
+    live.record.lastTurn = nextConnectLastTurn
+    if (!allowLimit) this.parts.limits.nonLimitFailedTurns.add(live.id)
+    const connectSwitchReason: PreSendAccountSwitchReason | null = turn.cancelRequested
+      ? null
+      : live.record.lastTurn.reason === 'limit'
+        ? 'limit'
+        : !live.record.provider && connectErrorClass.kind === 'account_disabled_or_revoked'
+          ? (connectErrorClass.accountIssue ??
+            (failure.code === 'auth_required' ? 'revoked' : 'disabled'))
+          : null
     const connectBackup =
-      live.record.lastTurn.reason === 'limit' && !turn.cancelRequested
+      connectSwitchReason !== null
         ? this.parts.limits.selectAutoSwitchBackup(
             live.record,
             live.thread.session.config,
             live.thread.session.heldOutside === true,
           )
         : null
-    if (connectBackup) {
+    if (connectBackup && connectSwitchReason !== null) {
       this.core.touch(live.id)
       this.core.persist(live)
       this.parts.checkpoints.checkpoint(live)
-      void this.parts.limits.runDelayedAutoSwitchOnLimit(
-        live.id,
-        connectBackup,
-        live.record.lastTurn.limit ?? null,
-      )
+      void this.parts.limits.runDelayedAutoSwitchOnLimit(live.id, connectBackup, {
+        reason: connectSwitchReason,
+        limit: live.record.lastTurn.limit ?? null,
+      })
       return
     }
     this.parts.limits.planContinue(live.record)
     this.core.touch(live.id)
     this.parts.reports.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
-    this.parts.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
+    this.parts.decisionsUnit.maybeEmitAutoTurnFailedInbox(live, turn, {
       title: t('notice.turnFailed'),
       description: failure.message,
       error: failure.message,

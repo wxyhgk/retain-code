@@ -22,17 +22,20 @@ import { useRemoteDesktopHostStatus } from './remote-desktop-client'
 type UnavailableReasonKey =
   | 'entry.offlineHint'
   | 'entry.checking'
-  | 'entry.installLocalHint'
+  | 'entry.updateLocalHint'
   | 'entry.enableLocalHint'
   | 'entry.permissionLocalHint'
+  | 'sidebar:work.unknown'
 
 function unavailableReasonKey(
   status: RemoteDesktopHostStatus | null,
+  unknown: boolean,
   online: boolean,
 ): UnavailableReasonKey | null {
   if (!online) return 'entry.offlineHint'
+  if (unknown) return 'sidebar:work.unknown'
   if (!status) return 'entry.checking'
-  if (!status.installed) return 'entry.installLocalHint'
+  if (!status.installed) return 'entry.updateLocalHint'
   if (!status.enabled) return 'entry.enableLocalHint'
   if (!status.permissionsReady) return 'entry.permissionLocalHint'
   return null
@@ -51,8 +54,8 @@ export function RemoteDesktopMenuItem({
   hostName: string
   online: boolean
 }) {
-  const { t } = useTranslation('remoteDesktop')
-  const { status, loading } = useRemoteDesktopHostStatus(hostId, online)
+  const { t } = useTranslation(['remoteDesktop', 'sidebar'])
+  const { status, loading, unknown } = useRemoteDesktopHostStatus(hostId, online)
   const isOpen = useViewStore((s) => s.main.kind === 'remote-desktop' && s.main.hostId === hostId)
   const session = useRemoteDesktopSessionsStore(
     (s) => s.byKey[remoteDesktopSessionKey(hostId)] ?? null,
@@ -72,7 +75,7 @@ export function RemoteDesktopMenuItem({
       ? null
       : loading && !status
         ? 'entry.checking'
-        : unavailableReasonKey(status, online)
+        : unavailableReasonKey(status, unknown, online)
   const reasonText = reasonKey ? t(reasonKey) : undefined
   const ready =
     sessionAlive ||
@@ -91,7 +94,9 @@ export function RemoteDesktopMenuItem({
   return (
     <div role="none" title={!enabled ? reasonText : undefined}>
       <DropdownMenuItem
+        data-reason={reasonText ? '' : undefined}
         disabled={!enabled}
+        className={reasonText ? 'h-auto items-start py-1.5' : undefined}
         onClick={() => {
           if (isOpen) {
             closeRemoteDesktop(hostId, canShow)
@@ -104,9 +109,7 @@ export function RemoteDesktopMenuItem({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{actionLabel}</span>
           {reasonText && (
-            <span title={reasonText} className="truncate text-[11px] text-muted-foreground">
-              {reasonText}
-            </span>
+            <span className="mt-0.5 text-caption leading-snug text-tertiary">{reasonText}</span>
           )}
         </span>
       </DropdownMenuItem>
@@ -124,12 +127,13 @@ export function RemoteDesktopHostRow({
   hostName: string
   online: boolean
 }) {
-  const { t } = useTranslation('remoteDesktop')
-  const { status, loading } = useRemoteDesktopHostStatus(hostId, online)
+  const { t } = useTranslation(['remoteDesktop', 'sidebar', 'common'])
+  const { status, loading, unknown, refresh } = useRemoteDesktopHostStatus(hostId, online)
 
   if (status && !status.supported) return null
 
-  const reasonKey = loading && !status ? 'entry.checking' : unavailableReasonKey(status, online)
+  const reasonKey =
+    loading && !status ? 'entry.checking' : unavailableReasonKey(status, unknown, online)
   const ready = Boolean(
     online && status?.supported && status.installed && status.enabled && status.permissionsReady,
   )
@@ -144,11 +148,11 @@ export function RemoteDesktopHostRow({
     <RowFrame text={<RowText name={t('entry.rowTitle')} description={description} />}>
       <SetButton
         variant="secondary"
-        disabled={!ready}
+        disabled={!ready && !unknown}
         icon={<Icon icon={ComputerIcon} size={14} />}
-        onClick={() => openRemoteDesktop(hostId, hostName)}
+        onClick={() => (unknown ? refresh() : openRemoteDesktop(hostId, hostName))}
       >
-        {t('entry.open')}
+        {unknown ? t('common:actions.retry') : t('entry.open')}
       </SetButton>
     </RowFrame>
   )

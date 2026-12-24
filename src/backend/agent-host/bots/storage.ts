@@ -1,5 +1,5 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
-// empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
+// empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
@@ -15,11 +15,20 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import {
+  AVATAR_PACK_MAX_IMAGE_BYTES,
+  AVATAR_PACK_STATES,
+  type AvatarPackImageMime,
+  type AvatarPackState,
+} from '@shared/avatar-packs'
+import { AVATAR_RIG_MAX_BYTES, rewriteAvatarRigAssets, type AvatarRig } from '@shared/avatar-rig'
 import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
+  BOT_MAX_AUTHORIZED_ROOTS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -35,6 +44,7 @@ import {
   normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
+  upgradeBotGrantLevel,
   isBotHandle,
   isBotLimits,
   isBotSyncMode,
@@ -44,6 +54,10 @@ import {
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
+  settleBotGrantHolds,
+  holdRaisedLevel,
+  sameBotGrantRef,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -51,6 +65,7 @@ import {
   normalizeBotRelocation,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  normalizeIgnoredRemoteSessionIds,
   BOT_PAUSED_CALLS_KEPT,
   BOT_TERMINAL_STATUSES,
   type BotPausedCall,
@@ -59,11 +74,17 @@ import {
   botChats,
   botDefaultChat,
   normalizeBotChats,
+  parseBotChat,
   type Bot,
+  type BotChat,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
+  type BotChannelsConfig,
+  type BotGrantHold,
   type BotGrantLevel,
+  type BotWorkOrigin,
+  type BotWebhook,
   type BotHandoffView,
   type BotMemoryProposal,
   type BotMoveFile,
@@ -75,6 +96,8 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { isRequestCause } from '@shared/bot-webhook-answers'
+import { botChatCursor, botPageOf } from '@shared/bot-paging'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
@@ -86,10 +109,21 @@ import { parseBotDelivery } from '@shared/bot-delivery'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import { isPermissionScope } from '@shared/routines'
+import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
+import { cutText } from '@shared/whole-text'
+import { avatarFileName } from './avatar-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../../../common/node/paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { UnreadableEntries } from '../unreadable'
+import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
+import type { BotRecordStore } from './records/calls'
+import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
+import { RequestStore } from './request-store'
+import { parseResume } from './remote-resume'
+import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
+import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
+import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
 export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
@@ -100,15 +134,35 @@ const AVATAR_EXT: Record<BotAvatarMimeType, string> = {
   'image/jpeg': 'jpg',
 }
 
-const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
+const PACK_AVATAR_EXT: Record<AvatarPackImageMime, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/svg+xml': 'svg',
+}
+
+const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'application/json'> = {
   '.webp': 'image/webp',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
 }
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
 const BOT_LIMITS_VERSION = 2
+
+/**
+ * Marks a bot.json whose SSH, channel and webhook levels are known to be the user's own. One
+ * without it may hold levels an update raised, so they wait for the user; an earlier version that
+ * saves the file drops the mark together with the holds, and they are asked about again.
+ */
+const BOT_GRANTS_VERSION = 1
+
+function hasGrantsVersion(raw: unknown): boolean {
+  const version = (raw as { grantsVersion?: unknown }).grantsVersion
+  return typeof version === 'number' && version >= BOT_GRANTS_VERSION
+}
 
 /** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
 export function hashRoleMarkdown(text: string): string {
@@ -166,6 +220,17 @@ export interface StoredBot {
   legacyTopics?: true
   /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
   legacyLimits?: true
+  /** Saved before levels were marked as confirmed: written back with what waits for the user. */
+  legacyGrants?: true
+}
+
+/** Settled outcome of a nested child hand-off, kept until its parent finishes. */
+export interface BotChildHandoffOutcome {
+  id: string
+  botId: string
+  title: string
+  status: 'completed' | 'failed'
+  summary: string | null
 }
 
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
@@ -176,11 +241,17 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Bot work request whose session handed this job off, when handed from a work session. */
+  sourceRequestId?: string
+  /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
+  parentHandoffId?: string
   entryId: string
   prompt: string
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Settled nested child hand-offs spawned during this hand-off's main turns. */
+  childHandoffs?: BotChildHandoffOutcome[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
   callerLevel?: BotGrantLevel
   /** The Bot that handed it; null when one of the user's own sessions did. */
@@ -188,8 +259,8 @@ export interface BotHandoffRecord {
   title: string
   /** Every Bot the work passed through, `botId` last; none may be handed it again. */
   chain: string[]
-  /** Who the work began with: the user in person or the user's own Routine. */
-  origin: 'owner' | 'routine'
+  /** Who the work began with: the user in person, the user's own Routine, or someone outside. */
+  origin: BotWorkOrigin
   /**
    * The work request the hand-off runs as, in a session of its own, when an agent handed it over
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
@@ -224,12 +295,16 @@ export interface BotStoredChannelReply {
   createdAt: number
   /** The work whose result it is, for a shared app's thread that has no chat of its own. */
   requestId?: string
+  /** The files that go with it once the owner sends it. */
+  files?: HeldReplyFile[]
 }
 
 /** A server allowed just once in one session, until that session's work ends. */
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -258,6 +333,10 @@ export interface BotRuntimeState {
   memoryProposals: Record<string, BotMemoryProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
+  webhookSessions: Record<string, WebhookSessionsState>
+  /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
+  channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
@@ -266,6 +345,8 @@ export interface BotRuntimeState {
   siblingBriefs: Record<string, BotSiblingBrief>
   /** Sibling chat session IDs currently running their auto-started opening turn (`start_turn: true`). */
   siblingOpeningTurns: string[]
+  /** Requests whose worktree is cleaned up once nothing holds it any more. */
+  heldCleanups: string[]
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -281,10 +362,13 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnArmed: [],
     memoryProposals: {},
     webhookDeliveries: {},
+    webhookSessions: {},
+    channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
     siblingBriefs: {},
     siblingOpeningTurns: [],
+    heldCleanups: [],
   }
 }
 
@@ -330,6 +414,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const platformChatId = text(raw.platformChatId)
   if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
   if (typeof raw.body !== 'string') return null
+  const files = parseHeldReplyFiles(raw.files)
   return {
     id,
     chatId,
@@ -345,6 +430,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
     body: raw.body,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
     ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
+    ...(files.length > 0 ? { files } : {}),
   }
 }
 
@@ -357,16 +443,20 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
     at: raw.at,
     source: raw.source,
     ...(typeof raw.channelKey === 'string' && raw.channelKey ? { channelKey: raw.channelKey } : {}),
-    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
-    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle.slice(0, 200) : null,
-    text: typeof raw.text === 'string' ? raw.text.slice(0, 500) : '',
+    title: typeof raw.title === 'string' ? cutText(raw.title, 200) : '',
+    chatTitle: typeof raw.chatTitle === 'string' ? cutText(raw.chatTitle, 200) : null,
+    text: typeof raw.text === 'string' ? cutText(raw.text, 500) : '',
   }
 }
 
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -408,6 +498,8 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     const kept = normalizeBotWebhookDeliveries(v)
     return kept.length > 0 ? kept : null
   })
+  state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
     return kept.length > 0 ? kept : null
@@ -421,12 +513,13 @@ function parseRuntime(raw: unknown): BotRuntimeState {
       state.siblingBriefs[sessionId] = {
         brief: item.brief.slice(0, 12_000),
         ...(typeof item.sourceTitle === 'string' && item.sourceTitle.trim()
-          ? { sourceTitle: item.sourceTitle.trim().slice(0, 120) }
+          ? { sourceTitle: cutText(item.sourceTitle.trim(), 120) }
           : {}),
       }
     }
   }
   state.siblingOpeningTurns = stringList(raw.siblingOpeningTurns)
+  state.heldCleanups = stringList(raw.heldCleanups)
   return state
 }
 
@@ -443,22 +536,21 @@ function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
   }
 }
 
-/** On-disk dispatch ledger envelope. */
-interface RequestsEnvelope {
-  version: 1
-  requests: BotRequest[]
-}
-
 /** On-disk active handoffs envelope, with the latest hand-offs that ended. */
 interface HandoffsEnvelope {
   version: 1
   handoffs: BotHandoffRecord[]
   /** Absent from files written before hand-offs were kept once they ended. */
   history?: BotHandoffView[]
+  /** Settled nested child hand-offs keyed by parent work request ID until that request finishes. */
+  requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>
 }
 
 /** How many ended hand-offs are kept, the newest. */
 export const MAX_HANDOFF_HISTORY = 300
+
+/** Maximum length of a hand-off result summary carried in reports and nested outcomes. */
+export const BOT_HANDOFF_RESULT_CHARS = 20_000
 
 /** Bot 临时目录默认最大体积配额（256 MiB）。 */
 export const DEFAULT_TEMP_MAX_BYTES = 256 * 1024 * 1024
@@ -473,7 +565,10 @@ export interface SweepTempOptions {
   hotProtectMs?: number
 }
 
-const MAX_STORED_REQUESTS = 500
+/** The most chats bot.json has when it is left for an older version, which is what those keep. */
+const OLDER_CHATS = 500
+/** Chats in bot.json while the host runs, the default one besides. */
+const RECENT_CHATS = 10
 /** Preview caps applied only when persisting settled/non-retryable terminal records to disk. */
 export const STORED_TERMINAL_PROMPT_CHARS = 1024
 export const STORED_TERMINAL_SUMMARY_CHARS = 1024
@@ -482,12 +577,12 @@ export const STORED_TERMINAL_ASKED_CHARS = 512
 
 function clipStoredText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
+  return `${cutText(text, maxChars - 1)}…`
 }
 
 /**
- * Compacts terminal records before serializing `bots-requests.json` without mutating in-memory
- * objects. Active, queued, waiting, pinned, and retryable records (`failed`, `expired`, and
+ * Compacts terminal records for the `bots-requests.json` left for older versions, without mutating
+ * in-memory objects. Active, queued, waiting, pinned, and retryable records (`failed`, `expired`, and
  * unarchived `cancelled` without `supersededBy`) preserve their full `prompt` so retry/resume
  * never loses user prompt content.
  */
@@ -568,6 +663,8 @@ export interface BotStorageOptions {
   workspaceBytesCacheTtlMs?: number
   workspaceScanOptions?: WorkspaceBytesScanOptions
   now?: () => number
+  /** The Bots' database; one in this process when absent. */
+  records?: BotRecordStore
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -1168,6 +1265,58 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/** Adds a hold for each webhook entry stored at a level that loading it raises. */
+function withRaisedWebhooks(holds: BotGrantHold[], o: Record<string, unknown>): BotGrantHold[] {
+  if (!Array.isArray(o.webhooks)) return holds
+  return (o.webhooks as unknown[]).reduce<BotGrantHold[]>((list, raw) => {
+    if (typeof raw !== 'object' || raw === null) return list
+    const { id, maxLevel } = raw as Record<string, unknown>
+    if (typeof id !== 'string' || !isBotGrantLevel(maxLevel)) return list
+    const ref = { kind: 'webhook' as const, webhookId: id }
+    if (list.some((hold) => sameBotGrantRef(hold, ref))) return list
+    return holdRaisedLevel(list, ref, maxLevel)
+  }, holds)
+}
+
+/**
+ * What waits for the user in a stored Bot. Without the mark, every SSH grant and every entry above
+ * read does: a level still as it was before is kept as `was`, while `exec` and `full` may be the
+ * user's own or raised, which the file does not tell.
+ */
+function grantHoldsOf(
+  o: Record<string, unknown>,
+  bot: { grants: BotGrant[]; channels: BotChannelsConfig; webhooks: BotWebhook[] },
+): BotGrantHold[] {
+  if (hasGrantsVersion(o)) return withRaisedWebhooks(normalizeBotGrantHolds(o.grantHolds), o)
+  const was = (level: unknown): { was?: BotGrantLevel } =>
+    level === 'read' || level === 'write' || level === 'commands' ? { was: level } : {}
+  const items = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value)
+      ? value.filter((item) => typeof item === 'object' && item !== null && !Array.isArray(item))
+      : []
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : null)
+  const storedChannels = (o.channels ?? {}) as Record<string, { maxLevel?: unknown }>
+  return [
+    ...bot.grants.flatMap((grant): BotGrantHold[] => {
+      if (grant.kind !== 'ssh') return []
+      const stored = items(o.grants).findLast(
+        (item) => item.kind === 'ssh' && text(item.serverId) === grant.serverId,
+      )
+      return [{ kind: 'ssh', serverId: grant.serverId, ...was(stored?.level) }]
+    }),
+    ...Object.entries(bot.channels).flatMap(([channelKey, binding]): BotGrantHold[] =>
+      (binding.maxLevel ?? 'read') === 'read'
+        ? []
+        : [{ kind: 'channel', channelKey, ...was(storedChannels[channelKey]?.maxLevel) }],
+    ),
+    ...bot.webhooks.flatMap((hook): BotGrantHold[] => {
+      if (hook.maxLevel === 'read') return []
+      const stored = items(o.webhooks).find((item) => item.id === hook.id)
+      return [{ kind: 'webhook', webhookId: hook.id, ...was(stored?.maxLevel) }]
+    }),
+  ]
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1183,14 +1332,14 @@ function parseBotJson(raw: unknown): Bot | null {
     return null
   }
   const description =
-    typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
+    typeof o.description === 'string' ? cutText(o.description, BOT_DESCRIPTION_CHARS) : ''
   const avatar = normalizeBotAvatar(o.avatar) ?? {
     kind: 'preset' as const,
     preset: 'fox' as const,
     palette: 'fox' as const,
   }
   const grants = safeGrants(
-    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+    normalizeBotGrants(Array.isArray(o.grants) ? o.grants : legacyGrants(o)),
   )
   // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
   const limits =
@@ -1205,6 +1354,7 @@ function parseBotJson(raw: unknown): Bot | null {
       : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
+  const grantHolds = grantHoldsOf(o, { grants, channels, webhooks })
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1216,7 +1366,8 @@ function parseBotJson(raw: unknown): Bot | null {
   const homeClaimedAt = isTime(o.homeClaimedAt) ? o.homeClaimedAt : undefined
   const syncMode = isBotSyncMode(o.syncMode) ? o.syncMode : undefined
   const rawRelocatedTo = normalizeBotRelocation(o.relocatedTo)
-  const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
+  const relocatedTo =
+    syncMode === 'replica' && !rawRelocatedTo?.leaving ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
   const mainSessionId =
@@ -1225,16 +1376,18 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
-  return {
+  return settleBotGrantHolds({
     id: o.id,
     name: o.name,
     handle: o.handle,
     description,
+    ...(o.descriptionCleared === true ? { descriptionCleared: true } : {}),
     avatar,
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,
+    ...(grantHolds.length > 0 ? { grantHolds } : {}),
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
@@ -1242,7 +1395,7 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
-    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: upgradeBotGrantLevel(o.chatLevel) } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
@@ -1260,7 +1413,29 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(idleDismissedAt !== undefined ? { idleDismissedAt } : {}),
     createdAt,
     updatedAt,
+  })
+}
+
+const chatEntries = (bot: Bot): BotListEntry<BotChat>[] =>
+  botChats(bot).map((chat) => ({ id: chat.id, at: chat.updatedAt, value: chat }))
+
+/**
+ * What bot.json holds with the chats of the database put to its own. A chat both have is the
+ * file's unless that is older: a version from before the database changes it only there.
+ */
+function withSavedChats(raw: unknown, saved: readonly BotChat[]): unknown {
+  if (!isRecord(raw) || saved.length === 0) return raw
+  const inFile = new Map<string, BotChat>()
+  for (const item of Array.isArray(raw.chats) ? raw.chats : []) {
+    const chat = parseBotChat(item)
+    if (chat && !inFile.has(chat.id)) inFile.set(chat.id, chat)
   }
+  const chats = saved.map((chat) => {
+    const other = inFile.get(chat.id)
+    inFile.delete(chat.id)
+    return other && other.updatedAt >= chat.updatedAt ? other : chat
+  })
+  return { ...raw, chats: [...chats, ...inFile.values()] }
 }
 
 const LEGACY_BOT_KEYS = [
@@ -1273,20 +1448,38 @@ const LEGACY_BOT_KEYS = [
   'ownerPermissionMode',
 ] as const
 
-/** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot & { limitsVersion: number } {
-  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+/**
+ * A Bot as written to bot.json, without the fields grants replaced, its main chat in step. Of its
+ * chats it has the default one, the `recent` newest and those `unsaved` in the database.
+ */
+function storedBot(
+  bot: Bot,
+  recent: number,
+  unsaved: ReadonlySet<string>,
+): Bot & { limitsVersion: number; grantsVersion: number } {
+  const copy = movedBot(bot) as Bot & {
     limitsVersion: number
+    grantsVersion: number
   } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
   const def = botDefaultChat({ ...bot, chats })
-  copy.chats = chats
+  const newest = new Set(botPageOf(chats, botChatCursor, null, recent).items)
+  copy.chats = chats.filter(
+    (chat) => chat.id === def?.id || newest.has(chat) || unsaved.has(chat.id),
+  )
   copy.mainSessionId = def?.sessionId ?? null
   if (def && def.sessionId !== null) copy.defaultChatId = def.id
   else if (bot.defaultChatId) copy.defaultChatId = bot.defaultChatId
   else delete copy.defaultChatId
   return copy
+}
+
+function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
+  if (typeof raw !== 'object' || raw === null) return {}
+  const { cause, error } = raw as Record<string, unknown>
+  if (!isRequestCause(cause)) return {}
+  return typeof error === 'string' ? { errorCause: { cause, error } } : {}
 }
 
 function parseRequest(raw: unknown): BotRequest | null {
@@ -1305,16 +1498,26 @@ function parseRequest(raw: unknown): BotRequest | null {
   ) {
     return null
   }
-  const source =
-    typeof o.source === 'object' && o.source !== null
+  let source: BotRequest['source'] =
+    typeof o.source === 'object' && o.source !== null && !Array.isArray(o.source)
       ? (o.source as BotRequest['source'])
       : { kind: 'main' as const }
+  if (
+    'reportPolicy' in source &&
+    source.reportPolicy !== undefined &&
+    !isRoutineReportPolicy(source.reportPolicy)
+  ) {
+    const rest = { ...source }
+    delete rest.reportPolicy
+    source = rest
+  }
   const platform =
     o.targetPlatform === 'darwin' || o.targetPlatform === 'win32' || o.targetPlatform === 'linux'
       ? o.targetPlatform
       : 'darwin'
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
+  const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
   return {
     id: o.id,
     botId: o.botId,
@@ -1328,15 +1531,25 @@ function parseRequest(raw: unknown): BotRequest | null {
     projectName: o.projectName,
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
+    ...(Array.isArray(o.authorizedRoots) &&
+    o.authorizedRoots.length > 0 &&
+    o.authorizedRoots.length <= BOT_MAX_AUTHORIZED_ROOTS &&
+    o.authorizedRoots.every((item) => typeof item === 'string' && item.trim() !== '')
+      ? { authorizedRoots: o.authorizedRoots.map((item) => item.trim()) }
+      : {}),
     ...(o.workspace === true ? { workspace: true as const } : {}),
     ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
+    ...(o.askedByOthers === true ? { askedByOthers: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),
-    ...(o.handoffOrigin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+    ...(o.handoffOrigin === 'routine' || o.handoffOrigin === 'outside'
+      ? { handoffOrigin: o.handoffOrigin }
+      : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
@@ -1358,11 +1571,21 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')
       ? { repositories: o.repositories.map((item) => item.trim()) }
       : {}),
+    ...(typeof o.baseBranch === 'string' && isValidBaseRef(o.baseBranch.trim())
+      ? { baseBranch: o.baseBranch.trim() }
+      : {}),
+    ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
+      ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
+      : {}),
+    ...(isTime(o.remoteResumedAt) ? { remoteResumedAt: o.remoteResumedAt } : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
+    ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
+    ...parseErrorCause(o.errorCause),
+    ...(typeof o.failureSeen === 'boolean' ? { failureSeen: o.failureSeen } : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
@@ -1382,6 +1605,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.interruptions > 0
       ? { interruptions: o.interruptions }
       : {}),
+    ...parseResume(o.resume),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
     ...(typeof o.attempt === 'number' && Number.isInteger(o.attempt) && o.attempt > 1
@@ -1397,8 +1621,15 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
+    ...(typeof o.cardSessionId === 'string' ? { cardSessionId: o.cardSessionId } : {}),
     ...(delivery ? { delivery } : {}),
   }
+}
+
+/** A Bot as it goes to another computer, marked so that its limits and only its real holds stay. */
+export function movedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  return { ...bot, limitsVersion: BOT_LIMITS_VERSION, grantsVersion: BOT_GRANTS_VERSION }
 }
 
 /** A stored Bot definition read from untrusted input, or null when it is not one. */
@@ -1473,6 +1704,44 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
+  if (!isRecord(raw)) return null
+  if (
+    typeof raw.id !== 'string' ||
+    raw.id.length === 0 ||
+    typeof raw.botId !== 'string' ||
+    !BOT_ID_RE.test(raw.botId) ||
+    typeof raw.title !== 'string' ||
+    (raw.status !== 'completed' && raw.status !== 'failed')
+  ) {
+    return null
+  }
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.length > 0
+      ? cutText(raw.summary, BOT_HANDOFF_RESULT_CHARS)
+      : null
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    title: cutText(raw.title, BOT_HANDOFF_TITLE_CHARS),
+    status: raw.status,
+    summary,
+  }
+}
+
+function parseChildHandoffOutcomes(raw: unknown): BotChildHandoffOutcome[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BotChildHandoffOutcome[] = []
+  for (const item of raw) {
+    const parsed = parseChildHandoffOutcome(item)
+    if (!parsed || seen.has(parsed.id)) continue
+    seen.add(parsed.id)
+    out.push(parsed)
+  }
+  return out
+}
+
 function parseHandoff(raw: unknown): BotHandoffRecord | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1501,6 +1770,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
       }
     }
   }
+  const childHandoffs = parseChildHandoffOutcomes(o.childHandoffs)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1512,16 +1782,23 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
+      ? { sourceRequestId: o.sourceRequestId }
+      : {}),
+    ...(typeof o.parentHandoffId === 'string' && o.parentHandoffId.length > 0
+      ? { parentHandoffId: o.parentHandoffId }
+      : {}),
     entryId: o.entryId,
     prompt,
     phase: o.phase,
     requestIds,
+    ...(childHandoffs.length > 0 ? { childHandoffs } : {}),
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
     fromBotId,
     title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
     chain: parseChain(o.chain, fromBotId, o.botId),
-    origin: o.origin === 'routine' ? 'routine' : 'owner',
+    origin: o.origin === 'routine' || o.origin === 'outside' ? o.origin : 'owner',
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),
@@ -1571,7 +1848,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     fromBotId,
     toBotId: o.toBotId,
     fromSessionId: o.fromSessionId,
-    title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    title: cutText(o.title, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
@@ -1609,6 +1886,11 @@ export class BotStorage {
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
+  readonly records: BotRecords
+  readonly requests: RequestStore
+  /** What did not read of the requests and of the hand-offs. */
+  readonly unreadable: readonly [UnreadableEntries, UnreadableEntries]
+  private handoffsStuck = false
 
   constructor(
     userDataPath: string,
@@ -1625,6 +1907,16 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
+    this.records = new BotRecords(
+      options?.records ?? localBotRecords(userDataPath, log),
+      log,
+      parseRequest,
+      this.now,
+    )
+    const requests = new UnreadableEntries(this.requestsFile, 'botRequests', log, this.now)
+    const handoffs = new UnreadableEntries(this.handoffsFile, 'botHandoffs', log, this.now)
+    this.unreadable = [requests, handoffs]
+    this.requests = new RequestStore(this.requestsFile, this.records, log, requests, parseRequest)
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -2227,19 +2519,21 @@ export class BotStorage {
       throw error
     }
     const result: StoredBot[] = []
+    const savedChats = await this.records.readLists('chat', parseBotChat)
     for (const entry of entries) {
       if (!BOT_ID_RE.test(entry)) continue
       const dir = path.join(this.botsRoot, entry)
       const jsonText = await readText(path.join(dir, 'bot.json'))
       if (!jsonText) continue
       try {
-        const raw: unknown = JSON.parse(jsonText)
+        const raw = withSavedChats(JSON.parse(jsonText), savedChats.get(entry) ?? [])
         const parsed = parseBotJson(raw)
         if (!parsed) {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
           continue
         }
         const roleSnapshot = await this.readRole(entry)
+        await this.records.saveList('chat', entry, chatEntries(parsed))
         result.push({
           bot: parsed,
           roleMarkdown: roleSnapshot.markdown,
@@ -2250,6 +2544,7 @@ export class BotStorage {
           ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
             ? {}
             : { legacyLimits: true as const }),
+          ...(hasGrantsVersion(raw) ? {} : { legacyGrants: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
@@ -2259,12 +2554,14 @@ export class BotStorage {
   }
 
   /** 仅原子写入 bot.json 并确保隔离工作区存在，绝不重写或触碰 ROLE.md。 */
-  async saveBotConfig(bot: Bot): Promise<void> {
+  async saveBotConfig(bot: Bot, recentChats = RECENT_CHATS): Promise<void> {
     const dir = this.botDir(bot.id)
     await mkdir(this.workspaceDir(bot.id), { recursive: true })
+    // The database first, so a chat is never in neither.
+    const unsaved = await this.records.saveList('chat', bot.id, chatEntries(bot))
     await writeFileAtomic(
       path.join(dir, 'bot.json'),
-      `${JSON.stringify(storedBot(bot), null, 2)}\n`,
+      `${JSON.stringify(storedBot(bot, recentChats, unsaved), null, 2)}\n`,
     )
   }
 
@@ -2305,6 +2602,7 @@ export class BotStorage {
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
+    await this.records.removeBot(botId)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
@@ -2323,20 +2621,80 @@ export class BotStorage {
     }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = `avatar.${AVATAR_EXT[mimeType]}`
-    const target = path.join(dir, fileName)
-    await writeFile(target, bytes)
-    // Remove stale avatar files left behind under other extensions.
-    for (const ext of Object.values(AVATAR_EXT)) {
-      const other = `avatar.${ext}`
-      if (other !== fileName) {
-        await rm(path.join(dir, other), { force: true }).catch(() => {})
-      }
-    }
+    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }
 
-  /** Reads a local custom avatar image as a data URL for renderer display. */
+  /**
+   * Copies 1–5 expression state assets from an installed avatar pack into the Bot folder so
+   * removing the pack later or migrating the Bot never breaks its avatar.
+   */
+  async savePackAvatarFiles(
+    botId: string,
+    files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>,
+    rigBundle?: {
+      rig: AvatarRig
+      assetFiles?: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }>
+    },
+  ): Promise<{
+    file: string
+    stateFiles: Partial<Record<AvatarPackState, string>>
+    rigFile?: string
+    rigAssets?: string[]
+  }> {
+    if (!files.idle || files.idle.bytes.byteLength === 0) {
+      throw new Error('Avatar pack character is missing an idle image')
+    }
+    const dir = this.botDir(botId)
+    await mkdir(dir, { recursive: true })
+    const stateFiles: Partial<Record<AvatarPackState, string>> = {}
+    for (const st of AVATAR_PACK_STATES) {
+      const entry = files[st]
+      if (!entry) continue
+      if (entry.bytes.byteLength === 0 || entry.bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
+        throw new Error(
+          `Avatar state image ${st} exceeds the ${AVATAR_PACK_MAX_IMAGE_BYTES} byte limit`,
+        )
+      }
+      const ext = PACK_AVATAR_EXT[entry.mime]
+      if (!ext) throw new Error(`Unsupported avatar image format: ${entry.mime}`)
+      const fileName = avatarFileName(`avatar-${st}`, ext, entry.bytes)
+      await writeFile(path.join(dir, fileName), entry.bytes)
+      stateFiles[st] = fileName
+    }
+    let rigFile: string | undefined
+    const rigAssets: string[] = []
+    if (rigBundle?.rig) {
+      const assetMap: Record<string, string> = {}
+      let idx = 0
+      for (const [rel, entry] of Object.entries(rigBundle.assetFiles ?? {})) {
+        if (entry.bytes.byteLength === 0 || entry.bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
+          throw new Error(`Avatar rig sprite ${rel} exceeds the byte limit`)
+        }
+        const ext = PACK_AVATAR_EXT[entry.mime]
+        if (!ext) throw new Error(`Unsupported avatar rig sprite format: ${entry.mime}`)
+        const localName = avatarFileName(`avatar-rig-${idx++}`, ext, entry.bytes)
+        await writeFile(path.join(dir, localName), entry.bytes)
+        assetMap[rel] = localName
+        rigAssets.push(localName)
+      }
+      const rewritten = rewriteAvatarRigAssets(rigBundle.rig, assetMap)
+      const rigJson = Buffer.from(JSON.stringify(rewritten), 'utf8')
+      if (rigJson.byteLength <= AVATAR_RIG_MAX_BYTES) {
+        rigFile = avatarFileName('avatar-rig', 'json', rigJson)
+        await writeFile(path.join(dir, rigFile), rigJson)
+      }
+    }
+    return {
+      file: stateFiles.idle!,
+      stateFiles,
+      ...(rigFile ? { rigFile } : {}),
+      ...(rigAssets.length > 0 ? { rigAssets } : {}),
+    }
+  }
+
+  /** Reads a local custom or copied pack avatar image as a data URL for renderer display. */
   async readAvatarDataUrl(botId: string, fileName: string): Promise<string | null> {
     if (!/^[a-z0-9._-]+$/i.test(fileName)) return null
     const ext = path.extname(fileName).toLowerCase()
@@ -2344,7 +2702,7 @@ export class BotStorage {
     if (!mime) return null
     try {
       const bytes = await readFile(path.join(this.botDir(botId), fileName))
-      if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES * 2) return null
+      if (bytes.byteLength === 0 || bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) return null
       return `data:${mime};base64,${bytes.toString('base64')}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -2352,45 +2710,38 @@ export class BotStorage {
     }
   }
 
-  /** Loads the Home Host local dispatch ledger and offline pending queue. */
+  /** The open and recent requests, as `requests.load` gives them with where older ones go on. */
   async loadRequests(): Promise<BotRequest[]> {
-    const text = await readText(this.requestsFile)
-    if (!text) return []
+    return (await this.requests.load()).requests
+  }
+
+  saveRequests(requests: readonly BotRequest[], removed?: readonly string[]): Promise<boolean> {
+    return this.requests.save(requests, removed)
+  }
+
+  /**
+   * Leaves what a version from before the database can go on with: each Bot's file with its newest
+   * chats, and the newest requests.
+   */
+  async leaveForOlder(
+    bots: readonly Bot[],
+    requests: readonly BotRequest[],
+    pinned: ReadonlySet<string>,
+  ): Promise<void> {
     try {
-      const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+      await this.requests.leaveForOlder(requests, pinned, compactRequestForStorage)
+      await Promise.all(
+        bots
+          .filter((bot) => botChats(bot).length > RECENT_CHATS)
+          .map((bot) => this.saveBotConfig(bot, OLDER_CHATS)),
+      )
     } catch (error) {
-      this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
-      return []
+      this.log('warn', `Could not leave the Bots' files for older versions: ${String(error)}`)
     }
   }
 
-  /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
-  async saveRequests(
-    requests: readonly BotRequest[],
-    pinnedIds?: ReadonlySet<string>,
-  ): Promise<void> {
-    const active = requests.filter(
-      (r) =>
-        r.status === 'received' ||
-        r.status === 'queued' ||
-        r.status === 'waiting_host' ||
-        r.status === 'running' ||
-        r.status === 'waiting_user' ||
-        r.status === 'approval_timeout' ||
-        pinnedIds?.has(r.id) === true,
-    )
-    const activeSet = new Set(active)
-    const rest = requests
-      .filter((r) => !activeSet.has(r))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, Math.max(0, MAX_STORED_REQUESTS - active.length))
-    const kept = [...active, ...rest]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((r) => compactRequestForStorage(r, pinnedIds?.has(r.id) === true))
-    const payload: RequestsEnvelope = { version: 1, requests: kept }
-    await writeFileAtomic(this.requestsFile, `${JSON.stringify(payload)}\n`)
+  async close(): Promise<void> {
+    await this.records.close()
   }
 
   /** Loads in-flight @Bot handoffs persisted across host restarts. */
@@ -2399,43 +2750,56 @@ export class BotStorage {
   }
 
   /** Loads in-flight hand-offs and the latest ones that ended, the newest of those first. */
-  async loadHandoffLedger(): Promise<{
-    handoffs: BotHandoffRecord[]
-    history: BotHandoffView[]
-  }> {
+  async loadHandoffLedger(): Promise<HandoffLedger> {
+    const [, unreadable] = this.unreadable
+    await unreadable.load()
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [] }
+    const { ledger, left, whole } = readHandoffLedger(text, unreadable, {
+      handoff: parseHandoff,
+      view: parseHandoffView,
+      outcome: parseChildHandoffOutcome,
+    })
+    ledger.history = ledger.history
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
     try {
-      const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
-      const handoffs = Array.isArray(parsed.handoffs)
-        ? parsed.handoffs
-            .map(parseHandoff)
-            .filter((item): item is BotHandoffRecord => item !== null)
-        : []
-      const history = Array.isArray(parsed.history)
-        ? parsed.history
-            .map(parseHandoffView)
-            .filter((item): item is BotHandoffView => item !== null)
-            .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
-            .slice(0, MAX_HANDOFF_HISTORY)
-        : []
-      return { handoffs, history }
+      if (!whole) await unreadable.lose()
+      const { changed, finish } = await unreadable.settle(left)
+      if (!changed) return ledger
+      const { handoffs, history, requestChildHandoffs } = ledger
+      const written = this.saveHandoffs(handoffs, history, requestChildHandoffs)
+      await written.then(finish, (error: unknown) =>
+        this.log('warn', `Could not write the bot handoffs ledger: ${String(error)}`),
+      )
     } catch (error) {
-      this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return { handoffs: [], history: [] }
+      this.handoffsStuck = true
+      this.log(
+        'error',
+        `Could not keep ${this.handoffsFile}, so it is not written: ${String(error)}`,
+      )
     }
+    return ledger
   }
 
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
   async saveHandoffs(
     handoffs: readonly BotHandoffRecord[],
     history: readonly BotHandoffView[] = [],
+    requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
+    if (this.handoffsStuck) return
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const ended = [...history]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, MAX_HANDOFF_HISTORY)
-    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered, history: ended }
+    const hasChildOutcomes =
+      requestChildHandoffs !== undefined && Object.keys(requestChildHandoffs).length > 0
+    const payload: HandoffsEnvelope = {
+      version: 1,
+      handoffs: ordered,
+      history: ended,
+      ...(hasChildOutcomes ? { requestChildHandoffs } : {}),
+    }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 

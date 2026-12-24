@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useAppsStore } from '@renderer/stores/apps'
+import { hasPublishFlow } from '@renderer/stores/publish-flow'
+import { publishIdOf } from '@renderer/stores/published-keys'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -68,7 +70,7 @@ export function canShow(view: HistoryView): boolean {
       }
       return true
     }
-    const { byId, loaded, syncedAt } = useBotsStore.getState()
+    const { byId, loaded, loadedHosts } = useBotsStore.getState()
     if (botId in byId) return true
     const home = hostOfBotKey(botId)
     if (home !== null) {
@@ -76,7 +78,7 @@ export function canShow(view: HistoryView): boolean {
       if (state.status !== null && !otherHosts(state).some((host) => host.id === home)) {
         return false
       }
-      return !(home in syncedAt)
+      return !(home in loadedHosts)
     }
     return !loaded
   }
@@ -86,10 +88,14 @@ export function canShow(view: HistoryView): boolean {
     if (!list || !deleted) return true
     return [...list, ...deleted].some((artifact) => artifact.id === view.id)
   }
-  if (view.kind === 'marketplace' && view.hostId) {
-    const state = useHostsStore.getState()
-    if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
-      return false
+  if (view.kind === 'marketplace') {
+    const publishId = view.item ? publishIdOf(view.item) : null
+    if (publishId !== null && !hasPublishFlow(publishId)) return false
+    if (view.hostId) {
+      const state = useHostsStore.getState()
+      if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
+        return false
+      }
     }
   }
   return true
@@ -135,7 +141,11 @@ export function historyPlaces(
   direction: 'back' | 'forward',
 ): Step[] {
   return history[direction]
-    .filter(({ place }) => place.kind === 'settings' || (place.kind !== 'launch' && canShow(place)))
+    .filter(({ place }) => {
+      if (place.kind === 'settings') return true
+      if (place.kind === 'bot-settings') return canShow({ kind: 'bot', botId: place.botId })
+      return place.kind !== 'launch' && canShow(place)
+    })
     .filter((step) => stepShows(step, canShow))
     .reverse()
 }

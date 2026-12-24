@@ -11,6 +11,7 @@ import {
   type CommentAnchor,
   type CommentThread,
 } from '@shared/artifact-comments'
+import { returnToLatestVersion } from '@shared/artifact-compare'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import type { CanvasDoc } from '@shared/canvas-doc'
@@ -18,6 +19,8 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
+import { timedOut } from '@shared/pending-send'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import {
   openCanvasFrame,
@@ -53,13 +56,14 @@ import {
   type BatchThreadOpResult,
 } from './comment-threads'
 import { CommentsCard } from './comments-card'
-import { sendThreads, type CommentsArtifact } from './comment-send'
+import { CommentSendError, sendThreads, type CommentsArtifact } from './comment-send'
 import { EditPanel, type HeldBy } from './edit-panel'
-import type { AnchorTrackSpec, ArtifactEditor, EditorState } from './editor'
+import type { AnchorTrackSpec, ArtifactEditor, EditorState, Picked } from './editor'
 import { frameHandOff } from './handoff'
 import { pointBox, unionRects, type LiveAnchor } from './pop-place'
 import { NEW_SESSION, useSendTargets, useTargetName } from './send-targets'
 import type { Presence, ShownVersion } from './use-artifact'
+import type { ChangeWalk } from './use-change-walk'
 import { HistoryCard } from './version-history'
 import type { RightContent } from './viewer-shell'
 import './viewer-tools.css'
@@ -125,6 +129,9 @@ export interface ToolsInput {
   commentsError: string | null
   versions: VersionSummary[] | null
   versionsError: string | null
+  /** What changed, which the history goes through. */
+  walk: ChangeWalk | null
+  onStep: (direction: 1 | -1) => void
   presence: Presence | null
   /** The canvas document shown, and its page on screen. */
   doc: CanvasDoc | null
@@ -197,6 +204,8 @@ export function useViewerTools(input: ToolsInput) {
     page: number | null
     at: Box | null
   } | null>(null)
+  /** Keeps a `draftPick` CommentDraft mounted while saving or retaining post-save edits. */
+  const [holdDraftPick, setHoldDraftPick] = useState<Picked | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<
     | {
         kind: 'single'
@@ -213,7 +222,6 @@ export function useViewerTools(input: ToolsInput) {
     | null
   >(null)
   const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const activeForcedDraft = forcedDraft?.artifactId === id ? forcedDraft : null
   const activeDeleteTarget = deleteTarget?.artifactId === id ? deleteTarget : null
   const focusSeq = useRef(0)
@@ -247,9 +255,10 @@ export function useViewerTools(input: ToolsInput) {
   // A click in Comment pins a draft there, or reuses an existing open thread on the same element.
   const draftPick = editing.mode === 'comment' ? editing.picked : null
   const draftAnchor = draftPick && !repinning && shown && latest ? anchorOf(draftPick, shown) : null
-  const matchedPickThread = draftAnchor
-    ? matchingOpenThread(threads ?? [], draftAnchor, selected)
-    : null
+  const matchedPickThread =
+    draftAnchor && holdDraftPick !== draftPick
+      ? matchingOpenThread(threads ?? [], draftAnchor, selected)
+      : null
   const activeCardThread = commentsOpen && !editing.pin && !matchedPickThread ? cardThread : null
   const openThread = repinning
     ? null
@@ -402,11 +411,13 @@ export function useViewerTools(input: ToolsInput) {
   const sendPending = useCallback(() => {
     const pending = (threads ?? []).filter(isPending)
     if (!artifactInfo || pending.length === 0) return
-    sendThreads(artifactInfo, pending, target).catch((reason: unknown) =>
-      toast(t('comments.sendFailed', { error: errorMessage(reason) }), undefined, {
+    sendThreads(artifactInfo, pending, target).catch((reason: unknown) => {
+      const cause = reason instanceof CommentSendError ? reason.cause : reason
+      const error = sendErrorMessage(cause)
+      toast(timedOut(cause) ? error : t('comments.sendFailed', { error }), undefined, {
         tone: 'warning',
-      }),
-    )
+      })
+    })
   }, [threads, artifactInfo, target, t])
 
   /** Leaving Comment with comments not sent says so, with Send. */
@@ -481,7 +492,6 @@ export function useViewerTools(input: ToolsInput) {
         .finally(() => setDeleting(false))
       return
     }
-    setDeleteError(null)
     setDeleteTarget({ kind: 'single', artifactId: id, thread, onDeleted })
   }
 
@@ -490,29 +500,28 @@ export function useViewerTools(input: ToolsInput) {
     onDeleted?: (removedIds: readonly string[]) => void,
   ) => {
     if (!canDeleteComment || batch.length === 0) return
-    setDeleteError(null)
     setDeleteTarget({ kind: 'batch', artifactId: id, threads: [...batch], onDeleted })
   }
 
   const confirmDelete = () => {
-    if (!activeDeleteTarget || deleting) return
+    const target = activeDeleteTarget
+    if (!target || deleting) return
+    setDeleteTarget(null)
     setDeleting(true)
-    setDeleteError(null)
-    if (activeDeleteTarget.kind === 'single') {
-      const { thread, onDeleted } = activeDeleteTarget
+    if (target.kind === 'single') {
+      const { thread, onDeleted } = target
       host('artifacts.deleteComment', { id, threadId: thread.id })
         .then(
-          () => {
-            setDeleteTarget(null)
-            afterThreadsRemoved([thread.id], onDeleted)
-          },
+          () => afterThreadsRemoved([thread.id], onDeleted),
           (reason: unknown) =>
-            setDeleteError(t('comments.deleteFailed', { error: errorMessage(reason) })),
+            toast(t('comments.deleteFailed', { error: errorMessage(reason) }), undefined, {
+              tone: 'warning',
+            }),
         )
         .finally(() => setDeleting(false))
       return
     }
-    const { threads: batch, onDeleted } = activeDeleteTarget
+    const { threads: batch, onDeleted } = target
     runBatchThreadOp(
       batch,
       (thread) => host('artifacts.deleteComment', { id, threadId: thread.id }),
@@ -523,19 +532,8 @@ export function useViewerTools(input: ToolsInput) {
           afterThreadsRemoved(result.succeededIds)
           onDeleted?.(result.succeededIds)
         }
-        if (result.failedIds.length === 0) {
-          setDeleteTarget(null)
-          return
-        }
-        const failed = new Set(result.failedIds)
-        const remaining = batch.filter((thread) => failed.has(thread.id))
-        setDeleteTarget(
-          remaining.length > 0
-            ? { kind: 'batch', artifactId: id, threads: remaining, onDeleted }
-            : null,
-        )
-        if (result.firstError !== null) {
-          setDeleteError(
+        if (result.failedIds.length > 0 && result.firstError !== null) {
+          toast(
             result.succeededIds.length > 0
               ? t('comments.deleteBatchPartial', {
                   done: result.succeededIds.length,
@@ -543,6 +541,8 @@ export function useViewerTools(input: ToolsInput) {
                   error: result.firstError,
                 })
               : t('comments.deleteFailed', { error: result.firstError }),
+            undefined,
+            { tone: 'warning' },
           )
         }
       })
@@ -712,10 +712,8 @@ export function useViewerTools(input: ToolsInput) {
       waiting={waiting}
       inline
       onCancel={close}
-      onSave={async (body) => {
-        await saveComment(anchor, body)
-        close()
-      }}
+      onSave={(body) => saveComment(anchor, body)}
+      onSaved={close}
     />
   )
   const docThread = (
@@ -877,7 +875,9 @@ export function useViewerTools(input: ToolsInput) {
     setForcedDraft(null)
     editor?.clearPin()
     editor?.clearPick()
-    setViewerState(id, (s) => ({ right: null, version: s.right === 'history' ? null : s.version }))
+    setViewerState(id, (s) =>
+      s.right === 'history' ? { right: null, ...returnToLatestVersion() } : { right: null },
+    )
   }
   const propsShown =
     input.mode === 'edit' &&
@@ -916,6 +916,8 @@ export function useViewerTools(input: ToolsInput) {
           error={input.versionsError}
           shown={input.picked}
           head={head}
+          walk={input.walk}
+          onStep={input.onStep}
         />
       ),
       onClose: close,
@@ -952,11 +954,6 @@ export function useViewerTools(input: ToolsInput) {
           onDeleteBatch={canDeleteComment ? requestBatchDelete : null}
           selecting={selectingComments}
           onSelectingChange={setSelectingComments}
-          hint={
-            input.mode === 'comment'
-              ? t(input.doc ? 'comments.hintCanvas' : 'comments.hintPage')
-              : t('comments.hintOff')
-          }
           emptyText={
             input.mode === 'comment'
               ? t(input.doc ? 'comments.emptyTextOn' : 'comments.emptyTextPageOn')
@@ -1039,10 +1036,8 @@ export function useViewerTools(input: ToolsInput) {
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
         waiting={waiting}
         onCancel={() => setForcedDraft(null)}
-        onSave={async (body) => {
-          await saveComment(activeForcedDraft.anchor, body)
-          setForcedDraft(null)
-        }}
+        onSave={(body) => saveComment(activeForcedDraft.anchor, body)}
+        onSaved={() => setForcedDraft(null)}
       />
     )
   } else if (openThread) {
@@ -1114,9 +1109,16 @@ export function useViewerTools(input: ToolsInput) {
         liveAnchor={liveAnchor}
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
         waiting={waiting}
-        onCancel={() => editor.clearPick()}
+        onCancel={() => {
+          setHoldDraftPick(null)
+          editor.clearPick()
+        }}
         onSave={async (body) => {
+          setHoldDraftPick(draftPick)
           await saveComment(draftAnchor, body)
+        }}
+        onSaved={() => {
+          setHoldDraftPick(null)
           editor.clearPick()
         }}
       />
@@ -1130,12 +1132,7 @@ export function useViewerTools(input: ToolsInput) {
         <DeleteCommentDialog
           thread={activeDeleteTarget?.kind === 'single' ? activeDeleteTarget.thread : null}
           threads={activeDeleteTarget?.kind === 'batch' ? activeDeleteTarget.threads : null}
-          busy={deleting}
-          error={deleteError}
-          onCancel={() => {
-            setDeleteTarget(null)
-            setDeleteError(null)
-          }}
+          onCancel={() => setDeleteTarget(null)}
           onConfirm={confirmDelete}
         />
       </>

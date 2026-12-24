@@ -2,9 +2,10 @@
 
 import {
   type BotEntry,
-  callerLevelOfRank,
-  grantLevelOfScope,
   isOwnerBotSource,
+  minGrantLevel,
+  effectiveBotRequestLevel,
+  grantLevelOfModeRank,
 } from '@shared/bot-grants'
 import {
   type Bot,
@@ -13,40 +14,36 @@ import {
   botHandoffTitle,
   type BotRequest,
   type BotRequestSource,
-  type BotRequestStatus,
   type BotWorkOrigin,
-  normalizeBotCollab,
+  levelOfTurnAccess,
+  botChatCeiling,
+  botWebhookCeiling,
+  botChannelCeiling,
 } from '@shared/bots'
-import { HostError, notFound } from '../../errors'
-import { t } from '../../i18n'
+import { HostError, invalidParams } from '../../errors'
 import type { ToolDelivery } from '../../session-tools'
-import type { BotHandoffRecord } from '../storage'
+import type { BotHandoffRecord, BotChildHandoffOutcome } from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { cleanText, makeId } from './helpers'
 import type { BotParts } from './parts'
+import type { BotManagerDeps, BotHandoffParams, BotHandoffStarted } from '../manager-deps'
+import { cleanText, makeId } from '../chat-text'
+import { pluginOfStarter } from '@shared/plugin-caller'
+import { cutText } from '@shared/whole-text'
+import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
+import type { UserContent } from '@shared/thread'
 
-export interface BotHandoffParams {
-  botId: string
-  sessionId: string
-  text: string
-  contextSummary?: string
-  title?: string
-  /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
-  byUser?: boolean
-}
-
-export interface BotHandoffStarted {
-  /** The session the job runs in, or null while it waits in the Bot's queue. */
-  botSessionId: string | null
-  entryId: string
-  requestId?: string
-  status?: BotRequestStatus
-}
+/** Who asked, as far as the levels go by it. */
+type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
 
 export class BotHandoffs {
   /** Hand-offs from the tools whose work is being started, before it has a request. */
   readonly startingHandoffs = new Set<string>()
+
+  /** Hand-offs currently mid-settlement before their parent wake boundary or summary slot is armed. */
+  readonly settlingHandoffs = new Map<string, BotHandoffRecord>()
+
+  /** Settled nested child hand-off outcomes keyed by parent work request ID until it finishes. */
+  readonly requestChildHandoffs = new Map<string, BotChildHandoffOutcome[]>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
@@ -59,22 +56,19 @@ export class BotHandoffs {
       | 'levels'
       | 'lifecycle'
       | 'mainSession'
+      | 'mainTurns'
       | 'queries'
       | 'queue'
-      | 'reports'
       | 'workMessages'
     >,
   ) {}
 
   /**
-   * Whether `sessionId` is a Bot's main chat currently answering a handed-off turn (never the
-   * user's own message).
+   * Whether a Bot's chat is answering a handed-off turn (never the user's own message), which one
+   * that was the default when the turn began may still do.
    */
   isHandoffMainTurn(sessionId: string): boolean {
-    const botId = this.parts.chats.botIdOfMainSession(sessionId)
-    if (!botId) return false
-    const slot = this.parts.reports.activeMainTurn(botId)
-    return slot !== null && slot.kind !== 'other'
+    return this.parts.mainTurns.handoffOf(sessionId) !== null
   }
 
   /**
@@ -95,8 +89,8 @@ export class BotHandoffs {
 
   /**
    * Where the work `sessionId` runs began and the Bots it passed through, for whether it may be
-   * handed to another Bot: work from outside never may, and none of the Bots on its chain may be
-   * handed it again. `botId` is the Bot the session belongs to; null for the user's own sessions.
+   * handed to another Bot: none of the Bots on its chain may be handed it again. `botId` is the
+   * Bot the session belongs to; null for the user's own sessions.
    */
   handoffTrailOf(sessionId: string): {
     origin: BotWorkOrigin
@@ -104,11 +98,12 @@ export class BotHandoffs {
     botId: string | null
   } {
     const chatBotId = this.parts.chats.botIdOfChat(sessionId)
-    if (this.parts.queries.isSessionFromOutsideChat(sessionId)) {
-      return { origin: 'outside', chain: chatBotId ? [chatBotId] : [], botId: chatBotId }
-    }
     if (chatBotId) {
-      const handoff = this.parts.handoffState.activeHandoffOfMain(chatBotId, sessionId)
+      const chatBot = this.core.bots.get(chatBotId)
+      if (chatBot && this.parts.levels.outsideChatOf(chatBot, sessionId)) {
+        return { origin: 'outside', chain: [chatBotId], botId: chatBotId }
+      }
+      const handoff = this.parts.handoffState.activeHandoffOf(sessionId)
       if (handoff) return { origin: handoff.origin, chain: [...handoff.chain], botId: chatBotId }
       return { origin: 'owner', chain: [chatBotId], botId: chatBotId }
     }
@@ -123,9 +118,6 @@ export class BotHandoffs {
         cur = cur.parentRequestId ? this.core.requests.get(cur.parentRequestId) : undefined
       ) {
         seen.add(cur.id)
-        if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') {
-          return { origin: 'outside', chain: [request.botId], botId: request.botId }
-        }
         if (cur.source.kind === 'routine') origin = 'routine'
         if (!chain && cur.handoffChain) {
           chain = [...cur.handoffChain]
@@ -139,12 +131,22 @@ export class BotHandoffs {
           }
         }
       }
+      if (
+        this.parts.queue.isRequestFromOutside(request) ||
+        this.parts.queries.narrowTurn(sessionId)
+      )
+        origin = 'outside'
       return { origin, chain: chain ?? [request.botId], botId: request.botId }
     }
     const ref = this.deps.sessions.botRefOf?.(sessionId)
     if (ref?.botId) {
       const kind = ref.sourceKind
-      if (kind !== undefined && !isOwnerBotSource(kind) && kind !== 'handoff') {
+      if (
+        (kind !== undefined && !isOwnerBotSource(kind) && kind !== 'handoff') ||
+        this.parts.queries
+          .workLineOf(sessionId)
+          .some((start) => this.parts.queries.isStartOutside(start))
+      ) {
         return { origin: 'outside', chain: [ref.botId], botId: ref.botId }
       }
       return {
@@ -153,93 +155,103 @@ export class BotHandoffs {
         botId: ref.botId,
       }
     }
-    return { origin: 'owner', chain: [], botId: null }
+    // A plugin hands on what the session it works for right now asked for.
+    const forOutside =
+      pluginOfStarter(sessionId) !== null &&
+      this.deps.sessions.turnOrigin?.(sessionId) === 'outside'
+    return { origin: forOutside ? 'outside' : 'owner', chain: [], botId: null }
   }
 
-  /**
-   * Hands one job to a Bot, from one of the user's own sessions, a Bot's chat or a Bot's work
-   * session; only that job's answer comes back. Work from outside is never handed on, and a job is
-   * never handed back to a Bot already on its chain. `byUser` marks the user's own `@handle` in a
-   * composer, which reaches a private Bot; an agent's call does not.
-   */
-  handoff(params: BotHandoffParams & { byUser: true }): Promise<{
-    botSessionId: string
-    entryId: string
-  }>
+  handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
   handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
   async handoff(params: BotHandoffParams): Promise<BotHandoffStarted> {
-    await this.parts.lifecycle.load()
-    const found = this.core.bots.get(params.botId)
-    if (!found) throw notFound(`Bot ${params.botId} not found`)
-    if (!params.byUser && !this.parts.queries.canSeeBot(params.sessionId, found.id)) {
-      throw notFound(`Bot ${params.botId} not found`)
+    const { bot, trail, requestedMode } = await this.parts.mainSession.admitHandoff(params)
+    const outsideLevel = params.allowedByOwner
+      ? 'read'
+      : this.parts.queries.outsideLevelOf(params.sessionId)
+    if (outsideLevel === 'read' && !params.byUser && !params.allowedByOwner) {
+      throw new HostError(
+        'forbidden',
+        'This work came from outside and may only read, so the user has to allow handing it on.',
+      )
     }
-    const bot = found
+    const sourceBotId = trail.botId
     const sourceMainBotId = this.parts.chats.botIdOfChat(params.sessionId)
     const sourceWorkRequest = sourceMainBotId
       ? undefined
       : this.parts.queries.findRequestBySession(params.sessionId)
-    const trail = this.handoffTrailOf(params.sessionId)
-    const sourceBotId = trail.botId
-    if (sourceBotId === bot.id) {
-      throw new HostError('conflict', 'A Bot cannot hand off work to itself.')
-    }
-    if (trail.origin === 'outside') {
-      throw new HostError(
-        'forbidden',
-        this.parts.queries.isSessionFromOutsideChat(params.sessionId)
-          ? t('bot.channel.noHandoffFromGroup')
-          : 'This work came from outside (a group chat, a comment, an email or a webhook), so it ' +
-              'cannot be handed to any Bot. Do it here, or tell the user.',
-      )
-    }
-    if (trail.chain.includes(bot.id)) {
-      const names = trail.chain.map((id) => this.core.bots.get(id)?.name ?? id).join(' → ')
-      throw new HostError(
-        'forbidden',
-        `${bot.name} is already on this job's chain (${names}), so it cannot be handed back to ` +
-          'it. Finish it here, or hand it to a Bot not on the chain.',
-      )
-    }
-    const collab = normalizeBotCollab(bot.collab)
-    if (sourceBotId !== null) {
-      // A private Bot takes work only from its exceptions, which its switch does not govern.
-      if (collab.private) {
-        const allowed = collab.exceptions.includes(sourceBotId) && trail.origin === 'owner'
-        if (!allowed) throw notFound(`Bot ${params.botId} not found`)
-      } else if (!collab.acceptHandoffs) {
-        throw new HostError(
-          'forbidden',
-          `${bot.name} does not take work from other Bots; the user turned that off in its ` +
-            'settings. Do it here, or tell the user.',
-        )
-      }
-    }
-    if (!params.byUser && bot.paused) {
-      throw new HostError(
-        'conflict',
-        `${bot.name} is paused and takes no new work. Do it here, or tell the user.`,
-      )
-    }
-    // A Bot whose line is full takes no more work, from another Bot or session alike.
-    this.parts.queue.assertQueueRoom(bot)
     const sourceMainBot = sourceMainBotId ? this.core.bots.get(sourceMainBotId) : undefined
-    const callerLevel: BotGrantLevel = sourceMainBot
-      ? this.parts.levels.workspaceBaseLevel(sourceMainBot, params.sessionId)
+    const activeMainHandoff = sourceMainBot
+      ? this.parts.handoffState.activeHandoffOf(params.sessionId)
+      : undefined
+    const starterRank = this.parts.levels.safeStarterRank(params.sessionId)
+    const ownLevel: BotGrantLevel = sourceMainBot
+      ? minGrantLevel(
+          this.parts.levels.workspaceBaseLevel(sourceMainBot, params.sessionId),
+          activeMainHandoff?.callerLevel ?? null,
+        )
       : sourceWorkRequest
-        ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
-        : callerLevelOfRank(this.parts.levels.safeStarterRank(params.sessionId))
-    const title = botHandoffTitle(params.title, params.text)
+        ? effectiveBotRequestLevel(sourceWorkRequest)
+        : starterRank !== null
+          ? grantLevelOfModeRank(starterRank)
+          : await this.parts.levels.pluginLevel(params.sessionId, bot.agentId)
+    const callerLevel = minGrantLevel(ownLevel, outsideLevel)
+    const sourceRequestId =
+      sourceWorkRequest &&
+      !BOT_TERMINAL_STATUSES.has(sourceWorkRequest.status) &&
+      sourceWorkRequest.archivedAt === null
+        ? sourceWorkRequest.id
+        : undefined
+    const parentHandoffId = activeMainHandoff?.id
+    const contentText = params.content
+      ? params.content
+          .flatMap((block) =>
+            block.type === 'text' && block.text.trim() !== '' ? [block.text] : [],
+          )
+          .join('\n\n')
+      : ''
+    const extraBlocks = params.content
+      ? params.content.filter((block) => block.type !== 'text')
+      : []
+    const fullText = contentText.trim() !== '' ? contentText : params.text
+    if (fullText.trim() === '' && extraBlocks.length === 0) {
+      throw invalidParams('Message cannot be empty.')
+    }
+    const attachmentNames = extraBlocks.flatMap((block) =>
+      block.type === 'ref' &&
+      block.ref.kind === 'attachment' &&
+      block.ref.attachment.name.trim() !== ''
+        ? [block.ref.attachment.name.trim()]
+        : [],
+    )
+    const fallbackPrompt =
+      attachmentNames.length > 0 ? attachmentNames.join(', ') : 'Attached content'
+    const summaryText = params.text.trim() !== '' ? params.text : fullText.trim()
+    const displayPrompt = cutText(summaryText || fallbackPrompt, BOT_HANDOFF_TEXT_LIMIT)
+    const title = botHandoffTitle(params.title, displayPrompt)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
     if (!params.byUser) {
-      return this.handoffToWork(bot, params, {
-        title,
-        callerLevel,
-        fromBotId: sourceBotId,
-        fromChat: sourceMainBotId !== null,
-        chain: [...trail.chain, bot.id],
-        origin: trail.origin === 'routine' ? 'routine' : 'owner',
-      })
+      return this.handoffToWork(
+        bot,
+        {
+          ...params,
+          text: fullText || displayPrompt,
+          ...(requestedMode ? { mode: requestedMode } : {}),
+        },
+        {
+          title,
+          callerLevel,
+          fromBotId: sourceBotId,
+          fromChat: sourceMainBotId !== null,
+          chain: [...trail.chain, bot.id],
+          origin: trail.origin,
+          ...(trail.origin === 'outside' && sourceMainBotId
+            ? { asker: this.parts.queries.askerOfTurn(params.sessionId) }
+            : {}),
+          sourceRequestId,
+          parentHandoffId,
+        },
+      )
     }
     // A chat this hand-off opens is named for the job, as its notices are.
     const botSessionId = await this.parts.mainSession.ensureMainSession(bot.id, title, {
@@ -251,7 +263,7 @@ export class BotHandoffs {
         botName: bot.name,
         botHandle: bot.handle,
         botSessionId,
-        prompt: params.text,
+        prompt: displayPrompt,
         title,
         ...(sourceMainBotId ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
@@ -260,23 +272,35 @@ export class BotHandoffs {
       id: makeId('ho'),
       botId: bot.id,
       sourceSessionId: params.sessionId,
+      ...(sourceRequestId ? { sourceRequestId } : {}),
+      ...(parentHandoffId ? { parentHandoffId } : {}),
       entryId,
-      prompt: params.text,
+      prompt: displayPrompt,
       phase: 'awaiting_main',
       requestIds: [],
       callerLevel,
       fromBotId: sourceBotId,
       title,
       chain: [...trail.chain, bot.id],
-      origin: trail.origin === 'routine' ? 'routine' : 'owner',
+      origin: trail.origin,
       createdAt: now,
       updatedAt: now,
     }
     this.parts.handoffState.track(record)
     await this.parts.handoffState.persistHandoffs()
     await this.parts.handoffState.emitHandoffBots(record)
-    const forwarded = this.handoffPrompt(record, params)
-    this.parts.reports.enqueueMainTurn(bot.id, botSessionId, {
+    const forwardedBody =
+      fullText.trim() !== ''
+        ? fullText
+        : attachmentNames.length > 0
+          ? `Attached: ${attachmentNames.join(', ')}`
+          : 'See attached content.'
+    const forwarded = this.handoffPrompt(record, { ...params, text: forwardedBody })
+    const forwardedContent: UserContent[] | undefined =
+      extraBlocks.length > 0 || params.content !== undefined
+        ? [{ type: 'text', text: forwarded }, ...extraBlocks]
+        : undefined
+    this.parts.mainTurns.enqueue(botSessionId, {
       kind: 'handoff_initial',
       handoffId: record.id,
     })
@@ -285,13 +309,14 @@ export class BotHandoffs {
         {
           botId: bot.id,
           text: forwarded,
+          ...(forwardedContent ? { content: forwardedContent } : {}),
           sourceSessionId: params.sessionId,
           sourceHostId: null,
         },
-        { trackAsOther: false },
+        { trackAsOther: false, into: botSessionId },
       )
     } catch (error) {
-      this.parts.reports.removeHandoffFromMainQueue(bot.id, record.id)
+      this.parts.mainTurns.removeHandoff(record.id)
       const message = error instanceof Error ? error.message : String(error)
       // The caller sees the error itself; nothing to report back.
       await this.parts.handoffState.settleHandoff(record, 'failed', message, true, false)
@@ -307,14 +332,18 @@ export class BotHandoffs {
    */
   private async handoffToWork(
     bot: Bot,
-    params: { sessionId: string; text: string; contextSummary?: string },
+    params: { sessionId: string; text: string; contextSummary?: string; mode?: string },
     job: {
       title: string
       callerLevel: BotGrantLevel
       fromBotId: string | null
       fromChat: boolean
       chain: string[]
-      origin: 'owner' | 'routine'
+      origin: BotWorkOrigin
+      /** Who asked in the group's chat that hands it on. */
+      asker?: Asker
+      sourceRequestId?: string
+      parentHandoffId?: string
     },
   ): Promise<BotHandoffStarted> {
     const entryId =
@@ -332,6 +361,8 @@ export class BotHandoffs {
       id: makeId('ho'),
       botId: bot.id,
       sourceSessionId: params.sessionId,
+      ...(job.sourceRequestId ? { sourceRequestId: job.sourceRequestId } : {}),
+      ...(job.parentHandoffId ? { parentHandoffId: job.parentHandoffId } : {}),
       entryId,
       prompt: params.text,
       phase: 'waiting_requests',
@@ -359,12 +390,14 @@ export class BotHandoffs {
         projectPath: '',
         title: job.title,
         prompt: this.handoffPrompt(record, params),
+        ...(params.mode ? { mode: params.mode } : {}),
         workspace: true,
         source: {
           kind: 'handoff',
           sessionId: params.sessionId,
           hostId: null,
           handoffId: record.id,
+          ...(job.asker ?? {}),
           ...(senderLabel ? { senderLabel } : {}),
         },
       })
@@ -483,30 +516,56 @@ export class BotHandoffs {
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
-  entryOf(bot: Bot, source: BotRequestSource | undefined, fromMain: boolean): BotEntry {
+  entryOf(
+    bot: Bot,
+    source: BotRequestSource | undefined,
+    fromMain: boolean,
+    parent?: BotRequest,
+  ): BotEntry {
     const outside = this.parts.levels.outsideChatOf(bot, source?.sessionId)
     if (outside) {
-      const binding = bot.channels?.[outside.channel!.channelKey]
-      return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
+      const asked = source?.access
+        ? levelOfTurnAccess(source.access)
+        : this.parts.queries.outsideTurnLevel(source!.sessionId!)
+      return { kind: 'external', maxLevel: minGrantLevel(asked, botChatCeiling(bot, outside)) }
     }
     if (fromMain) {
-      const slot = this.parts.reports.activeMainTurn(bot.id)
+      const slot = this.parts.handoffState.mainTurnOf(bot, source)
       const handoff =
         slot && slot.kind !== 'other'
           ? this.parts.handoffState.handoffOf(slot.handoffId)
           : undefined
-      if (handoff?.callerLevel) return { kind: 'handoff', callerLevel: handoff.callerLevel }
+      if (handoff?.callerLevel) {
+        return { kind: 'handoff', callerLevel: handoff.callerLevel, origin: handoff.origin }
+      }
       return { kind: 'owner' }
     }
     if (!source || isOwnerBotSource(source.kind)) return { kind: 'owner' }
     if (source.kind === 'handoff') {
-      return { kind: 'handoff', callerLevel: this.handoffOfSource(source)?.callerLevel ?? 'read' }
+      const handoff = this.handoffOfSource(source)
+      return {
+        kind: 'handoff',
+        callerLevel: handoff?.callerLevel ?? 'read',
+        ...(handoff?.origin ? { origin: handoff.origin } : {}),
+      }
     }
     if (source.kind === 'webhook') {
       const hook = bot.webhooks?.find((item) => item.id === source.webhookId)
-      return { kind: 'external', maxLevel: hook?.maxLevel ?? 'read' }
+      return { kind: 'external', maxLevel: hook ? botWebhookCeiling(bot, hook) : 'read' }
     }
-    const binding = source.channelKey ? bot.channels?.[source.channelKey] : undefined
-    return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
+    return {
+      kind: 'external',
+      maxLevel: source.access
+        ? levelOfTurnAccess(source.access)
+        : source.channelKey
+          ? botChannelCeiling(bot, source.channelKey)
+          : parent
+            ? effectiveBotRequestLevel(parent)
+            : 'read',
+    }
+  }
+
+  dispose(): void {
+    this.settlingHandoffs.clear()
   }
 }

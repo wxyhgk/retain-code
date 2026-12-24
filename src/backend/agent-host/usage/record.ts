@@ -1,12 +1,14 @@
 // Kettu's own record: a turn's rows, one per model, from what its agent reported.
 
-import type { AgentId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
+import { randomUUID } from 'node:crypto'
+import { harnessOf } from '@shared/agents'
+import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
-import type { ModelTokens } from '../connection'
-import { estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
+import type { CollectedTurn, ModelTokens } from '../connection'
+import { canonicalModel, estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
 
-/** Agents whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
-const REASONING_APART: ReadonlySet<AgentId> = new Set(['opencode'])
+/** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
+const REASONING_APART: ReadonlySet<HarnessId> = new Set(['opencode'])
 
 export interface RecordedTurn {
   /** Kettu's session id. */
@@ -31,7 +33,7 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
       : turn.tokens
         ? [{ model: turn.model ?? '', tokens: turn.tokens }]
         : []
-  const apart = REASONING_APART.has(turn.agentId)
+  const apart = REASONING_APART.has(harnessOf(turn.agentId))
   const rows = new Map<string, UsageRow>()
   for (const { model: name, tokens } of reported) {
     const model = normalizeModel(name)
@@ -62,9 +64,36 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
   const recorded = [...rows.values()].filter(
     (row) => row.input + row.output + (row.reasoning ?? 0) + row.cacheRead + row.cacheWrite > 0,
   )
-  // The page counts turns by one row each; the models of a turn share its time and key prefix.
-  if (recorded[0]) recorded[0].turn = 1
+  // The page counts turns by one row each, and the turns of a model by its own row in each.
+  recorded.forEach((row, i) => {
+    row.turn = i === 0 ? 1 : 0
+    row.modelTurn = 1
+  })
   return recorded
+}
+
+/**
+ * The rows of a small request Kettu made for itself, such as a title, which is no turn of a
+ * session, or made for a plugin, whose `pluginProject` it then counts under.
+ */
+export function recordHidden(
+  agentId: AgentId,
+  turn: CollectedTurn,
+  sessionId: string,
+  at: number,
+  project: string | null = null,
+): UsageRow[] {
+  return recordRows({
+    sessionId: 'kettu',
+    acpSessionId: sessionId,
+    agentId,
+    project,
+    turnEntryId: `task-${randomUUID()}`,
+    at,
+    tokens: turn.tokens,
+    models: turn.models ?? [],
+    model: turn.model,
+  }).map((row) => ({ ...row, turn: 0, modelTurn: 0 }))
 }
 
 /**
@@ -112,10 +141,11 @@ export function buildTurnUsage(
     const total = row.input + row.output + reasoning + row.cacheRead + row.cacheWrite
     if (total <= 0) continue
     const estimated = estimateRowCost(row)
-    const existing = grouped.get(row.model)
+    const model = canonicalModel(row.model)
+    const existing = grouped.get(model)
     if (!existing) {
-      grouped.set(row.model, {
-        model: row.model,
+      grouped.set(model, {
+        model,
         input: row.input,
         output: row.output,
         reasoning,
@@ -180,5 +210,61 @@ export function buildTurnUsage(
     ...(totalCost !== null && hasUnpricedModel ? { partialCost: true as const } : {}),
     ...(options?.subscription !== undefined ? { subscription: options.subscription } : {}),
     ...(usedPriceList ? { pricesAsOf: PRICES.asOf } : {}),
+  }
+}
+
+/**
+ * Re-estimates any unpriced (`costUsd === null`) model rows in a stored or live `TurnUsage` using
+ * the current `PRICES` table, preserving already-priced model costs and returning the same object
+ * reference when nothing changes.
+ */
+export function repriceTurnUsage(usage: TurnUsage): TurnUsage {
+  if (usage.costUsd !== null && usage.partialCost !== true) return usage
+  let changed = false
+  let totalCost: number | null = null
+  let hasUnpricedModel = false
+  let usedPriceList = false
+  const nextModels: TurnModelUsage[] = usage.models.map((item) => {
+    if (item.costUsd !== null) {
+      totalCost = (totalCost ?? 0) + item.costUsd
+      return item
+    }
+    const estimated = estimateRowCost({
+      model: normalizeModel(item.model),
+      input: item.input,
+      output: item.output,
+      reasoning: item.reasoning ?? null,
+      cacheRead: item.cacheRead,
+      cacheWrite: item.cacheWrite,
+      cacheWrite1h: 0,
+      cost: null,
+    })
+    if (estimated.costUsd === null) {
+      hasUnpricedModel = true
+      return item
+    }
+    changed = true
+    totalCost = (totalCost ?? 0) + estimated.costUsd
+    if (estimated.fromPriceList) usedPriceList = true
+    return { ...item, costUsd: estimated.costUsd }
+  })
+  if (!changed) return usage
+  nextModels.sort((a, b) => {
+    const costDiff = (b.costUsd ?? -1) - (a.costUsd ?? -1)
+    if (costDiff !== 0) return costDiff
+    const tokenDiff = turnModelTotalTokens(b) - turnModelTotalTokens(a)
+    if (tokenDiff !== 0) return tokenDiff
+    return a.model.localeCompare(b.model)
+  })
+  return {
+    models: nextModels,
+    costUsd: totalCost,
+    ...(totalCost !== null && hasUnpricedModel ? { partialCost: true as const } : {}),
+    ...(usage.subscription !== undefined ? { subscription: usage.subscription } : {}),
+    ...(usedPriceList
+      ? { pricesAsOf: PRICES.asOf }
+      : usage.pricesAsOf !== undefined
+        ? { pricesAsOf: usage.pricesAsOf }
+        : {}),
   }
 }

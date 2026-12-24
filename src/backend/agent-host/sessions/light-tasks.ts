@@ -12,13 +12,9 @@ import type { SessionRecord } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { SessionTitles } from './titles'
+import type { SessionTitles } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import {
-  workflowStepFallbackTitle,
-  isWorkflowStepSystemPromptTitle,
-} from '@shared/workflow-step-title'
 
 export class SessionLightTasks {
   constructor(
@@ -27,7 +23,7 @@ export class SessionLightTasks {
       'agentProviders' | 'agents' | 'diagnostics' | 'settings' | 'threads'
     >,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'upstreamTitles' | 'checkpoints' | 'titles'>,
+    private readonly parts: Pick<SessionParts, 'checkpoints' | 'titles' | 'titlesUnit'>,
   ) {}
 
   /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
@@ -79,54 +75,11 @@ export class SessionLightTasks {
     patch: Partial<
       Pick<
         NonNullable<SessionRecord['task']>,
-        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'
       >
     >,
   ): void {
-    const live = this.core.live.get(sessionId)
-    const record = live?.record ?? this.core.records.get(sessionId)
-    if (!record || !record.task) return
-    const prevFallback = workflowStepFallbackTitle(record.task)
-    const nextTask = { ...record.task }
-    if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
-    if (patch.round !== undefined) nextTask.round = patch.round
-    if (patch.titleLocked !== undefined) {
-      if (patch.titleLocked) nextTask.titleLocked = true
-      else delete nextTask.titleLocked
-    }
-    if (patch.generatedTitle !== undefined) {
-      nextTask.generatedTitle = patch.generatedTitle
-    }
-    record.origin = 'task'
-    record.task = nextTask
-    const currentTitle = live ? live.thread.session.title : record.title
-    const hasStalePromptTitle = isWorkflowStepSystemPromptTitle(currentTitle)
-    const hasFallbackOrEmptyTitle =
-      currentTitle === null || currentTitle === prevFallback || hasStalePromptTitle
-    const canUpdateTitle =
-      !nextTask.titleLocked &&
-      record.customTitle === undefined &&
-      (patch.generatedTitle !== undefined ||
-        (patch.taskTitle !== undefined && hasFallbackOrEmptyTitle) ||
-        hasStalePromptTitle)
-    const nextTitle = nextTask.generatedTitle?.trim() || workflowStepFallbackTitle(nextTask)
-    if (canUpdateTitle) {
-      record.title = nextTitle
-      if (live && live.thread.session.title !== nextTitle) {
-        this.core.update(live, { title: nextTitle })
-      }
-    }
-    const stored = this.core.records.get(sessionId)
-    if (stored && stored !== record) {
-      stored.origin = 'task'
-      stored.task = { ...nextTask }
-      if (canUpdateTitle) stored.title = nextTitle
-    }
-    if (this.core.records.has(sessionId)) this.core.saveIndex(sessionId)
-    this.core.touch(sessionId)
-    if (canUpdateTitle && nextTitle && nextTitle !== currentTitle) {
-      this.parts.upstreamTitles.syncUpstreamTitle(sessionId, nextTitle)
-    }
+    this.parts.titlesUnit.updateTaskMeta(sessionId, patch)
   }
 
   /** A title for a requirement, else the title of its source session. */

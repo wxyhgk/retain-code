@@ -21,11 +21,19 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { anchorLabel } from './anchors'
-import { sendThreads, type CommentsArtifact } from './comment-send'
+import {
+  CommentSendError,
+  retrySendOperation,
+  sendThreads,
+  type CommentsArtifact,
+  type CommentSendOperation,
+} from './comment-send'
 import {
   openOrder,
   pruneSelection,
@@ -42,6 +50,8 @@ import {
 import { NEW_SESSION, useTargetName, type SendTargets } from './send-targets'
 import { ToMenu } from './send-to'
 import { CardHead } from './tool-parts'
+
+const glideThreads = pageGlide('.k-vt-row', '[data-selected], [data-checked]')
 
 const EMPTY_SELECTION: ReadonlySet<string> = new Set()
 
@@ -142,7 +152,6 @@ export function CommentsCard({
   onDeleteBatch = null,
   selecting: selectingProp,
   onSelectingChange,
-  hint,
   emptyText,
 }: {
   artifact: CommentsArtifact
@@ -181,8 +190,6 @@ export function CommentsCard({
   selecting?: boolean
   /** Called whenever multi-select mode enters or exits. */
   onSelectingChange?: (selecting: boolean) => void
-  /** What a click on the content does, under the title. */
-  hint: string
   /** What the empty card says, for the kind shown. */
   emptyText: string
 }) {
@@ -249,6 +256,7 @@ export function CommentsCard({
   )
 
   const box = useRef<HTMLDivElement>(null)
+  useEffect(() => glideThreads(box.current), [])
   useEffect(() => {
     if (!selected) return
     box.current
@@ -256,10 +264,31 @@ export function CommentsCard({
       ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [selected])
 
-  const [sending, setSending] = useState<string[] | null>(null)
-  const [failed, setFailed] = useState<{ ids: string[]; error: string } | null>(null)
-  const batchBusy = !!sending || resolvingBatch
+  const [sending, setSending] = useState<{
+    artifactId: string
+    ids: string[]
+    target: string
+  } | null>(null)
+  const [failed, setFailed] = useState<{
+    artifactId: string
+    op: CommentSendOperation
+    error: string
+  } | null>(null)
+  const activeSending = sending?.artifactId === artifact.id ? sending : null
+  const activeFailed = failed?.artifactId === artifact.id ? failed : null
+  const batchBusy = !!activeSending || resolvingBatch
   const name = useTargetName()
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+  const artifactIdRef = useRef(artifact.id)
+  useEffect(() => {
+    artifactIdRef.current = artifact.id
+  }, [artifact.id])
 
   const exitSelectMode = useCallback(() => {
     setSelectionState({ scope, ids: EMPTY_SELECTION, anchorId: null })
@@ -319,20 +348,68 @@ export function CommentsCard({
     setSelectionState({ scope, ids: EMPTY_SELECTION, anchorId: null })
   }
 
-  const send = (batch: readonly CommentThread[], options?: { exitOnSuccess?: boolean }) => {
-    if (batch.length === 0 || sending || resolvingBatch) return
-    const ids = batch.map((thread) => thread.id)
-    setSending(ids)
+  const runSend = (
+    artifactId: string,
+    ids: readonly string[],
+    sendTarget: string,
+    promise: Promise<'sent' | 'drafted'>,
+    options?: { exitOnSuccess?: boolean; fallbackOp?: CommentSendOperation },
+  ) => {
+    setSending({ artifactId, ids: [...ids], target: sendTarget })
     setFailed(null)
     setBatchError(null)
-    sendThreads(artifact, batch, target)
+    promise
       .then(
         () => {
+          if (!aliveRef.current || artifactIdRef.current !== artifactId) return
           if (options?.exitOnSuccess) exitSelectMode()
         },
-        (reason: unknown) => setFailed({ ids, error: errorMessage(reason) }),
+        (reason: unknown) => {
+          if (!aliveRef.current || artifactIdRef.current !== artifactId) return
+          const op = reason instanceof CommentSendError ? reason.operation : options?.fallbackOp
+          const rawError = reason instanceof CommentSendError ? reason.cause : reason
+          if (op) {
+            setFailed({ artifactId, op, error: sendErrorMessage(rawError) })
+          } else {
+            setBatchError(sendErrorMessage(rawError))
+          }
+        },
       )
-      .finally(() => setSending(null))
+      .finally(() => {
+        if (!aliveRef.current) return
+        setSending((current) => (current?.artifactId === artifactId ? null : current))
+      })
+  }
+
+  const send = (batch: readonly CommentThread[], options?: { exitOnSuccess?: boolean }) => {
+    if (batch.length === 0 || activeSending || resolvingBatch) return
+    const ids = batch.map((thread) => thread.id)
+    runSend(artifact.id, ids, target, sendThreads(artifact, batch, target), options)
+  }
+
+  const retryFailed = (options?: { exitOnSuccess?: boolean }) => {
+    if (!activeFailed || activeSending || resolvingBatch) return
+    const { op } = activeFailed
+    const effectiveTarget = op.enqueued === 'sent' ? op.target : target
+    const switchedBeforeEnqueue = op.enqueued === null && target !== op.target
+    const retryThreads = switchedBeforeEnqueue
+      ? open.filter((th) => op.threadIds.includes(th.id))
+      : undefined
+    if (switchedBeforeEnqueue && retryThreads && retryThreads.length === 0) {
+      setFailed(null)
+      return
+    }
+    runSend(
+      artifact.id,
+      retryThreads ? retryThreads.map((th) => th.id) : op.threadIds,
+      effectiveTarget,
+      retrySendOperation(op, {
+        nextTarget: target,
+        artifact,
+        threads: retryThreads,
+      }),
+      { ...options, fallbackOp: op },
+    )
   }
 
   const runBatchResolve = (nextResolved: boolean) => {
@@ -538,7 +615,7 @@ export function CommentsCard({
         exitSelectMode()
       }}
     >
-      <CardHead icon={Comment01Icon} title={t('comments.title')} sub={hint} />
+      <CardHead title={t('comments.title')} />
       {all.length > 0 && (
         <div className="k-vt-bar">
           <SegmentedControl<Tab>
@@ -679,9 +756,9 @@ export function CommentsCard({
       {isSelecting
         ? selectedThreads.length > 0 && (
             <div role="region" aria-label={t('comments.batchBar')} className="k-vt-send k-vt-batch">
-              {failed ? (
-                <p role="alert" className="k-vt-send__fail" title={failed.error}>
-                  {t('comments.sendFailedCount', { count: failed.ids.length })}
+              {activeFailed ? (
+                <p role="alert" className="k-vt-send__fail" title={activeFailed.error}>
+                  {t('comments.sendFailedCount', { count: activeFailed.op.threadIds.length })}
                 </p>
               ) : null}
               {batchError ? (
@@ -692,26 +769,21 @@ export function CommentsCard({
               {tab === 'open' && (
                 <>
                   <div className="k-vt-send__row">
-                    {sending ? (
+                    {activeSending ? (
                       <span role="status" className="k-vt-send__status">
                         {t('comments.sending', {
-                          count: sending.length,
-                          session: name(targets, target),
+                          count: activeSending.ids.length,
+                          session: name(targets, activeSending.target),
                         })}
                       </span>
                     ) : (
                       <ToMenu targets={targets} target={target} onPick={onTarget} />
                     )}
-                    {failed && !sending ? (
+                    {activeFailed && !activeSending ? (
                       <Button
                         size="sm"
                         disabled={resolvingBatch}
-                        onClick={() =>
-                          send(
-                            open.filter((th) => failed.ids.includes(th.id)),
-                            { exitOnSuccess: true },
-                          )
-                        }
+                        onClick={() => retryFailed({ exitOnSuccess: true })}
                       >
                         {t('viewer.retry')}
                       </Button>
@@ -719,7 +791,7 @@ export function CommentsCard({
                       <Button
                         size="sm"
                         icon={<Icon icon={SentIcon} size={14} />}
-                        loading={!!sending}
+                        loading={!!activeSending}
                         disabled={resolvingBatch}
                         aria-label={t('comments.sendSelected', { count: selectedThreads.length })}
                         onClick={() => send(selectedThreads, { exitOnSuccess: true })}
@@ -744,7 +816,7 @@ export function CommentsCard({
                         <Icon icon={tab === 'open' ? Tick02Icon : RotateLeft01Icon} size={14} />
                       }
                       loading={resolvingBatch}
-                      disabled={!!sending}
+                      disabled={!!activeSending}
                       onClick={() => runBatchResolve(tab === 'open')}
                     >
                       {resolvingBatch
@@ -771,34 +843,31 @@ export function CommentsCard({
           )
         : open.length > 0 && (
             <div className="k-vt-send">
-              {failed ? (
-                <p role="alert" className="k-vt-send__fail" title={failed.error}>
-                  {t('comments.sendFailedCount', { count: failed.ids.length })}
+              {activeFailed ? (
+                <p role="alert" className="k-vt-send__fail" title={activeFailed.error}>
+                  {t('comments.sendFailedCount', { count: activeFailed.op.threadIds.length })}
                 </p>
               ) : null}
               <div className="k-vt-send__row">
-                {sending ? (
+                {activeSending ? (
                   <span role="status" className="k-vt-send__status">
                     {t('comments.sending', {
-                      count: sending.length,
-                      session: name(targets, target),
+                      count: activeSending.ids.length,
+                      session: name(targets, activeSending.target),
                     })}
                   </span>
                 ) : (
                   <ToMenu targets={targets} target={target} onPick={onTarget} />
                 )}
-                {failed && !sending ? (
-                  <Button
-                    size="sm"
-                    onClick={() => send(open.filter((th) => failed.ids.includes(th.id)))}
-                  >
+                {activeFailed && !activeSending ? (
+                  <Button size="sm" onClick={() => retryFailed()}>
                     {t('viewer.retry')}
                   </Button>
                 ) : pending.length > 0 ? (
                   <Button
                     size="sm"
                     icon={<Icon icon={SentIcon} size={14} />}
-                    loading={!!sending}
+                    loading={!!activeSending}
                     onClick={() => send(pending)}
                   >
                     {t('comments.sendCount', { count: pending.length })}

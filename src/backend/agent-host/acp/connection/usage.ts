@@ -16,15 +16,18 @@ const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 /** Timeout for in-process `agy acp` `/usage` quota reads. */
 const AGY_ACP_USAGE_TIMEOUT_MS = 15_000
 
+/** Short quiet window after receiving a complete `### Quota` reply before cancelling a hung `session/prompt` (agy 1.6.0+). */
+const AGY_ACP_USAGE_SETTLE_MS = 400
+
 export class AgyLiveUsage {
   /** Whether `agy acp` supports the non-model `/usage` command (1.5.31+ or advertised in commands). */
-  private agyAcpUsageSupported = false
+  agyAcpUsageSupported = false
   /** Reusable hidden guest session for in-process `agy acp` `/usage` quota reads. */
-  private agyUsageGuest: { sessionId: string; pid: number | null } | null = null
+  agyUsageGuest: { sessionId: string; pid: number | null } | null = null
   /** In-flight deduplication promise for `readAgyLiveLimits`. */
   private agyUsageRead: Promise<PlanLimit[] | null> | null = null
   /** Captures agent reply text when the user sends `/usage` in an active agy session. */
-  private readonly agyPromptUsageCapture = new Map<string, string[]>()
+  readonly agyPromptUsageCapture = new Map<string, string[]>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -64,45 +67,115 @@ export class AgyLiveUsage {
           this.agyUsageGuest = { sessionId: created.sessionId, pid: proc?.pid ?? null }
           this.parts.updates.dropEarly(created.sessionId)
           return created.sessionId
-        } catch {
+        } catch (error) {
+          this.deps.hooks.log(
+            'warn',
+            `Could not open agy acp /usage guest session: ${(error as Error).message}`,
+          )
           return null
         }
       }
 
-      const queryGuest = async (guestId: string): Promise<string> => {
+      const queryGuest = (guestId: string): Promise<{ text: string; hung: boolean }> => {
         const chunks: string[] = []
         this.parts.updates.reopen(guestId)
         this.parts.updates.dropEarly(guestId)
-        const collector: HiddenCollector = {
-          onUpdate: (update) => {
-            if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') {
+        return new Promise<{ text: string; hung: boolean }>((resolve, reject) => {
+          let settled = false
+          let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+          let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+          const cleanup = (): void => {
+            if (timeoutTimer) {
+              clearTimeout(timeoutTimer)
+              timeoutTimer = null
+            }
+            if (settleTimer) {
+              clearTimeout(settleTimer)
+              settleTimer = null
+            }
+            this.parts.hidden.collectors.delete(guestId)
+            this.parts.updates.pending.delete(guestId)
+          }
+
+          const finish = (result: { text: string; hung: boolean }): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(result)
+          }
+
+          const fail = (error: unknown): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(error)
+          }
+
+          const armSettleTimer = (): void => {
+            if (settleTimer) {
+              clearTimeout(settleTimer)
+              settleTimer = null
+            }
+            const joined = chunks.join('')
+            const preview = parseAntigravityAcpUsage(joined, Date.now(), existingLimits)
+            if (
+              !preview ||
+              (preview.usage.limits.length === 0 &&
+                preview.usage.balances.length === 0 &&
+                !preview.adminManaged)
+            ) {
               return
             }
-            chunks.push(update.content.text)
-          },
-          hadDenial: false,
-          deniedTools: new Set(),
-          cancelled: false,
-        }
-        this.parts.hidden.addCollector(guestId, collector)
-        let timer: ReturnType<typeof setTimeout> | null = null
-        try {
-          await Promise.race([
-            this.parts.turns.sendPrompt(guestId, [{ type: 'text', text: '/usage' }]),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                void this.parts.turns.cancel(guestId).catch(() => {})
-                reject(new Error('agy acp /usage timed out'))
-              }, AGY_ACP_USAGE_TIMEOUT_MS)
-              timer.unref?.()
-            }),
-          ])
-          return chunks.join('')
-        } finally {
-          if (timer) clearTimeout(timer)
-          this.parts.hidden.removeCollector(guestId)
-          this.parts.updates.dropEarly(guestId)
-        }
+            settleTimer = setTimeout(() => {
+              void this.parts.turns.cancel(guestId).catch(() => {})
+              finish({ text: chunks.join(''), hung: true })
+            }, AGY_ACP_USAGE_SETTLE_MS)
+            settleTimer.unref?.()
+          }
+
+          const collector: HiddenCollector = {
+            onUpdate: (update) => {
+              if (
+                update.sessionUpdate !== 'agent_message_chunk' ||
+                update.content.type !== 'text'
+              ) {
+                return
+              }
+              chunks.push(update.content.text)
+              armSettleTimer()
+            },
+            hadDenial: false,
+            deniedTools: new Set(),
+            cancelled: false,
+          }
+          this.parts.hidden.addCollector(guestId, collector)
+
+          timeoutTimer = setTimeout(() => {
+            void this.parts.turns.cancel(guestId).catch(() => {})
+            const joined = chunks.join('')
+            if (joined.trim().length > 0) {
+              finish({ text: joined, hung: true })
+            } else {
+              fail(new Error('agy acp /usage timed out'))
+            }
+          }, AGY_ACP_USAGE_TIMEOUT_MS)
+          timeoutTimer.unref?.()
+
+          this.parts.turns.sendPrompt(guestId, [{ type: 'text', text: '/usage' }]).then(
+            () => {
+              finish({ text: chunks.join(''), hung: false })
+            },
+            (error) => {
+              const joined = chunks.join('')
+              if (joined.trim().length > 0) {
+                finish({ text: joined, hung: true })
+              } else {
+                fail(error)
+              }
+            },
+          )
+        })
       }
 
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -110,7 +183,8 @@ export class AgyLiveUsage {
         const guestId = await ensureGuest()
         if (!guestId) return null
         try {
-          const text = await queryGuest(guestId)
+          const { text, hung } = await queryGuest(guestId)
+          if (hung) this.agyUsageGuest = null
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
@@ -118,6 +192,10 @@ export class AgyLiveUsage {
             this.deps.hooks.balances?.(parsed.usage.balances)
           }
           if (parsed.usage.limits.length === 0) {
+            if (parsed.adminManaged) {
+              this.deps.hooks.limitsAdminManaged?.(now)
+              return []
+            }
             if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }

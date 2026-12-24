@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import type { ThemePackageExportMetadata, ThemePackageExportResult } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, themeField, themeSlug, type Theme } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
@@ -26,7 +27,7 @@ import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { homeShort } from './model'
-import type { PublishSource } from './publish-dialogs'
+import type { PublishSource } from '@renderer/stores/publish-flow'
 
 type ExportedThemeInfo = Extract<ThemePackageExportResult, { status: 'exported' }> & {
   themeName: string
@@ -200,9 +201,11 @@ function SaveThemeForm({
                 </span>
               </div>
             </div>
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
-            </div>
+            {onPublishExported && publishSource && (
+              <div className="mx-quiet-banner">
+                <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
+              </div>
+            )}
           </div>
         </SettingsDialogBody>
         <SettingsDialogFooter
@@ -330,32 +333,21 @@ function SaveThemeForm({
               label={t('marketplace:themes.tweaks.saveDialog.formatLabel')}
               hint={t('marketplace:themes.tweaks.saveDialog.formatHint')}
             >
-              <div
-                className="mx-tweak-seg"
-                role="radiogroup"
+              <SegmentedControl
+                variant="tray"
+                size="sm"
+                className="ui-segc--row"
                 aria-label={t('marketplace:themes.tweaks.saveDialog.formatLabel')}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={format === 'folder'}
-                  className="mx-tweak-seg__btn"
-                  data-active={format === 'folder' || undefined}
-                  onClick={() => setFormat('folder')}
-                >
-                  {t('marketplace:themes.tweaks.saveDialog.formatFolder')}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={format === 'zip'}
-                  className="mx-tweak-seg__btn"
-                  data-active={format === 'zip' || undefined}
-                  onClick={() => setFormat('zip')}
-                >
-                  {t('marketplace:themes.tweaks.saveDialog.formatZip')}
-                </button>
-              </div>
+                value={format}
+                onChange={setFormat}
+                options={[
+                  {
+                    value: 'folder',
+                    label: t('marketplace:themes.tweaks.saveDialog.formatFolder'),
+                  },
+                  { value: 'zip', label: t('marketplace:themes.tweaks.saveDialog.formatZip') },
+                ]}
+              />
             </SettingsField>
           )}
 

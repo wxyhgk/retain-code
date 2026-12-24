@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   firstLineSelectionRect,
   type SelectionBounds,
@@ -10,6 +11,8 @@ import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { textSubject, useSlotActions } from '@renderer/features/slots'
+import { SlotButtons } from '@renderer/features/slots'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -18,7 +21,9 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
+import { useSessionHost } from './entries/session-host'
 import { getCachedOutline } from './outline/outline-cache'
+import { readFormulas } from './markdown/formula-copy'
 import { passageOffsets } from './passage-range'
 import { passageMarkdown } from './selection-copy'
 import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
@@ -104,7 +109,8 @@ function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage
   if (!source || !entryId || !root.contains(source)) return null
   const selected = selection.toString().trim()
   if (!selected) return null
-  const copy = range.cloneRange()
+  const formulas = readFormulas(range)
+  const copy = formulas?.range ?? range.cloneRange()
   const { start, end } = passageOffsets(source, copy)
   const bounds = scroller?.isConnected ? scroller.getBoundingClientRect() : null
   return {
@@ -137,8 +143,9 @@ function anchorRectOf(passage: Passage): DOMRect {
 /**
  * Selection action pills beside text selected in an agent's message: Quote inserts the passage as
  * an inline atomic quote chip at the composer's caret, Reply opens an inline comment box whose
- * note joins the composer's comments, and Side chat asks about the passage aside. Without
- * `commenting`, as in a session without a composer, only Side chat is offered.
+ * note joins the composer's comments, and Side chat asks about the passage aside. Plugins' actions
+ * on text come after. Without `commenting`, as in a session without a composer, the first two are
+ * left out.
  */
 export function ReplyToSelection({
   sessionId,
@@ -212,6 +219,13 @@ export function ReplyToSelection({
   const sideOn = useThreadsStore(
     (s) => sidePanelAvailable && !!s.replicas[sessionId]?.state?.session.sideChat,
   )
+  const { hostId } = useSessionHost(sessionId)
+  const actions = useSlotActions('message.action', {
+    hostId,
+    facts: { from: 'agent', on: 'selection' },
+    subject: () => textSubject(passage?.text ?? ''),
+    sessionId,
+  })
   const askAside = () => {
     if (!passage) return
     const text = passage.text
@@ -341,7 +355,7 @@ export function ReplyToSelection({
     const comment = answer.trim()
     if (!passage || !comment) return
     addComment(sessionId, {
-      id: crypto.randomUUID(),
+      id: randomId(),
       entryId: passage.entryId,
       passage: passage.text,
       start: passage.start,
@@ -370,7 +384,7 @@ export function ReplyToSelection({
 
   return (
     <Popover
-      open={open && (writing || visible) && (commenting || sideOn)}
+      open={open && (writing || visible) && (commenting || sideOn || actions.length > 0)}
       onOpenChange={(next, details) => {
         if (next) return
         // A click elsewhere must not lose what was typed, and Esc keeps it for the same passage.
@@ -473,6 +487,7 @@ export function ReplyToSelection({
                 {t('reply.side')}
               </Button>
             )}
+            <SlotButtons bar="selection" actions={actions} />
           </div>
         )}
       </PopoverContent>

@@ -1,6 +1,6 @@
 // A Bot's main session: opened once at a time, reset, retired, and the messages sent to it.
 
-import { harnessOf } from '@shared/agents'
+import { harnessOf, START_MODE_CHARS } from '@shared/agents'
 import {
   type Bot,
   BOT_CHAT_TITLE_CHARS,
@@ -12,25 +12,33 @@ import {
   type BotView,
   isBotOutsideChat,
   shouldBotChatInheritAgentStartMode,
+  normalizeBotCollab,
 } from '@shared/bots'
 import type { FromDevice, UserContent } from '@shared/thread'
-import { notFound } from '../../errors'
-import { mainTitleFromText, userBlocksOf } from './chats'
+import { notFound, HostError, invalidParams } from '../../errors'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { makeId } from './helpers'
-import { WORKSPACE_SCOPED_HARNESSES } from './levels'
 import type { BotParts } from './parts'
+import { mainTitleFromText, userBlocksOf, makeId } from '../chat-text'
+import type { BotManagerDeps, BotHandoffParams, BotTargetAccessCardDraft } from '../manager-deps'
+import { WORKSPACE_SCOPED_HARNESSES } from '../grants'
+import { cutText } from '@shared/whole-text'
+import { t } from '../../i18n'
+import type { BotManager } from '../manager'
+import { requestedModeGrantLevel } from '@shared/bot-grants'
+import { handoffCard } from '../handoff-card'
 
 export class BotMainSession {
   /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
   private readonly mainSessionOpening = new Map<string, Promise<string>>()
   private readonly mainSessionGen = new Map<string, number>()
   /** Main sessions currently being retired or deleted by BotManager itself. */
-  private readonly retiringMainSessions = new Set<string>()
+  readonly retiringMainSessions = new Set<string>()
+
+  /** Single-flight sync promises for external `bot_main` session archival, keyed by sessionId. */
+  readonly syncingArchivedChatSessions = new Map<string, Promise<boolean>>()
 
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
+    private readonly deps: Pick<BotManagerDeps, 'log' | 'platform' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
@@ -39,7 +47,9 @@ export class BotMainSession {
       | 'front'
       | 'grants'
       | 'handoffState'
+      | 'handoffs'
       | 'lifecycle'
+      | 'mainTurns'
       | 'queries'
       | 'records'
       | 'reports'
@@ -59,7 +69,14 @@ export class BotMainSession {
     const staleIds = new Set<string>()
     for (const original of this.core.bots.values()) {
       let bot = original
-      if (hasActive && bot.mainSessionId && !hasActive(bot.mainSessionId, bot.id)) {
+      const mainUnreadable =
+        bot.mainSessionId !== null && stateOf?.(bot.mainSessionId, bot.id) === 'unreadable'
+      if (
+        hasActive &&
+        bot.mainSessionId &&
+        !mainUnreadable &&
+        !hasActive(bot.mainSessionId, bot.id)
+      ) {
         this.deps.log(
           'warn',
           `Cleared dangling main session ${bot.mainSessionId} for bot ${bot.id}`,
@@ -82,7 +99,8 @@ export class BotMainSession {
           if (state === 'missing') {
             bot = this.parts.chats.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
-          } else if (state === 'archived' && !chat.archived) {
+          } else if (state !== 'active' && !chat.archived) {
+            // One whose session did not read stays too, out of the way until it does.
             bot = this.parts.chats.syncDefaultChat(
               this.parts.chats.withChat(bot, {
                 ...chat,
@@ -117,7 +135,11 @@ export class BotMainSession {
 
   invalidateMainSessionOpening(botId: string): void {
     this.mainSessionGen.set(botId, (this.mainSessionGen.get(botId) ?? 0) + 1)
+    const opening = this.mainSessionOpening.get(botId)
     this.mainSessionOpening.delete(botId)
+    for (const [key, other] of this.parts.chats.chatSessionOpening) {
+      if (other === opening) this.parts.chats.chatSessionOpening.delete(key)
+    }
   }
 
   /** Builds an idempotent callback releasing one opening-send hold on `sessionId`. */
@@ -134,7 +156,13 @@ export class BotMainSession {
   async ensureMainSession(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
+    options?: {
+      emit?: boolean
+      start?: BotChatStart
+      autoTitle?: boolean
+      portId?: string
+      preparedId?: string
+    },
   ): Promise<string> {
     const { sessionId } = await this.ensureMainSessionCore(botId, initialTitle, options, false)
     return sessionId
@@ -144,7 +172,13 @@ export class BotMainSession {
   ensureMainSessionForSend(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
+    options?: {
+      emit?: boolean
+      start?: BotChatStart
+      autoTitle?: boolean
+      portId?: string
+      preparedId?: string
+    },
   ): Promise<{ sessionId: string; release: () => void }> {
     return this.ensureMainSessionCore(botId, initialTitle, options, true)
   }
@@ -152,7 +186,15 @@ export class BotMainSession {
   private async ensureMainSessionCore(
     botId: string,
     initialTitle: string | undefined,
-    options: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean } | undefined,
+    options:
+      | {
+          emit?: boolean
+          start?: BotChatStart
+          autoTitle?: boolean
+          portId?: string
+          preparedId?: string
+        }
+      | undefined,
     holdForSend: boolean,
   ): Promise<{ sessionId: string; release: () => void }> {
     const noop = (): void => {}
@@ -175,7 +217,17 @@ export class BotMainSession {
       this.core.bots.set(botId, cleared)
       await this.parts.records.persistBot(botId)
     }
-    const existing = this.mainSessionOpening.get(botId)
+    const currentDefaultForStart = botDefaultChat(bot)
+    const startChatId =
+      currentDefaultForStart && !isBotOutsideChat(currentDefaultForStart)
+        ? currentDefaultForStart.id
+        : undefined
+    // Another chat may take over while this one opens, which then keeps its own session.
+    const chatKey = startChatId === undefined ? null : `${botId}::${startChatId}`
+    const existing =
+      chatKey === null
+        ? this.mainSessionOpening.get(botId)
+        : this.parts.chats.chatSessionOpening.get(chatKey)
     if (existing) {
       const sessionId = await existing
       const held = holdForSend && this.deps.sessions.holdOpening?.(sessionId) === true
@@ -188,7 +240,6 @@ export class BotMainSession {
       const workspaceDir = await this.core.storage.ensureWorkspace(botId)
       const startBot = this.parts.chats.chatStartBot(bot, options?.start)
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
-      const currentDefaultForStart = botDefaultChat(bot)
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
       const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
@@ -201,12 +252,15 @@ export class BotMainSession {
         bot: startBot,
         workspaceDir,
         workspaceScoped,
+        ...(startChatId ? { chatId: startChatId } : {}),
         title,
         level: botChatLevel(bot, currentDefaultForStart),
         inheritAgentMode,
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(holdForSend ? { holdOpening: true as const } : {}),
+        ...(options?.portId !== undefined ? { portId: options.portId } : {}),
+        ...(options?.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
       })
       createdSessionId = sessionId
       try {
@@ -217,31 +271,42 @@ export class BotMainSession {
         }
         const now = this.core.now()
         const currentDefault = botDefaultChat(latest)
-        const targetChat: BotChat =
-          currentDefault && !isBotOutsideChat(currentDefault)
-            ? {
-                ...currentDefault,
-                sessionId,
-                title: (currentDefault.title || title).slice(0, BOT_CHAT_TITLE_CHARS),
-                updatedAt: now,
-              }
-            : {
-                id: makeId('chat'),
-                kind: 'user',
-                sessionId,
-                title: title.slice(0, BOT_CHAT_TITLE_CHARS),
-                archived: false,
-                createdAt: now,
-                updatedAt: now,
-              }
-        const updated = this.parts.chats.syncDefaultChat({
-          ...this.parts.chats.withChat(latest, targetChat),
-          defaultChatId: targetChat.id,
-          mainSessionId: sessionId,
-          updatedAt: now,
-        })
+        const own = startChatId && botChats(latest).find((item) => item.id === startChatId)
+        const free = own && !own.archived && own.sessionId === currentDefaultForStart!.sessionId
+        const targetChat: BotChat = free
+          ? {
+              ...own,
+              sessionId,
+              title: cutText(own.title || title, BOT_CHAT_TITLE_CHARS),
+              updatedAt: now,
+            }
+          : {
+              id: makeId('chat'),
+              kind: 'user',
+              sessionId,
+              title: cutText(title, BOT_CHAT_TITLE_CHARS),
+              archived: false,
+              createdAt: now,
+              updatedAt: now,
+            }
+        const placed = { ...this.parts.chats.withChat(latest, targetChat), updatedAt: now }
+        const takenOver =
+          startChatId !== undefined && currentDefault !== null && currentDefault.id !== startChatId
+        const updated = takenOver
+          ? placed
+          : this.parts.chats.syncDefaultChat({
+              ...placed,
+              defaultChatId: targetChat.id,
+              mainSessionId: sessionId,
+            })
         this.core.bots.set(botId, updated)
-        const hasShownPort = this.parts.front.showsBot(botId)
+        let hasShownPort = false
+        for (const [portId, shownId] of this.parts.front.shownBots.entries()) {
+          if (shownId === botId && this.parts.front.shownSessionOf(portId) === sessionId) {
+            hasShownPort = true
+            break
+          }
+        }
         if (hasShownPort) {
           this.deps.sessions.shownChanged?.(sessionId)
         }
@@ -256,6 +321,7 @@ export class BotMainSession {
       }
     })()
     this.mainSessionOpening.set(botId, opening)
+    if (chatKey !== null) this.parts.chats.chatSessionOpening.set(chatKey, opening)
     try {
       const sessionId = await opening
       return {
@@ -266,6 +332,9 @@ export class BotMainSession {
     } finally {
       if (this.mainSessionOpening.get(botId) === opening) {
         this.mainSessionOpening.delete(botId)
+      }
+      if (chatKey !== null && this.parts.chats.chatSessionOpening.get(chatKey) === opening) {
+        this.parts.chats.chatSessionOpening.delete(chatKey)
       }
     }
   }
@@ -279,6 +348,7 @@ export class BotMainSession {
     const bot = this.core.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.parts.views.forgetMemoryCount(botId)
     const previousMainSessionId = bot.mainSessionId
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.core.now() }
@@ -301,13 +371,14 @@ export class BotMainSession {
           id: makeId('chat'),
           kind: 'user',
           sessionId: previousMainSessionId,
-          title: (
-            currentDefault?.title ||
-            this.deps.sessions.sessionTitle?.(previousMainSessionId) ||
-            ''
-          )
-            .trim()
-            .slice(0, BOT_CHAT_TITLE_CHARS),
+          title: cutText(
+            (
+              currentDefault?.title ||
+              this.deps.sessions.sessionTitle?.(previousMainSessionId) ||
+              ''
+            ).trim(),
+            BOT_CHAT_TITLE_CHARS,
+          ),
           ...(currentDefault?.titleManuallySet ? { titleManuallySet: true as const } : {}),
           archived: false,
           createdAt: now,
@@ -318,13 +389,23 @@ export class BotMainSession {
     }
     updated.mainSessionId = null
     delete updated.unread
-    this.core.bots.set(botId, this.parts.chats.capChats(updated))
+    const beforeShown = this.parts.front.snapshotShownSessionsForBot(botId)
     if (previousMainSessionId) {
-      this.deps.sessions.shownChanged?.(previousMainSessionId)
+      for (const [portId, shownId] of this.parts.front.shownBots.entries()) {
+        if (
+          shownId === botId &&
+          this.parts.front.shownChats.get(portId) === previousMainSessionId
+        ) {
+          this.parts.front.shownChats.delete(portId)
+        }
+      }
     }
+    this.core.bots.set(botId, updated)
+    this.parts.front.notifyShownSessionsDiff(beforeShown, [previousMainSessionId])
     await this.parts.records.persistBot(botId)
-    this.parts.reports.forgetUnattended(botId)
-    await this.parts.handoffState.handleMainSessionResetForHandoffs(botId)
+    this.parts.chats.resetUnattendedRounds(botId, 'delete')
+    this.parts.reports.unattendedLimitNoticed.delete(botId)
+    await this.parts.handoffState.handleMainSessionResetForHandoffs(botId, previousMainSessionId)
     return this.parts.views.emitBotChanged(this.core.bots.get(botId)!)
   }
 
@@ -337,12 +418,14 @@ export class BotMainSession {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     },
     sender?: { portId?: string; device?: FromDevice },
   ): Promise<{ sessionId: string; bot: BotView }> {
     return this.sendMainInternal(params, {
       trackAsOther: true,
       ...(params.start ? { start: params.start } : {}),
+      ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
       ...(sender ? { sender } : {}),
     })
   }
@@ -358,7 +441,10 @@ export class BotMainSession {
     options: {
       trackAsOther: boolean
       start?: BotChatStart
+      preparedId?: string
       sender?: { portId?: string; device?: FromDevice }
+      /** The chat it goes to although another may be the main one by now. */
+      into?: string
     },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.parts.lifecycle.load()
@@ -366,18 +452,29 @@ export class BotMainSession {
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const { blocks, openingText } = userBlocksOf(params)
     const hadMain = Boolean(bot.mainSessionId)
-    const { sessionId, release } = await this.ensureMainSessionForSend(bot.id, openingText, {
-      emit: false,
-      ...(options.start ? { start: options.start } : {}),
-    })
-    this.parts.reports.resetUnattended(bot.id)
-    this.parts.siblings.endOpeningTurn(sessionId)
+    const into = options.into && this.parts.chats.openChatOf(bot, options.into)?.id
+    if (options.into && !into) {
+      throw new HostError('conflict', t('bot.handoff.chatClosed', { name: bot.name }))
+    }
+    const { sessionId, release } = into
+      ? await this.parts.chats.ensureChatSessionForSend(bot.id, into, openingText, undefined)
+      : await this.ensureMainSessionForSend(bot.id, openingText, {
+          emit: false,
+          ...(options.start ? { start: options.start } : {}),
+          ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
+          ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
+        })
+    this.parts.front.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
+    if (options.sender) this.deps.sessions.messaged?.(sessionId)
+    this.parts.chats.resetUnattendedRounds(bot.id, 'zero')
+    this.parts.reports.unattendedLimitNoticed.delete(bot.id)
+    this.parts.siblings.siblingOpeningTurns.delete(sessionId)
     this.parts.queries.recordBotWork(bot.id)
 
     if (options.trackAsOther) {
-      this.parts.reports.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })
+      this.parts.mainTurns.enqueue(sessionId, { kind: 'other' })
     }
-    this.parts.reports.armMainTurn(bot.id)
+    this.parts.mainTurns.arm(sessionId)
     try {
       if (
         options.sender &&
@@ -398,6 +495,80 @@ export class BotMainSession {
     }
     const view = await this.parts.views.emitBotChanged(this.core.bots.get(bot.id)!)
     return { sessionId, bot: view }
+  }
+
+  /** What every hand-off must pass, before the owner is asked about it as well as when it starts. */
+  async admitHandoff(params: BotHandoffParams): Promise<{
+    bot: Bot
+    trail: ReturnType<BotManager['handoffTrailOf']>
+    requestedMode: string | undefined
+  }> {
+    await this.parts.lifecycle.load()
+    await this.parts.queries.recallWorkOf(params.sessionId)
+    const bot = this.core.bots.get(params.botId)
+    if (!bot || (!params.byUser && !this.parts.queries.canSeeBot(params.sessionId, bot.id))) {
+      throw notFound(`Bot ${params.botId} not found`)
+    }
+    const trail = this.parts.handoffs.handoffTrailOf(params.sessionId)
+    const sourceBotId = trail.botId
+    if (sourceBotId === bot.id) {
+      throw new HostError('conflict', 'A Bot cannot hand off work to itself.')
+    }
+    if (trail.chain.includes(bot.id)) {
+      const names = trail.chain.map((id) => this.core.bots.get(id)?.name ?? id).join(' → ')
+      throw new HostError(
+        'forbidden',
+        `${bot.name} is already on this job's chain (${names}), so it cannot be handed back to ` +
+          'it. Finish it here, or hand it to a Bot not on the chain.',
+      )
+    }
+    const collab = normalizeBotCollab(bot.collab)
+    if (sourceBotId !== null) {
+      // A private Bot takes work only from its exceptions, which its switch does not govern.
+      if (collab.private) {
+        const allowed = collab.exceptions.includes(sourceBotId) && trail.origin === 'owner'
+        if (!allowed) throw notFound(`Bot ${params.botId} not found`)
+      } else if (!collab.acceptHandoffs) {
+        throw new HostError(
+          'forbidden',
+          `${bot.name} does not take work from other Bots; the user turned that off in its ` +
+            'settings. Do it here, or tell the user.',
+        )
+      }
+    }
+    if (!params.byUser && bot.paused) {
+      throw new HostError(
+        'conflict',
+        `${bot.name} is paused and takes no new work. Do it here, or tell the user.`,
+      )
+    }
+    let requestedMode: string | undefined
+    if (params.mode !== undefined) {
+      const trimmedMode = typeof params.mode === 'string' ? params.mode.trim() : ''
+      if (!trimmedMode || trimmedMode.length > START_MODE_CHARS) {
+        throw invalidParams(
+          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
+        )
+      }
+      if (requestedModeGrantLevel(bot.agentId, trimmedMode) === null) {
+        throw invalidParams(
+          `Unrecognized permission mode "${trimmedMode}" for agent "${bot.agentId}".`,
+        )
+      }
+      requestedMode = trimmedMode
+    }
+    return { bot, trail, requestedMode }
+  }
+
+  /**
+   * The card the owner answers before an agent's hand-off starts, for work from outside that may
+   * only read; null when it needs none. Throws what the hand-off itself would.
+   */
+  async handoffAsk(params: BotHandoffParams): Promise<BotTargetAccessCardDraft | null> {
+    const { bot, trail } = await this.admitHandoff(params)
+    const from = trail.botId === null ? undefined : this.core.bots.get(trail.botId)
+    if (!from || this.parts.queries.outsideLevelOf(params.sessionId) !== 'read') return null
+    return handoffCard(from, bot, params, this.deps.platform)
   }
 
   /** Whether the Bot itself is retiring this main session, so its removal is no news. */

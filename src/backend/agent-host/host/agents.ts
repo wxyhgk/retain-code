@@ -30,9 +30,7 @@ import {
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
-
-// The agent menu reads a running agent's options again once they are older than this.
-const OPTIONS_FRESH_MS = 5 * 60_000
+import { OPTIONS_FRESH_MS } from './timings'
 
 export class HostAgents {
   /** What each ACP session sent and received since the host started, for the Requests pane. */
@@ -148,7 +146,7 @@ export class HostAgents {
   }
 
   /** The options as New session takes them, with the start mode the settings name for the agent. */
-  private withStartMode(options: AgentOptions): AgentOptions {
+  withStartMode(options: AgentOptions): AgentOptions {
     const startMode = startModeIn(this.core.settings, options.agentId)
     return startMode === undefined ? options : { ...options, startMode }
   }
@@ -208,9 +206,10 @@ export class HostAgents {
       'agents.list': () => agents.list(),
       'agents.check': ({ agentId }) => agents.check(agentId),
       'agents.reloadEnvironment': async () => {
-        const result = await agents.reloadEnvironment()
+        const result = await this.core.agents.reloadEnvironment()
         // A tool installed since the last probe shows up without a restart.
         if (this.parts.git.git) await this.parts.git.gitCall((g) => g.reloadTools())
+        void this.core.proxyHealth.onSettingsChanged().catch(() => {})
         return result
       },
       'agents.detectedPrograms': async () => {
@@ -237,8 +236,14 @@ export class HostAgents {
       'agents.checkUpdates': () => agents.checkUpdates(),
       'agents.skipUpdate': ({ agentId }) => agents.skipUpdate(agentId),
       'agents.unskipUpdate': ({ agentId }) => agents.unskipUpdate(agentId),
-      'agents.update': ({ agentId }) => agents.update(agentId),
-      'agents.updateCli': ({ agentId }) => agents.updateCli(agentId),
+      'agents.update': async ({ agentId }) => {
+        await this.core.agents.update(agentId)
+        void this.core.agents.refreshStaleConfigOptions()
+      },
+      'agents.updateCli': async ({ agentId }) => {
+        await this.core.agents.updateCli(agentId)
+        void this.core.agents.refreshStaleConfigOptions()
+      },
       'agents.setApiKey': ({ agentId, ...input }) => agents.setApiKey(agentId, input),
       'agents.clearApiKey': ({ agentId }) => agents.clearApiKey(agentId),
       'agents.install': ({ agentId, method }) => agents.install(agentId, method),
@@ -292,12 +297,22 @@ export class HostAgents {
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this._agentOptions.pin(agentId, model, pinned),
-      'agents.setPinnedModels': ({ agentId, models }) =>
-        this._agentOptions.setPinned(agentId, models),
+      'agents.setPinnedModels': ({ agentId, models, reorder }) =>
+        reorder
+          ? this.agentOptions.reorderPinned(agentId, models)
+          : this.agentOptions.setPinned(agentId, models),
       'agents.lightAgents': () => ({ agents: this.core.sessions.lightAgents() }),
       'agents.draftReport': (params) => this.parts.lightTasks.draftReport(params),
       'agents.listSessions': ({ agentId, projectPath, cursor, allFolders }) =>
         sessions.listImportable(agentId, projectPath, cursor ?? null, allFolders === true),
+      'agents.checkSharedAccount': async ({ agentId, accept }) => ({
+        account: await this.core.agents.checkSharedAccount(agentId, accept),
+      }),
+      'agents.refreshOptions': async ({ agentId }) => {
+        const result = await this.core.agents.refreshOptions(agentId)
+        if (result === 'read') await this.core.sessions.refreshAgentModels(agentId)
+        return result
+      },
     }
   }
 }

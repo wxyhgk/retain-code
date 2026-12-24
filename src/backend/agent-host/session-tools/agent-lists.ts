@@ -4,7 +4,11 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { harnessOf } from '@shared/agents'
 import { botProjectBasename } from '@shared/bots'
-import type { HostBridgeTarget, RemoteAgentCatalogEntry } from '@shared/host-dispatch'
+import type {
+  HostBridgeTarget,
+  RemoteAgentCatalogEntry,
+  HostBridgeRef,
+} from '@shared/host-dispatch'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
@@ -16,13 +20,14 @@ import {
   unrankedCeiling,
   unrankedModeAllowed,
 } from '../turns/started-mode'
-import { offered, type OfferedModel, type OfferedServiceTier } from '../turns/started-options'
-import { agent, type Args, hostArg } from './args'
-import type { SessionToolsDeps } from './deps'
+import { offered } from '../turns/started-options'
+import { agent, type Args, hostArg, limitsArg } from './args'
 import { mapHostError, SessionToolError } from './errors'
 import type { SessionToolParts } from './parts'
-import { modelsText, result } from './results'
-import { toolAgentStatus, type ToolAgentStatus } from './rules'
+import type { SessionToolsDeps } from './types'
+import { result, formatStructuredTargetProject, formatTargetProjectText } from './text'
+import { toolAgentStatus } from './status'
+import { agentListText } from './agent-list'
 
 export class AgentLists {
   constructor(
@@ -32,13 +37,14 @@ export class AgentLists {
       | 'agents'
       | 'botIdOfSession'
       | 'botTargets'
+      | 'cameThroughChannel'
       | 'dispatcher'
       | 'hasRawOptions'
       | 'info'
       | 'optionsStale'
+      | 'planLimits'
       | 'readOptions'
       | 'roles'
-      | 'starterRank'
     >,
     private readonly parts: Pick<SessionToolParts, 'picks' | 'targets'>,
   ) {}
@@ -64,7 +70,7 @@ export class AgentLists {
         online: t.online,
         self: t.self,
         working_sessions: t.load?.workingSessions ?? null,
-        projects: t.projects,
+        projects: t.projects.map(formatStructuredTargetProject),
         ...(t.extraFolders && t.extraFolders.length > 0
           ? {
               extra_folders: t.extraFolders.map((f) => ({
@@ -85,9 +91,7 @@ export class AgentLists {
         const tag = t.self ? 'this computer' : 'paired remote'
         const load = t.load ? `, working: ${t.load.workingSessions}` : ''
         const projects =
-          t.projects.length > 0
-            ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ')
-            : '(none)'
+          t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
         const extraLine =
           t.extraFolders && t.extraFolders.length > 0
             ? `\n  extra_folders: ${t.extraFolders
@@ -157,7 +161,7 @@ export class AgentLists {
       online: t.online,
       self: t.self,
       working_sessions: t.load?.workingSessions ?? null,
-      projects: t.projects,
+      projects: t.projects.map(formatStructuredTargetProject),
       agents: t.agents.map((a) => ({
         id: a.id,
         name: a.name,
@@ -170,7 +174,7 @@ export class AgentLists {
       const tag = t.self ? 'this computer' : 'paired remote'
       const load = t.load ? `, working: ${t.load.workingSessions}` : ''
       const projects =
-        t.projects.length > 0 ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ') : '(none)'
+        t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
       const agents =
         t.agents.length > 0
           ? t.agents.map((a) => `${a.id}${a.status === 'ready' ? '' : ` [${a.status}]`}`).join(', ')
@@ -186,14 +190,15 @@ export class AgentLists {
 
   async listAgents(caller: Caller, o: Args): Promise<CallToolResult> {
     const only = agent(o)
+    const asked = limitsArg(o)
+    const withLimits = asked && this.mayReadLimits(caller)
+    const refused = asked && !withLimits ? 'Plan limits are not available to this session.' : null
     const remoteHost = await this.parts.targets.resolveRemoteHost(hostArg(o), true, caller)
     if (remoteHost && remoteHost.hostId) {
-      return this.listRemoteAgents(caller, remoteHost, only)
+      return this.listRemoteAgents(caller, remoteHost, only, withLimits, refused)
     }
 
     const own = this.deps.info(caller.sessionId)?.agentId
-    const starter = this.deps.starterRank(caller.sessionId)
-    const scope = this.parts.picks.scopeOf(caller)
     const listed = this.deps
       .agents()
       .filter((status) => only === undefined || status.id === only)
@@ -230,7 +235,11 @@ export class AgentLists {
           harness: status.harnessName,
           is_you: status.id === own,
           status: state,
-          modes: await this.parts.picks.modesOf(status.id, starter, caller, scope),
+          modes: await this.parts.picks.modesOf(
+            status.id,
+            caller,
+            await this.parts.picks.standing(caller, status.id),
+          ),
           models: offer.models,
           efforts: offer.efforts,
           ...(offer.serviceTiers ? { service_tiers: offer.serviceTiers } : {}),
@@ -243,17 +252,31 @@ export class AgentLists {
       description: role.description,
       ...role.suggests,
     }))
-    return this.formatAgentList(agents, roles)
+    return agentListText(agents, roles, {
+      limits: withLimits ? this.deps.planLimits?.(only) : undefined,
+      note: refused,
+    })
+  }
+
+  /** Whether the caller may see plan limits: a Kettu session no channel or client outside opened. */
+  private mayReadLimits(caller: Caller): boolean {
+    return !caller.external && this.deps.cameThroughChannel?.(caller.sessionId) === false
   }
 
   private async listRemoteAgents(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     only: AgentId | undefined,
+    withLimits: boolean,
+    refused: string | null,
   ): Promise<CallToolResult> {
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
     try {
-      catalog = await this.deps.dispatcher!.listRemoteAgents(remoteHost.hostId!, only)
+      catalog = await this.deps.dispatcher!.listRemoteAgents(
+        remoteHost.hostId!,
+        only,
+        ...(withLimits ? [true] : []),
+      )
     } catch (error) {
       mapHostError(error)
     }
@@ -264,10 +287,11 @@ export class AgentLists {
         `No agent ${only} can be started on "${remoteHost.name}". Call list_agents(host: "${remoteHost.hostId}") to inspect available agents.`,
       )
     }
-    const scope = this.parts.picks.scopeOf(caller, { hostId: remoteHost.hostId })
-    const starter = this.deps.starterRank(caller.sessionId)
-    const agents = filtered.map((entry: RemoteAgentCatalogEntry) => {
+    const agentOf = async (entry: RemoteAgentCatalogEntry) => {
       const harness = harnessOf(entry.id)
+      const { starter, scope } = await this.parts.picks.standing(caller, entry.id, {
+        hostId: remoteHost.hostId,
+      })
       const modes = this.parts.picks.isRankedTarget(harness, entry)
         ? startableModes(
             harness,
@@ -292,71 +316,15 @@ export class AgentLists {
         efforts: entry.efforts,
         ...(entry.serviceTiers ? { service_tiers: entry.serviceTiers } : {}),
       }
-    })
-    return this.formatAgentList(agents, catalog.roles, remoteHost.name)
-  }
-
-  private formatAgentList(
-    agents: {
-      id: string
-      name: string
-      harness: string
-      is_you: boolean
-      status: ToolAgentStatus
-      modes: { id: string; name: string; description: string }[]
-      models: OfferedModel[] | null
-      efforts: string[] | null
-      service_tiers?: OfferedServiceTier[] | null
-    }[],
-    roles: {
-      id: string
-      name: string
-      description: string
-      agent?: string
-      model?: string
-      effort?: string
-    }[],
-    hostLabel?: string,
-  ): CallToolResult {
-    const roleLines = roles.map((role) => {
-      const details = [
-        role.description || null,
-        role.agent ? `agent: ${role.agent}` : null,
-        role.model ? `model: ${role.model}` : null,
-        role.effort ? `effort: ${role.effort}` : null,
-      ].filter((part): part is string => part !== null)
-      return details.length > 0
-        ? `${role.id}: ${role.name} (${details.join('; ')})`
-        : `${role.id}: ${role.name}`
-    })
-    const where = hostLabel ? ` on "${hostLabel}"` : ' here'
-    const text =
-      agents.length === 0
-        ? `No agent can be started${where}.`
-        : agents
-            .map(
-              (item) =>
-                `${item.id}: ${item.name} (${item.harness}), ${item.status}` +
-                (item.is_you ? ', yours' : '') +
-                (item.modes.length > 0 ? `; modes ${item.modes.map((m) => m.id).join(', ')}` : '') +
-                (item.models
-                  ? `; models ${modelsText(item.models)}`
-                  : item.efforts
-                    ? `; efforts ${item.efforts.join(', ')}`
-                    : '') +
-                (item.service_tiers && item.service_tiers.length > 0
-                  ? `; service_tiers ${item.service_tiers
-                      .map((tier) =>
-                        tier.name !== tier.id ? `${tier.id} (${tier.name})` : tier.id,
-                      )
-                      .join(', ')}`
-                  : ''),
-            )
-            .join('\n')
-    const header = hostLabel ? `Agents on "${hostLabel}":\n${text}` : text
-    return result(roleLines.length > 0 ? `${header}\nRoles:\n${roleLines.join('\n')}` : header, {
-      agents,
-      roles,
+    }
+    const agents = await Promise.all(filtered.map(agentOf))
+    const old = withLimits && !catalog.limits
+    return agentListText(agents, catalog.roles, {
+      hostLabel: remoteHost.name,
+      limits: withLimits ? catalog.limits : undefined,
+      note: old
+        ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
+        : refused,
     })
   }
 }

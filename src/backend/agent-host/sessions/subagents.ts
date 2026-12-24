@@ -9,8 +9,9 @@ import {
   type SessionStatus,
   type SessionView,
   type StopReason,
-  type ThreadEntry,
   type TokenTotals,
+  type SessionUsage,
+  type TurnUsage,
 } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import { isInside } from '../../../common/node/paths'
@@ -30,25 +31,17 @@ import type { SessionRecord } from '../storage'
 import { settled, type ImageMode, type PositionedEntry, type ThreadPage } from '../threads/model'
 import type { AntigravitySubagentUsageTarget } from '../usage/antigravity-subagents'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { cloneWorktreeRecord, idNumber, workDir } from './records'
-import { isEmptyStoredThread } from './thread-entries'
-import { isIgnoredCodexTitle } from './titles'
+import type { Live, Turn } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { SessionUsage } from '@shared/thread'
-import { mergePiSubagentUsage } from './summaries'
-
-/** Returns true when a thread has agent/tool/thought work not followed by a `turn_end` marker. */
-function hasUnendedThreadEntries(entries: readonly ThreadEntry[]): boolean {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (!entry) continue
-    if (entry.kind === 'turn_end') return false
-    if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
-  }
-  return false
-}
+import { cloneWorktreeRecord, workDir } from './worktree-records'
+import { idNumber } from './fork-values'
+import { isEmptyStoredThread, hasUnendedThreadEntries } from './stored-entries'
+import { isIgnoredCodexTitle } from './title-values'
+import { mergePiSubagentUsage } from './summary-diff'
+import { usageModelOf } from './usage-values'
+import { isSubscriptionAccount } from '@shared/turn-usage'
+import { recordRows, buildTurnUsage } from '../usage/record'
 
 export class SessionSubagents {
   /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
@@ -64,7 +57,14 @@ export class SessionSubagents {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      'agents' | 'diagnostics' | 'events' | 'platform' | 'threads' | 'usage'
+      | 'agents'
+      | 'botWorkReportsTo'
+      | 'diagnostics'
+      | 'events'
+      | 'onBotWorkActivity'
+      | 'platform'
+      | 'threads'
+      | 'usage'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
@@ -72,15 +72,18 @@ export class SessionSubagents {
       | 'attach'
       | 'cancel'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
       | 'failures'
-      | 'pages'
+      | 'outsideTurns'
       | 'permissions'
       | 'queue'
       | 'recovery'
       | 'release'
+      | 'replays'
       | 'rewind'
       | 'summaries'
+      | 'threadPages'
       | 'turns'
       | 'viewers'
       | 'worktrees'
@@ -91,6 +94,8 @@ export class SessionSubagents {
     const { agentId } = parent.record
     if (effect.sessionId === parent.record.acpSessionId) return
     const now = this.core.now()
+    // One a history names is as old as its parent, as far as anything tells.
+    const madeAt = parent.replaying ? parent.thread.session.updatedAt : now
     let record = this.core.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
     const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
@@ -104,14 +109,17 @@ export class SessionSubagents {
           ? { worktree: cloneWorktreeRecord(parent.record.worktree) }
           : {}),
         title: subagentTitle ?? null,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: madeAt,
+        updatedAt: madeAt,
         lastViewedAt: null,
         parentId: parent.id,
         origin: 'subagent',
         description: effect.description ?? null,
         branch: null,
         ...(parent.record.configDir ? { configDir: parent.record.configDir } : {}),
+        ...(this.parts.permissions.effectiveStepAllowedPaths(parent)?.length
+          ? { stepAllowedPaths: [...this.parts.permissions.effectiveStepAllowedPaths(parent)!] }
+          : {}),
       }
     }
     // 正在异步水合历史子代理时，所有新到达的变更按序入队，避免乱序或覆盖磁盘历史。
@@ -205,7 +213,8 @@ export class SessionSubagents {
     if (effect.state) this.applySubagentState(child, effect.state, changes, nextInfo, now)
     changes.subagent = nextInfo
     this.core.update(child, changes)
-    this.core.persist(child)
+    this.parts.replays.record(child)
+    if (child.replaying) return
     this.core.touch(child.id)
     this.parts.recovery.syncRunningSnapshot()
   }
@@ -228,11 +237,9 @@ export class SessionSubagents {
         child.childRunning = true
         info.stateKnown = true
         changes.status =
-          state.kind === 'requires_action' || child.permissions.size > 0
-            ? 'awaiting_permission'
-            : 'running'
+          this.parts.compact.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
         break
       case 'idle': {
         const startedAt = child.childStartedAt
@@ -240,15 +247,18 @@ export class SessionSubagents {
         child.childStartedAt = null
         info.stateKnown = true
         info.stopReason = state.stopReason
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
+        this.helperEnded(child)
         if (state.error) {
           changes.status = 'failed'
           changes.error = state.error
         } else {
-          changes.status = child.permissions.size > 0 ? 'awaiting_permission' : 'ready'
+          changes.status =
+            this.parts.compact.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'ready'
           changes.error = null
         }
         // A replay reports work the totals already hold.
+        let turnUsage: TurnUsage | null = null
         if (state.tokens && !child.replaying) {
           const usage = child.thread.session.usage
           changes.usage = {
@@ -257,12 +267,39 @@ export class SessionSubagents {
             cost: usage?.cost ?? null,
             tokens: addTokenTotals(usage?.tokens ?? null, state.tokens),
           }
+          const model =
+            state.model?.trim() ||
+            usageModelOf(child.thread.session.config) ||
+            child.record.model ||
+            null
+          if (model) {
+            const agentStatus = this.deps.agents.has(child.record.agentId)
+              ? this.deps.agents.status(child.record.agentId)
+              : null
+            const subscription = isSubscriptionAccount(
+              child.record.agentId,
+              agentStatus?.account ?? null,
+              agentStatus?.limits ?? null,
+            )
+            const previewRows = recordRows({
+              sessionId: child.id,
+              acpSessionId: child.record.acpSessionId,
+              agentId: child.record.agentId,
+              project: child.record.projectPath,
+              turnEntryId: '_',
+              at: now,
+              tokens: state.tokens,
+              models: [{ model, tokens: state.tokens }],
+              model,
+            })
+            turnUsage = buildTurnUsage(previewRows, { subscription })
+          }
         }
         if (!child.replaying) {
           this.parts.turns.closeOpenEntries(child)
           if (
             isStopReason(state.stopReason) &&
-            (startedAt !== null || this.hasUnendedWork(child))
+            (startedAt !== null || this.hasUnendedWork(child) || turnUsage !== null)
           ) {
             this.core.emit(child, [
               {
@@ -273,6 +310,7 @@ export class SessionSubagents {
                   stopReason: state.stopReason,
                   durationMs: startedAt !== null ? Math.max(0, now - startedAt) : 0,
                   after: agentEntryBefore(child.thread),
+                  ...(turnUsage ? { usage: turnUsage } : {}),
                 },
               },
             ])
@@ -280,6 +318,17 @@ export class SessionSubagents {
         }
         if (startedAt !== null && !child.replaying) {
           this.deps.events.subagentEnded?.(child.id)
+          const parentRoot = this.core.rootOf(child)
+          if (
+            parentRoot &&
+            parentRoot !== child &&
+            parentRoot.record.origin === 'bot_work' &&
+            parentRoot.turn &&
+            !parentRoot.turn.ended
+          ) {
+            parentRoot.turn.lastActivityAt = this.core.now()
+            this.deps.onBotWorkActivity?.(parentRoot.id, 'activity')
+          }
         }
         if (!child.replaying) {
           if (harnessOf(child.record.agentId) === 'antigravity') {
@@ -475,13 +524,13 @@ export class SessionSubagents {
     }
     const captured = await inflight
     if (this.core.live.has(record.id))
-      return this.parts.pages.snapshot(record.id, undefined, images, digest)
+      return this.parts.threadPages.snapshot(record.id, undefined, images, digest)
     if (this.deps.threads) {
       const page = await this.parts.checkpoints.readPage(record, (store) =>
         store.page(record.id, null, null, images, digest),
       )
       if (page && !isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        return this.parts.pages.storedSnapshot(
+        return this.parts.threadPages.storedSnapshot(
           record,
           await this.parts.checkpoints.hydratePage(record.id, page),
         )
@@ -520,12 +569,15 @@ export class SessionSubagents {
     temp.replaying = true
     temp.unread = false
     this.parts.attach.attach(temp, connection)
+    const replay = this.parts.replays.begin(temp)
     let loaded = false
     let attach: SessionOptions | undefined
     try {
       const projectPath = await this.parts.worktrees.cwdOf(temp)
       attach = await this.parts.attach.attachOptions(temp.id, record, runtime)
+      attach = { ...attach, signal: replay.signal }
       await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
+      replay.signal.throwIfAborted()
       loaded = true
       temp.replaying = false
       this.parts.turns.closeOpenEntries(temp)
@@ -573,7 +625,7 @@ export class SessionSubagents {
         this.parts.checkpoints.checkpoint(temp, { final: true })
         await temp.lastWrite.catch(() => false)
       }
-      return await this.parts.pages.snapshot(temp.id, undefined, images)
+      return await this.parts.threadPages.snapshot(temp.id, undefined, images)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -596,6 +648,7 @@ export class SessionSubagents {
         this.parts.attach.dropLive(temp)
         this.core.touch(record.id)
       }
+      replay.end()
     }
   }
 
@@ -744,6 +797,9 @@ export class SessionSubagents {
         usage: {
           used: usage?.used ?? 0,
           size: usage?.size ?? 0,
+          ...(usage?.autoCompactWindow !== undefined
+            ? { autoCompactWindow: usage.autoCompactWindow }
+            : {}),
           cost: usage?.cost ?? null,
           tokens: totals,
           ...(usage?.cache ? { cache: usage.cache } : {}),
@@ -903,7 +959,13 @@ export class SessionSubagents {
    */
   convergeStoppedSubagent(
     child: Live,
-    options: { force?: boolean; targetStatus?: SessionStatus; notifyEnded?: boolean } = {},
+    options: {
+      force?: boolean
+      targetStatus?: SessionStatus
+      notifyEnded?: boolean
+      /** It ended before now, with a process that is gone, so its time stays. */
+      endedBefore?: boolean
+    } = {},
   ): boolean {
     const status = child.thread.session.status
     const wasRunning =
@@ -955,7 +1017,7 @@ export class SessionSubagents {
     this.core.update(child, {
       status: options.targetStatus ?? 'ready',
       error: null,
-      updatedAt: now,
+      ...(options.endedBefore ? {} : { updatedAt: now }),
       subagent: {
         ...info,
         canCancel: false,
@@ -965,9 +1027,21 @@ export class SessionSubagents {
     })
     this.core.persist(child)
     this.core.touch(child.id)
+    this.helperEnded(child)
     this.parts.recovery.syncRunningSnapshot()
     if (options.notifyEnded && startedAt !== null) {
       this.deps.events.subagentEnded?.(child.id)
+      const parentRoot = this.core.rootOf(child)
+      if (
+        parentRoot &&
+        parentRoot !== child &&
+        parentRoot.record.origin === 'bot_work' &&
+        parentRoot.turn &&
+        !parentRoot.turn.ended
+      ) {
+        parentRoot.turn.lastActivityAt = this.core.now()
+        this.deps.onBotWorkActivity?.(parentRoot.id, 'activity')
+      }
     }
     return true
   }
@@ -1002,6 +1076,7 @@ export class SessionSubagents {
           const converged = this.convergeStoppedSubagent(childLive, {
             targetStatus: 'ready',
             notifyEnded: true,
+            endedBefore: true,
           })
           if (converged) {
             this.parts.checkpoints.checkpoint(childLive, { final: true })
@@ -1145,6 +1220,83 @@ export class SessionSubagents {
     }
   }
 
+  /**
+   * Resolves the local caller session that should receive a turn-end completion report for
+   * `entryId`, or null when the entry is ineligible or guarded against local reporting.
+   */
+  private reportableCallerOf(
+    live: Live,
+    entryId: string,
+  ): { starterId: string; senderKey: string } | null {
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || !entry.from) return null
+    // Never report back for a turn woken by a completion report, avoiding ping-pong loops.
+    if (entry.from.ended !== undefined) return null
+    // Cross-host messages are reported by the origin host's SessionDispatcher, not locally.
+    if (entry.from.hostId) return null
+    // Synthetic Kettu event entries (inbox answers, decision/file-access prompts) never report.
+    if (entry.from.event !== undefined) return null
+    const starterId = entry.from.sessionId
+    if (!starterId || starterId === live.id) return null
+    if (entry.from.report === false) return null
+    if (
+      live.record.origin === 'bot_work' &&
+      (this.deps.botWorkReportsTo?.(live.id, starterId) ||
+        (live.record.bot?.botId !== undefined && entry.from.bot?.id === live.record.bot.botId))
+    ) {
+      return null
+    }
+    return {
+      starterId,
+      senderKey: `${entry.from.hostId ?? ''}\0${starterId}`,
+    }
+  }
+
+  /**
+   * Records a reportable user entry id on the active turn in chronological order. A later
+   * `report: false` steer is ignored and never cancels an earlier `report: true` subscription
+   * from the same or another sender.
+   */
+  recordTurnReportEntry(live: Live, turn: Turn, entryId: string | null): void {
+    if (entryId === null || turn.ended) return
+    if (!this.reportableCallerOf(live, entryId)) return
+    const list = (turn.reportEntryIds ??= [])
+    if (!list.includes(entryId)) list.push(entryId)
+  }
+
+  /**
+   * Resolves the ordered, sender-deduplicated local report targets for `turn`: keeps the latest
+   * eligible entry per `(hostId, sessionId)` sender while preserving first-seen sender order and
+   * ordering `startedBy` first when present.
+   */
+  turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
+    const candidates: string[] = []
+    if (turn.entryId !== null && !turn.reportEntryIds?.includes(turn.entryId)) {
+      candidates.push(turn.entryId)
+    }
+    if (turn.reportEntryIds) candidates.push(...turn.reportEntryIds)
+    if (candidates.length === 0) return []
+
+    const bySender = new Map<string, { starterId: string; entryId: string }>()
+    for (const entryId of candidates) {
+      const target = this.reportableCallerOf(live, entryId)
+      if (!target) continue
+      bySender.set(target.senderKey, { starterId: target.starterId, entryId })
+    }
+    if (bySender.size === 0) return []
+
+    const targets = [...bySender.values()]
+    const startedBy = live.record.startedBy
+    if (startedBy && targets.length > 1) {
+      const idx = targets.findIndex((target) => target.starterId === startedBy)
+      if (idx > 0) {
+        const [starter] = targets.splice(idx, 1)
+        targets.unshift(starter!)
+      }
+    }
+    return targets
+  }
+
   private hasOpenThreadEntries(live: Live): boolean {
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
@@ -1167,5 +1319,13 @@ export class SessionSubagents {
       if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
     }
     return false
+  }
+
+  /** What waited for a subagent to end goes, once its new state is kept. */
+  private helperEnded(child: Live): void {
+    queueMicrotask(() => {
+      const root = this.core.rootOf(child)
+      if (root && root !== child) this.parts.outsideTurns.settle(root)
+    })
   }
 }

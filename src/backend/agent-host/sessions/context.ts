@@ -13,31 +13,23 @@ import { t } from '../i18n'
 import { CONTEXT_REPORT, runReport } from '../turns/reports'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { workDir } from './records'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
-function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean {
-  if (a.used !== b.used || a.size !== b.size || a.model !== b.model) return false
-  if (a.categories.length !== b.categories.length) return false
-  return a.categories.every(
-    (category, index) =>
-      category.name === b.categories[index]?.name &&
-      category.tokens === b.categories[index]?.tokens,
-  )
-}
+import { workDir } from './worktree-records'
+import { busyError } from './notices'
+import { sameContextBreakdown } from './usage-values'
+import { harnessOf } from '@shared/agents'
+import { observeAgyAutoCompactUsage } from '../acp/agy-compact'
 
 export class SessionContext {
   /** `/context` reports running, by session id. */
-  private readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
+  readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
   private readonly contextEstimateRuns = new WeakMap<Live, Promise<ContextEstimates | null>>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'agents' | 'diagnostics' | 'mcp'>,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'attach' | 'release' | 'viewers'>,
+    private readonly parts: Pick<SessionParts, 'attach' | 'compact' | 'release' | 'viewers'>,
   ) {}
 
   contextEstimates(sessionId: string): Promise<ContextEstimates | null> {
@@ -173,7 +165,7 @@ export class SessionContext {
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
-        options = await this.parts.attach.attachOptions(sessionId, record, runtime)
+        options = await this.parts.attach.attachOptions(sessionId, record, runtime, { aside: true })
         breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
       } catch (error) {
         throw agentError(error)
@@ -274,16 +266,35 @@ export class SessionContext {
       },
     }
     // Never overwrite a newer agent usage event with an unchanged pre-step disk breakdown.
-    if (!usage || usage.pending || usage.used !== breakdown.used || usage.size !== breakdown.size) {
+    const nextAutoCompact =
+      breakdown.autoCompactWindow !== undefined
+        ? breakdown.autoCompactWindow
+        : usage?.autoCompactWindow !== undefined && usage.autoCompactWindow < breakdown.size
+          ? usage.autoCompactWindow
+          : undefined
+    if (
+      !usage ||
+      usage.pending ||
+      usage.used !== breakdown.used ||
+      usage.size !== breakdown.size ||
+      usage.autoCompactWindow !== nextAutoCompact
+    ) {
       changes.usage = {
         used: breakdown.used,
         size: breakdown.size,
+        ...(nextAutoCompact !== undefined ? { autoCompactWindow: nextAutoCompact } : {}),
         cost: usage?.cost ?? null,
         tokens: usage?.tokens ?? null,
         ...(usage?.cache ? { cache: usage.cache } : {}),
       }
     }
     this.core.update(live, changes)
+    if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
+      observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
+      if (live.agyAutoCompact.eligibleTurn !== null) {
+        this.parts.compact.maybeStartProactiveAgyAutoCompact(live)
+      }
+    }
   }
 
   /**

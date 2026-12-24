@@ -1,4 +1,4 @@
-// Memory: entries, layers, backends and imports.
+// Checks the parameters of the memory calls.
 
 import { longer } from '@shared/artifacts'
 import {
@@ -11,29 +11,25 @@ import {
   type MemoryDraft,
   type MemoryLayer,
   type MemoryLayerOverrides,
-  type MemoryProvidersConfig,
+  type MemoryProvidersPatch,
+  type MemoryProvidersUpdate,
   type MemoryScope,
 } from '@shared/memory'
 import { isValidMemoryBackendId, MEMORY_LAYERS, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import type { Platform } from '@shared/platform'
 import { invalidParams } from '../errors'
-import {
-  ID_CHARS,
-  absolutePath,
-  agentId,
-  fields,
-  flag,
-  none,
-  string,
-  type Fields,
-  type Validators,
-} from './shared'
+import { type Fields, absolutePath, fields } from './fields'
 
-// What one import names: each agent's memory of each project, and the entries ticked for global.
-const MEMORY_IMPORT_SOURCES = 1_000
-const MEMORY_IMPORT_KEYS = 10_000
+/** Bytes a renderer hands over, not empty and not too large. */
+/** Bytes up to `max`; empty only when `empty`, as an uploaded file may be. */
+export function memoryDecision(o: Fields): 'remember' | 'skip' {
+  if (o.decision !== 'remember' && o.decision !== 'skip') {
+    throw invalidParams('decision must be remember or skip')
+  }
+  return o.decision
+}
 
-function memoryScope(value: unknown, platform: Platform): MemoryScope {
+export function memoryScope(value: unknown, platform: Platform): MemoryScope {
   if (!isMemoryScope(value)) {
     throw invalidParams(
       'scope must be { layer: global }, { layer: project, project }, or { layer: bot, botId }',
@@ -44,7 +40,7 @@ function memoryScope(value: unknown, platform: Platform): MemoryScope {
   return { layer: 'project', project: absolutePath(value, 'project', platform) }
 }
 
-function memoryId(o: Fields, key = 'id'): string {
+export function memoryId(o: Fields, key = 'id'): string {
   const value = o[key]
   if (!isMemoryEntryId(value)) {
     throw invalidParams(`${key} is not a memory id`)
@@ -52,7 +48,7 @@ function memoryId(o: Fields, key = 'id'): string {
   return value
 }
 
-function memoryBackendId(o: Fields, key = 'backendId'): MemoryBackendId {
+export function memoryBackendId(o: Fields, key = 'backendId'): MemoryBackendId {
   const value = o[key]
   if (!isValidMemoryBackendId(value)) {
     throw invalidParams(`${key} must be "builtin" or a valid plugin memory backend id`)
@@ -60,7 +56,7 @@ function memoryBackendId(o: Fields, key = 'backendId'): MemoryBackendId {
   return value
 }
 
-function memoryListParams(
+export function memoryListParams(
   params: unknown,
   platform: Platform,
 ): { scope: MemoryScope; query?: string; offset?: number; limit?: number } {
@@ -96,27 +92,69 @@ function memoryListParams(
   return out
 }
 
-function memoryProviders(params: unknown): MemoryProvidersConfig {
-  const o = fields(params)
-  const defaultBackend = memoryBackendId(o, 'defaultBackend')
-  if (o.layerOverrides === undefined) return { defaultBackend }
-  const rawOverrides = fields(o.layerOverrides)
+function memoryLayerOverrides(
+  raw: unknown,
+  prefix: string,
+  treatUndefinedAsNull: boolean,
+): MemoryLayerOverrides {
+  const rawOverrides = fields(raw)
   const layerOverrides: MemoryLayerOverrides = {}
   for (const [key, value] of Object.entries(rawOverrides)) {
     if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
       throw invalidParams(`Unknown memory layer ${key}`)
     }
     const layer = key as MemoryLayer
-    if (value === null || value === undefined) {
+    if (value === undefined) {
+      if (treatUndefinedAsNull) layerOverrides[layer] = null
+      continue
+    }
+    if (value === null) {
       layerOverrides[layer] = null
       continue
     }
     if (!isValidMemoryBackendId(value)) {
-      throw invalidParams(`layerOverrides.${layer} must be a valid backend id or null`)
+      throw invalidParams(`${prefix}.${layer} must be a valid backend id or null`)
     }
     layerOverrides[layer] = value
   }
-  return { defaultBackend, layerOverrides }
+  return layerOverrides
+}
+
+function memoryProvidersPatch(raw: unknown): MemoryProvidersPatch {
+  const o = fields(raw)
+  const patch: MemoryProvidersPatch = {}
+  let hasChange = false
+  if (o.defaultBackend !== undefined) {
+    patch.defaultBackend = memoryBackendId(o, 'defaultBackend')
+    hasChange = true
+  }
+  if (o.layerOverrides !== undefined) {
+    const layerOverrides = memoryLayerOverrides(o.layerOverrides, 'patch.layerOverrides', false)
+    if (Object.keys(layerOverrides).length > 0) {
+      patch.layerOverrides = layerOverrides
+      hasChange = true
+    }
+  }
+  if (!hasChange) {
+    throw invalidParams('patch must specify defaultBackend or at least one layer override')
+  }
+  return patch
+}
+
+export function memoryProviders(params: unknown): MemoryProvidersUpdate {
+  const o = fields(params)
+  const patch = o.patch !== undefined ? memoryProvidersPatch(o.patch) : undefined
+  if (patch !== undefined && o.defaultBackend === undefined && o.layerOverrides === undefined) {
+    return { patch }
+  }
+  const defaultBackend = memoryBackendId(o, 'defaultBackend')
+  if (o.layerOverrides === undefined) {
+    return patch !== undefined ? { defaultBackend, patch } : { defaultBackend }
+  }
+  const layerOverrides = memoryLayerOverrides(o.layerOverrides, 'layerOverrides', true)
+  return patch !== undefined
+    ? { defaultBackend, layerOverrides, patch }
+    : { defaultBackend, layerOverrides }
 }
 
 function memoryText(o: Fields, key: string, max: number, blank: boolean): string {
@@ -127,67 +165,11 @@ function memoryText(o: Fields, key: string, max: number, blank: boolean): string
   return value
 }
 
-function memoryDraft(value: unknown): MemoryDraft {
+export function memoryDraft(value: unknown): MemoryDraft {
   const o = fields(value)
   return {
     title: memoryText(o, 'title', MEMORY_TITLE_CHARS, false),
     description: memoryText(o, 'description', MEMORY_DESCRIPTION_CHARS, true),
     body: memoryText(o, 'body', MEMORY_BODY_CHARS, true),
   }
-}
-
-export function memoryValidators(platform: Platform) {
-  return {
-    'memory.overview': none,
-    'memory.list': (params) => memoryListParams(params, platform),
-    'memory.query': (params) => memoryListParams(params, platform),
-    'memory.get': (params) => {
-      const o = fields(params)
-      return { scope: memoryScope(o.scope, platform), id: memoryId(o) }
-    },
-    'memory.save': (params) => {
-      const o = fields(params)
-      if (o.id !== null && o.id !== undefined && typeof o.id !== 'string') {
-        throw invalidParams('id must be a memory id or null')
-      }
-      return {
-        scope: memoryScope(o.scope, platform),
-        id: o.id === null || o.id === undefined ? null : memoryId(o),
-        draft: memoryDraft(o.draft),
-      }
-    },
-    'memory.remove': (params) => {
-      const o = fields(params)
-      return { scope: memoryScope(o.scope, platform), id: memoryId(o) }
-    },
-    'memory.moveToGlobal': (params) => {
-      const o = fields(params)
-      return { project: absolutePath(o, 'project', platform), id: memoryId(o) }
-    },
-    'memory.setEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
-    'memory.setBotEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
-    'memory.setProviders': (params) => memoryProviders(params),
-    'memory.backendStatus': (params) => ({ backendId: memoryBackendId(fields(params)) }),
-    'memory.importScan': none,
-    'memory.import': (params) => {
-      const o = fields(params)
-      const { sources, global } = o
-      if (!Array.isArray(sources) || sources.length > MEMORY_IMPORT_SOURCES) {
-        throw invalidParams(`sources must be an array of at most ${MEMORY_IMPORT_SOURCES}`)
-      }
-      if (!Array.isArray(global) || global.length > MEMORY_IMPORT_KEYS) {
-        throw invalidParams(`global must be an array of at most ${MEMORY_IMPORT_KEYS} keys`)
-      }
-      return {
-        sources: sources.map((item: unknown) => {
-          const source = fields(item)
-          return {
-            agentId: agentId(source),
-            project: absolutePath(source, 'project', platform),
-          }
-        }),
-        global: global.map((key: unknown) => string({ key }, 'key', ID_CHARS)),
-      }
-    },
-  } satisfies Partial<Validators>
 }

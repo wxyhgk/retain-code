@@ -12,9 +12,10 @@ import { t } from '../../i18n'
 import type { TaskRecord } from '../model'
 import { carryOnPrompt, structuredCarryOnPrompt } from '../prompts'
 import type { TaskEngineDeps } from './deps'
-import { isInteractiveStep } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { isInteractiveStep } from '../round-state'
+import { takeAnswer } from '../ask-user'
 
 export class CircuitBreakers {
   private breakerTimer: ReturnType<typeof setTimeout> | null = null
@@ -79,7 +80,15 @@ export class CircuitBreakers {
       for (const round of task.rounds) {
         if (!round.pausedByCircuitBreaker) continue
         delete round.pausedByCircuitBreaker
-        if (text) round.retryNote = text
+        if (text) {
+          round.retryNote = text
+          // The note is the user's answer, as a reply in the step's session is.
+          takeAnswer(round)
+        } else if (round.question) {
+          // It may have been answered there meanwhile, and the step reported since.
+          if (round.hostId) void this.parts.remote.reconcileRemoteRound(task.id, round.id)
+          continue
+        }
         if (round.state === 'working' || round.state === 'picking') {
           if (round.sessionId) {
             const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
@@ -92,8 +101,15 @@ export class CircuitBreakers {
               .filter(Boolean)
               .join('\n\n')
             if (round.hostId) {
-              this.parts.remote.awaitNewTurn(round.id)
-              void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, message)
+              const sendToken = this.parts.remote.resetRemoteRuntimeForSend(round.id)
+              void this.parts.hosts.deliverRemoteRoundMessage(
+                task.id,
+                round.id,
+                round.hostId,
+                round.sessionId,
+                message,
+                { sendToken },
+              )
             } else if (this.deps.sessions.has(round.sessionId)) {
               void this.core.message(round.sessionId, message)
             } else {
@@ -174,7 +190,9 @@ export class CircuitBreakers {
       if (round.state === 'starting' || round.state === 'working' || round.state === 'picking') {
         round.pausedByCircuitBreaker = true
         round.reminded = false
+        const { question } = round
         this.parts.flow.leaveWorking(round)
+        if (question) round.question = question
         if (round.sessionId) {
           if (round.hostId) {
             void this.parts.hosts.stopRemoteSession(round.hostId, round.sessionId)

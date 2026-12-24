@@ -1,5 +1,5 @@
 import type { MemoryScope } from '@shared/memory'
-import { openHostSettingsItem } from './host-sections'
+import { openHostSettingsItem } from '@renderer/stores/host-sections'
 
 /** An entry's page in Settings › Memory: its layer, a project's path as its host writes it. */
 export interface MemoryItem {

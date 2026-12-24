@@ -41,6 +41,63 @@ export const MAX_SSH_TARGET = 255
 /** The longest key file path kept. */
 export const MAX_IDENTITY_FILE = 1024
 
+/** The longest WSL distribution name kept. */
+export const MAX_WSL_DISTRO = 255
+
+/** When Kettu automatically wakes and connects a local WSL 2 distribution on Windows. */
+export type WslStartupMode = 'on_launch' | 'on_demand' | 'manual'
+
+const WSL_STARTUP_MODES: readonly string[] = ['on_launch', 'on_demand', 'manual']
+
+/** Whether `value` is a valid WSL startup mode. */
+export function isWslStartupMode(value: unknown): value is WslStartupMode {
+  return typeof value === 'string' && WSL_STARTUP_MODES.includes(value)
+}
+
+/** How a local WSL 2 host on Windows is reached, and its lifecycle policy. */
+export interface WslRoute {
+  /** Exact WSL distribution name passed to `wsl.exe -d <distro>`. */
+  distro: string
+  /** Port the daemon listens on inside the distro's `127.0.0.1` loopback. */
+  port: number
+  /** When Kettu automatically wakes and connects this distribution. */
+  startup: WslStartupMode
+  /** True when the distribution has no systemd and Kettu directly supervises `kettu run`. */
+  managedRun?: boolean
+}
+
+/** Runtime state reported by `wsl.exe --list --verbose` for a local WSL distribution. */
+export type WslDistroState = 'running' | 'stopped' | 'installing' | 'other'
+
+/** A local WSL distribution discovered via `wsl.exe` on Windows. */
+export interface WslDistro {
+  name: string
+  state: WslDistroState
+  version: 1 | 2
+  isDefault: boolean
+  /** The known host whose WSL route targets this distribution, when already added. */
+  hostId?: string
+}
+
+/** The local WSL distributions Add host may add, or why discovery could not list them. */
+export type WslDistros =
+  | { state: 'ok'; distros: WslDistro[] }
+  | { state: 'failed'; reason: 'wsl_missing' | 'unsupported_platform' | 'failed'; detail?: string }
+
+/** Whether two WSL routes target the same distribution (case-insensitive on Windows). */
+export const sameWslDistro = (a: Pick<WslRoute, 'distro'>, b: Pick<WslRoute, 'distro'>): boolean =>
+  a.distro.toLowerCase() === b.distro.toLowerCase()
+
+/**
+ * Why a local WSL 2 host is intentionally offline instead of retrying automatically:
+ * - `'idle'`: configured as `on_demand` or `manual` and not yet woken in this app session
+ * - `'disconnected'`: user explicitly clicked Disconnect (keepalive released until woken again)
+ * - `'stopped_externally'`: keepalive process was repeatedly terminated outside Kettu
+ */
+export type WslPauseReason = 'idle' | 'disconnected' | 'stopped_externally'
+
+const WSL_PAUSE_REASONS: readonly string[] = ['idle', 'disconnected', 'stopped_externally']
+
 /**
  * How ssh reaches a machine: the address the user typed or the alias their SSH config names,
  * and, for an address typed by hand, the SSH server's port and the key file ssh is to use alone.
@@ -144,6 +201,8 @@ export interface KnownHost {
   name: string
   /** Optional OS hostname reported by the host in its latest welcome, separate from custom `name`. */
   systemName?: string
+  /** The device id it connects to other hosts as, from its latest welcome that named one. */
+  deviceId?: string
   /** Optional local display name (alias) shown for this host in this computer's UI. */
   displayName?: string
   platform: Platform
@@ -160,6 +219,8 @@ export interface KnownHost {
   removed: boolean
   /** Added over SSH: reached through it alone, never at `addresses`. */
   ssh?: SshRoute
+  /** Local WSL 2 distribution on Windows: reached through `wsl.exe` bridge alone. */
+  wsl?: WslRoute
   /**
    * The host's id on the Kettu relay and its relays, from the pairing code or a welcome; absent
    * for a host that never said, which is reached directly alone.
@@ -223,9 +284,9 @@ export type HostConnection =
    * `relay`, in the `region` its signed list names or, with `own`, the relay the host's owner runs;
    * `terminal` while its owner allows devices the terminal.
    */
-  | { state: 'online'; address: DirectAddress; terminal?: true; features?: string[] }
-  | { state: 'online'; peer: true; terminal?: true; features?: string[] }
-  | {
+  | ({ state: 'online'; address: DirectAddress; terminal?: true; features?: string[] } & PathTiming)
+  | ({ state: 'online'; peer: true; terminal?: true; features?: string[] } & PathTiming)
+  | ({
       state: 'online'
       relay: string
       region?: string
@@ -233,13 +294,38 @@ export type HostConnection =
       own?: true
       terminal?: true
       features?: string[]
+    } & PathTiming)
+  /**
+   * Not reached; tried again with backoff unless `wslPaused` names why a local WSL host is waiting
+   * for an explicit wake, or the user `disconnected` it, which lasts until they reconnect it or
+   * Kettu restarts. `relay` says what the relay answered, if anything.
+   */
+  | {
+      state: 'offline'
+      relay?: RelayProblem
+      wslPaused?: WslPauseReason
+      disconnected?: true
     }
-  /** Not reached; tried again with backoff. `relay` says what the relay answered, if anything. */
-  | { state: 'offline'; relay?: RelayProblem }
   | { state: 'stopped'; reason: HostStop }
+
+/** What this computer measured of the path to a host it is online with. */
+export interface PathTiming {
+  /** The median round trip of the session's pings on this path, end to end; absent before one. */
+  rtt?: number
+  /** The relay origin of the connection kept on standby beside the session, when it keeps one. */
+  standbyRelay?: string
+}
 
 export interface HostStatus extends KnownHost {
   connection: HostConnection
+}
+
+/** Whether the user disconnected the host, so nothing but the user connects it again. */
+export function isHostDisconnected(connection: HostConnection | null | undefined): boolean {
+  return (
+    connection?.state === 'offline' &&
+    (connection.disconnected === true || connection.wslPaused === 'disconnected')
+  )
 }
 
 /** 判断远端主机当前是否处于已连接在线状态（用于「在线电脑」动态筛选）。 */
@@ -295,6 +381,8 @@ export interface HostsStatus {
     name: string
     /** System hostname fallback when no custom local computer name is set. */
     systemName?: string
+    /** This computer's host id (`deviceId(hostPublicKey)`) as paired remote hosts know it, while remote access is enabled. */
+    hostId?: string
     /** Paired client device id this computer authenticates as when calling remote hosts. */
     deviceId?: string
     platform: Platform
@@ -338,6 +426,96 @@ export type SshAddFailure =
   | 'ssh_not_running'
   /** Anything else; the detail is the end of what ssh said. */
   | 'ssh_failed'
+
+/** Why adding or connecting a local WSL 2 distribution added no host. */
+export type WslAddFailure =
+  /** `wsl.exe` is not installed or unavailable on this machine. */
+  | 'wsl_missing'
+  /** The distribution runs WSL 1 rather than WSL 2. */
+  | 'wsl_unsupported_version'
+  /** The distribution has not finished first-time Linux user initialization. */
+  | 'wsl_uninitialized'
+  /** The distribution uses musl (such as Alpine), an unsupported arch, or glibc < 2.28. */
+  | 'wsl_unsupported'
+  /** The install script failed or could not fetch signed checksums; detail says why. */
+  | 'wsl_install'
+  /** The daemon is installed inside WSL but could not be started or reached. */
+  | 'wsl_not_running'
+  /** Anything else reported by `wsl.exe`; detail holds the tail output. */
+  | 'wsl_failed'
+
+/** Actions performed on a local WSL 2 host from its host page or sidebar. */
+export type WslManageAction =
+  /** Installs this computer's version inside the WSL distro and reconnects. */
+  | { kind: 'update' }
+  /** Uninstalls Kettu inside the WSL distro (plus data with `data`), then forgets it here. */
+  | { kind: 'uninstall'; data: boolean }
+  /** Explicitly wakes the WSL distro, starts keepalive, ensures daemon is up, and connects. */
+  | { kind: 'wake' }
+  /** Explicitly disconnects and releases Kettu's keepalive handle without stopping WSL. */
+  | { kind: 'disconnect' }
+  /** Changes this distribution's startup policy. */
+  | { kind: 'startup'; startup: WslStartupMode }
+
+/** Why an action on a local WSL 2 host did not succeed. */
+export type WslManageFailure =
+  | WslAddFailure
+  /** Not known here, or not a local WSL host. */
+  | 'unknown_host'
+  /** Another action on this host is under way. */
+  | 'busy'
+  /** The daemon inside the distro has a different key or is missing. */
+  | 'other_host'
+  /** The daemon runs in the foreground outside Kettu supervision and cannot be restarted. */
+  | 'update_foreground'
+  /** The install script did not install `kettu` there, at `detail`, which was left alone. */
+  | 'uninstall_foreign'
+  /** A daemon still runs outside its service; only the service was removed. */
+  | 'uninstall_running'
+  /** The uninstall script failed; detail holds the tail output. */
+  | 'uninstall_failed'
+
+export type WslManageResult =
+  { ok: true } | { ok: false; reason: WslManageFailure; detail?: string }
+
+const WSL_MANAGE_FAILURES: readonly string[] = [
+  'wsl_missing',
+  'wsl_unsupported_version',
+  'wsl_uninitialized',
+  'wsl_unsupported',
+  'wsl_install',
+  'wsl_not_running',
+  'wsl_failed',
+  'unknown_host',
+  'busy',
+  'other_host',
+  'update_foreground',
+  'uninstall_foreign',
+  'uninstall_running',
+  'uninstall_failed',
+]
+
+/** A WSL management result as it crosses a process, or null when invalid. */
+export function parseWslManageResult(value: unknown): WslManageResult | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { ok, reason, detail } = value as Record<string, unknown>
+  if (ok === true) return { ok }
+  if (ok !== false || !WSL_MANAGE_FAILURES.includes(reason as string)) return null
+  const failed = { ok, reason: reason as WslManageFailure } as const
+  return typeof detail === 'string' && detail.length > 0
+    ? { ...failed, detail: detail.slice(-MAX_FAILURE_DETAIL) }
+    : failed
+}
+
+/** A WSL management action as it crosses a process, or null when invalid. */
+export function parseWslManageAction(value: unknown): WslManageAction | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { kind, data, startup } = value as Record<string, unknown>
+  if (kind === 'update' || kind === 'wake' || kind === 'disconnect') return { kind }
+  if (kind === 'uninstall') return typeof data === 'boolean' ? { kind, data } : null
+  if (kind === 'startup') return isWslStartupMode(startup) ? { kind, startup } : null
+  return null
+}
 
 /** What the page of a host added over SSH does to it over SSH. */
 export type SshManageAction =
@@ -441,6 +619,7 @@ export type HostPairingFailure =
   /** 账号已达到套餐允许的设备数量上限，无法再接入新的 daemon。 */
   | 'device_limit'
   | SshAddFailure
+  | WslAddFailure
 
 /** Where adding a machine over SSH is, in order; installing or updating only when needed. */
 export type SshStep =
@@ -449,6 +628,15 @@ export type SshStep =
   | { step: 'updating'; from: string; to: string }
   | { step: 'adding' }
   /** The encrypted channel, through SSH to the daemon. */
+  | { step: 'opening' }
+
+/** Where adding a local WSL 2 distribution is, in order. */
+export type WslStep =
+  | { step: 'waking' }
+  | { step: 'connecting' }
+  | { step: 'installing'; version: string }
+  | { step: 'updating'; from: string; to: string }
+  | { step: 'adding' }
   | { step: 'opening' }
 
 /** How pairing with a host goes, for the Add host that pasted its link or typed its SSH address. */
@@ -463,6 +651,7 @@ export type HostPairingState =
    */
   | { state: 'compare'; code: string; matched: boolean; transcript?: PairTranscript }
   | ({ state: 'ssh' } & SshStep)
+  | ({ state: 'wsl' } & WslStep)
   /**
    * `reverse`, when this computer asked to let the host use it in turn: whether the host now
    * may, or why not, `unsupported` for a host without a client of its own, as a daemon.
@@ -708,6 +897,33 @@ function parseSshRoute(value: unknown): SshRoute | null {
   return { ...address, port }
 }
 
+/** A WSL distribution name as selected or persisted: non-empty, no leading `-`, no control chars. */
+export function parseWslDistroName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const name = value.trim()
+  if (!name || name.length > MAX_WSL_DISTRO || name.startsWith('-')) return null
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(name) ? null : name
+}
+
+function parseWslRoute(value: unknown): WslRoute | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { distro, port, startup, managedRun } = value as Record<string, unknown>
+  const parsedDistro = parseWslDistroName(distro)
+  if (parsedDistro === null || parsedDistro !== distro || !isPort(port)) return null
+  if (!isWslStartupMode(startup)) return null
+  if (managedRun !== undefined && typeof managedRun !== 'boolean') return null
+  return {
+    distro: parsedDistro,
+    port,
+    startup,
+    ...(managedRun === true ? { managedRun: true } : {}),
+  }
+}
+
+const isDeviceId = (value: unknown): value is string =>
+  typeof value === 'string' && DEVICE_ID.test(value)
+
 /** A known host as it is kept and reported, or null when the value is not one. */
 export function parseKnownHost(value: unknown): KnownHost | null {
   if (typeof value !== 'object' || value === null) return null
@@ -715,6 +931,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (typeof v.id !== 'string' || !DEVICE_ID.test(v.id)) return null
   if (!isText(v.publicKey, 64) || !isText(v.name, 256)) return null
   if (v.systemName !== undefined && !isHostAlias(v.systemName)) return null
+  if (v.deviceId !== undefined && !isDeviceId(v.deviceId)) return null
   if (v.displayName !== undefined && !isHostDisplayName(v.displayName)) return null
   if (!isText(v.platform, 64) || !isText(v.version, 64)) return null
   if (!isDeviceName(v.deviceName) || !isTime(v.addedAt)) return null
@@ -724,6 +941,8 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (addresses.some((address) => address === null)) return null
   const ssh = v.ssh === undefined ? undefined : parseSshRoute(v.ssh)
   if (ssh === null) return null
+  const wsl = v.wsl === undefined ? undefined : parseWslRoute(v.wsl)
+  if (wsl === null) return null
   const relay = v.relay === undefined ? undefined : parseHostRelay(v.relay)
   if (relay === null) return null
   if (v.relayRoute !== undefined && !isHostRelayRoute(v.relayRoute)) return null
@@ -741,6 +960,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     publicKey: v.publicKey,
     name: v.name,
     ...(v.systemName !== undefined ? { systemName: v.systemName } : {}),
+    ...(v.deviceId !== undefined ? { deviceId: v.deviceId } : {}),
     ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
     platform: v.platform as Platform,
     version: v.version,
@@ -750,6 +970,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     lastOnlineAt: v.lastOnlineAt,
     removed: v.removed === true,
     ...(ssh ? { ssh } : {}),
+    ...(wsl ? { wsl } : {}),
     ...(relay ? { relay } : {}),
     ...(v.relayRoute !== undefined ? { relayRoute: v.relayRoute } : {}),
     ...(v.account !== undefined ? { account: v.account as string | null } : {}),
@@ -783,19 +1004,45 @@ function parseConnectionFeatures(value: unknown): string[] | undefined {
 
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
-  const { state, address, peer, relay, region, regionNames, own, reason, terminal, features } =
-    value as Record<string, unknown>
+  const {
+    state,
+    address,
+    peer,
+    relay,
+    region,
+    regionNames,
+    own,
+    reason,
+    terminal,
+    features,
+    wslPaused,
+    disconnected,
+    rtt,
+    standbyRelay,
+  } = value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
-    return RELAY_PROBLEMS.includes(relay as string)
-      ? { state, relay: relay as RelayProblem }
-      : { state }
+    const paused = WSL_PAUSE_REASONS.includes(wslPaused as string)
+      ? (wslPaused as WslPauseReason)
+      : undefined
+    return {
+      state,
+      ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
+      ...(paused ? { wslPaused: paused } : {}),
+      ...(disconnected === true ? { disconnected } : {}),
+    }
   }
   if (state === 'online') {
     const parsedFeatures = parseConnectionFeatures(features)
+    const standbyOrigin =
+      typeof standbyRelay === 'string' && standbyRelay.length <= 300
+        ? relayOrigin(standbyRelay)
+        : null
     const extra = {
       ...(terminal === true ? { terminal: true as const } : {}),
       ...(parsedFeatures ? { features: parsedFeatures } : {}),
+      ...(isRtt(rtt) ? { rtt: Math.round(rtt) } : {}),
+      ...(standbyOrigin ? { standbyRelay: standbyOrigin } : {}),
     }
     if (peer === true) return { state, peer: true, ...extra }
     if (typeof relay === 'string') {
@@ -915,6 +1162,13 @@ const FAILURES: readonly string[] = [
   'ssh_install',
   'ssh_not_running',
   'ssh_failed',
+  'wsl_missing',
+  'wsl_unsupported_version',
+  'wsl_uninitialized',
+  'wsl_unsupported',
+  'wsl_install',
+  'wsl_not_running',
+  'wsl_failed',
 ]
 
 /** The most of a failure's detail kept, as the last lines of an install's output. */
@@ -925,6 +1179,18 @@ const isVersionText = (value: unknown): value is string => isText(value, 64)
 function parseSshStep(value: Record<string, unknown>): SshStep | null {
   const { step, version, from, to } = value
   if (step === 'connecting' || step === 'adding' || step === 'opening') return { step }
+  if (step === 'installing') return isVersionText(version) ? { step, version } : null
+  if (step === 'updating') {
+    return isVersionText(from) && isVersionText(to) ? { step, from, to } : null
+  }
+  return null
+}
+
+function parseWslStep(value: Record<string, unknown>): WslStep | null {
+  const { step, version, from, to } = value
+  if (step === 'waking' || step === 'connecting' || step === 'adding' || step === 'opening') {
+    return { step }
+  }
   if (step === 'installing') return isVersionText(version) ? { step, version } : null
   if (step === 'updating') {
     return isVersionText(from) && isVersionText(to) ? { step, from, to } : null
@@ -954,6 +1220,10 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   }
   if (state === 'ssh') {
     const step = parseSshStep(fields)
+    return step ? { state, ...step } : null
+  }
+  if (state === 'wsl') {
+    const step = parseWslStep(fields)
     return step ? { state, ...step } : null
   }
   if (state === 'added') {

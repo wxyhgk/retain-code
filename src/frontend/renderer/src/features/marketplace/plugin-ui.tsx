@@ -2,12 +2,13 @@
 // installed one, its controls and page, and the "From <plugin>" mark on the skills, servers and
 // workflows it brought.
 
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Delete02Icon,
+  Flag02Icon,
   InformationCircleIcon,
   MoreHorizontalIcon,
   PuzzleIcon,
@@ -16,6 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
+import { authorLinks, sameLink } from '@shared/listing-links'
 import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -25,27 +27,34 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
-import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import type { MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
-import { useCanPublishNow } from './published-hooks'
 import { homeShort } from './model'
 import {
   checkPluginUpdate,
   pluginBusy,
   reloadPlugin,
   rollBackPlugin,
-  setPluginOn,
   uninstallPlugin,
 } from './plugin-actions'
+import { AllowanceSection } from './plugin-allowances'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginNeededBy } from './plugin-needs'
+import { RemovesList } from './uninstall-parts'
+import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
+import { usePluginSwitch } from './plugin-recall-hooks'
 import { PluginStateMark } from './plugin-state'
 import {
   openPlugin,
@@ -61,20 +70,20 @@ import {
   SCRIPT_ICON,
   addsRows,
   addsTags,
+  heldWords,
   contentsRows,
   permissionRows,
   pluginTitle,
   type PluginItemRow,
   type PluginTag,
 } from './plugin-model'
+import { openPublishFolder } from '@renderer/stores/publish-flow'
 import { usePublishedStore } from './published-hooks'
+import { ReportDialog } from './report-dialog'
+import { ItemFactsStrip } from './item-page-parts'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function useTagLabel(): (tag: PluginTag) => string {
   const { t } = useTranslation('marketplace')
@@ -113,12 +122,11 @@ export function PluginTags({ tags, limit }: { tags: PluginTag[]; limit?: number 
 
 /** "<version> asks for more", the mark of an update that waits for the user. */
 function AsksForMore({ plugin }: { plugin: InstalledKettuPlugin }) {
-  const { t } = useTranslation('marketplace')
-  const version = plugin.held?.version
+  useTranslation('marketplace')
   return (
     <span className="k-plug-asks">
       <Icon icon={Alert02Icon} size={11} />
-      {version ? t('plugin.row.asksForMore', { version }) : t('plugin.row.asksForMoreNoVersion')}
+      {heldWords(plugin).title}
     </span>
   )
 }
@@ -131,11 +139,13 @@ function AsksForMore({ plugin }: { plugin: InstalledKettuPlugin }) {
 export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const [updating, setUpdating] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
   const title = pluginTitle(contents, locale)
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const state = pluginState(plugin)
   const path = plugin.source.kind === 'local' ? homeShort(plugin.source.path) : null
   const tools = contents.permissions.includes('tools') ? contents.tools.length : 0
@@ -186,7 +196,12 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
               </Button>
             )}
             {plugin.held && (
-              <Button size="md" variant="secondary" onClick={() => setUpdating(true)}>
+              <Button
+                size="md"
+                variant="secondary"
+                disabled={offline}
+                onClick={() => setUpdating(true)}
+              >
                 {t('plugin.row.viewUpdate')}
               </Button>
             )}
@@ -195,6 +210,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
                 size="md"
                 variant="ghost"
                 loading={busy}
+                disabled={offline}
                 icon={<Icon icon={ArrowReloadHorizontalIcon} size={14} />}
                 aria-label={t('plugin.menu.reloadName', { name: title })}
                 onClick={() => void reloadPlugin(scope, plugin)}
@@ -205,8 +221,8 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
             <SettingSwitch
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
-              disabled={busy}
-              onChange={(on) => void setPluginOn(scope, plugin, on)}
+              disabled={busy || offline}
+              onChange={setOn}
             />
           </>
         }
@@ -214,6 +230,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
       {plugin.held && (
         <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
       )}
+      {dialog}
     </>
   )
 }
@@ -222,22 +239,30 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
 export function PluginControls({
   plugin,
   onRemoved,
+  share,
 }: {
   plugin: InstalledKettuPlugin
   onRemoved: () => void
+  /** Copy link, right before the menu as on every listing's page. */
+  share?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
-  const [publishOpen, setPublishOpen] = useState(false)
+  const [reporting, setReporting] = useState(false)
+  // A host older than recalls reports a listing only.
+  const canReport = !cloudOff && (plugin.source.kind === 'kettu' || plugin.recall !== undefined)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const rollBackTo = plugin.previous?.version
-  const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
+  // One added from a .zip is no plugin its user develops: nothing to publish or load again.
+  const localPath = plugin.source.kind === 'local' && plugin.development ? plugin.source.path : null
   const isPublished = Boolean(
     localPath &&
     (Object.values(published?.origins ?? {}).some((origin) => origin.path === localPath) ||
@@ -247,24 +272,19 @@ export function PluginControls({
       )),
   )
   const handleCheckUpdates = () => {
-    if (plugin.source.kind === 'kettu' && cloudOff) {
+    if (plugin.source.kind === 'kettu' && catalogOff) {
       toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
       return
     }
     void checkPluginUpdate(scope, plugin)
   }
   const handlePublishClick = () => {
-    if (!canPublish) {
-      toast(t('redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishOpen(true)
+    if (localPath) openPublishFolder({ path: localPath, draftId: null })
   }
   return (
     <>
       <PluginStateMark plugin={plugin} />
-      {localPath && !isWeb && (
+      {localPath && !isWeb && !cloudOff && (
         <Button
           size="sm"
           variant={isPublished ? 'secondary' : 'primary'}
@@ -277,31 +297,33 @@ export function PluginControls({
       <SettingSwitch
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
-        disabled={busy}
-        onChange={(on) => void setPluginOn(scope, plugin, on)}
+        disabled={busy || offline}
+        onChange={setOn}
       />
+      {share}
       <Dropdown
         align="end"
         items={[
-          ...(plugin.source.kind === 'local'
+          ...(localPath
             ? [
                 {
                   label: t('plugin.menu.reload'),
                   icon: ArrowReloadHorizontalIcon,
-                  disabled: busy,
+                  disabled: busy || offline,
                   onSelect: () => void reloadPlugin(scope, plugin),
                 },
               ]
-            : plugin.source.kind === 'synced'
-              ? []
-              : [
-                  {
-                    label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
-                    icon: ArrowReloadHorizontalIcon,
-                    disabled: busy,
-                    onSelect: handleCheckUpdates,
-                  },
-                ]),
+            : []),
+          ...(plugin.source.kind !== 'local' && plugin.source.kind !== 'synced'
+            ? [
+                {
+                  label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
+                  icon: ArrowReloadHorizontalIcon,
+                  disabled: busy || offline,
+                  onSelect: handleCheckUpdates,
+                },
+              ]
+            : []),
           ...(plugin.previous
             ? [
                 {
@@ -309,8 +331,18 @@ export function PluginControls({
                     ? t('plugin.menu.rollBackTo', { version: rollBackTo })
                     : t('plugin.menu.rollBack'),
                   icon: Undo02Icon,
-                  disabled: busy,
+                  disabled: busy || offline,
                   onSelect: () => void rollBackPlugin(scope, plugin),
+                },
+              ]
+            : []),
+          ...(canReport
+            ? [
+                {
+                  label: t('redesign.item.reportProblem'),
+                  icon: Flag02Icon,
+                  disabled: offline,
+                  onSelect: () => setReporting(true),
                 },
               ]
             : []),
@@ -318,6 +350,7 @@ export function PluginControls({
             label: t('listing.uninstall'),
             icon: Delete02Icon,
             danger: true,
+            disabled: offline,
             divider: true,
             onSelect: () => setRemoving(true),
           },
@@ -341,15 +374,8 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {publishOpen && localPath && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={{ path: localPath, draftId: null }}
-            onOpenChange={setPublishOpen}
-          />
-        </Suspense>
-      )}
+      {dialog}
+      <ReportDialog plugin={plugin} open={reporting} onOpenChange={setReporting} />
     </>
   )
 }
@@ -368,33 +394,26 @@ export function PluginUninstallDialog({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const locale = currentLocale()
-  const title = pluginTitle(plugin.contents, locale)
-  const activeLayers = plugin.activeMemoryLayers ?? []
-  const layersText =
-    activeLayers.length > 0
-      ? formatMemoryLayerNames(activeLayers, (layer) => t(`plugin.memoryLayer.${layer}`), locale)
-      : ''
-  const body =
-    activeLayers.length > 0 ? (
-      <>
-        <span className="block">{t('plugin.remove.body')}</span>
-        <span className="mt-2 block text-primary">
-          {t('plugin.remove.memoryGuard', { layers: layersText })}
-        </span>
-      </>
-    ) : (
-      t('plugin.remove.body')
-    )
+  const title = pluginTitle(plugin.contents, currentLocale())
+  const rows = usePluginRemovedRows(plugin)
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t('plugin.remove.title', { name: title })}
-      body={body}
-      confirm={t('plugin.remove.confirm')}
+      title={t('get.uninstall.title', { name: title })}
+      body={t('get.uninstall.byline', {
+        kind: t('kind.plugin'),
+        host: resolveHostLabel(scope.hostId),
+      })}
+      note={
+        <>
+          <PluginNeededBy plugin={plugin} />
+          <RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />
+        </>
+      }
+      confirm={t('get.uninstall.confirm')}
       action={async () => {
-        await uninstallPlugin(scope, plugin)
+        await uninstallPlugin(scope, plugin, { undoable: true })
         onRemoved()
       }}
     />
@@ -403,9 +422,12 @@ export function PluginUninstallDialog({
 
 /** "In this plugin": one row for each item the package holds, clickable when installed. */
 export function PluginItemsSection({
+  heading,
   rows,
   resolveOpen,
 }: {
+  /** What it says in place of "In this plugin". */
+  heading?: string
   rows: PluginItemRow[]
   resolveOpen?: (row: PluginItemRow) => (() => void) | null
 }) {
@@ -414,7 +436,7 @@ export function PluginItemsSection({
   return (
     <section className="k-plug-sec">
       <h3>
-        {t('plugin.item.heading')}
+        {heading ?? t('plugin.item.heading')}
         <span className="k-plug-sec__count">{rows.length}</span>
       </h3>
       <div className="k-mkt-list">
@@ -565,7 +587,7 @@ export function PluginFacts({
       {version && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{version}</b>
+          <b>{version}</b>
         </span>
       )}
       {updated !== null && !Number.isNaN(updated) && (
@@ -582,59 +604,28 @@ export function PluginFacts({
   )
 }
 
-/** The right column's rows: a label and what it holds, the empty ones left out. */
-export function PluginSide({
-  rows,
-  children,
-}: {
-  rows: { label: string; value: ReactNode }[]
-  children?: ReactNode
-}) {
-  return (
-    <aside className="k-mkt-side">
-      <dl>
-        {rows.map((row) => (
-          <SideRow key={row.label} {...row} />
-        ))}
-      </dl>
-      {children}
-    </aside>
-  )
+/** The facts grid under a plugin page's header: a label and what it holds, the empty ones left out. */
+export function PluginSide({ rows }: { rows: { label: string; value: ReactNode }[] }) {
+  return <ItemFactsStrip facts={rows} />
 }
 
-/** The side column of an installed plugin's page. */
-export function PluginInstalledSide({
-  plugin,
-  publisher,
-}: {
-  plugin: InstalledKettuPlugin
-  publisher: string
-}) {
+/** The facts grid of an installed plugin's page. */
+export function PluginInstalledSide({ plugin }: { plugin: InstalledKettuPlugin }) {
   const { t } = useTranslation('marketplace')
-  return <PluginSide rows={installedSide(plugin, publisher, t)} />
-}
-
-function SideRow({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  )
+  return <PluginSide rows={installedSide(plugin, t)} />
 }
 
 /**
- * The side column of an installed plugin, as its listing has it: who publishes it, its version,
- * where it is from, its license, whether it runs a script and the format it is in.
+ * The facts of an installed plugin, as its listing has them: its version,
+ * where it is from, its license, whether it runs a script, the format it is in and the links its
+ * author filled in.
  */
 function installedSide(
   plugin: InstalledKettuPlugin,
-  publisher: string,
   t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
 ): { label: string; value: ReactNode }[] {
   const { contents, source } = plugin
   const rows: { label: string; value: ReactNode }[] = [
-    { label: t('listing.side.publisher'), value: publisher },
     ...(contents.version
       ? [
           {
@@ -673,16 +664,19 @@ function installedSide(
     label: t('plugin.side.format'),
     value: t('plugin.side.formatValue', { version: PLUGIN_FORMAT }),
   })
-  if (contents.homepage) {
-    rows.push({
-      label: t('listing.side.website'),
-      value: <ExternalLink href={contents.homepage} />,
-    })
+  const { homepage, repository, feedback } = authorLinks(contents)
+  // "From" links the address it was installed from already.
+  const shown = (link: string) => source.kind === 'github' && sameLink(source.url, link)
+  if (homepage && !shown(homepage)) {
+    rows.push({ label: t('listing.side.website'), value: <ExternalLink href={homepage} /> })
   }
-  if (contents.repository && contents.repository !== contents.homepage) {
+  if (repository && !shown(repository)) {
+    rows.push({ label: t('listing.side.repository'), value: <ExternalLink href={repository} /> })
+  }
+  if (feedback) {
     rows.push({
-      label: t('listing.side.repository'),
-      value: <ExternalLink href={contents.repository} />,
+      label: t('itemPage.v5.facts.feedback'),
+      value: <ExternalLink href={feedback} />,
     })
   }
   return rows
@@ -751,6 +745,8 @@ export function PluginRowAction({
   onOpen: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const name = communityName(item, i18n.language)
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
@@ -762,6 +758,7 @@ export function PluginRowAction({
       <Button
         size="md"
         variant="secondary"
+        disabled={offline}
         loading={reading}
         aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
@@ -784,6 +781,8 @@ export function PluginListingAction({
   back: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const install = usePluginInstall()
   const plugin = usePluginOfListing(listing.id)
   const [updating, setUpdating] = useState(false)
@@ -794,7 +793,9 @@ export function PluginListingAction({
       <>
         {plugin.held && (
           <>
-            <Button onClick={() => setUpdating(true)}>{t('plugin.row.viewUpdate')}</Button>
+            <Button disabled={offline} onClick={() => setUpdating(true)}>
+              {t('plugin.row.viewUpdate')}
+            </Button>
             <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
           </>
         )}
@@ -805,6 +806,7 @@ export function PluginListingAction({
   return (
     <>
       <Button
+        disabled={offline}
         loading={reading}
         onClick={() =>
           void install.start(source, {
@@ -837,6 +839,7 @@ export function PluginListingBody({
     return (
       <>
         <PluginItemsSection rows={contentsRows(plugin.contents)} />
+        <AllowanceSection allows={plugin.contents.allows} />
         <PluginRunsSection contents={plugin.contents} />
       </>
     )
@@ -846,24 +849,6 @@ export function PluginListingBody({
     <>
       <PluginItemsSection rows={addsRows(listing.adds)} />
       <PluginListedRuns script={script} />
-    </>
-  )
-}
-
-/** What a listing's side column adds once its plugin is read: the license and the format. */
-export function PluginSideExtra({ listingId }: { listingId: string }) {
-  const { t } = useTranslation('marketplace')
-  const plugin = usePluginOfListing(listingId)
-  if (!plugin) return null
-  return (
-    <>
-      {plugin.contents.license && (
-        <SideRow label={t('plugin.side.license')} value={plugin.contents.license} />
-      )}
-      <SideRow
-        label={t('plugin.side.format')}
-        value={t('plugin.side.formatValue', { version: PLUGIN_FORMAT })}
-      />
     </>
   )
 }

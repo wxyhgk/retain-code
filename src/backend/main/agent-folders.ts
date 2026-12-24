@@ -4,7 +4,18 @@
 // daemon, writes the paths into the settings.
 
 import { randomBytes } from 'node:crypto'
-import { chmod, cp, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises'
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
@@ -42,6 +53,15 @@ async function resolved(folder: string): Promise<string> {
 
 async function exists(folder: string): Promise<boolean> {
   return (await stat(folder).catch(() => null))?.isDirectory() ?? false
+}
+
+async function isMissing(folder: string): Promise<boolean> {
+  try {
+    await lstat(folder)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 export class AgentFolders {
@@ -111,6 +131,7 @@ export class AgentFolders {
       throw new SettingsError(`Agents cannot be added to "${String(harness)}"`)
     }
     let sharedConfig = false
+    let readOnlyExisting = false
     if (options !== undefined && options !== null) {
       if (typeof options !== 'object' || Array.isArray(options)) {
         throw new SettingsError('Add agent options must be an object')
@@ -120,6 +141,8 @@ export class AgentFolders {
         throw new SettingsError('"sharedConfig" must be a boolean')
       }
       if ((harness === 'antigravity' || canShareHome(harness)) && raw === true) sharedConfig = true
+      const ro = (options as Record<string, unknown>).readOnlyExisting
+      if (ro === true) readOnlyExisting = true
     }
     const shown = agentName(name)
     const current = this.settings.get()
@@ -142,7 +165,7 @@ export class AgentFolders {
       configDir = folder
       created = false
     }
-    if (harness === 'antigravity') {
+    if (harness === 'antigravity' && !(readOnlyExisting && !created)) {
       await mkdir(join(configDir, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
       if (sharedConfig) {
         await ensureSharedAgyConfig(configDir, { homeDir: this.homeDir })
@@ -151,7 +174,7 @@ export class AgentFolders {
     if (sharedConfig && canShareHome(harness)) {
       await ensureSharedHome(harness, configDir, { homeDir: this.homeDir })
     }
-    if (harness === 'zcode') {
+    if (harness === 'zcode' && !(readOnlyExisting && !created)) {
       // 为 Kettu 新增的 ZCode 多账号隔离目录预初始化受管 0600 私有密钥文件，避免与桌面端 OS Keychain 冲突。
       const v2Dir = join(configDir, '.zcode', 'v2')
       const sourceFile = join(v2Dir, 'credential-source')
@@ -222,25 +245,51 @@ export class AgentFolders {
   /**
    * Removes an added agent. Its folder moves to the trash only when Kettu made it and the user
    * chose so; a folder the user picked stays as it is.
+   *
+   * Trashing runs before unregistering the agent from settings so a failed trash leaves the agent
+   * registered and retryable instead of stranding its managed folder on disk.
    */
   async remove(agentId: unknown, trash: unknown): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
     const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    this.settings.removeAgent(agentId)
     if (trash && agent?.created && this.inRoot(agent.configDir)) {
-      if (harnessOf(agent.id) === 'antigravity') {
-        // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
-        await detachSharedAgyConfig(agent.configDir).catch(() => {})
+      if (!(await isMissing(agent.configDir))) {
+        let detachedSharedAgyConfig = false
+        if (harnessOf(agent.id) === 'antigravity') {
+          // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
+          try {
+            detachedSharedAgyConfig = await detachSharedAgyConfig(agent.configDir)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+        }
+        const harness = harnessOf(agent.id)
+        if (canShareHome(harness)) {
+          // The links go first, so the trash never holds the sessions every account shares.
+          await detachSharedHome(harness, agent.configDir, { homeDir: this.homeDir }).catch(
+            () => {},
+          )
+        }
+        try {
+          await this.trash(agent.configDir)
+        } catch (error) {
+          if (detachedSharedAgyConfig && agent.sharedConfig) {
+            await ensureSharedAgyConfig(agent.configDir, { homeDir: this.homeDir }).catch(
+              (restoreError) => {
+                this.log(
+                  `Could not restore shared Antigravity config link for ${agent.id}: ${(restoreError as Error).message}`,
+                )
+              },
+            )
+          }
+          throw error
+        }
       }
-      const harness = harnessOf(agent.id)
-      if (canShareHome(harness)) {
-        // The links go first, so the trash never holds the sessions every account shares.
-        await detachSharedHome(harness, agent.configDir, { homeDir: this.homeDir }).catch(() => {})
-      }
-      await this.trash(agent.configDir)
+      if (!this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)) return
     }
+    this.settings.removeAgent(agentId)
   }
 
   private inRoot(folder: string): boolean {

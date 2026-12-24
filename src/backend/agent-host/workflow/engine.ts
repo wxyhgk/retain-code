@@ -18,6 +18,9 @@ import type {
   TaskStart,
   TaskSummary,
   TaskView,
+  TaskWorktreeRemoved,
+  TaskLeftWorktree,
+  RoleCheck,
 } from '@shared/workflow'
 import type { TaskCore } from './engine/core'
 import type { StepLimit, TaskEngineDeps, TaskSessionHooks } from './engine/deps'
@@ -26,9 +29,12 @@ import type { ReportOptions } from './engine/report-deadline'
 import type { PickResult, ReportInput, ReportResult } from './engine/reports'
 import type { ResolvedWorkflow } from './library'
 import type { PickInput } from './picks'
+import type { WorktreeInspection } from '@shared/git'
+import type { SessionStart } from '../turn-origin'
+import type { HostParams } from '@shared/agent-host'
 
+export type { PendingSessionRequest } from './ask-user'
 export {
-  type PendingSessionRequest,
   type StepLimit,
   type StepSendDelivery,
   type StepSendOptions,
@@ -67,6 +73,14 @@ export class TaskEngine implements TaskSessionHooks {
     const { core, parts } = createTaskParts(deps)
     this.core = core
     this.parts = parts
+  }
+
+  moveProvider(fromId: string, toId: string): Promise<void> {
+    return this.core.moveProvider(fromId, toId)
+  }
+
+  checkRoles(params: HostParams<'tasks.checkRoles'>): Promise<RoleCheck> {
+    return this.parts.roles.checkRoles(params)
   }
 
   close(): void {
@@ -122,7 +136,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   start(
     params: TaskStart,
-    from?: { sessionId: string },
+    from?: { sessionId: string; outside?: boolean; channel?: boolean },
     given?: ResolvedWorkflow,
   ): Promise<TaskView> {
     return this.parts.starts.start(params, from, given)
@@ -342,5 +356,41 @@ export class TaskEngine implements TaskSessionHooks {
 
   checkCircuitBreakers(): void {
     this.parts.breakers.checkCircuitBreakers()
+  }
+
+  startingTasks(): { id: string; title: string }[] {
+    return this.parts.titles.startingTasks()
+  }
+
+  hasOpenTaskOf(sessionId: string): boolean {
+    return this.parts.controls.hasOpenTaskOf(sessionId)
+  }
+
+  removeWorktree(
+    taskId: string,
+    lane: string,
+    expected: WorktreeInspection,
+  ): Promise<TaskWorktreeRemoved> {
+    return this.parts.flow.removeWorktree(taskId, lane, expected)
+  }
+
+  leftWorktrees(taskId: string): Promise<TaskLeftWorktree[]> {
+    return this.parts.flow.leftWorktrees(taskId)
+  }
+
+  inspectWorktree(taskId: string, lane: string): Promise<WorktreeInspection> {
+    return this.parts.flow.inspectWorktree(taskId, lane)
+  }
+
+  userJoined(sessionId: string): void {
+    this.parts.turns.userJoined(sessionId)
+  }
+
+  startOf(taskId: string): SessionStart | null {
+    return this.parts.reads.startOf(taskId)
+  }
+
+  fromOutside(taskId: string): boolean {
+    return this.parts.reads.fromOutside(taskId)
   }
 }

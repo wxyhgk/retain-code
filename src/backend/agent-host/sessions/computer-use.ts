@@ -19,14 +19,11 @@ import {
 import { PRODUCT_NAME } from '@shared/product'
 import {
   turnFailedNoticeState,
-  type ComputerAppEntry,
-  type ComputerSetupEntry,
   type ComputerUseView,
   type ControlAskEntry,
   type ControlNoteEntry,
   type FileAccessEntry,
   type FromDevice,
-  type FromSession,
   type StopReason,
   type ThreadEntry,
 } from '@shared/thread'
@@ -37,35 +34,18 @@ import type { FileAccessAskInfo, FileAccessSettleInfo } from '../file-access/ser
 import { t } from '../i18n'
 import type { PositionedEntry } from '../threads/model'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { ANSWERS_KEPT } from './records'
+import type { Live, AppRequest } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** Marks Kettu's prompt after reopening with macOS Full Disk Access so it renders as a divider. */
-function fileAccessReopenedFrom(): FromSession {
-  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_reopened' } }
-}
-
-/** Marks Kettu's follow-up prompt after a fallback file-access grant so it renders as a divider. */
-function fileAccessAllowedFrom(label: string): FromSession {
-  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_allowed', label } }
-}
-
-/** A first use of an app that waits for the user, and the first answer a window or device gave. */
-interface AppRequest {
-  sessionId: string
-  entryId: string
-  answer: { decision: ComputerAppDecision; device: FromDevice | null } | null
-  /** Linked card mirrored into a Bot's main conversation when escalated from `bot_work`. */
-  mirrored?: { sessionId: string; entryId: string }
-}
+import { ANSWERS_KEPT } from './constants'
+import { pluginOfCaller } from '@shared/plugin-caller'
+import { fileAccessAllowedFrom, fileAccessReopenedFrom } from './resume'
 
 export class SessionComputerUse {
   /** Each first use of an app that waits, by the computer use service's request id. */
-  private readonly appRequests = new Map<number, AppRequest>()
+  readonly appRequests = new Map<number, AppRequest>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
-  private readonly setupRequests = new Map<
+  readonly setupRequests = new Map<
     number,
     {
       sessionId: string
@@ -75,7 +55,7 @@ export class SessionComputerUse {
     }
   >()
   /** Each blocking macOS file access request that waits, by its service request id. */
-  private readonly fileAccessWaitMap = new Map<
+  readonly fileAccessWaitMap = new Map<
     number,
     { sessionId: string; entryId: string; declinedBy: FromDevice | null }
   >()
@@ -83,9 +63,7 @@ export class SessionComputerUse {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      | 'botWorkComputerAppRequested'
       | 'botWorkComputerRequestSettled'
-      | 'botWorkComputerSetupRequested'
       | 'diagnostics'
       | 'events'
       | 'file'
@@ -104,6 +82,7 @@ export class SessionComputerUse {
       | 'queue'
       | 'recovery'
       | 'release'
+      | 'requestCards'
       | 'viewers'
       | 'worktrees'
     >,
@@ -235,6 +214,7 @@ export class SessionComputerUse {
    * 允许本机窗口、已配对远程设备及跨会话/跨主机调度发起的回合，仅拦截无活跃回合或外部不可信渠道触发的隔离会话。
    */
   computerRefusal(sessionId: string): string | null {
+    if (pluginOfCaller(sessionId) !== null) return null
     const live = this.core.live.get(sessionId)
     if (!live?.turn) return 'Computer use works only during a turn the user sent.'
     if (this.parts.botSessions.isExternalBotSession(sessionId)) {
@@ -255,133 +235,32 @@ export class SessionComputerUse {
    * its thread and marks the session as waiting, as a permission request does.
    */
   computerAppAsked(sessionId: string, requestId: number, app: ComputerApp): void {
-    const live = this.core.live.get(sessionId)
-    if (!live || this.appRequests.has(requestId)) return
-    const entry: ComputerAppEntry = {
-      kind: 'computer_app',
-      id: this.core.nextId(live),
-      requestId,
-      appId: app.id,
-      appName: app.name,
-      decision: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.apps.set(requestId, entry.id)
-    this.appRequests.set(requestId, { sessionId, entryId: entry.id, answer: null })
-    this.core.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.core.update(live, { status: 'awaiting_permission' })
-    this.core.touch(live.id)
-    this.parts.activity.updateBadge()
-    if (
-      live.record.origin === 'bot_work' &&
-      live.record.bot &&
-      this.deps.botWorkComputerAppRequested
-    ) {
-      this.deps.botWorkComputerAppRequested({
-        workSessionId: live.id,
-        workSessionTitle: this.core.titleOf(live),
-        botId: live.record.bot.botId,
-        requestId,
-        app,
-      })
-      return
-    }
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.core.titleOf(live),
-      t('attention.computerApp', { app: app.name }),
-      { id: entry.id },
-    )
+    this.parts.requestCards.computerAppAsked(sessionId, requestId, app)
   }
 
   /**
    * Mirrors a pending local `bot_work` Computer Use app approval card into the Bot's main
    * conversation so the user can approve/deny it directly and wake the work session.
    */
-  async mirrorComputerAppToBotMain(
+  mirrorComputerAppToBotMain(
     mainSessionId: string,
     requestId: number,
     app: ComputerApp,
     workSessionId: string,
     workSessionTitle: string,
   ): Promise<string | null> {
-    const waiting = this.appRequests.get(requestId)
-    if (!waiting || waiting.mirrored || !this.core.records.has(mainSessionId)) return null
-    const mainLive = await this.parts.release.revive(mainSessionId)
-    if (this.appRequests.get(requestId) !== waiting || waiting.mirrored) return null
-    const entry: ComputerAppEntry = {
-      kind: 'computer_app',
-      id: this.core.nextId(mainLive),
+    return this.parts.requestCards.mirrorComputerAppToBotMain(
+      mainSessionId,
       requestId,
-      appId: app.id,
-      appName: app.name,
-      decision: null,
+      app,
       workSessionId,
       workSessionTitle,
-      after: agentEntryBefore(mainLive.thread),
-    }
-    mainLive.apps.set(requestId, entry.id)
-    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
-    this.core.emit(mainLive, [{ op: 'entry.add', entry }])
-    const status = mainLive.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.core.update(mainLive, { status: 'awaiting_permission' })
-    }
-    this.core.touch(mainLive.id)
-    this.core.persist(mainLive)
-    if (this.core.live.has(workSessionId)) this.core.touch(workSessionId)
-    this.parts.activity.updateBadge()
-    this.deps.events.attention(
-      mainLive.id,
-      'permission',
-      this.core.titleOf(mainLive),
-      t('attention.computerApp', { app: app.name }),
-      { id: entry.id },
     )
-    return entry.id
   }
 
   /** The wait ended, so the card takes the answer, labelled with the device that gave it. */
   computerAppSettled(requestId: number, decision: ComputerAppAnswer): void {
-    const waiting = this.appRequests.get(requestId)
-    if (!waiting) return
-    this.appRequests.delete(requestId)
-    const device =
-      decision !== 'timeout' && waiting.answer?.decision === decision ? waiting.answer.device : null
-    const settleOn = (targetSessionId: string, targetEntryId: string) => {
-      const live = this.core.live.get(targetSessionId)
-      if (!live) return
-      live.apps.delete(requestId)
-      if (decision !== 'timeout') {
-        live.appsAnswered.set(targetEntryId, device)
-        if (live.appsAnswered.size > ANSWERS_KEPT) {
-          live.appsAnswered.delete(live.appsAnswered.keys().next().value!)
-        }
-      }
-      const entry = live.thread.byId[targetEntryId]
-      if (entry?.kind === 'computer_app') {
-        this.core.emit(live, [
-          {
-            op: 'entry.update',
-            id: targetEntryId,
-            changes: { decision, ...(device ? { device } : {}) },
-          },
-        ])
-      }
-      this.parts.permissions.stopWaiting(live)
-      this.core.touch(live.id)
-    }
-    settleOn(waiting.sessionId, waiting.entryId)
-    if (waiting.mirrored) {
-      settleOn(waiting.mirrored.sessionId, waiting.mirrored.entryId)
-    }
-    this.parts.activity.updateBadge()
-    if (waiting.mirrored) {
-      this.deps.botWorkComputerRequestSettled?.(waiting.sessionId, `computer_app:${requestId}`)
-    }
+    this.parts.requestCards.computerAppSettled(requestId, decision)
   }
 
   /**
@@ -394,20 +273,7 @@ export class SessionComputerUse {
     decision: ComputerAppDecision,
     device?: FromDevice,
   ): number {
-    this.core.recordOf(sessionId)
-    const live = this.core.live.get(sessionId)
-    const requestId = live && [...live.apps].find(([, id]) => id === entryId)?.[0]
-    const waiting = requestId === undefined ? undefined : this.appRequests.get(requestId)
-    const first = waiting?.answer
-    if (live && (first || live.appsAnswered.has(entryId))) {
-      throw new HostError('not_found', t('session.waiting.app.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: first ? first.device : (live.appsAnswered.get(entryId) ?? null),
-      })
-    }
-    if (!waiting || requestId === undefined) throw notFound(t('session.waiting.app.gone'))
-    waiting.answer = { decision, device: device ?? null }
-    return requestId
+    return this.parts.requestCards.answerComputerApp(sessionId, entryId, decision, device)
   }
 
   /**
@@ -415,95 +281,27 @@ export class SessionComputerUse {
    * and marks the session as waiting, as a permission request does.
    */
   computerSetupAsked(sessionId: string, requestId: number, steps: ComputerSetupStep[]): void {
-    const live = this.core.live.get(sessionId)
-    if (!live || this.setupRequests.has(requestId)) return
-    const entry: ComputerSetupEntry = {
-      kind: 'computer_setup',
-      id: this.core.nextId(live),
-      requestId,
-      steps,
-      done: [],
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.setups.set(requestId, entry.id)
-    this.setupRequests.set(requestId, { sessionId, entryId: entry.id, declinedBy: null })
-    this.core.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.core.update(live, { status: 'awaiting_permission' })
-    this.core.touch(live.id)
-    this.parts.activity.updateBadge()
-    if (
-      live.record.origin === 'bot_work' &&
-      live.record.bot &&
-      this.deps.botWorkComputerSetupRequested
-    ) {
-      this.deps.botWorkComputerSetupRequested({
-        workSessionId: live.id,
-        workSessionTitle: this.core.titleOf(live),
-        botId: live.record.bot.botId,
-        requestId,
-        steps,
-      })
-      return
-    }
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.core.titleOf(live),
-      t('attention.computerSetup'),
-      { id: entry.id },
-    )
+    this.parts.requestCards.computerSetupAsked(sessionId, requestId, steps)
   }
 
   /**
    * Mirrors a pending local `bot_work` Computer Use setup card into the Bot's main conversation
    * so the user can finish setup or decline directly without the work session timing out silently.
    */
-  async mirrorComputerSetupToBotMain(
+  mirrorComputerSetupToBotMain(
     mainSessionId: string,
     requestId: number,
     steps: ComputerSetupStep[],
     workSessionId: string,
     workSessionTitle: string,
   ): Promise<string | null> {
-    const waiting = this.setupRequests.get(requestId)
-    if (!waiting || waiting.mirrored || !this.core.records.has(mainSessionId)) return null
-    const mainLive = await this.parts.release.revive(mainSessionId)
-    if (this.setupRequests.get(requestId) !== waiting || waiting.mirrored) return null
-    const sourceEntry = this.core.live.get(waiting.sessionId)?.thread.byId[waiting.entryId]
-    const done = sourceEntry?.kind === 'computer_setup' ? [...sourceEntry.done] : []
-    const entry: ComputerSetupEntry = {
-      kind: 'computer_setup',
-      id: this.core.nextId(mainLive),
+    return this.parts.requestCards.mirrorComputerSetupToBotMain(
+      mainSessionId,
       requestId,
       steps,
-      done,
-      outcome: null,
       workSessionId,
       workSessionTitle,
-      after: agentEntryBefore(mainLive.thread),
-    }
-    mainLive.setups.set(requestId, entry.id)
-    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
-    this.core.emit(mainLive, [{ op: 'entry.add', entry }])
-    const status = mainLive.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.core.update(mainLive, { status: 'awaiting_permission' })
-    }
-    this.core.touch(mainLive.id)
-    this.core.persist(mainLive)
-    if (this.core.live.has(workSessionId)) this.core.touch(workSessionId)
-    this.parts.activity.updateBadge()
-    this.deps.events.attention(
-      mainLive.id,
-      'permission',
-      this.core.titleOf(mainLive),
-      t('attention.computerSetup'),
-      { id: entry.id },
     )
-    return entry.id
   }
 
   /** Steps of a waiting setup were done: its card moves on to the next. */

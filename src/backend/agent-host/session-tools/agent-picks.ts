@@ -12,7 +12,6 @@ import {
   FULL_ACCESS_RANK,
   isRanked,
   modeLabel,
-  type ModeRank,
   modeRank,
   normalizeModeAlias,
   type RankedHarness,
@@ -29,10 +28,17 @@ import {
   type StartPick,
   unrankedModesOf,
 } from '../turns/started-options'
-import type { SessionToolsDeps } from './deps'
 import { invalid, SessionToolError } from './errors'
-import { toolAgentStatus } from './rules'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
+import type { SessionToolsDeps } from './types'
+import { toolAgentStatus } from './status'
+import {
+  type StandingTarget,
+  type Standing,
+  callingPlugin,
+  pluginStanding,
+  pastCeiling,
+} from './plugin-caller'
 
 export class AgentPicks {
   constructor(
@@ -44,9 +50,11 @@ export class AgentPicks {
       | 'hasRawOptions'
       | 'info'
       | 'inheritanceScope'
+      | 'isDirectUserTurn'
       | 'offersFullAccess'
       | 'optionsStale'
       | 'piPermissionModes'
+      | 'plugins'
       | 'readOptions'
       | 'startMode'
       | 'starterRank'
@@ -103,7 +111,7 @@ export class AgentPicks {
     return true
   }
 
-  private async agentModeOf(
+  async agentModeOf(
     agentId: AgentId,
     callerId: string,
   ): Promise<{ mode: string; fromSettings: boolean } | null> {
@@ -123,21 +131,39 @@ export class AgentPicks {
       return this.deps.inheritanceScope(caller.sessionId, target ?? { projectPath: caller.project })
     }
     const info = this.deps.info(caller.sessionId)
-    if (!info || info.startedBy !== null) return 'cross-scope'
-    // The user's top-level session passes its mode on across projects and hosts, Full access too.
-    return info.origin === undefined || info.origin === 'user' ? 'same-scope' : 'cross-scope'
+    if (!info) return 'cross-scope'
+    const isUserOrigin = info.origin === undefined || info.origin === 'user'
+    if (!isUserOrigin) return 'cross-scope'
+    // Top-level user sessions, and derived user sessions during a direct human user turn,
+    // pass their live mode ceiling on across projects and hosts, Full access too.
+    if (info.startedBy === null || this.deps.isDirectUserTurn?.(caller.sessionId) === true) {
+      return 'same-scope'
+    }
+    return 'cross-scope'
   }
 
-  private allowsFullAccess(agentId: AgentId): boolean {
+  /** How far a session the caller starts or switches may go. */
+  async standing(caller: Caller, agentId: AgentId, target?: StandingTarget): Promise<Standing> {
+    const pluginId = callingPlugin(caller)
+    if (pluginId !== null) {
+      const at = target ?? { projectPath: caller.project }
+      return pluginStanding(this.deps.plugins?.(), pluginId, agentId, at)
+    }
+    return {
+      starter: this.deps.starterRank(caller.sessionId),
+      scope: this.scopeOf(caller, target),
+    }
+  }
+
+  allowsFullAccess(agentId: AgentId): boolean {
     if (this.deps.offersFullAccess) return this.deps.offersFullAccess(agentId)
     return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
   }
 
   async modesOf(
     agentId: AgentId,
-    starter: ModeRank | null,
     caller: Caller,
-    scope: StartedScope,
+    { starter, scope }: Standing,
   ): Promise<{ id: string; name: string; description: string }[]> {
     const harness = harnessOf(agentId)
     if (!this.isRankedTarget(harness)) {
@@ -166,14 +192,19 @@ export class AgentPicks {
     caller: Caller,
     agentId: AgentId,
     wanted: string,
-    scope: StartedScope,
+    { starter, scope }: Standing,
   ): Promise<string> {
     const harness = harnessOf(agentId)
     if (!this.isRankedTarget(harness)) return ' That is narrower than asked.'
     const asked = modeRank(harness, wanted) ?? 1
     const reasons: string[] = []
-    const starter = this.deps.starterRank(caller.sessionId)
-    if (starter !== null && starter < asked) reasons.push('your own mode allows no wider')
+    if (starter !== null && starter < asked) {
+      reasons.push(
+        callingPlugin(caller) === null
+          ? 'your own mode allows no wider'
+          : `the mode ${pastCeiling(caller, starter)}`,
+      )
+    }
     const inherits = scope === 'same-scope'
     if (!inherits) {
       if (asked === FULL_ACCESS_RANK) {
@@ -207,8 +238,8 @@ export class AgentPicks {
   async resolveWantedMode(
     agentId: AgentId,
     value: string,
-    starter: ModeRank | null,
-    scope: StartedScope,
+    { starter, scope }: Standing,
+    caller: Caller,
   ): Promise<
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
@@ -247,7 +278,7 @@ export class AgentPicks {
       if (!unrankedModeAllowed(matched.id, ceiling)) {
         throw new SessionToolError(
           'not_allowed',
-          `${name} mode ${matched.id} exceeds your session's permission ceiling. ` +
+          `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
             'list_agents gives the modes you can choose.',
         )
       }

@@ -3,8 +3,13 @@
 
 import { join } from 'node:path'
 import { isSignInBrowserId, type BroughtSite } from '@shared/signins'
-import { JsonFileWriter, readJsonFile } from '../../../../common/node/json-file'
+import {
+  JsonFileWriter,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from '../../../../common/node/json-file'
 import type { Logger } from '../../../../common/node/log'
+import { holdUnread } from '../../../../common/node/unread-files'
 import { siteOf } from './sites'
 
 /** The most sites kept; the one brought longest ago goes first. */
@@ -43,11 +48,16 @@ export class BroughtStore {
   static async load(userDataPath: string, log: Logger): Promise<BroughtStore> {
     const path = join(userDataPath, 'state', 'brought-sign-ins.json')
     const read = await readJsonFile(path)
-    let sites: BroughtSite[] = []
-    if (read.kind === 'ok') sites = parseBrought(read.value)
+    const writer = new JsonFileWriter(path, log)
+    const store = new BroughtStore([], writer)
+    const take = (value: unknown): void => {
+      store.sites = parseBrought(value)
+    }
+    if (read.kind === 'ok') take(read.value)
     else if (read.kind === 'unreadable')
       log.warn(`Could not read brought-sign-ins.json: ${read.reason}`)
-    return new BroughtStore(sites, new JsonFileWriter(path, log))
+    else if (read.kind === 'failed') holdUnread(path, read.reason, { writer, log, take })
+    return store
   }
 
   list(): BroughtSite[] {
@@ -75,8 +85,8 @@ export class BroughtStore {
     this.save()
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {

@@ -7,6 +7,7 @@ import type { AgentDefinition } from '../catalog'
 // (`kiro-cli acp --login`) to a client that runs one, and refuses sessions until it is done.
 export const KIRO: AgentDefinition = {
   id: 'kiro',
+  modelApi: { unsupported: 'vendor-models-only' },
   name: 'Kiro CLI',
   registryId: 'kiro',
   launch: { kind: 'binary', command: 'kiro-cli', args: ['acp'] },
@@ -46,5 +47,4 @@ export const KIRO: AgentDefinition = {
     KIRO_TEST_DB_PATH: path.join(folder, 'data', 'data.sqlite3'),
   }),
   mcpConfig: { project: '.kiro/settings/mcp.json' },
-  limitsReason: 'not-yet-supported',
 }

@@ -1,13 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -27,6 +18,7 @@ import {
   Globe02Icon,
   Idea01Icon,
   Image01Icon,
+  LinkSquare02Icon,
   Note01Icon,
   PlayIcon,
   PlugSocketIcon,
@@ -40,9 +32,11 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
-  botChats,
-  botRequestChatSession,
+  botChatOfSession,
+  botRequestSourceChat,
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
   type BotMemoryProposal,
@@ -57,16 +51,23 @@ import {
   MEDIA_AUDIO_NAME,
   MEDIA_DOCUMENT_NAME,
   MEDIA_VIDEO_NAME,
-  OFFICE_PREVIEW_LIMIT,
   PPTX_TYPE,
   XLS_TYPE,
   XLSX_TYPE,
+  isTooLargeToShow,
   mediaGrantVersion,
   mediaKindOfName,
   type MediaGrant,
 } from '@shared/media'
 import type { MemoryEntry } from '@shared/memory'
+import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
+import {
+  resolveBotMemoryTotalCount,
+  shouldShowBotMemoryLoadMore,
+  shouldUseRemoteBotMemorySearch,
+} from '@shared/bot-memory-list'
 import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -76,11 +77,13 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DocumentFailure } from '@renderer/features/files/document-failure'
 import type { Picture } from '@renderer/features/files/file-preview'
+import { hostFilePath, openFileInDefaultApp, showFileInManager } from '@renderer/features/files'
+import { useLocalWslDistroForHost } from '@renderer/features/files'
 import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
 import { imageSurface } from '@renderer/features/session/media/surface'
-import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import { openHostSettingsRow } from '@renderer/stores/host-sections'
 import {
   EXTERNAL_MEMORY_PAGE_SIZE,
   EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
@@ -88,14 +91,15 @@ import {
 import {
   backendDisplayName,
   backendDotTone,
-  buildResetLayerProviders,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
   resolveLayerStatus,
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { copyText } from '@renderer/lib/copy-text'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -103,7 +107,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useMemoryChanges } from '@renderer/stores/memory'
+import { enqueueMemoryProvidersChange, useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openViewer } from '@renderer/stores/viewer'
 import { openSettings } from '@renderer/stores/view'
@@ -115,11 +119,12 @@ import {
   useBotMemoryStore,
 } from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
+import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
-const PdfStage = lazy(() => import('@renderer/features/files/pdf-viewer'))
-const WordStage = lazy(() => import('@renderer/features/files/word-viewer'))
-const SheetStage = lazy(() => import('@renderer/features/files/sheet-viewer'))
-const PptxStage = lazy(() => import('@renderer/features/files/pptx-viewer'))
+const PdfStage = lazyPart(() => import('@renderer/features/files/pdf-viewer'))
+const WordStage = lazyPart(() => import('@renderer/features/files/word-viewer'))
+const SheetStage = lazyPart(() => import('@renderer/features/files/sheet-viewer'))
+const PptxStage = lazyPart(() => import('@renderer/features/files/pptx-viewer'))
 
 type T = TFunction<'bots'>
 
@@ -165,18 +170,16 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
   const { t } = useTranslation('bots')
   const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   return useMemo(() => {
-    const chats = botChats(bot)
     return (sessionId: string | null): string | null => {
       if (!sessionId) return null
-      const chat = chats.find((item) => item.sessionId === sessionId)
+      const chat = botChatOfSession(bot, sessionId)
       if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
       const request = botRequests.find((item) => item.sessionId === sessionId)
       if (request) {
         if (request.source.kind === 'channel' && request.source.channelTitle) {
           return request.source.channelTitle
         }
-        const from = botRequestChatSession(bot, request)
-        const owner = chats.find((item) => item.sessionId === from)
+        const owner = botRequestSourceChat(bot, request)
         if (owner) {
           return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
         }
@@ -233,12 +236,16 @@ function ColumnSearch({
 export function BotMemorySection({
   bot,
   proposals,
+  offlineHost = null,
 }: {
   bot: BotView
   proposals: BotMemoryProposal[]
+  offlineHost?: string | null
 }) {
   const { t } = useTranslation(['bots', 'settings'])
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
+  const { canAccessHost, canMutateHost } = memoryAccess
   const answer = useBotsStore((s) => s.answerMemoryProposal)
   const memoryChanges = useMemoryChanges(home)
   const chatName = useChatNameOf(bot)
@@ -249,13 +256,19 @@ export function BotMemorySection({
   const providers = hostOverview?.providers ?? { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
   const isExternal = botStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID
   const isReady = botStatus.state === 'ready'
-  const canWrite = isReady && (botStatus.capabilities?.write ?? true)
-  const hasSemantic = isReady && Boolean(botStatus.capabilities?.semanticSearch)
+  const canWrite = canMutateHost && isReady && (botStatus.capabilities?.write ?? true)
+  const hasSemantic = canAccessHost && isReady && Boolean(botStatus.capabilities?.semanticSearch)
   const providerName = backendDisplayName(
     botStatus.backendId,
     backends,
     t('settings:memory.providers.builtinOption'),
   )
+  const offlineTitle = offlineHost
+    ? t('state.offlineTitle', { host: offlineHost })
+    : t('profile.offline')
+  const offlineBody = offlineHost
+    ? t('state.offlineBody', { host: offlineHost, name: bot.name })
+    : t('manage.homeOffline')
 
   // Persistent SWR cache avoids empty flashes when switching between Tasks / Memory / Files.
   const entries = useBotMemoryStore((s) => s.entries[bot.id])
@@ -275,10 +288,12 @@ export function BotMemorySection({
   const searchSeqRef = useRef(0)
 
   useEffect(() => {
+    if (!canAccessHost) return
     void refreshBotMemoryOverview(home).catch(() => {})
-  }, [home, memoryChanges])
+  }, [canAccessHost, home, memoryChanges])
 
   useEffect(() => {
+    if (!canAccessHost) return
     if (isExternal && !isReady) return
     void refreshBotMemory(bot.id, { home }).catch(() => {
       if (useBotMemoryStore.getState().entries[bot.id] === undefined) {
@@ -287,30 +302,48 @@ export function BotMemorySection({
         }))
       }
     })
-  }, [bot.id, home, memoryChanges, isExternal, isReady])
+  }, [bot.id, canAccessHost, home, memoryChanges, isExternal, isReady])
 
   const trimmedQuery = query.trim()
+  const handleQueryChange = useCallback((next: string) => {
+    setQuery(next)
+    if (next.trim() === '') {
+      setDebouncedQuery('')
+    }
+  }, [])
+  const useRemoteSearch = shouldUseRemoteBotMemorySearch({
+    canAccessHost,
+    isReady,
+    isExternal,
+    hasMore: Boolean(pageMeta?.hasMore),
+    loadedCount: entries?.length ?? 0,
+    total: pageMeta?.total,
+  })
   useEffect(() => {
-    if (!isExternal || !isReady) return
-    if (trimmedQuery === debouncedQuery) return
+    if (!useRemoteSearch) return
+    if (trimmedQuery === debouncedQuery || trimmedQuery === '') return
     const timer = window.setTimeout(
       () => setDebouncedQuery(trimmedQuery),
       EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
     )
     return () => window.clearTimeout(timer)
-  }, [trimmedQuery, debouncedQuery, isExternal, isReady])
+  }, [trimmedQuery, debouncedQuery, useRemoteSearch])
 
+  const effectiveRemoteQuery = trimmedQuery === '' ? '' : debouncedQuery
+  const pendingDebounce = useRemoteSearch && trimmedQuery !== '' && trimmedQuery !== debouncedQuery
   const searchKey =
-    isExternal && isReady && debouncedQuery !== ''
-      ? `${bot.id}\n${memoryChanges}\n${debouncedQuery}`
+    useRemoteSearch && effectiveRemoteQuery !== ''
+      ? `${bot.id}\n${memoryChanges}\n${effectiveRemoteQuery}`
       : null
 
   useEffect(() => {
     if (searchKey === null) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
     const seq = ++searchSeqRef.current
-    host('memory.query', {
+    hostAt(liveAccess.homeHostId, 'memory.query', {
       scope: { layer: 'bot', botId: bot.id },
-      query: debouncedQuery,
+      query: effectiveRemoteQuery,
       offset: 0,
       limit: EXTERNAL_MEMORY_PAGE_SIZE,
     }).then(
@@ -337,7 +370,7 @@ export function BotMemorySection({
     return () => {
       searchSeqRef.current += 1
     }
-  }, [bot.id, debouncedQuery, searchKey])
+  }, [bot.id, effectiveRemoteQuery, offlineHost, searchKey])
 
   const sorted = useMemo(
     () =>
@@ -346,10 +379,10 @@ export function BotMemorySection({
   )
   const activeSearchResult =
     searchKey !== null && searchResult?.key === searchKey ? searchResult : null
-  const searching = searchKey !== null && activeSearchResult === null
+  const searching = pendingDebounce || (searchKey !== null && activeSearchResult === null)
   const shown = useMemo(() => {
-    if (isExternal) {
-      if (debouncedQuery !== '') return activeSearchResult?.items ?? []
+    if (useRemoteSearch) {
+      if (trimmedQuery !== '') return activeSearchResult?.items ?? []
       return sorted
     }
     const q = trimmedQuery.toLowerCase()
@@ -357,23 +390,29 @@ export function BotMemorySection({
     return sorted.filter((entry) =>
       [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
     )
-  }, [isExternal, debouncedQuery, activeSearchResult, sorted, trimmedQuery])
+  }, [useRemoteSearch, activeSearchResult, sorted, trimmedQuery])
 
-  const activeHasMore = isExternal
-    ? debouncedQuery !== ''
-      ? Boolean(activeSearchResult?.hasMore)
-      : Boolean(pageMeta?.hasMore)
-    : false
+  const activeHasMore = shouldShowBotMemoryLoadMore({
+    canAccessHost,
+    isReady,
+    hasQuery: trimmedQuery !== '',
+    useRemoteSearch,
+    searching,
+    listHasMore: Boolean(pageMeta?.hasMore),
+    searchHasMore: Boolean(activeSearchResult?.hasMore),
+  })
 
   const handleLoadMore = async () => {
     if (loadingMore || !activeHasMore) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
     setLoadingMore(true)
     try {
       if (searchKey !== null) {
         const currentItems = activeSearchResult?.items ?? []
-        const page = await host('memory.query', {
+        const page = await hostAt(liveAccess.homeHostId, 'memory.query', {
           scope: { layer: 'bot', botId: bot.id },
-          query: debouncedQuery,
+          query: effectiveRemoteQuery,
           offset: currentItems.length,
           limit: EXTERNAL_MEMORY_PAGE_SIZE,
         })
@@ -389,7 +428,7 @@ export function BotMemorySection({
           }
         })
       } else {
-        await loadMoreBotMemory(bot.id)
+        await loadMoreBotMemory(bot.id, liveAccess.homeHostId)
       }
     } catch (caught) {
       toast(memoryErrorText(caught), undefined, { tone: 'warning' })
@@ -400,11 +439,19 @@ export function BotMemorySection({
 
   const switchBotLayerToBuiltin = async () => {
     if (resetting) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canMutateHost) return
     setResetting(true)
     try {
-      const next = buildResetLayerProviders(providers, 'bot', backends)
-      await hostAt(home, 'memory.setProviders', next)
-      await refreshBotMemoryOverview(home)
+      const result = await switchBotLayerToBuiltinOnHost({
+        access: liveAccess,
+        providers,
+        backends,
+        enqueueChange: enqueueMemoryProvidersChange,
+        setProviders: (hostId, update) => hostAt(hostId, 'memory.setProviders', update),
+        refreshOverview: refreshBotMemoryOverview,
+      })
+      if (!result.executed) return
       toast(
         t('settings:memory.degraded.switchedBuiltinToast', {
           layer: t('settings:memory.providers.layerShort.bot'),
@@ -420,17 +467,26 @@ export function BotMemorySection({
   }
 
   const reload = async () => {
-    await refreshBotMemory(bot.id, { home, force: true }).catch(() => entries ?? [])
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
+    await refreshBotMemory(bot.id, { home: liveAccess.homeHostId, force: true }).catch(
+      () => entries ?? [],
+    )
     await useBotsStore
       .getState()
-      .load(home)
+      .load(liveAccess.homeHostId)
       .catch(() => {})
   }
 
   const decide = async (proposal: BotMemoryProposal, decision: 'remember' | 'skip') => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canMutateHost) return
     setBusy(proposal.entryId)
     try {
-      await answer(bot.id, proposal, decision)
+      const result = await guardBotMemoryMutation(liveAccess, () =>
+        answer(bot.id, proposal, decision),
+      )
+      if (!result.executed) return
       if (decision === 'remember') await reload()
     } catch (error) {
       toast(memoryErrorText(error), undefined, { tone: 'warning' })
@@ -440,6 +496,9 @@ export function BotMemorySection({
   }
 
   const openCreateDoc = () => {
+    if (!canWrite) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canMutateHost) return
     openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'chat' })
   }
 
@@ -448,10 +507,30 @@ export function BotMemorySection({
   }
 
   const openSourceTarget = () => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
     if (botStatus.state === 'missing') {
-      openHostSettingsRow(home, 'memory', null, 'providers')
+      openHostSettingsRow(liveAccess.homeHostId, 'memory', null, 'providers')
     } else {
-      openMemoryBackendPlugin(botStatus.backendId, home, {
+      openMemoryBackendPlugin(botStatus.backendId, liveAccess.homeHostId, {
+        setup: botStatus.state === 'needs_setup',
+      })
+    }
+  }
+
+  const openProviderSettings = () => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
+    openHostSettingsRow(liveAccess.homeHostId, 'memory', null, 'providers')
+  }
+
+  const openDegradedPluginAction = () => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
+    if (botStatus.state === 'missing') {
+      openMemoryPluginsInMarketplace(liveAccess.homeHostId)
+    } else {
+      openMemoryBackendPlugin(botStatus.backendId, liveAccess.homeHostId, {
         setup: botStatus.state === 'needs_setup',
       })
     }
@@ -459,7 +538,11 @@ export function BotMemorySection({
 
   const loaded = entries !== undefined
   const isEmpty = loaded && entries.length === 0 && proposals.length === 0 && trimmedQuery === ''
-  const totalCount = isExternal && pageMeta?.total !== undefined ? pageMeta.total : sorted.length
+  const showOfflineEmpty = !canAccessHost && !loaded && proposals.length === 0
+  const totalCount = resolveBotMemoryTotalCount({
+    total: pageMeta?.total,
+    loadedCount: sorted.length,
+  })
 
   const degradedTitleKey =
     botStatus.state === 'needs_setup'
@@ -484,8 +567,20 @@ export function BotMemorySection({
         <div className="kbp-mem-source">
           <Badge
             variant="outline"
-            className="max-w-full min-w-0 cursor-pointer gap-1.25 font-medium text-secondary hover:border-strong hover:bg-hover hover:text-primary"
-            render={<button type="button" title={providerName} onClick={openSourceTarget} />}
+            className={cn(
+              'max-w-full min-w-0 gap-1.25 font-medium text-secondary',
+              canAccessHost
+                ? 'cursor-pointer hover:border-strong hover:bg-hover hover:text-primary'
+                : 'cursor-not-allowed opacity-60',
+            )}
+            render={
+              <button
+                type="button"
+                title={providerName}
+                disabled={!canAccessHost}
+                onClick={openSourceTarget}
+              />
+            }
           >
             <span className="ks-dot" data-tone={backendDotTone(botStatus.state)} aria-hidden />
             <span className="truncate">{providerName}</span>
@@ -494,7 +589,8 @@ export function BotMemorySection({
           <button
             type="button"
             className="kbp-mem-source__link"
-            onClick={() => openHostSettingsRow(home, 'memory', null, 'providers')}
+            disabled={!canAccessHost}
+            onClick={openProviderSettings}
           >
             {t('memory.providerSettings')}
           </button>
@@ -513,17 +609,13 @@ export function BotMemorySection({
           {botStatus.state === 'error' && botStatus.error && (
             <span className="kbp-empty-card__detail">{botStatus.error}</span>
           )}
+          {!canMutateHost && <span className="kbp-empty-card__detail">{offlineTitle}</span>}
           <div className="kbp-empty-card__acts">
             <Button
               type="button"
               size="sm"
-              onClick={() =>
-                botStatus.state === 'missing'
-                  ? openMemoryPluginsInMarketplace(home)
-                  : openMemoryBackendPlugin(botStatus.backendId, home, {
-                      setup: botStatus.state === 'needs_setup',
-                    })
-              }
+              disabled={!canAccessHost}
+              onClick={openDegradedPluginAction}
             >
               {botStatus.state === 'missing'
                 ? t('settings:memory.providers.browsePlugins')
@@ -533,18 +625,24 @@ export function BotMemorySection({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={resetting}
+              disabled={resetting || !canMutateHost}
               onClick={() => void switchBotLayerToBuiltin()}
             >
               {t('settings:memory.degraded.switchToBuiltin')}
             </Button>
           </div>
         </div>
+      ) : showOfflineEmpty ? (
+        <div className="kbp-empty-card" role="status">
+          <Glyph icon={Idea01Icon} size={18} className="kbp-empty-card__muted" />
+          <b>{offlineTitle}</b>
+          <span>{offlineBody}</span>
+        </div>
       ) : (
         <>
           <ColumnSearch
             value={query}
-            onChange={setQuery}
+            onChange={handleQueryChange}
             placeholder={
               hasSemantic
                 ? t('memory.semanticSearchPlaceholder', { name: bot.name })
@@ -588,7 +686,7 @@ export function BotMemorySection({
                           type="button"
                           variant="ghost"
                           size="xs"
-                          disabled={busy === proposal.entryId}
+                          disabled={busy === proposal.entryId || !canMutateHost}
                           onClick={() => void decide(proposal, 'skip')}
                         >
                           {t('memory.skip')}
@@ -641,7 +739,12 @@ export function BotMemorySection({
               {!searching && !activeSearchResult?.error && shown.length === 0 && trimmedQuery && (
                 <div className="kbp-none-v">
                   <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleQueryChange('')}
+                  >
                     {t('memory.clearSearch')}
                   </Button>
                 </div>
@@ -1132,7 +1235,7 @@ function SpaceDocumentPreview({
   }
   return (
     <div className="kbs-preview__doc-stage">
-      <Suspense
+      <PartBoundary
         fallback={
           <div className="kbs-preview__state">
             <Spinner className="size-4" />
@@ -1143,7 +1246,7 @@ function SpaceDocumentPreview({
         {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
         {kind === 'sheet' && <SheetStage {...stage} />}
         {kind === 'slides' && <PptxStage {...stage} />}
-      </Suspense>
+      </PartBoundary>
     </div>
   )
 }
@@ -1152,25 +1255,35 @@ function SpaceDocumentPreview({
 export function BotSpacePreview({
   bot,
   entry,
+  root,
+  sessionId,
   currentFolder,
   onBack,
 }: {
   bot: BotView
   entry: BotWorkspaceEntry
+  /** Authorized external root (e.g. Bot-granted project or folder) when previewing outside Bot workspace. */
+  root?: string
+  /** Optional Bot session ID authorizing reads from `root`. */
+  sessionId?: string
   currentFolder: string | null
   onBack: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'files'])
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const listSpace = useBotsStore((s) => s.listSpace)
   const spaceList = useSpaceStore((s) => s.lists[bot.id])
-  const canReveal = !isWeb && home === null
+  const externalHost = root ? hostOfPath(root) : home
+  const wslDistro = useLocalWslDistroForHost(externalHost)
+  const canReveal = !isWeb && (externalHost === null || wslDistro !== null)
+  const canDownload = !root || isWeb || externalHost !== null
+  const previewKey = root ? `${root}\0${entry.path}` : entry.path
   const now = useNow()
   const [reloadSeq, setReloadSeq] = useState(0)
   const [preview, setPreview] = useState<{
-    path: string
+    key: string
     data: BotWorkspaceFileContent | null
     error: string | null
   } | null>(null)
@@ -1197,35 +1310,142 @@ export function BotSpacePreview({
     let stale = false
     const path = entry.path
     const load = async () => {
-      let data = await readWorkspaceFile(bot.id, path)
-      // Legacy remote hosts that do not attach `media` / `workspacePath` to `bots.workspaceRead`
-      // can still authorize media previews through `files.read` on the Bot's workspace root.
-      const maybeMedia =
-        mediaKindOfName(entry.name) !== null || MEDIA_DOCUMENT_NAME.test(entry.name)
-      if (data.binary && !data.media && data.workspacePath === undefined && maybeMedia) {
-        const displayPath = useSpaceStore.getState().lists[bot.id]?.displayPath
-        if (displayPath) {
-          const fallback = await hostAt(home, 'files.read', {
-            projectPath: displayPath,
-            path,
-          }).catch(() => null)
-          if (fallback && fallback.kind === 'media') {
-            data = { ...data, workspacePath: displayPath, media: fallback.grant }
+      let data: BotWorkspaceFileContent
+      if (root) {
+        const content = await host('files.read', {
+          projectPath: root,
+          path,
+          ...(sessionId ? { sessionId } : {}),
+        })
+        const rootDisplay = hostPath(root)
+        if (content.kind === 'text') {
+          data = {
+            path: content.path,
+            content: content.text,
+            truncated: false,
+            size: content.size,
+            binary: false,
+            workspacePath: rootDisplay,
+          }
+        } else if (content.kind === 'media') {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: false,
+            size: content.grant.size,
+            binary: true,
+            workspacePath: rootDisplay,
+            media: content.grant,
+          }
+        } else if (content.kind === 'too-large') {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: true,
+            size: content.size,
+            binary: true,
+            workspacePath: rootDisplay,
+          }
+        } else {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: false,
+            size: content.size,
+            binary: true,
+            workspacePath: rootDisplay,
+          }
+        }
+      } else {
+        data = await readWorkspaceFile(bot.id, path)
+        // Legacy remote hosts that do not attach `media` / `workspacePath` to `bots.workspaceRead`
+        // can still authorize media previews through `files.read` on the Bot's workspace root.
+        const maybeMedia =
+          mediaKindOfName(entry.name) !== null || MEDIA_DOCUMENT_NAME.test(entry.name)
+        if (data.binary && !data.media && data.workspacePath === undefined && maybeMedia) {
+          const displayPath = useSpaceStore.getState().lists[bot.id]?.displayPath
+          if (displayPath) {
+            const fallback = await hostAt(home, 'files.read', {
+              projectPath: displayPath,
+              path,
+            }).catch(() => null)
+            if (fallback && fallback.kind === 'media') {
+              data = { ...data, workspacePath: displayPath, media: fallback.grant }
+            }
           }
         }
       }
-      if (!stale) setPreview({ path, data, error: null })
+      if (!stale) setPreview({ key: previewKey, data, error: null })
     }
     load().catch((error: unknown) => {
-      if (!stale) setPreview({ path, data: null, error: errorMessage(error) })
+      if (!stale) setPreview({ key: previewKey, data: null, error: errorMessage(error) })
     })
     return () => {
       stale = true
     }
-  }, [bot.id, entry.name, entry.path, home, readWorkspaceFile, reloadSeq])
+  }, [
+    bot.id,
+    entry.name,
+    entry.path,
+    home,
+    previewKey,
+    readWorkspaceFile,
+    reloadSeq,
+    root,
+    sessionId,
+  ])
+
+  const resolveLocalPaths = (
+    targetRel: string,
+    workspaceRoot?: string | null,
+  ): { file: string; withinRoot: string } | null => {
+    if (!canReveal) return null
+    if (root) {
+      const hostTarget = hostFilePath(root, targetRel)
+      const hostRoot = hostPath(root)
+      if (externalHost === null) return { file: hostTarget, withinRoot: hostRoot }
+      if (!wslDistro) return null
+      const file = mapWslPathToWindows(hostTarget, wslDistro)
+      const withinRoot = mapWslPathToWindows(hostRoot, wslDistro)
+      return file && withinRoot ? { file, withinRoot } : null
+    }
+    const baseRoot = workspaceRoot ?? spaceList?.displayPath ?? null
+    if (!baseRoot) return null
+    const hostTarget = hostFilePath(baseRoot, targetRel)
+    if (externalHost === null) return { file: hostTarget, withinRoot: baseRoot }
+    if (!wslDistro) return null
+    const file = mapWslPathToWindows(hostTarget, wslDistro)
+    const withinRoot = mapWslPathToWindows(baseRoot, wslDistro)
+    return file && withinRoot ? { file, withinRoot } : null
+  }
 
   const reveal = (path?: string) => {
     if (!canReveal) return
+    const targetRel = path ?? entry.path
+    if (root) {
+      const resolved = resolveLocalPaths(targetRel)
+      if (!resolved) return
+      showFileInManager(resolved.file, {
+        projectPath: root,
+        relativePath: targetRel,
+        ...(sessionId ? { sessionId } : {}),
+      })
+      return
+    }
+    if (externalHost !== null && wslDistro) {
+      const resolved = resolveLocalPaths(
+        targetRel,
+        preview?.key === previewKey ? preview.data?.workspacePath : null,
+      )
+      if (!resolved) {
+        toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+        return
+      }
+      void window.kettu.shell
+        .showItem(resolved.file, resolved.withinRoot)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(bot.id, path)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
@@ -1233,24 +1453,42 @@ export function BotSpacePreview({
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
 
-  const copyContent = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-      toast(t('space.previewCopied'))
-    } catch {
-      toast(t('memory.copyFailed'), undefined, { tone: 'warning' })
+  const openWithDefault = () => {
+    const resolved = resolveLocalPaths(
+      entry.path,
+      preview?.key === previewKey ? preview.data?.workspacePath : null,
+    )
+    if (!resolved) return
+    if (root) {
+      openFileInDefaultApp(resolved.file, {
+        projectPath: root,
+        relativePath: entry.path,
+        ...(sessionId ? { sessionId } : {}),
+      })
+      return
     }
+    void window.kettu.shell
+      .openFile(resolved.file, resolved.withinRoot)
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
 
-  const matched = preview?.path === entry.path ? preview : null
+  const copyContent = async (text: string) => {
+    if (!(await copyText(text))) {
+      toast(t('memory.copyFailed'), undefined, { tone: 'warning' })
+      return
+    }
+    setCopied(true)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    toast(t('space.previewCopied'))
+  }
+
+  const matched = preview?.key === previewKey ? preview : null
   const data = matched?.data ?? null
   const loading = matched === null
   const loadError = matched?.error ?? null
   const media = data?.media ?? null
-  const mediaKey = media ? `${entry.path}\0${mediaGrantVersion(media)}` : ''
+  const mediaKey = media ? `${previewKey}\0${mediaGrantVersion(media)}` : ''
   const activeMediaState =
     mediaState.key === mediaKey
       ? mediaState
@@ -1263,17 +1501,19 @@ export function BotSpacePreview({
         }
 
   const downloadFile = async () => {
-    if (downloading) return
+    if (downloading || !canDownload) return
     setDownloading(true)
     try {
-      if (!isWeb && home === null) {
+      if (!root && !isWeb && home === null) {
         const saved = await window.kettu.dialogs.saveBotFile(bot.id, entry.path)
         if (saved) toast(t('space.previewSaved'))
         return
       }
-      const transferHostId = home ?? useWebHostStore.getState().host?.id ?? 'web'
-      let workspacePath: string | undefined = data?.workspacePath ?? spaceList?.displayPath
-      if (!workspacePath) {
+      const transferHostId = externalHost ?? useWebHostStore.getState().host?.id ?? 'web'
+      let workspacePath: string | undefined = root
+        ? hostPath(root)
+        : (data?.workspacePath ?? spaceList?.displayPath)
+      if (!workspacePath && !root) {
         const listed = await listSpace(bot.id).catch(() => null)
         workspacePath = listed?.displayPath
       }
@@ -1366,7 +1606,7 @@ export function BotSpacePreview({
       projectPath: null,
       draft: null,
       item: {
-        key: `bot-space:${bot.id}:${entry.path}`,
+        key: `bot-space:${bot.id}:${previewKey}`,
         source: { kind: 'grant', grant: media },
         name: entry.name,
         alt: entry.name,
@@ -1379,10 +1619,7 @@ export function BotSpacePreview({
   const isMarkdown = MARKDOWN.test(entry.name)
   const canCopy = !!data && !data.binary && data.content.length > 0
   const docKind = media?.kind === 'document' ? spaceDocumentKind(media.mimeType) : null
-  const mediaTooLarge =
-    media !== null &&
-    (media.tooLarge === true ||
-      (docKind !== null && docKind !== 'pdf' && media.size > OFFICE_PREVIEW_LIMIT))
+  const mediaTooLarge = media !== null && isTooLargeToShow(media)
   const isDocStage =
     !loading && !loadError && docKind !== null && !mediaTooLarge && !activeMediaState.failure
   const downloadLabel = isWeb || home !== null ? t('space.download') : t('space.saveAs')
@@ -1416,12 +1653,28 @@ export function BotSpacePreview({
     })
   }
 
+  const canOpenDefault = resolveLocalPaths(entry.path, data?.workspacePath ?? null) !== null
+
   const renderFallbackActions = () => (
     <div className="kbs-preview__state-acts">
-      <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
-        <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
-        <span>{downloading ? t('space.downloading') : downloadLabel}</span>
-      </Button>
+      {canOpenDefault && (
+        <Button type="button" size="sm" onClick={openWithDefault}>
+          <Glyph icon={LinkSquare02Icon} size={14} data-icon="inline-start" />
+          <span>{t('files:preview.openWithDefault')}</span>
+        </Button>
+      )}
+      {canDownload && (
+        <Button
+          type="button"
+          size="sm"
+          variant={canOpenDefault ? 'ghost' : 'default'}
+          disabled={downloading}
+          onClick={() => void downloadFile()}
+        >
+          <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
+          <span>{downloading ? t('space.downloading') : downloadLabel}</span>
+        </Button>
+      )}
       {canReveal && (
         <Button type="button" variant="ghost" size="sm" onClick={() => reveal(entry.path)}>
           <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
@@ -1489,23 +1742,43 @@ export function BotSpacePreview({
                   </TooltipContent>
                 </Tooltip>
               )}
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={downloadLabel}
-                      disabled={downloading}
-                      onClick={() => void downloadFile()}
-                    />
-                  }
-                >
-                  <Glyph icon={Download01Icon} size={14} />
-                </TooltipTrigger>
-                <TooltipContent>{downloadLabel}</TooltipContent>
-              </Tooltip>
+              {canDownload && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={downloadLabel}
+                        disabled={downloading}
+                        onClick={() => void downloadFile()}
+                      />
+                    }
+                  >
+                    <Glyph icon={Download01Icon} size={14} />
+                  </TooltipTrigger>
+                  <TooltipContent>{downloadLabel}</TooltipContent>
+                </Tooltip>
+              )}
+              {canOpenDefault && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('files:preview.openWithDefault')}
+                        onClick={openWithDefault}
+                      />
+                    }
+                  >
+                    <Glyph icon={LinkSquare02Icon} size={14} />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('files:preview.openWithDefault')}</TooltipContent>
+                </Tooltip>
+              )}
               {canReveal && (
                 <Tooltip>
                   <TooltipTrigger
@@ -1597,7 +1870,7 @@ export function BotSpacePreview({
                   <button
                     ref={mediaBoxRef}
                     type="button"
-                    data-viewer-key={`bot-space:${bot.id}:${entry.path}`}
+                    data-viewer-key={`bot-space:${bot.id}:${previewKey}`}
                     className={cn(
                       'kbs-preview__image-btn',
                       imageSurface({ path: entry.path, mimeType: media.mimeType }) === 'canvas'
@@ -1672,7 +1945,7 @@ export function BotSpacePreview({
                 <SpaceDocumentPreview
                   key={mediaKey}
                   botId={bot.id}
-                  path={entry.path}
+                  path={previewKey}
                   name={entry.name}
                   grant={media}
                   onPages={setDocPages}
@@ -1726,12 +1999,32 @@ export function BotSpaceFooter({
   const home = useBotsStore((s) => s.homes?.[botId] ?? null)
   const list = useSpaceStore((s) => s.lists[botId])
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
-  const canReveal = !isWeb && home === null
+  const listSpace = useBotsStore((s) => s.listSpace)
+  const wslDistro = useLocalWslDistroForHost(home)
+  const canReveal = !isWeb && (home === null || wslDistro !== null)
   const totalCount =
     (list?.notes.length ?? 0) + (list?.inbox.length ?? 0) + (list?.temp.length ?? 0)
 
   const reveal = () => {
     if (!canReveal) return
+    if (home !== null && wslDistro) {
+      void (async () => {
+        const displayPath = list?.displayPath ?? (await listSpace(botId)).displayPath
+        if (!displayPath) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        const rawTarget = currentFolder ? hostFilePath(displayPath, currentFolder) : displayPath
+        const mappedTarget = mapWslPathToWindows(rawTarget, wslDistro)
+        const mappedRoot = mapWslPathToWindows(displayPath, wslDistro)
+        if (!mappedTarget || !mappedRoot) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        await window.kettu.shell.showItem(mappedTarget, mappedRoot)
+      })().catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(botId, currentFolder ?? undefined)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })

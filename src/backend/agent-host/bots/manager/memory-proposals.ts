@@ -4,15 +4,13 @@ import type { BotMemoryProposal } from '@shared/bots'
 import { HostError, notFound } from '../../errors'
 import { t } from '../../i18n'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-import { WatchedMap } from './watched'
-import type { BotRuntimeState } from '../storage'
-import { byKey } from './helpers'
+import { WatchedMap } from '../manager-state'
+import type { BotManagerDeps } from '../manager-deps'
 
 export class BotMemoryProposals {
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
-  private readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
+  readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
 
@@ -97,20 +95,6 @@ export class BotMemoryProposals {
       botId,
       proposals: [...(this.memoryProposals.get(botId) ?? [])],
     })
-  }
-
-  /** Takes back the proposals the runtime file kept. */
-  restoreRuntime(runtime: BotRuntimeState): void {
-    this.memoryProposals.clear()
-    for (const [botId, proposals] of Object.entries(runtime.memoryProposals)) {
-      if (this.core.bots.has(botId) && proposals.length > 0)
-        this.memoryProposals.set(botId, proposals)
-    }
-  }
-
-  /** The proposals the runtime file keeps. */
-  runtimeState(): Pick<BotRuntimeState, 'memoryProposals'> {
-    return { memoryProposals: byKey(this.memoryProposals, (items) => [...items]) }
   }
 
   forgetBot(botId: string): void {

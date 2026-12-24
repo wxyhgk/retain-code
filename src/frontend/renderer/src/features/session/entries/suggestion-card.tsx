@@ -28,9 +28,9 @@ import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import { isSpeedOption } from '@shared/speed-option'
 import {
-  explicitFastFromValues,
   fallbackFastOptionId,
-  fastValueFromConfig,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import {
   CODEX_COLLABORATION_OPTION_ID,
@@ -87,7 +87,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { count, runningFor } from '@renderer/lib/format'
-import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
+import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   optionsOn,
@@ -110,8 +110,11 @@ import {
   keepWorktreeSettings,
   useWorktreeChoice,
 } from '@renderer/stores/worktree-choice'
+import { readWorktreeSettings } from '@renderer/stores/worktree-settings'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
 import {
@@ -386,10 +389,10 @@ function resolveLockedPick(params: {
       : typeof levelOpt?.value === 'string'
         ? levelOpt.value
         : null
-  const fast = isProviderModel
-    ? undefined
+  const speed = isProviderModel
+    ? {}
     : entry
-      ? fastValueFromConfig(
+      ? stepSpeedFromConfig(
           startConfig(
             entry,
             modelValue !== null && values[modelId] !== modelValue
@@ -397,13 +400,15 @@ function resolveLockedPick(params: {
               : values,
           ),
         )
-      : (explicitFastFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))) ??
-        (liveConfig ? fastValueFromConfig(liveConfig) : undefined))
+      : {
+          ...(liveConfig ? stepSpeedFromConfig(liveConfig) : {}),
+          ...stepSpeedFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))),
+        }
   return {
     agentId,
     model: modelValue,
     effort: effortValue,
-    ...(fast !== undefined ? { fast } : {}),
+    ...speed,
   }
 }
 
@@ -512,7 +517,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   useEffect(() => {
     if (save || !multiRepo || !ownerProjectPath || away) return
     let live = true
-    host('projects.worktreeSettings', { path: ownerProjectPath })
+    readWorktreeSettings(ownerProjectPath)
       .then((settings) => {
         if (!live) return
         keepWorktreeSettings(ownerProjectPath, settings)
@@ -592,7 +597,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   useEffect(() => {
     if (!signs) return
     const store = scope.useMarketplaceStore.getState()
-    if (store.connections === null) void store.loadConnections()
+    if (!store.connectionsLoaded) void store.loadConnections()
   }, [signs, scope])
 
   const answerWith = async (
@@ -1008,7 +1013,7 @@ function Facts({
           <Glyph icon={SlidersHorizontalIcon} size={11} className="shrink-0" />
           <span>{t('newSession.workflow.executionSettings')}</span>
           {customCount > 0 && (
-            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[calc(10px*var(--ui-scale))] tabular-nums">
               {customCount}
             </span>
           )}
@@ -1331,6 +1336,7 @@ function StepModelPicker({
   onChange: (next: StepModelSelection) => void
   disabled: boolean
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { hostId } = useHostScope()
   const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
@@ -1350,7 +1356,11 @@ function StepModelPicker({
       names.effort ??
       optionChoiceName(live, 'thought_level', lockedPick.effort) ??
       lockedPick.effort
-    return [agentName(lockedPick.agentId, hostId), modelLabel, effortLabel]
+    return [
+      agentName(lockedPick.agentId, hostId),
+      modelLabel,
+      lockedPick.effort && levelName(lockedPick.effort, effortLabel),
+    ]
       .filter(Boolean)
       .join(' · ')
   })()
@@ -1536,6 +1546,15 @@ function StepModelPicker({
                 }
               />
             </div>
+            <StepSpeedNote
+              pick={resolveLockedPick({
+                ...value,
+                entry: value.agentId
+                  ? optionsOn(useAgentOptionsStore.getState(), hostId)[value.agentId]
+                  : undefined,
+              })}
+              taskHostId={hostId}
+            />
             {value.agentId !== null && (
               <input
                 type="text"
@@ -1966,7 +1985,7 @@ function FileDialog({
   }, [open, text, hostId, card.id])
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="wide" showCloseButton>
         <DialogHeader>
           <DialogTitle>{nameOf(card.workflow, i18n.language)}</DialogTitle>
         </DialogHeader>

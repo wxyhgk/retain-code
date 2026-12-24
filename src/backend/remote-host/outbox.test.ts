@@ -185,6 +185,46 @@ describe('Outbox 送达计时与前方队列字节统计', () => {
     expect(timings[0]!.merged).toBe(2)
   })
 
+  it('names the epoch of the patches it merges, and never merges two epochs', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    const patches = (seq: number, epoch: string, text: string) => ({
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 's-1',
+          seq,
+          epoch,
+          patches: [{ op: 'entry.appendText', id: 'e1', text }],
+        },
+      },
+    })
+    void outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+    void outbox.push({ kind: 'json', value: patches(1, 'old', 'a') })
+    void outbox.push({ kind: 'json', value: patches(2, 'old', 'b') })
+    void outbox.push({ kind: 'json', value: patches(3, 'new', 'c') })
+    for (let i = 0; i < 3; i++) {
+      conn.sent[i]!.resolve()
+      await Promise.resolve()
+      outbox.ack(i + 1)
+    }
+    const batches = conn.sent.slice(1).map(({ message }) => {
+      if (message.kind !== 'json') throw new Error('Not JSON')
+      return (message.value as ReturnType<typeof patches>).event.batch
+    })
+    expect(batches).toMatchObject([
+      { from: 1, seq: 2, epoch: 'old', patches: [{ text: 'ab' }] },
+      { seq: 3, epoch: 'new', patches: [{ text: 'c' }] },
+    ])
+  })
+
   it('无 ack 模式下同样记录前方缓冲字节与写出耗时', async () => {
     let clock = 3000
     const timings: OutboxWriteTiming[] = []
@@ -353,6 +393,48 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     outbox.ack(1)
     expect(conn.sent).toHaveLength(2)
     expect(conn.sent[1]!.message).toEqual({ kind: 'json', value: { type: 'resync' } })
+  })
+
+  it('checks the byte limit after merging patches, and asks for one resync', async () => {
+    const conn = fakeConnection(0)
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1, queued: 100, queuedBytes: 2000, mergedBytes: 1500 },
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    await outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+
+    const patches = (sessionId: string, seq: number, text: string): ChannelMessage => ({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: {
+          type: 'session.patches',
+          batch: { sessionId, seq, patches: [{ op: 'entry.appendText', id: 'e1', text }] },
+        },
+      },
+    })
+    // Two batches wait below the limit, and only merging into them goes past it.
+    await outbox.push(patches('s-1', 1, 'a'.repeat(500)))
+    await outbox.push(patches('s-2', 1, 'b'.repeat(500)))
+    await outbox.push(patches('s-1', 2, 'c'.repeat(300)))
+    expect(dropped).toEqual([])
+    await outbox.push(patches('s-2', 2, 'd'.repeat(300)))
+    expect(dropped).toEqual([2])
+
+    // What comes after it waits behind the resync and merges as before.
+    await outbox.push(patches('s-1', 3, 'e'))
+    await outbox.push(patches('s-1', 4, 'f'))
+    expect(dropped).toEqual([2])
+    outbox.ack(1)
+    outbox.ack(2)
+    expect(conn.sent.slice(1).map((item) => item.message)).toMatchObject([
+      { value: { type: 'resync' } },
+      { value: { event: { batch: { sessionId: 's-1', from: 3, seq: 4 } } } },
+    ])
   })
 
   it('keeps only the latest queued browser.tabs event per session on enqueue without overflowing while keeping distinct sessions separate', async () => {

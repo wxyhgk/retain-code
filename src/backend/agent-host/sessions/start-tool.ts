@@ -9,10 +9,10 @@ import type {
   RemoteDelegationRecordParams,
   SessionSummary,
 } from '@shared/agent-host'
-import { encodeProviderModelChoice } from '@shared/agent-providers'
+import { encodeProviderModelChoice, decodeProviderModelChoice } from '@shared/agent-providers'
 import type { HarnessId } from '@shared/agents'
-import { botTurnLevel, scopeLevelOf, scopeOfLevel } from '@shared/bot-grants'
-import { BOT_GATED_HARNESSES, type BotGrantLevel } from '@shared/bots'
+import { grantLevelRank } from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import { isExternalStarter } from '@shared/external-mcp'
 import {
   captureTaskPermissionFromConfig,
@@ -22,7 +22,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import { pluginStarter } from '@shared/plugins'
+import { isPluginStarter } from '@shared/plugins'
 import type { PermissionScope } from '@shared/routines'
 import { piPermissionModesEnabled } from '@shared/settings'
 import {
@@ -33,13 +33,14 @@ import {
   type QueuedPrompt,
   type RemoteDelegationEntry,
   type UserContent,
+  type ConfigOption,
+  type SessionProviderView,
 } from '@shared/thread'
 import { samePath } from '../../../common/node/paths'
-import { startModeIn } from '../agent-config/agent-options'
+import { startModeIn, startOrder, resolveStartOption } from '../agent-config/agent-options'
 import { agentEntryBefore, startedPatch } from '../artifacts/entries'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { askingModeForScope } from '../routines/scope'
 import { toolAgentStatus, type ToolDelivery } from '../session-tools'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import {
@@ -53,34 +54,55 @@ import {
   startedMode,
   type ModeRank,
   type RankedHarness,
+  normalizeModeAlias,
+  unrankedModeAllowed,
 } from '../turns/started-mode'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import { workflowOptionsFromConfig } from '../workflow/host-agents'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { canSend } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { canSend } from './agent-tasks'
+import type { StartFromToolParams } from './start-from-tool'
+import { pluginOfStarter } from '@shared/plugin-caller'
+import type { PluginSteering } from './plugin-steering'
+import { type BotTurnPlan, planBotTurn } from './bot-turn-plan'
+import type { ToolSwitchAgentParams } from '../session-tools/types'
+import type { RemoteToolSwitchAgentResult } from '@shared/host-dispatch'
+import { busyError } from './notices'
+import { agentError } from '../agents'
+import { modeOptionId } from './config-values'
 
 export class SessionStartTool {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      'botMainScope' | 'diagnostics' | 'options' | 'platform' | 'projects' | 'settings'
+      'agents' | 'botMainScope' | 'diagnostics' | 'options' | 'platform' | 'projects' | 'settings'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
+      | 'botCopies'
+      | 'botSessions'
+      | 'compact'
       | 'config'
+      | 'connection'
       | 'create'
+      | 'followedBrowser'
       | 'interSession'
       | 'projects'
       | 'prompts'
+      | 'providers'
       | 'queue'
+      | 'recovery'
       | 'release'
       | 'reports'
+      | 'rewind'
       | 'startOptions'
+      | 'steering'
+      | 'summaries'
       | 'switching'
       | 'toolSessions'
       | 'turns'
@@ -224,30 +246,11 @@ export class SessionStartTool {
    * Full access) unless a narrower mode is requested, and never escalates above it; across
    * projects or hosts, Full access is never carried over automatically.
    */
-  async startFromTool(
-    callerId: string,
-    params: {
-      prompt: string
-      title?: string
-      agentId?: AgentId
-      mode?: string
-      options: Record<string, string | boolean>
-      report: boolean
-      /** A role to start as, by its reference. */
-      role?: string
-      /** Optional target project path; null creates a no-project scratch session. */
-      projectPath?: string | null
-      /** Optional target host identity. */
-      targetHostId?: string
-      /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
-      worktree?: boolean
-      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
-      repositories?: string[]
-      /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
-      externalTitle?: string
-    },
-  ): Promise<string> {
-    if (isExternalStarter(callerId)) {
+  async startFromTool(callerId: string, params: StartFromToolParams): Promise<string> {
+    if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
+      if (params.detach === true) {
+        throw invalidParams('detach: true is not allowed for external MCP callers')
+      }
       if (!params.agentId) {
         throw new HostError('invalid_params', 'agent is required when starting from external MCP')
       }
@@ -264,13 +267,21 @@ export class SessionStartTool {
         resolvedTarget = resolved.projectPath
         if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
       }
-      const from: FromSession = {
-        sessionId: callerId,
-        title: params.externalTitle ?? 'External MCP',
-        report: false,
-      }
+      const plugin = pluginOfStarter(callerId)
+      const starter: ReturnType<PluginSteering['started']> =
+        plugin !== null
+          ? this.parts.steering.started(plugin, params.agentId, params.mode ?? null)
+          : {
+              startedBy: callerId,
+              startedMode: { starter: null, wanted: params.mode ?? null },
+              from: {
+                sessionId: callerId,
+                title: params.externalTitle ?? 'External MCP',
+                report: false,
+              },
+            }
       const options = {
-        ...this.parts.startOptions.startModeOf(params.agentId),
+        ...(plugin === null ? this.parts.startOptions.startModeOf(params.agentId) : {}),
         ...this.parts.startOptions.rememberedModelOptions(params.agentId),
         ...params.options,
       }
@@ -280,15 +291,13 @@ export class SessionStartTool {
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
-        startedBy: callerId,
-        startedMode: { starter: null, wanted: params.mode ?? null },
+        ...starter,
         parentHostId: this.core.hostId,
         targetHostId,
-        from,
         ...(params.worktree && !existingWorktree
           ? {
               worktree: {
-                base: 'HEAD',
+                ...(params.baseBranch !== undefined ? { base: params.baseBranch } : {}),
                 ...(params.repositories ? { repositories: params.repositories } : {}),
               },
             }
@@ -299,12 +308,15 @@ export class SessionStartTool {
       return summary.id
     }
     const caller = this.core.recordOf(callerId)
+    const startedOutside = this.parts.botSessions.cameThroughChannel(callerId)
+    const detached = params.detach === true
     const agentId = params.agentId ?? caller.agentId
     const targetHostId = params.targetHostId ?? this.core.hostId
     let resolvedTarget: string | null
     let existingWorktree: WorktreeRecord | undefined
     if (params.projectPath === undefined) {
-      resolvedTarget = caller.projectPath
+      resolvedTarget =
+        detached && this.parts.worktrees.isScratchRecord(caller) ? null : caller.projectPath
     } else if (params.projectPath === null) {
       resolvedTarget = null
     } else {
@@ -322,7 +334,7 @@ export class SessionStartTool {
     const from: FromSession = {
       sessionId: callerId,
       title: this.parts.toolSessions.toolName(callerId),
-      ...(params.report ? {} : { report: false }),
+      ...(!detached && params.report ? {} : { report: false }),
     }
     const options = { ...this.parts.startOptions.startModeOf(agentId), ...params.options }
     const callerLive = this.core.live.get(callerId)
@@ -330,17 +342,19 @@ export class SessionStartTool {
       this.parts.waits.noteTurnStreamActivity(callerLive.turn)
     }
     const inheritedScope =
-      callerLive?.routineScope !== null && callerLive?.routineScope !== undefined
+      !detached && callerLive?.routineScope !== null && callerLive?.routineScope !== undefined
         ? callerLive.routineScope
         : undefined
     const summary = await this.parts.create.create({
       agentId,
       projectPath: resolvedTarget,
-      ...(sameProject && sameHost ? { parentId: callerId } : {}),
+      ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
+      inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
       prompt: [{ type: 'text', text: params.prompt }],
-      startedBy: callerId,
+      ...(detached ? { modeStarterId: callerId } : { startedBy: callerId }),
+      startedOutside,
       startedMode: {
         starter: this.parts.toolSessions.starterRank(callerId),
         wanted: params.mode ?? null,
@@ -349,10 +363,11 @@ export class SessionStartTool {
       targetHostId,
       from,
       ...(inheritedScope ? { scope: inheritedScope } : {}),
+      ...(detached ? {} : { followedBrowser: this.parts.followedBrowser.of(callerId) }),
       ...(params.worktree && !existingWorktree
         ? {
             worktree: {
-              base: 'HEAD',
+              ...(params.baseBranch !== undefined ? { base: params.baseBranch } : {}),
               ...(params.repositories ? { repositories: params.repositories } : {}),
             },
           }
@@ -408,7 +423,7 @@ export class SessionStartTool {
   }
 
   /** Whether `harness` exposes Kettu's ranked permission modes on this host. */
-  private isRankedTarget(harness: HarnessId): harness is RankedHarness {
+  isRankedTarget(harness: HarnessId): harness is RankedHarness {
     return isRanked(harness) && (harness !== 'pi' || piPermissionModesEnabled(this.deps.settings()))
   }
 
@@ -643,75 +658,11 @@ export class SessionStartTool {
     return { entryId: entry.id }
   }
 
-  /**
-   * Starts a top-level session for a plugin in `projectPath`, or in a scratch folder of its own
-   * when that is null. As for a session an agent starts, its mode is held to Auto at most and
-   * never full access, and it is marked as started by the plugin.
-   */
-  async startFromPlugin(
-    pluginId: string,
-    params: {
-      prompt: string
-      projectPath: string | null
-      agentId: AgentId
-      mode?: string
-      title?: string
-    },
-  ): Promise<string> {
-    const summary = await this.parts.create.create({
-      agentId: params.agentId,
-      projectPath: params.projectPath,
-      options: this.parts.startOptions.rememberedModelOptions(params.agentId),
-      prompt: [{ type: 'text', text: params.prompt }],
-      startedBy: pluginStarter(pluginId),
-      startedMode: { starter: null, wanted: params.mode ?? null },
-      ...(params.title === undefined ? {} : { title: params.title }),
-    })
-    return summary.id
-  }
-
-  /** Prompts a session the plugin started, as an agent's message to one it started goes. */
-  async sendFromPlugin(pluginId: string, sessionId: string, text: string): Promise<ToolDelivery> {
-    if (this.core.recordOf(sessionId).startedBy !== pluginStarter(pluginId)) {
-      throw new HostError('restricted', 'The plugin can message only the sessions it started')
-    }
-    return this.parts.interSession.sendFromTool(sessionId, text, undefined, false)
-  }
-
-  /**
-   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
-   * answering inside `scope`; null when the agent has no mode narrow enough.
-   */
-  botTurnPlan(
-    live: Live,
-    level: BotGrantLevel,
-  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
-    const config = live.thread.session.config
-    const restore = live.record.botTurnRestore
-    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
-    const userConfig = restore
-      ? config.map((option) =>
-          option.id === restore.optionId ? { ...option, value: restore.value } : option,
-        )
-      : config
-    const turn = botTurnLevel(
-      level,
-      this.parts.toolSessions.starterRankFromConfig(live.record.agentId, userConfig),
+  /** How a Bot's turn runs in the session now; null when the agent has no mode narrow enough. */
+  botTurnPlan(live: Live, level: BotGrantLevel, outside: boolean): BotTurnPlan | null {
+    return planBotTurn(live, level, outside, (id, config) =>
+      this.parts.toolSessions.starterRankFromConfig(id, config),
     )
-    if (!turn.lowers || turn.level === 'full') return { mode: null }
-    const agentId = live.record.agentId
-    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
-    const option = config.find(
-      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-    )
-    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
-      return null
-    }
-    return {
-      optionId: option.id,
-      mode: asking,
-      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
-    }
   }
 
   /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
@@ -754,7 +705,7 @@ export class SessionStartTool {
       // Something else took the session first; the message waits for its next idle moment.
       this.parts.interSession.enqueueInterSession(live, item, true)
       if (!ok) {
-        this.restoreBotMode(live)
+        void this.restoreBotMode(live)
         // The user's own queue is not held up by a Bot's message that could not start.
         if (canSend(live.thread.session.status)) this.parts.queue.drainQueue(live)
       }
@@ -766,6 +717,7 @@ export class SessionStartTool {
     live.used = true
     live.userTurn = false
     live.channelTurn = false
+    this.parts.botSessions.noteTurnOrigin(live, [{ ...item, own: false }])
     const now = this.core.now()
     const entryId = this.parts.prompts.addPrompt(
       live,
@@ -780,7 +732,16 @@ export class SessionStartTool {
       { deferTouch: true },
     )
     this.core.persist(live)
-    this.parts.turns.startTurn(live, item.content, now, entryId, null, true)
+    this.parts.turns.startTurn(
+      live,
+      item.content,
+      now,
+      entryId,
+      null,
+      this.parts.interSession.interSessionKindOfItem(item),
+    )
+    if (live.turn) live.turn.took = [item.id]
+    this.parts.recovery.syncRunningSnapshot()
   }
 
   /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
@@ -792,28 +753,47 @@ export class SessionStartTool {
     // After the caller marks the session idle; a closing session keeps it for its next turn's end.
     if (live.record.botTurnRestore && !live.closing && !live.removing) {
       queueMicrotask(() => {
-        if (this.core.live.get(live.id) === live && !live.closing) this.restoreBotMode(live)
+        if (this.core.live.get(live.id) === live && !live.closing) void this.restoreBotMode(live)
       })
     }
   }
 
-  /** Puts back the user's mode a Bot's turn lowered, unless the user changed it since. */
-  private restoreBotMode(live: Live): void {
+  /** Shows which mode the session goes on in after its turn; null for none but the one it is in. */
+  showNextMode(live: Live, optionId: string, mode: string | null): void {
+    const { config } = live.thread.session
+    const option = config.find((item) => item.id === optionId)
+    if (!option || (option.pending?.value ?? null) === mode) return
+    const next: ConfigOption = { ...option }
+    delete next.pending
+    if (mode !== null) next.pending = { value: mode, wait: 'turn' }
+    this.core.update(live, { config: config.map((item) => (item === option ? next : item)) })
+    this.core.touch(live.id)
+  }
+
+  /**
+   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
+   * turn's end, or before the user's next prompt when a restart cut the turn off.
+   */
+  async restoreBotMode(live: Live): Promise<void> {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
-    if (!restore || live.botTurn || live.deliveringInterSession) return
+    if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
     const forget = () => {
+      this.showNextMode(live, restore.optionId, null)
       if (live.record.botTurnRestore !== restore) return
       delete live.record.botTurnRestore
       this.core.persist(live)
     }
     const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
-    if (option?.value !== restore.applied) {
-      forget()
-      return
-    }
-    void this.parts.config
-      .setConfigOptionInternal(live.id, restore.optionId, restore.value, { remember: false })
+    if (option?.value !== restore.applied) return forget()
+    if (option.idleOnly && live.turn) return
+    // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
+    await this.parts.config
+      .setConfigOptionInternal(live.id, restore.optionId, restore.value, {
+        remember: false,
+        fromBotLevel: true,
+        beforePrompt: true,
+      })
       .then(forget)
       .catch((error: unknown) => {
         // Kept for the next turn's end; until then the session stays in the narrower mode.
@@ -822,5 +802,310 @@ export class SessionStartTool {
           `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
         )
       })
+  }
+
+  /**
+   * Switches an idle session's agent, model, effort, speed tier, or permission mode in place via
+   * `switch_session_agent` / `sessions.toolSwitchAgent`. Preserves session ID, thread history,
+   * worktree, and parent-child link; enforces `maxRank` / Bot grant ceilings fail-closed; rejects
+   * busy sessions cleanly; and optionally sends a follow-up prompt right after switching.
+   */
+  async switchAgentFromTool(
+    sessionId: string,
+    params: ToolSwitchAgentParams,
+  ): Promise<RemoteToolSwitchAgentResult> {
+    const record = this.core.recordOf(sessionId)
+    if (this.core.live.get(sessionId)?.prepared) throw notFound(t('session.notFound'))
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    if (record.origin === 'bot_main') {
+      throw new HostError('restricted', 'You cannot switch a Bot main conversation.')
+    }
+    if (this.core.isArchived(record)) {
+      throw new HostError('restricted', t('session.archived'), { archived: true })
+    }
+    if (this.parts.worktrees.isProjectArchived(record)) {
+      throw new HostError('restricted', t('session.projectArchived'))
+    }
+    if (record.worktree?.removed === 'branch') {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+    if (!this.deps.agents.has(params.agentId)) {
+      throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    }
+    this.deps.agents.assertEnabled(params.agentId)
+
+    let effectiveMaxRank = params.maxRank
+    if (params.botUserSession && params.from?.bot) {
+      if (params.from.bot.level === 'read') {
+        throw new HostError('forbidden', 'A read-only Bot grant cannot switch user sessions.')
+      }
+      const botRank = (grantLevelRank(params.from.bot.level) + 1) as ModeRank
+      effectiveMaxRank =
+        effectiveMaxRank !== undefined ? (Math.min(effectiveMaxRank, botRank) as ModeRank) : botRank
+    }
+
+    const targetHarness = harnessOf(params.agentId)
+    const targetRanked = this.isRankedTarget(targetHarness)
+    const allowFullAccess =
+      effectiveMaxRank === undefined
+        ? this.parts.startOptions.allowsAgentFullAccess(params.agentId)
+        : effectiveMaxRank >= FULL_ACCESS_RANK &&
+          this.parts.startOptions.allowsAgentFullAccess(params.agentId)
+    const modeIds = this.parts.startOptions.modeOptionIdsOf(params.agentId)
+    const assertModeAllowed = (rawMode: string): string => {
+      if (targetRanked) {
+        const normalized = normalizeModeAlias(targetHarness, rawMode)
+        if (!startableModes(targetHarness, FULL_ACCESS_RANK).includes(normalized)) {
+          throw invalidParams(
+            `${this.deps.agents.name(params.agentId)} has no startable mode ${rawMode}.`,
+          )
+        }
+        if (effectiveMaxRank !== undefined) {
+          const allowed = startableModes(targetHarness, effectiveMaxRank, { allowFullAccess })
+          if (!allowed.includes(normalized)) {
+            throw new HostError(
+              'forbidden',
+              `${this.deps.agents.name(params.agentId)} mode ${normalized} exceeds the caller's permission ceiling.`,
+            )
+          }
+        }
+        return normalized
+      }
+      if (
+        effectiveMaxRank !== undefined &&
+        effectiveMaxRank < FULL_ACCESS_RANK &&
+        !unrankedModeAllowed(rawMode, effectiveMaxRank)
+      ) {
+        throw new HostError(
+          'forbidden',
+          `${this.deps.agents.name(params.agentId)} mode ${rawMode} exceeds the caller's permission ceiling.`,
+        )
+      }
+      return rawMode
+    }
+
+    const normalizedExplicitMode =
+      params.mode !== undefined ? assertModeAllowed(params.mode) : undefined
+    const validatedOptions: Record<string, string | boolean> = {}
+    for (const [key, value] of Object.entries(params.options ?? {})) {
+      if (
+        (key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)) &&
+        typeof value === 'string'
+      ) {
+        validatedOptions[key] = assertModeAllowed(value)
+      } else {
+        validatedOptions[key] = value
+      }
+    }
+
+    const live = await this.parts.release.revive(sessionId)
+    if (live.closing || live.removing || this.core.live.get(sessionId) !== live) {
+      throw busyError(live.thread.session.status)
+    }
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+      if (live.closing || live.removing || this.core.live.get(sessionId) !== live) {
+        throw busyError(live.thread.session.status)
+      }
+    }
+    if (live.record.worktree?.removed === 'branch') {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+
+    this.parts.botSessions.noteOwnerWidened(live)
+    const previousAgentId = live.record.agentId
+    const currentRank = this.parts.toolSessions.starterRank(sessionId)
+
+    let explicitProvider: SessionProviderView | null | undefined = undefined
+    const modelIds = new Set<string>([
+      'model',
+      ...this.parts.providers.modelOptionIdsOf(params.agentId, live.thread.session.config),
+    ])
+    for (const modelKey of modelIds) {
+      const rawModel = validatedOptions[modelKey]
+      if (typeof rawModel !== 'string') continue
+      const decoded = decodeProviderModelChoice(rawModel)
+      if (decoded) {
+        explicitProvider = { providerId: decoded.providerId, model: decoded.modelId }
+      } else if (live.record.provider) {
+        explicitProvider = null
+      }
+      break
+    }
+    explicitProvider ??= this.parts.switching.providerFor(live.record, {
+      agentId: params.agentId,
+      options: validatedOptions,
+      provider: explicitProvider,
+    })
+    const providerChanged =
+      explicitProvider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (explicitProvider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (explicitProvider?.model ?? null))
+    const switching =
+      live.record.agentId !== params.agentId || Boolean(live.record.carry) || providerChanged
+    const hasOptionChanges =
+      normalizedExplicitMode !== undefined || Object.keys(validatedOptions).length > 0
+
+    const { status } = live.thread.session
+    const canSwitchStatus =
+      canSend(status) ||
+      (switching && (status === 'failed' || status === 'auth_required')) ||
+      (!switching && hasOptionChanges && status === 'failed')
+    if (
+      !this.parts.switching.isLiveCurrent(sessionId, live) ||
+      !canSwitchStatus ||
+      live.opening ||
+      live.turn ||
+      this.parts.switching.hasActiveTransition(live) ||
+      this.parts.switching.isTeardownPending(sessionId) ||
+      this.parts.compact.blockingWaitingCount(live) > 0
+    ) {
+      throw busyError(status)
+    }
+
+    const effectiveFrom =
+      params.from ??
+      (live.record.origin === 'bot_work' && live.record.bot
+        ? this.parts.botCopies.botWorkFromSession(live.record.bot)
+        : undefined)
+
+    let switched = false
+    let delivery: ToolDelivery | undefined
+
+    if (switching) {
+      const handoffOptions: Record<string, string | boolean> = { ...validatedOptions }
+      let modeForHandoff = normalizedExplicitMode
+      if (modeForHandoff === undefined && effectiveMaxRank !== undefined && targetRanked) {
+        const targetRank: ModeRank =
+          currentRank !== null
+            ? (Math.min(currentRank, effectiveMaxRank) as ModeRank)
+            : effectiveMaxRank
+        modeForHandoff = inheritedMode(targetHarness, targetRank, {
+          allowFullAccess:
+            targetRank >= FULL_ACCESS_RANK &&
+            this.parts.startOptions.allowsAgentFullAccess(params.agentId),
+        })
+      }
+      if (modeForHandoff !== undefined) {
+        for (const id of modeIds) handoffOptions[id] = modeForHandoff
+      }
+
+      const activeHandoff = this.parts.switching.beginHandoff(live)
+      try {
+        if ((live.record.agentId !== params.agentId || providerChanged) && live.record.rewound) {
+          await this.parts.rewind.applyRewind(live).catch((error: unknown) => {
+            throw agentError(error)
+          })
+          if (
+            !this.parts.switching.isHandoffOwned(
+              live,
+              activeHandoff.token,
+              activeHandoff.generation,
+            )
+          ) {
+            throw busyError(live.thread.session.status)
+          }
+        }
+        await this.parts.switching.handOver(
+          live,
+          params.agentId,
+          handoffOptions,
+          params.summarize === true,
+          explicitProvider,
+          activeHandoff,
+          undefined,
+          effectiveMaxRank,
+        )
+        if (
+          !this.parts.switching.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)
+        ) {
+          throw busyError(live.thread.session.status)
+        }
+        switched = true
+        if (params.text !== undefined && !(params.botUserSession && params.from?.bot)) {
+          this.parts.prompts.sendPrompt(
+            live,
+            [{ type: 'text', text: params.text }],
+            effectiveFrom,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'directive',
+          )
+          delivery = { delivered: 'sent' }
+        }
+      } finally {
+        if (live.handoff === activeHandoff.token) live.handoff = null
+        if (this.parts.switching.isLiveCurrent(sessionId, live)) {
+          this.parts.release.refreshRelease(live)
+          this.parts.switching.resumeDeferredDispatch(live)
+        }
+      }
+      if (params.text !== undefined && params.botUserSession && params.from?.bot) {
+        delivery = await this.parts.interSession.sendFromBot(sessionId, params.text, params.from)
+      }
+    } else {
+      const targetOptions: Record<string, string | boolean> = { ...validatedOptions }
+      if (normalizedExplicitMode !== undefined) {
+        const canonicalModeId = modeOptionId(params.agentId)
+        targetOptions[canonicalModeId ?? 'mode'] = normalizedExplicitMode
+      }
+      if (Object.keys(targetOptions).length > 0) {
+        if (status === 'failed') {
+          live.failure = null
+          this.core.update(live, { status: 'closed', error: null })
+          this.core.save(live)
+        }
+        if (live.thread.session.config.length === 0 && !live.connection) {
+          await this.parts.connection.attachClosed(live)
+        }
+        const appliedIds = new Set<string>()
+        for (const rawKey of startOrder(live.thread.session.config, Object.keys(targetOptions))) {
+          const rawVal = targetOptions[rawKey]
+          if (rawVal === undefined) continue
+          const resolved = resolveStartOption(live.thread.session.config, rawKey, rawVal)
+          if (!resolved || appliedIds.has(resolved.option.id)) continue
+          appliedIds.add(resolved.option.id)
+          if (resolved.option.value === resolved.value) continue
+          await this.parts.config.setConfigOptionInternal(
+            sessionId,
+            resolved.option.id,
+            resolved.value,
+            {
+              remember: false,
+            },
+          )
+          switched = true
+        }
+      }
+      if (params.text !== undefined) {
+        if (params.botUserSession && params.from?.bot) {
+          delivery = await this.parts.interSession.sendFromBot(sessionId, params.text, params.from)
+        } else {
+          delivery = await this.parts.interSession.sendFromTool(
+            sessionId,
+            params.text,
+            effectiveFrom,
+            false,
+          )
+        }
+      }
+    }
+
+    const [mode, choices] = await Promise.all([
+      this.parts.toolSessions.toolMode(sessionId),
+      this.parts.toolSessions.toolChoices(sessionId),
+    ])
+    return {
+      summary: this.parts.summaries.summary(sessionId),
+      previousAgentId,
+      switched,
+      mode,
+      choices,
+      ...(delivery ? { delivery } : {}),
+    }
   }
 }

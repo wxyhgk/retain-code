@@ -2,102 +2,9 @@
 // session lifecycle, sub-sessions, and the session index. The work is done by the parts in
 // `sessions/`, one for each topic; this is what the rest of the host sees of them.
 
-import type { PageWindowOptions } from './threads/model'
-import type { PageWindow } from '@shared/thread'
-import { isSuspiciousAgyModelShrink } from './acp/agy-model'
-import type {
-  AgentStatus,
-  ArchivedSessionsPage,
-  ArchivedSessionsStats,
-  AttachmentBytes,
-  ContextBreakdown,
-  ConversationHit,
-  DelegateAgentsResult,
-  HostParams,
-  ImportableSession,
-  LightAgent,
-  OutlineEntry,
-  OutlineTitle,
-  PlanLimit,
-  Project,
-  RemoteDelegationRecordParams,
-  RetrySwitchAgentParams,
-  ReturnedMessage,
-  RunningWork,
-  SearchIndexing,
-  SessionBranchesResult,
-  SessionFindMatch,
-  SessionListDelta,
-  SessionOutputs,
-  SessionPinScope,
-  SessionSummary,
-  SessionSummaryResult,
-  SessionUsageItem,
-  SideChatAgent,
-  SideChatAskResult,
-  SideChatImageInput,
-} from '@shared/agent-host'
-import type { SessionProviderSwitchResult } from '@shared/agent-providers'
-import type {
-  Bot,
-  BotGrantAsk,
-  BotGrantLevel,
-  BotHostProjectMode,
-  BotSessionRef,
-  BotSshGrantLevel,
-  BotTargetAccessDecision,
-  BotTargetAccessOutcome,
-  BotWorkDeliveryAnswer,
-  BotWorkDeliveryOp,
-  BotWorkPermissionAnswer,
-  BotWorkVisibility,
-} from '@shared/bots'
-import type { BrowserOriginAnswer, BrowserOriginDecision } from '@shared/browser'
-import type {
-  ComputerApp,
-  ComputerAppAnswer,
-  ComputerAppDecision,
-  ComputerSetupOutcome,
-  ComputerSetupStep,
-} from '@shared/computer-use'
-import type { ContextEstimates } from '@shared/context'
-import type {
-  ControlOutcome,
-  ControlStep,
-  ControlSurface,
-  SurfaceAccessAnswer,
-  SurfaceAccessDecision,
-} from '@shared/control'
-import type { ControlChange } from '@shared/control-tree'
-import type { DecisionAnswerKind } from '@shared/decision'
-import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
-import type { FileAccessCopiedFile, FileAccessReopenFile } from '@shared/file-access'
-import type { GenUiState } from '@shared/genui'
-import type { SessionWorktree } from '@shared/git'
-import type { BusySession } from '@shared/host-control'
-import type {
-  RemoteSessionInspect,
-  RemoteStarterRef,
-  RemoteToolMarkReadResult,
-} from '@shared/host-dispatch'
-import type { PublishVisibility } from '@shared/market-publish'
-import type { MemoryDecision } from '@shared/memory'
-import type {
-  ModelRequestRaw,
-  ModelRequestsOverview,
-  ModelRequestsPage,
-} from '@shared/model-requests'
-import type { TaskPermissionPolicy, WorkflowPermissionMode } from '@shared/permission-modes'
-import type { PermissionRelay } from '@shared/plugin-channels'
-import type {
-  AllowProjectConfigResult,
-  ProjectConfigConsentRow,
-  TrustGeminiFolderResult,
-} from '@shared/project-config-consent'
-import type { ProjectMcpOverview } from '@shared/project-mcp-view'
-import type { PermissionScope } from '@shared/routines'
-import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
+import type { PageWindowOptions, ImageMode, StoredBlob } from './threads/model'
 import {
+  type PageWindow,
   harnessOf,
   type AgentId,
   type BotChangeOutcome,
@@ -140,14 +47,113 @@ import {
   type ThreadEntry,
   type ToolEntry,
   type UserContent,
+  type HarnessId,
+  type SlashCommand,
+  type ApprovedWorkflowNotice,
 } from '@shared/thread'
+import { isSuspiciousAgyModelShrink } from './acp/agy-model'
+import type {
+  AgentStatus,
+  ArchivedSessionsPage,
+  ArchivedSessionsStats,
+  AttachmentBytes,
+  ContextBreakdown,
+  ConversationHit,
+  DelegateAgentsResult,
+  HostParams,
+  ImportableSession,
+  LightAgent,
+  OutlineEntry,
+  OutlineTitle,
+  PlanLimit,
+  Project,
+  RemoteDelegationRecordParams,
+  RetrySwitchAgentParams,
+  ReturnedMessage,
+  RunningWork,
+  SearchIndexing,
+  SessionBranchesResult,
+  SessionFindMatch,
+  SessionListDelta,
+  SessionOutputs,
+  SessionPinScope,
+  SessionSummary,
+  SessionSummaryResult,
+  SessionUsageItem,
+  SideChatAgent,
+  SideChatAskResult,
+  SideChatImageInput,
+} from '@shared/agent-host'
+import type { SessionProviderSwitchResult } from '@shared/agent-providers'
+import type {
+  BotGrantAsk,
+  BotGrantLevel,
+  BotHostProjectMode,
+  BotSessionRef,
+  BotSshGrantLevel,
+  BotTargetAccessDecision,
+  BotTargetAccessOutcome,
+  BotWorkDeliveryAnswer,
+  BotWorkDeliveryOp,
+  BotWorkPermissionAnswer,
+  BotWorkVisibility,
+} from '@shared/bots'
+import type { BrowserOriginAnswer, BrowserOriginDecision } from '@shared/browser'
+import type {
+  ComputerApp,
+  ComputerAppAnswer,
+  ComputerAppDecision,
+  ComputerSetupOutcome,
+  ComputerSetupStep,
+} from '@shared/computer-use'
+import type { ContextEstimates } from '@shared/context'
+import type {
+  ControlOutcome,
+  ControlStep,
+  ControlSurface,
+  SurfaceAccessAnswer,
+  SurfaceAccessDecision,
+} from '@shared/control'
+import type { ControlChange } from '@shared/control-tree'
+import type { DecisionAnswerKind } from '@shared/decision'
+import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
+import type { FileAccessCopiedFile, FileAccessReopenFile } from '@shared/file-access'
+import type { GenUiState } from '@shared/genui'
+import type { SessionWorktree } from '@shared/git'
+import type { BusySession } from '@shared/host-control'
+import type {
+  RemoteSessionInspect,
+  RemoteStarterRef,
+  RemoteToolMarkReadResult,
+  ReportPendingWork,
+  RemoteToolSwitchAgentResult,
+  RemoteSessionPermission,
+  RemoteStepPaths,
+} from '@shared/host-dispatch'
+import type { PublishVisibility, PublishListingText } from '@shared/market-publish'
+import type { MemoryDecision } from '@shared/memory'
+import type {
+  ModelRequestRaw,
+  ModelRequestsOverview,
+  ModelRequestsPage,
+} from '@shared/model-requests'
+import type { TaskPermissionPolicy, WorkflowPermissionMode } from '@shared/permission-modes'
+import type { PermissionRelay } from '@shared/plugin-channels'
+import type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  TrustGeminiFolderResult,
+} from '@shared/project-config-consent'
+import type { ProjectMcpOverview } from '@shared/project-mcp-view'
+import type { PermissionScope, RoutineHold } from '@shared/routines'
+import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import type { UpdateResumeFile, UpdateResumeSession } from '@shared/update-resume'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { pathKey } from '../../common/node/paths'
 import { hasModelOption } from './agent-config/agent-options'
 import type { ArtifactWrite } from './artifacts/entries'
-import type { ChatTurnOrigin } from './bots/channel-chats'
+import type { ChatTurn } from './bots/channel-chats'
 import type { BotDeliveryReport } from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import type { HistoryPage, RenderedTurn } from './turns/carried-context'
@@ -188,8 +194,8 @@ import type {
   MemoryWritten,
   SessionManagerDeps,
 } from './sessions/deps'
-import type { OriginTarget, PrepareParams, TurnSender } from './sessions/live'
-import { SessionTitles } from './sessions/titles'
+import type { OriginTarget, PrepareParams, TurnSender, StartedModeAsk } from './sessions/live'
+import type { SessionTitles } from './sessions/titles'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { SshSessionMode } from './ssh/policy'
 import type {
@@ -204,7 +210,6 @@ import type {
 } from './ssh/tools'
 import type { ModeRank, StartedScope } from './turns/started-mode'
 import type { JsonFile, SessionRecord, WorktreeRecord } from './storage'
-import type { ImageMode, StoredBlob } from './threads/model'
 import type {
   PendingSessionRequest,
   StepSendDelivery,
@@ -215,6 +220,27 @@ import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import type { SetupLog, WorktreeManager } from './worktrees/manager'
 import type { SessionCore } from './sessions/core'
 import { createSessionParts, type SessionParts } from './sessions/parts'
+import type { LeavingBotChats } from './sessions/moved-bot-chats'
+import type { AccessTier, GateAction, GateDecision } from './permission-gates'
+import type { StartFromToolParams } from './sessions/start-from-tool'
+import type { SessionFailureReason } from '@shared/session-failure'
+import type {
+  SessionImportParams,
+  SessionImportBatchParams,
+  SessionImportBatchResult,
+  PreviewImportableParams,
+  SessionImportPreview,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
+  DiscoverImportableParams,
+  DiscoverImportableResult,
+} from '@shared/session-import'
+import type { ImportedLookupMatch } from './session-import/discovery-service'
+import type { ToolSwitchAgentParams } from './session-tools/types'
+import type { IdleArchiveHold } from './sessions/idle-archive'
+import type { TurnOrigin } from './turn-origin'
+import type { BotWorkActivitySnapshot } from './sessions/thread-activity'
+import type { BotMainSessionPrepareParams } from './sessions/create-types'
 
 export { type TurnSender } from './sessions/live'
 export {
@@ -231,6 +257,17 @@ export {
 export class SessionManager {
   private readonly core: SessionCore
   private readonly parts: SessionParts
+  readonly hostId: string
+  readonly sends: SessionParts['sends']
+  readonly runningTurns: SessionParts['runningTurns']
+  readonly runRetention: SessionParts['runRetention']
+  readonly steering: SessionParts['steering']
+  readonly pluginRouting: SessionParts['pluginRouting']
+  readonly pluginMessages: SessionParts['pluginMessages']
+  readonly emptyRetry: SessionParts['emptyRetry']
+  readonly worktrees: SessionParts['worktreesUnit']
+  readonly movedChats: SessionParts['movedChats']
+  readonly pluginSessions: SessionParts['pluginSessions']
   /** Unsubscribe callbacks for direct JsonFile write observers owned by SessionManager. */
   private readonly fileWatchers: (() => void)[] = []
 
@@ -238,6 +275,17 @@ export class SessionManager {
     const { core, parts } = createSessionParts(deps)
     this.core = core
     this.parts = parts
+    this.hostId = core.hostId
+    this.sends = parts.sends
+    this.runningTurns = parts.runningTurns
+    this.runRetention = parts.runRetention
+    this.steering = parts.steering
+    this.pluginRouting = parts.pluginRouting
+    this.pluginMessages = parts.pluginMessages
+    this.emptyRetry = parts.emptyRetry
+    this.worktrees = parts.worktreesUnit
+    this.movedChats = parts.movedChats
+    this.pluginSessions = parts.pluginSessions
     deps.agents.hooks = {
       liveSessions: (agentId) => this.parts.activity.connectedCount(agentId),
       activeSessions: (agentId) => this.parts.activity.connectedCount(agentId, false),
@@ -253,6 +301,7 @@ export class SessionManager {
         return {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+          program: deps.options?.programOf(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
           config: entry.config,
         }
@@ -260,6 +309,8 @@ export class SessionManager {
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
+      optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
+      modelsNamed: (agentId, ids) => deps.options?.modelsNamed(agentId, ids),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.parts.create.isDegradedAgyConfig(agentId, config, { requireModelOption: true }))
           return
@@ -299,11 +350,15 @@ export class SessionManager {
     }
     watchFile(deps.file)
     watchFile(deps.returned)
+    watchFile(deps.sends)
     if (deps.agentProviders?.onChange) {
       this.fileWatchers.push(
         deps.agentProviders.onChange((agentId, config, meta) => {
           this.parts.providers.reconcileAgentProvidersChanged(agentId, config, meta)
         }),
+        deps.agentProviders.library.onProvidersChanged?.(() =>
+          this.parts.providerEfforts.changed(),
+        ) ?? (() => {}),
       )
     }
     deps.file.setSerializeRaw?.((data) => this.core.serializeSessionsFile(data))
@@ -315,8 +370,10 @@ export class SessionManager {
       this.deps.file.flush(),
       this.deps.runningSessions?.flush(),
       this.deps.returned.flush(),
+      this.sends.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
+      this.parts.folderQuestions.flush(),
       this.deps.options?.flush(),
       this.deps.prepared?.flush(),
     ])
@@ -338,16 +395,19 @@ export class SessionManager {
   shutdown(): void {
     this.parts.recovery.shutdown()
     this.parts.upstreamTitles.shutdown()
+    this.core.commandProbeCache.clear()
+    this.core.commandProbes.clear()
     this.core.stopped = true
     for (const live of this.core.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
-      this.parts.botAccess.reconcileBotTargetAccess(live, {
+      this.parts.botTargets.reconcileBotTargetAccess(live, {
         force: 'ended',
         notify: false,
         persistNow: false,
       })
       this.parts.create.holdFirst(live)
       this.core.flushPatches(live)
+      if (live.proactiveCompact) this.parts.compact.cancelProactiveCompact(live)
       if (live.turn?.fallback) {
         clearTimeout(live.turn.fallback)
         live.turn.fallback = null
@@ -370,6 +430,10 @@ export class SessionManager {
         clearTimeout(live.interSessionTimer)
         live.interSessionTimer = null
       }
+      if (live.prepared?.idleTimer) {
+        clearTimeout(live.prepared.idleTimer)
+        live.prepared.idleTimer = null
+      }
       if (live.prepared?.unwatch) {
         live.prepared.unwatch()
         live.prepared.unwatch = null
@@ -379,7 +443,11 @@ export class SessionManager {
     }
     this.parts.botAccess.shutdown()
     this.parts.ssh.shutdown()
+    this.parts.decisions.shutdown()
+    this.parts.cards.shutdown()
+    this.parts.asks.shutdown()
     this.parts.reports.shutdown()
+    this.parts.idleCompacts.clear()
     this.parts.effects.shutdown()
     this.parts.limits.shutdown()
     this.parts.queue.shutdown()
@@ -412,6 +480,46 @@ export class SessionManager {
 
   runningTurn(sessionId: string): object | null {
     return this.core.runningTurn(sessionId)
+  }
+
+  allRecords(): Iterable<SessionRecord> {
+    return this.core.allRecords()
+  }
+
+  isUnreadable(sessionId: string): boolean {
+    return this.core.isUnreadable(sessionId)
+  }
+
+  get unreadable(): SessionCore['unreadable'] {
+    return this.core.unreadable
+  }
+
+  isSessionArchived(sessionId: string): boolean {
+    return this.core.isSessionArchived(sessionId)
+  }
+
+  hasOpenSessionWork(sessionId: string): boolean {
+    return this.core.hasOpenSessionWork(sessionId)
+  }
+
+  refreshRoutineTitles(routineId: string): void {
+    this.core.refreshRoutineTitles(routineId)
+  }
+
+  moveProvider(fromId: string, toId: string): void {
+    this.core.moveProvider(fromId, toId)
+  }
+
+  archiveByAgent(sessionId: string, byAgent: string): Promise<void> {
+    return this.parts.toolSessions.archiveByAgent(sessionId, byAgent)
+  }
+
+  cascadeDescendants(sessionId: string): SessionRecord[] {
+    return this.parts.stop.cascadeDescendants(sessionId)
+  }
+
+  worktreeUsers(path: string): SessionRecord[] {
+    return this.worktrees.worktreeUsers(path)
   }
 
   browserSession(sessionId: string): string | null {
@@ -642,6 +750,7 @@ export class SessionManager {
       visibility?: PublishVisibility
       notes?: string
       handle?: string
+      listing?: PublishListingText
     },
     setPublisher: (handle: string) => Promise<void>,
     device?: FromDevice,
@@ -1038,10 +1147,10 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     decision: BotSshAccessDecision,
-    level?: BotSshGrantLevel,
+    _level?: BotSshGrantLevel,
     device?: FromDevice,
   ): void {
-    this.parts.botAccess.answerBotSshAccess(sessionId, entryId, decision, level, device)
+    this.parts.botAccess.answerBotSshAccess(sessionId, entryId, decision, _level, device)
   }
 
   sshAccessAsked(
@@ -1128,22 +1237,17 @@ export class SessionManager {
     this.parts.ssh.sshAlertRecorded(sessionId, draft)
   }
 
-  createBotMainSession(params: {
-    bot: Bot
-    workspaceDir: string
-    workspaceScoped: boolean
-    title: string
-    level?: BotGrantLevel
-    /** 是否允许个人对话继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）。 */
-    inheritAgentMode?: boolean
-    /** 个人对话首条消息显式选定的原生权限模式。 */
-    mode?: string | null
-    outside?: true
-    /** 是否允许在首轮结束后按全局设置自动生成/同步短标题（仅未归档、非外部渠道、未手动重命名的个人对话开启）。 */
-    autoTitle?: boolean
-    /** Keeps the new session held across setup and persistence until the caller submits its opening message. */
-    holdOpening?: true
-  }): Promise<{ sessionId: string }> {
+  createBotMainSession(
+    params: BotMainSessionPrepareParams & {
+      title: string
+      /** Keeps the new session held across setup and persistence until the caller submits its opening message. */
+      holdOpening?: true
+      /** Port initiating the send, used to adopt a matching ready or in-flight Bot prepared session. */
+      portId?: string
+      /** Explicit prepared session id returned by `bots.prepareChat`. */
+      preparedId?: string
+    },
+  ): Promise<{ sessionId: string }> {
     return this.parts.botSessions.createBotMainSession(params)
   }
 
@@ -1173,14 +1277,23 @@ export class SessionManager {
     role?: string | null
     /** Legacy hint; worktree allocation is decided from `level` and target folder. */
     worktree?: boolean
+    /** The Bot asked for the current branch, followed only where the project's setting allows it. */
+    currentBranch?: boolean
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
+    /** Optional explicit base branch/ref for the new worktree. */
+    baseBranch?: string
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
+  }): Promise<{
+    sessionId: string
+    branch: string | null
+    worktree: boolean
+    baseBranch?: string | null
+  }> {
     return this.parts.botSessions.createBotWorkSession(params)
   }
 
@@ -1220,8 +1333,10 @@ export class SessionManager {
       description?: string
       cause?: 'reports_paused'
     },
+    /** `once`: not again when the thread has it, and without marking the session unread. */
+    options: { once?: true } = {},
   ): Promise<void> {
-    return this.parts.botEntries.addBotNotice(sessionId, notice)
+    return this.parts.botEntries.addBotNotice(sessionId, notice, options)
   }
 
   addBotEvent(
@@ -1242,7 +1357,7 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void> {
     return this.parts.botEntries.updateBotChannelReplyEntry(sessionId, entryId, changes)
@@ -1255,12 +1370,13 @@ export class SessionManager {
   upsertBotRequestCard(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds = true,
   ): Promise<void> {
-    return this.parts.botEntries.upsertBotRequestCard(sessionId, draft)
+    return this.parts.botEntries.upsertBotRequestCard(sessionId, draft, adds)
   }
 
   botWorkChange(sessionId: string): Promise<{
-    base: string
+    base: string | null
     added: number | null
     removed: number | null
     files: number | null
@@ -1296,11 +1412,25 @@ export class SessionManager {
   removeBotWorktree(
     sessionId: string,
     why: 'merged' | 'discarded',
+    options: {
+      /** Whether the work is still as it was when its cleanup was asked for. */
+      stillWanted?: () => boolean
+      /** When the turn to clean up after ended. */
+      turnEndedAt?: number
+      /** The work ended by then, so a turn started later is not the one to clean up after. */
+      workEndedAt?: number
+      /** Says in the session why its worktree stays, also when the change is just not merged yet. */
+      explain?: boolean
+      /** Called when the worktree could not be looked at, which says nothing of what it holds. */
+      onUnread?: () => void
+      /** What the user was shown before discarding; without it only what holds nothing goes. */
+      expected?: WorktreeInspection
+    } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
-    return this.parts.botSessions.removeBotWorktree(sessionId, why)
+    return this.parts.botSessions.removeBotWorktree(sessionId, why, options)
   }
 
-  chatTurn(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null {
+  chatTurn(sessionId: string): ChatTurn | null {
     return this.parts.botSessions.chatTurn(sessionId)
   }
 
@@ -1319,7 +1449,7 @@ export class SessionManager {
     return this.parts.botSessions.botMainSessions(botId)
   }
 
-  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' {
+  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' | 'unreadable' {
     return this.parts.botSessions.botChatState(sessionId, botId)
   }
 
@@ -1339,8 +1469,12 @@ export class SessionManager {
     return this.parts.botSessions.syncBotIdentity(botId, identity)
   }
 
-  rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
-    return this.parts.botSessions.rebindBotSessionsHome(botId, hostId)
+  rebindBotSessionsHome(
+    botId: string,
+    hostId: string,
+    leaving: LeavingBotChats,
+  ): Promise<string[]> {
+    return this.parts.botSessions.rebindBotSessionsHome(botId, hostId, leaving)
   }
 
   deleteBotSessions(botId: string): Promise<string[]> {
@@ -1731,8 +1865,8 @@ export class SessionManager {
     entryId: string,
     decision: ProjectMcpDecision,
     device?: FromDevice,
-  ): void {
-    this.parts.projectConfig.answerProjectMcp(sessionId, entryId, decision, device)
+  ): Promise<void> {
+    return this.parts.projectConfig.answerProjectMcp(sessionId, entryId, decision, device)
   }
 
   listProjectConfigConsents(
@@ -1792,8 +1926,13 @@ export class SessionManager {
     this.parts.viewers.unwatch(sessionId, portId)
   }
 
-  show(sessionIds: readonly string[], portId: string, focused?: boolean): void {
-    this.parts.viewers.show(sessionIds, portId, focused)
+  show(
+    sessionIds: readonly string[],
+    portId: string,
+    focused?: boolean,
+    opened?: readonly string[],
+  ): void {
+    this.parts.viewers.show(sessionIds, portId, focused, opened)
   }
 
   syncShown(sessionId: string, options?: { markRead?: boolean }): void {
@@ -1817,7 +1956,7 @@ export class SessionManager {
       /** The session whose agent started it through the session tools. */
       startedBy?: string
       /** What the mode of a session an agent starts is held to. */
-      startedMode?: { starter: ModeRank | null; wanted: string | null }
+      startedMode?: StartedModeAsk
       /** Server-side host identity of the parent session when started across hosts. */
       parentHostId?: string
       /** Server-side host identity where the child session will execute. */
@@ -1830,8 +1969,8 @@ export class SessionManager {
       title?: string
       /** Optional BCP 47 UI language tag of the client sending the first message. */
       language?: string
-      /** A new worktree to work in, cut from `base`; omitted on a sub-session to inherit its parent's. */
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      /** A new worktree to work in (cut from `base`), or `{ path }` for an existing active worktree; omitted on a sub-session to inherit its parent's. */
+      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
       /** 已校验存在的关联 worktree（续用已有 worktree 时显式绑定，优先于父会话继承且不重新 prepare）。 */
       existingWorktree?: WorktreeRecord
       /** A role to start as, by its reference. */
@@ -1840,14 +1979,38 @@ export class SessionManager {
       scope?: PermissionScope
       /** Optional permission preset for remote Bot work sessions (`main`, or `full-access` for trusted `handoff`). */
       permissionMode?: WorkflowPermissionMode | null
+      /** Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps). */
+      allowedPaths?: string[]
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
       /** What a remote Bot work session is told about delivering its change. */
       botContext?: string
+      /** The Bot asked for the current branch, followed only where the project's setting allows it. */
+      currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /** No project was named, so it works where its starter does. */
+      inStarterFolder?: boolean
+      /**
+       * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
+       * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
+       */
+      authorizedRoots?: string[]
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
+      /**
+       * Internal non-persisted starter session id used only to resolve the initial permission
+       * ceiling of a detached top-level session without persisting `startedBy`.
+       */
+      modeStarterId?: string
+      /** Internal: the desktop app its starter's browser is in, whose browser it uses too. */
+      followedBrowser?: TurnSender | null
+      /** Internal: the session that starts it came through a channel, read when it asked. */
+      startedOutside?: boolean
+      /** The client's id of this start: a retry with it gets the same session. */
+      requestId?: string
+      /** The user took the agent that was set rather than picking one, so a plugin may route it. */
+      routable?: true
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -1992,40 +2155,26 @@ export class SessionManager {
   }
 
   setProvider(
-    sessionId: string,
-    provider: SessionProviderView | null,
-    sameProtocol?: boolean,
+    ...args: Parameters<SessionManager['setProviderNow']>
   ): Promise<SessionProviderSwitchResult> {
-    return this.parts.providers.setProvider(sessionId, provider, sameProtocol)
+    return this.parts.providers.setProvider(...args)
   }
 
-  switchAgent(
-    params: {
-      sessionId: string
-      agentId: AgentId
-      content: UserContent[]
-      options?: Record<string, string | boolean>
-      provider?: SessionProviderView | null
-      role?: string | null
-      summarize?: boolean
-      language?: string
-    },
-    portId?: string,
-    device?: FromDevice,
-  ): Promise<void> {
-    return this.parts.switching.switchAgent(params, portId, device)
+  switchAgent(...args: Parameters<SessionManager['switchAgentNow']>): Promise<void> {
+    return this.parts.switching.switchAgent(...args)
   }
 
-  historyTurns(sessionId: string): Promise<RenderedTurn[]> {
-    return this.parts.pages.historyTurns(sessionId)
+  historyTurns(sessionId: string, forFile = false, tools = false): Promise<RenderedTurn[]> {
+    return this.parts.pages.historyTurns(sessionId, forFile, tools)
   }
 
   historyTurnPage(
     sessionId: string,
     before: number | undefined,
     limit: number,
+    tools = false,
   ): Promise<HistoryPage> {
-    return this.parts.pages.historyTurnPage(sessionId, before, limit)
+    return this.parts.pages.historyTurnPage(sessionId, before, limit, tools)
   }
 
   blob(sessionId: string, hash: string): Promise<AttachmentBytes> {
@@ -2042,13 +2191,24 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: { kettu?: true; from?: FromSession; language?: string; channel?: FromChannel },
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+    },
   ): Promise<{ itemId: string | null }> {
     return this.parts.queue.queue(sessionId, input, portId, device, comments, options)
   }
 
-  unqueue(sessionId: string, itemId: string, holdForUndo?: boolean): Promise<void> {
-    return this.parts.queue.unqueue(sessionId, itemId, holdForUndo)
+  unqueue(
+    sessionId: string,
+    itemId: string,
+    holdForUndo = false,
+    holdForEdit = false,
+  ): Promise<void> {
+    return this.parts.queue.unqueue(sessionId, itemId, holdForUndo, holdForEdit)
   }
 
   restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
@@ -2076,7 +2236,7 @@ export class SessionManager {
     patch: Partial<
       Pick<
         NonNullable<SessionRecord['task']>,
-        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'
       >
     >,
   ): void {
@@ -2230,8 +2390,9 @@ export class SessionManager {
       { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
     device?: FromDevice,
     relayed?: PermissionRelay,
+    options?: { remoteBotMcpPersisted?: boolean },
   ): void | Promise<void> {
-    return this.parts.permissions.respond(sessionId, requestId, answer, device, relayed)
+    return this.parts.permissions.respond(sessionId, requestId, answer, device, relayed, options)
   }
 
   pendingRequests(sessionId: string): PendingSessionRequest[] {
@@ -2328,7 +2489,9 @@ export class SessionManager {
 
   sshSessionMode(sessionId: string): {
     mode: SshSessionMode
+    tier: AccessTier
     unattended: boolean
+    outside: boolean
     agentName: string
   } {
     return this.parts.toolSessions.sshSessionMode(sessionId)
@@ -2449,29 +2612,7 @@ export class SessionManager {
     return this.parts.startTool.workflowOptions(sourceSessionId, targetAgentId)
   }
 
-  startFromTool(
-    callerId: string,
-    params: {
-      prompt: string
-      title?: string
-      agentId?: AgentId
-      mode?: string
-      options: Record<string, string | boolean>
-      report: boolean
-      /** A role to start as, by its reference. */
-      role?: string
-      /** Optional target project path; null creates a no-project scratch session. */
-      projectPath?: string | null
-      /** Optional target host identity. */
-      targetHostId?: string
-      /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
-      worktree?: boolean
-      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
-      repositories?: string[]
-      /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
-      externalTitle?: string
-    },
-  ): Promise<string> {
+  startFromTool(callerId: string, params: StartFromToolParams): Promise<string> {
     return this.parts.startTool.startFromTool(callerId, params)
   }
 
@@ -2500,23 +2641,6 @@ export class SessionManager {
 
   recordRemoteDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }> {
     return this.parts.startTool.recordRemoteDelegation(params)
-  }
-
-  startFromPlugin(
-    pluginId: string,
-    params: {
-      prompt: string
-      projectPath: string | null
-      agentId: AgentId
-      mode?: string
-      title?: string
-    },
-  ): Promise<string> {
-    return this.parts.startTool.startFromPlugin(pluginId, params)
-  }
-
-  sendFromPlugin(pluginId: string, sessionId: string, text: string): Promise<ToolDelivery> {
-    return this.parts.startTool.sendFromPlugin(pluginId, sessionId, text)
   }
 
   pendingInterSessionOf(sessionId: string): readonly QueuedPrompt[] {
@@ -2554,6 +2678,10 @@ export class SessionManager {
     targetAgentName: string
     stopReason: StopReason | null
     round: number
+    failureReason?: SessionFailureReason
+    retryAt?: number
+    pendingWork?: ReportPendingWork | null
+    outside?: boolean
   }): Promise<void> {
     return this.parts.reports.deliverCrossHostReport(params)
   }
@@ -2579,8 +2707,9 @@ export class SessionManager {
     branch: WorktreeBranchRemoval,
     expected: WorktreeInspection,
     reason?: string,
+    settled?: () => boolean,
   ): Promise<SessionSummary> {
-    return this.parts.worktrees.removeWorktree(sessionId, branch, expected, reason)
+    return this.parts.worktrees.removeWorktree(sessionId, branch, expected, reason, settled)
   }
 
   addWorktreeRepository(
@@ -2611,8 +2740,8 @@ export class SessionManager {
     return this.parts.removal.unarchive(sessionId)
   }
 
-  markUnread(sessionId: string, unread: boolean): void {
-    this.parts.removal.markUnread(sessionId, unread)
+  markUnread(sessionId: string, unread: boolean, byUser = false): void {
+    this.parts.removal.markUnread(sessionId, unread, byUser)
   }
 
   markReadFromTool(
@@ -2659,12 +2788,7 @@ export class SessionManager {
     return this.parts.imports.listImportable(agentId, projectPath, cursor, allFolders)
   }
 
-  importSession(params: {
-    agentId: AgentId
-    projectPath: string
-    acpSessionId: string
-    fork?: boolean
-  }): Promise<SessionSummary> {
+  importSession(params: SessionImportParams): Promise<SessionSummary> {
     return this.parts.imports.importSession(params)
   }
 
@@ -2724,8 +2848,8 @@ export class SessionManager {
     sessionId: string,
     before: number,
     options: PageWindowOptions,
-    images: ImageMode = 'refs',
-    digest = false,
+    images?: ImageMode,
+    digest?: boolean,
   ): Promise<PageWindow> {
     return this.parts.pages.pageWindow(sessionId, before, options, images, digest)
   }
@@ -2736,5 +2860,276 @@ export class SessionManager {
 
   isSubOrDerivedSession(sessionId: string): boolean {
     return this.parts.botSessions.isSubOrDerivedSession(sessionId)
+  }
+
+  importBatch(params: SessionImportBatchParams): Promise<SessionImportBatchResult<SessionSummary>> {
+    return this.parts.imports.importBatch(params)
+  }
+
+  previewImportable(params: PreviewImportableParams): Promise<SessionImportPreview> {
+    return this.parts.removal.previewImportable(params)
+  }
+
+  importableTitles(params: ImportableTitlesParams): Promise<ImportableTitlesResult> {
+    return this.parts.removal.importableTitles(params)
+  }
+
+  discoverImportable(params?: DiscoverImportableParams): Promise<DiscoverImportableResult> {
+    return this.parts.removal.discoverImportable(params)
+  }
+
+  findImportedSession(lookup: {
+    harnessId: HarnessId
+    agentId: AgentId | null
+    canonicalConfigDir: string
+    nativeSessionId: string
+    remoteSessionId?: string | null
+    /** Only a session this agent runs counts, for "Continue with another agent". */
+    targetAgentId?: AgentId
+  }): ImportedLookupMatch | null {
+    return this.parts.removal.findImportedSession(lookup)
+  }
+
+  assertNotExternalWorktree(sessionId: string): void {
+    this.parts.worktrees.assertNotExternalWorktree(sessionId)
+  }
+
+  runsReleased(): void {
+    this.parts.worktrees.runsReleased()
+  }
+
+  switchAgentFromTool(
+    sessionId: string,
+    params: ToolSwitchAgentParams,
+  ): Promise<RemoteToolSwitchAgentResult> {
+    return this.parts.startTool.switchAgentFromTool(sessionId, params)
+  }
+
+  toolPermission(sessionId: string): RemoteSessionPermission | null {
+    return this.parts.toolSessions.toolPermission(sessionId)
+  }
+
+  gatePasses(sessionId: string, action: GateAction): boolean {
+    return this.parts.toolSessions.gatePasses(sessionId, action)
+  }
+
+  gate(sessionId: string, action: GateAction): GateDecision {
+    return this.parts.toolSessions.gate(sessionId, action)
+  }
+
+  accessTier(sessionId: string): AccessTier {
+    return this.parts.toolSessions.accessTier(sessionId)
+  }
+
+  permissionCount(sessionId: string): number {
+    return this.parts.toolSessions.permissionCount(sessionId)
+  }
+
+  checkStepPaths(sessionId: string, allowed: readonly string[]): Promise<RemoteStepPaths> {
+    return this.parts.toolSessions.checkStepPaths(sessionId, allowed)
+  }
+
+  recordStepPaths(sessionId: string): Promise<{ recorded: boolean }> {
+    return this.parts.toolSessions.recordStepPaths(sessionId)
+  }
+
+  archiveInactive(
+    sessionId: string,
+    idleMs: number,
+    wanted: () => boolean = () => true,
+  ): Promise<IdleArchiveHold | null> {
+    return this.parts.removal.archiveInactive(sessionId, idleMs, wanted)
+  }
+
+  countInactive(idleMs: number): Promise<number> {
+    return this.parts.removal.countInactive(idleMs)
+  }
+
+  inactiveSessions(idleMs: number): string[] {
+    return this.parts.removal.inactiveSessions(idleMs)
+  }
+
+  noteDrafts(sessionIds: readonly string[], deviceId: string | null): void {
+    this.parts.removal.noteDrafts(sessionIds, deviceId)
+  }
+
+  refreshAgentModels(agentId: AgentId): Promise<void> {
+    return this.parts.models.refreshAgentModels(agentId)
+  }
+
+  switchAgentNow(
+    params: RetrySwitchAgentParams & { sessionId: string; content: UserContent[] },
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<void> {
+    return this.parts.switching.switchAgentNow(params, portId, device)
+  }
+
+  setProviderNow(
+    sessionId: string,
+    provider: SessionProviderView | null,
+    sameProtocol = false,
+  ): Promise<SessionProviderSwitchResult> {
+    return this.parts.providers.setProviderNow(sessionId, provider, sameProtocol)
+  }
+
+  startOver(sessionId: string, portId?: string): Promise<void> {
+    return this.parts.failures.startOver(sessionId, portId)
+  }
+
+  cancelRestart(sessionId: string): void {
+    this.parts.refresh.cancelRestart(sessionId)
+  }
+
+  restart(sessionId: string, when: 'now' | 'afterTurn'): Promise<void> {
+    return this.parts.refresh.restart(sessionId, when)
+  }
+
+  dismissRestartHint(sessionId: string): void {
+    this.parts.refresh.dismissRestartHint(sessionId)
+  }
+
+  toolPluginsChanged(watched: boolean): void {
+    this.parts.refresh.toolPluginsChanged(watched)
+  }
+
+  sendOriginal(sessionId: string, entryId: string, portId?: string): Promise<void> {
+    return this.parts.refresh.sendOriginal(sessionId, entryId, portId)
+  }
+
+  endStarts(): void {
+    this.parts.create.endStarts()
+  }
+
+  startsSettled(): Promise<void> {
+    return this.parts.create.startsSettled()
+  }
+
+  dropPreparedForBot(botId: string): Promise<void> {
+    return this.parts.prepared.dropPreparedForBot(botId)
+  }
+
+  discardPreparedBotSession(botId: string, portId: string, preparedId?: string): Promise<void> {
+    return this.parts.prepared.discardPreparedBotSession(botId, portId, preparedId)
+  }
+
+  prepareBotMainSession(
+    params: BotMainSessionPrepareParams & { replace?: boolean },
+    portId: string,
+  ): Promise<SessionSummary> {
+    return this.parts.prepared.prepareBotMainSession(params, portId)
+  }
+
+  noteSeen(sessionId: string): void {
+    this.parts.viewers.noteSeen(sessionId)
+  }
+
+  dropUnreadMark(sessionId: string): void {
+    this.parts.viewers.dropUnreadMark(sessionId)
+  }
+
+  noteOpened(sessionId: string): void {
+    this.parts.viewers.noteOpened(sessionId)
+  }
+
+  listCommandsForFolder(params: {
+    agentId: AgentId
+    projectPath: string
+    model?: string | null
+    bot?: BotSessionRef
+  }): Promise<SlashCommand[]> {
+    return this.parts.effects.listCommandsForFolder(params)
+  }
+
+  syncSearchIndexExclusions(): Promise<void> {
+    return this.parts.pages.syncSearchIndexExclusions()
+  }
+
+  searchExcludedSessionIds(): string[] {
+    return this.parts.pages.searchExcludedSessionIds()
+  }
+
+  isMarkedUnread(sessionId: string): boolean {
+    return this.parts.botSessions.isMarkedUnread(sessionId)
+  }
+
+  isOwnSession(sessionId: string): boolean {
+    return this.parts.botSessions.isOwnSession(sessionId)
+  }
+
+  isDirectUserSessionTurn(sessionId: string): boolean {
+    return this.parts.botSessions.isDirectUserSessionTurn(sessionId)
+  }
+
+  folderOf(sessionId: string): string | null {
+    return this.parts.botSessions.folderOf(sessionId)
+  }
+
+  botChatIdOf(sessionId: string): string | null {
+    return this.parts.botSessions.botChatIdOf(sessionId)
+  }
+
+  routineHold(sessionId: string): RoutineHold | null {
+    return this.parts.botSessions.routineHold(sessionId)
+  }
+
+  cameThroughChannel(sessionId: string): boolean {
+    return this.parts.botSessions.cameThroughChannel(sessionId)
+  }
+
+  turnOrigin(sessionId: string): TurnOrigin {
+    return this.parts.botSessions.turnOrigin(sessionId)
+  }
+
+  turnRole(sessionId: string): string | undefined {
+    return this.parts.botSessions.turnRole(sessionId)
+  }
+
+  turnLevel(sessionId: string): BotGrantLevel | 'own' | null {
+    return this.parts.botSessions.turnLevel(sessionId)
+  }
+
+  lowerBotWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    return this.parts.botSessions.lowerBotWork(sessionId, level)
+  }
+
+  capBotChat(sessionId: string): Promise<void> {
+    return this.parts.botSessions.capBotChat(sessionId)
+  }
+
+  workActivity(sessionId: string): BotWorkActivitySnapshot | null {
+    return this.parts.botSessions.workActivity(sessionId)
+  }
+
+  endedEmpty(sessionId: string): Promise<boolean> {
+    return this.parts.botSessions.endedEmpty(sessionId)
+  }
+
+  noteUserResumed(sessionId: string, at: number): void {
+    this.parts.botSessions.noteUserResumed(sessionId, at)
+  }
+
+  wentOnSince(sessionId: string, mark: string | number | null): boolean {
+    return this.parts.botSessions.wentOnSince(sessionId, mark)
+  }
+
+  turnMark(sessionId: string): string | number | null {
+    return this.parts.botSessions.turnMark(sessionId)
+  }
+
+  sshOutcomeSettled(sessionId: string): void {
+    this.parts.ssh.sshOutcomeSettled(sessionId)
+  }
+
+  endSshAsks(only?: { sessionId: string; entryId: string }): void {
+    this.parts.botAccess.endSshAsks(only)
+  }
+
+  workflowApproved(sessionId: string, workflow: ApprovedWorkflowNotice): string | null {
+    return this.parts.asks.workflowApproved(sessionId, workflow)
+  }
+
+  marketRecorded(sessionId: string, ask: MarketAsk): string | null {
+    return this.parts.asks.marketRecorded(sessionId, ask)
   }
 }

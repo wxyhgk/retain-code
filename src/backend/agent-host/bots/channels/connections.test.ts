@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
-import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { DEFAULT_BOT_LIMITS, type Bot, type BotChat } from '@shared/bots'
 import {
   botChannelKey,
   PLUGIN_BOT_CHANNEL_EVENTS,
@@ -21,11 +21,16 @@ import { PluginFiles } from '../../plugin-runtime/files'
 import { createPluginApi, type PluginApiDeps } from '../../plugin-runtime/functions'
 import { PluginWebSockets } from '../../plugin-runtime/ws'
 import {
+  BOT_CHANNEL_SEND_BOT_MAX,
+  BOT_CHANNEL_SEND_BOT_WINDOW_MS,
+  BOT_CHANNEL_SEND_TARGET_MAX,
+  BOT_CHANNEL_SEND_TARGET_WINDOW_MS,
   BotChannelManager,
   PAIRING_TRIES,
   PAIRING_TTL_MS,
-  type ChannelCommandPlace,
 } from './manager'
+import type { ChannelCommandPlace } from './inbound-fields'
+import type { PluginHookReply } from '@shared/plugin-host'
 import type { ChannelInboundMessage } from './types'
 
 const TG = 'p111111111111'
@@ -118,6 +123,23 @@ describe('Per-Bot channel connections', () => {
     msg: ChannelInboundMessage,
   ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
   let onDeliverReplyImpl: ((payload: Record<string, unknown>) => Promise<void>) | null
+  let onProactiveSendImpl:
+    ((pluginId: string, payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
+  let onTestHookImpl:
+    | ((
+        pluginId: string,
+        payload: Record<string, unknown>,
+        runDefault: () => unknown[],
+      ) => Promise<unknown[]>)
+    | null
+  let onCredentialsSetImpl:
+    | ((
+        id: string,
+        values: Readonly<Record<string, string>> | null,
+        apply: () => void,
+      ) => Promise<void>)
+    | null
+  let proactiveSends: { pluginId: string; payload: Record<string, unknown> }[]
   let manager: BotChannelManager
 
   /** The identity the fake plugin reports for a token or app id it reads through bots.credentials. */
@@ -141,23 +163,61 @@ describe('Per-Bot channel connections', () => {
           }
           delivered.push({ pluginId, event, payload: rec })
         },
-        hook: async (pluginId, _trigger, _event, payload) => {
+        hook: async (pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSends.push({ pluginId, payload: rec })
+            if (onProactiveSendImpl) {
+              return (await onProactiveSendImpl(pluginId, rec)).answers
+            }
+            return []
+          }
           const p = payload as { channel: string; connection?: { id: string } }
           if (!p.connection) return [{ ok: true, label: 'shared' }]
-          // The plugin reads the credentials under test the way a real one does.
+          const runDefault = () => {
+            // The plugin reads the credentials under test the way a real one does.
+            const values = m.handlePluginCredentials(pluginId, {
+              channel: p.channel,
+              connection: p.connection!.id,
+            })
+            return [{ ok: true, identity: identityOf(values) }]
+          }
+          if (onTestHookImpl) {
+            return onTestHookImpl(pluginId, payload as Record<string, unknown>, runDefault)
+          }
+          return runDefault()
+        },
+        hookReply: async (pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSends.push({ pluginId, payload: rec })
+            if (onProactiveSendImpl) {
+              return onProactiveSendImpl(pluginId, rec)
+            }
+            return { answers: [], errors: [] }
+          }
+          const p = payload as { channel: string; connection?: { id: string } }
+          if (!p.connection) return { answers: [{ ok: true, label: 'shared' }], errors: [] }
           const values = m.handlePluginCredentials(pluginId, {
             channel: p.channel,
             connection: p.connection.id,
           })
-          return [{ ok: true, identity: identityOf(values) }]
+          return { answers: [{ ok: true, identity: identityOf(values) }], errors: [] }
         },
       },
       credentials: {
         loaded: () => keysLoaded,
         get: (id) => store.get(id) ?? null,
         set: async (id, values) => {
-          if (values) store.set(id, values)
-          else store.delete(id)
+          const apply = () => {
+            if (values) store.set(id, values)
+            else store.delete(id)
+          }
+          if (onCredentialsSetImpl) {
+            await onCredentialsSetImpl(id, values, apply)
+            return
+          }
+          apply()
         },
       },
       legacy: {
@@ -206,6 +266,10 @@ describe('Per-Bot channel connections', () => {
     keysLoaded = true
     logs = []
     onDeliverReplyImpl = null
+    onProactiveSendImpl = null
+    onTestHookImpl = null
+    onCredentialsSetImpl = null
+    proactiveSends = []
     onAuthorizedImpl = async (msg) => {
       inbound.push(msg)
       return { accepted: true }
@@ -261,7 +325,7 @@ describe('Per-Bot channel connections', () => {
       ...message(lifeId, {}),
       dedupId: 'm-1',
       text: '@dev fix the build',
-      chatTitle: 'ignored for a private chat',
+      chatTitle: 'Telegram · Wang',
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
     expect(res).toEqual({ accepted: true, action: 'routed', botId: 'bot-life' })
@@ -269,9 +333,10 @@ describe('Per-Bot channel connections', () => {
       botId: 'bot-life',
       connectionId: lifeId,
       text: '@dev fix the build',
+      isDirect: true,
+      chatTitle: 'Telegram · Wang',
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
-    expect(inbound[0]?.chatTitle).toBeUndefined()
 
     // A message naming another plugin's or an unknown connection goes nowhere.
     const unknown = await manager.handlePluginInbound(TG, {
@@ -334,7 +399,7 @@ describe('Per-Bot channel connections', () => {
     // Someone not paired is still refused in a private chat.
     expect(await send('hi', { senderId: 'tg-user-9', chatId: 'dm-3' })).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
 
     // A group it joined and a new one each hear that it only takes private chats, and nothing asks.
@@ -446,7 +511,7 @@ describe('Per-Bot channel connections', () => {
       dedupId: 'tg-dev-2',
       text: 'hello',
     })
-    expect(afterUnbind).toMatchObject({ accepted: false, reason: 'Sender is not a paired owner' })
+    expect(afterUnbind).toMatchObject({ accepted: false, reason: 'The sender gets no answer' })
 
     const devFs = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's1' })
     const lifeFs = await manager.connect('bot-life', FS_KEY, { appId: 'cli_life', appSecret: 's2' })
@@ -460,7 +525,7 @@ describe('Per-Bot channel connections', () => {
     expect(await fsMessage(devFs, 'fs-1')).toMatchObject({ accepted: true, botId: 'bot-dev' })
     expect(await fsMessage(lifeFs, 'fs-2')).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
     // A non-secret credential shows; the secret only as set.
     expect(connectionOf(FS_KEY, 'bot-dev')).toMatchObject({
@@ -569,10 +634,22 @@ describe('Per-Bot channel connections', () => {
     await manager.answerGroup('bot-dev', TG_KEY, 'group-1', true)
     await send('g-stop-2', '/stop', inGroup)
     expect(stops).toEqual([
-      { channelKey: TG_KEY, chatId: 'dm-1', threadId: null, isDirect: true },
+      { channelKey: TG_KEY, chatId: 'dm-1', threadId: null, isDirect: true, direct: true },
       // Joining takes the held /stop too.
-      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
-      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
+      {
+        channelKey: TG_KEY,
+        chatId: 'group-1',
+        threadId: 'topic-3',
+        isDirect: false,
+        direct: false,
+      },
+      {
+        channelKey: TG_KEY,
+        chatId: 'group-1',
+        threadId: 'topic-3',
+        isDirect: false,
+        direct: false,
+      },
     ])
   })
 
@@ -783,7 +860,7 @@ describe('Per-Bot channel connections', () => {
         colorMode: () => null,
         sessions: {} as PluginApiDeps['sessions'],
         own: {} as PluginApiDeps['own'],
-        channels: { answer: async () => ({ request: '', decision: 'deny' }) },
+        channels: { answer: () => '' },
         files,
         binaryTransport: async () => ({
           status: 200,
@@ -1053,6 +1130,983 @@ describe('Per-Bot channel connections', () => {
       )
       expect(okSent).toBe(true)
       expect(manager.lastReplyError(TG_KEY, 'bot-dev')).toBeNull()
+    })
+  })
+
+  describe('proactive outbound delivery (botChannel.send, allowlist, rate limits, audit) (#7500)', () => {
+    async function setupPairedDevBot() {
+      const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+      const { code } = manager.startPairing(TG_KEY, 'bot-dev')
+      await manager.handlePluginInbound(TG, {
+        channel: 'telegram',
+        connection: devId,
+        dedupId: `pair-${code}`,
+        chatId: 'dm-owner',
+        senderId: 'owner-1',
+        senderLabel: 'Alice',
+        isDirect: true,
+        text: `/pair ${code}`,
+      })
+      // Mention in a group so it enters 'asking', then approve one group and decline another.
+      await manager.handlePluginInbound(TG, {
+        channel: 'telegram',
+        connection: devId,
+        dedupId: 'grp-join-1',
+        chatId: 'grp-ops',
+        chatTitle: 'Ops Team',
+        senderId: 'owner-1',
+        senderLabel: 'Alice',
+        isDirect: false,
+        text: 'join ops',
+      })
+      await manager.answerGroup('bot-dev', TG_KEY, 'grp-ops', true)
+
+      await manager.handlePluginInbound(TG, {
+        channel: 'telegram',
+        connection: devId,
+        dedupId: 'grp-ask-1',
+        chatId: 'grp-asking',
+        chatTitle: 'Pending Group',
+        senderId: 'owner-1',
+        senderLabel: 'Alice',
+        isDirect: false,
+        text: 'still asking',
+      })
+
+      await manager.handlePluginInbound(TG, {
+        channel: 'telegram',
+        connection: devId,
+        dedupId: 'grp-dec-1',
+        chatId: 'grp-declined',
+        chatTitle: 'Declined Group',
+        senderId: 'owner-1',
+        senderLabel: 'Alice',
+        isDirect: false,
+        text: 'decline me',
+      })
+      await manager.answerGroup('bot-dev', TG_KEY, 'grp-declined', false)
+      return devId
+    }
+
+    it('lists only paired owner DMs and joined groups, delivers structured botChannel.send, and enforces strict allowlist', async () => {
+      const devId = await setupPairedDevBot()
+
+      const targets = manager.listPairedTargets('bot-dev')
+      expect(targets).toHaveLength(2)
+      expect(targets.map((t) => ({ chatId: t.chatId, isDirect: t.isDirect }))).toEqual([
+        { chatId: 'dm-owner', isDirect: true },
+        { chatId: 'grp-ops', isDirect: false },
+      ])
+
+      onProactiveSendImpl = async (_pluginId, payload) => ({
+        answers: [{ ok: true, messageId: payload.isDirect ? 1001 : 'grp-msg-2' }],
+        errors: [],
+      })
+
+      // 1. Paired owner DM succeeds and coerces numeric platform messageId.
+      const dmRes = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { title: 'Maintenance', body: 'Upgrade complete.', meta: 'v0.1.86' },
+        callerSessionId: 'bot-main-1',
+      })
+      expect(dmRes).toMatchObject({
+        ok: true,
+        messageId: '1001',
+        target: { chatId: 'dm-owner', isDirect: true, connectionId: devId },
+      })
+      expect(dmRes.auditId).toBeTruthy()
+      expect(proactiveSends[0]?.payload).toEqual({
+        channel: 'telegram',
+        connection: devId,
+        botId: 'bot-dev',
+        botName: 'DEV',
+        botHandle: 'dev',
+        chatId: 'dm-owner',
+        threadId: null,
+        isDirect: true,
+        payload: { title: 'Maintenance', body: 'Upgrade complete.', meta: 'v0.1.86' },
+      })
+
+      // 2. Joined group succeeds with optional forum threadId.
+      const grpRes = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'grp-ops',
+        threadId: 'topic-7',
+        payload: { body: 'Release window starts in 10 minutes.' },
+        callerSessionId: 'bot-main-1',
+      })
+      expect(grpRes).toMatchObject({
+        ok: true,
+        messageId: 'grp-msg-2',
+        target: { chatId: 'grp-ops', isDirect: false, threadId: 'topic-7' },
+      })
+
+      // 3. Direct chat rejects non-null threadId.
+      const badThread = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        threadId: 'topic-1',
+        payload: { body: 'Should reject' },
+      })
+      expect(badThread).toMatchObject({ ok: false, code: 'invalid' })
+
+      // 4. Strictly rejects unapproved asking group, declined group, and arbitrary unknown chatId.
+      for (const blockedChatId of ['grp-asking', 'grp-declined', 'arbitrary-stranger-999']) {
+        const blocked = await manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId: blockedChatId,
+          payload: { body: 'Blocked push' },
+        })
+        expect(blocked).toMatchObject({ ok: false, code: 'target_not_allowed' })
+      }
+      expect(proactiveSends).toHaveLength(2)
+
+      // 5. Removing a joined group immediately revokes proactive outbound access.
+      await manager.removeGroup('bot-dev', TG_KEY, 'grp-ops')
+      const afterRemove = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'grp-ops',
+        payload: { body: 'After removal' },
+      })
+      expect(afterRemove).toMatchObject({ ok: false, code: 'target_not_allowed' })
+
+      // 6. Unbinding the last owner clears owner DM target and blocks proactive sends.
+      await manager.unbindOwner('bot-dev', TG_KEY, 'owner-1')
+      expect(manager.listPairedTargets('bot-dev')).toEqual([])
+      const afterUnbind = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'After unbind' },
+      })
+      expect(afterUnbind).toMatchObject({ ok: false, code: 'not_paired' })
+    })
+
+    it('names each paired private chat after its own owner (#8458)', async () => {
+      const devId = await setupPairedDevBot()
+      const { code } = manager.startPairing(TG_KEY, 'bot-dev')
+      await manager.handlePluginInbound(TG, {
+        ...message(devId, { chatId: 'dm-bob', senderId: 'owner-2', senderLabel: 'Bob' }),
+        dedupId: 'pair-bob',
+        text: `/pair ${code}`,
+      })
+      const directChat = (chatId: string): BotChat => ({
+        id: `chat-${chatId}`,
+        kind: 'channel',
+        sessionId: null,
+        title: 'Telegram',
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+        channel: { channelKey: TG_KEY, connectionId: devId, chatId, direct: true },
+      })
+      const chats = ['dm-owner', 'dm-bob', 'dm-unknown'].map(directChat)
+      const directTargets = () =>
+        manager
+          .listPairedTargets('bot-dev', chats)
+          .filter((target) => target.isDirect)
+          .map(({ chatId, chatTitle, peerId }) => ({ chatId, chatTitle, peerId }))
+      const expected = [
+        { chatId: 'dm-bob', chatTitle: 'Bob', peerId: 'owner-2' },
+        { chatId: 'dm-owner', chatTitle: 'Alice', peerId: 'owner-1' },
+        // With several owners, a chat whose peer was never recorded takes nobody's name.
+        { chatId: 'dm-unknown', chatTitle: null, peerId: undefined },
+      ]
+      expect(directTargets()).toEqual(expected)
+
+      // Who each chat is with survives a restart, and a send reports the same person.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      expect(directTargets()).toEqual(expected)
+      await manager.syncAll()
+      onProactiveSendImpl = async () => ({ answers: [{ ok: true, messageId: '1' }], errors: [] })
+      const sent = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-bob',
+        payload: { body: 'Hello' },
+        knownChats: chats,
+      })
+      expect(sent).toMatchObject({ ok: true, target: { chatTitle: 'Bob', peerId: 'owner-2' } })
+    })
+
+    it('drops the private chat of an unpaired owner and keeps the others (#8794)', async () => {
+      const devId = await setupPairedDevBot()
+      const pair = async (chatId: string, senderId: string, senderLabel: string) => {
+        const { code } = manager.startPairing(TG_KEY, 'bot-dev')
+        await manager.handlePluginInbound(TG, {
+          ...message(devId, { chatId, senderId, senderLabel }),
+          dedupId: `pair-${code}`,
+          text: `/pair ${code}`,
+        })
+      }
+      await pair('dm-bob', 'owner-2', 'Bob')
+      const chats = ['dm-owner', 'dm-bob'].map((chatId): BotChat => ({
+        id: `chat-${chatId}`,
+        kind: 'channel',
+        sessionId: null,
+        title: 'Telegram',
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+        channel: { channelKey: TG_KEY, connectionId: devId, chatId, direct: true },
+      }))
+      const directIds = (knownChats: BotChat[]) =>
+        manager
+          .listPairedTargets('bot-dev', knownChats)
+          .filter((target) => target.isDirect)
+          .map((target) => target.chatId)
+      const send = (chatId: string) =>
+        manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId,
+          payload: { body: 'Hello' },
+          knownChats: chats,
+        })
+      onProactiveSendImpl = async () => ({ answers: [{ ok: true, messageId: '1' }], errors: [] })
+      expect(directIds(chats)).toEqual(['dm-bob', 'dm-owner'])
+
+      // Bob wrote last, so the latest private chat is the one that goes away.
+      await manager.unbindOwner('bot-dev', TG_KEY, 'owner-2')
+      expect(directIds(chats)).toEqual(['dm-owner'])
+      expect(directIds([])).toEqual(['dm-owner'])
+      expect(await send('dm-bob')).toMatchObject({ ok: false, code: 'not_paired' })
+      expect(proactiveSends).toHaveLength(0)
+      expect(await send('dm-owner')).toMatchObject({ ok: true, target: { peerId: 'owner-1' } })
+      delivered = []
+      expect(await manager.notifyOwnerAlert('bot-dev', 'Alert', 'Body')).toBe(true)
+      expect(
+        delivered
+          .filter((entry) => entry.event === PLUGIN_BOT_CHANNEL_EVENTS.reply)
+          .map((entry) => (entry.payload as { chatId: string }).chatId),
+      ).toEqual(['dm-owner'])
+
+      // Unpairing everyone and pairing one of them again does not bring the other back.
+      await manager.unbindOwner('bot-dev', TG_KEY, 'owner-1')
+      expect(directIds(chats)).toEqual([])
+      expect(await manager.notifyOwnerAlert('bot-dev', 'Alert', 'Body')).toBe(false)
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      await manager.syncAll()
+      await pair('dm-owner', 'owner-1', 'Alice')
+      expect(directIds(chats)).toEqual(['dm-owner'])
+      expect(await send('dm-bob')).toMatchObject({ ok: false, code: 'not_paired' })
+
+      await pair('dm-bob', 'owner-2', 'Bob')
+      expect(directIds(chats)).toEqual(['dm-bob', 'dm-owner'])
+    })
+
+    it('blocks groups for private Bots and blocks paused Bots while allowing private Bot owner DM', async () => {
+      await setupPairedDevBot()
+      onProactiveSendImpl = async () => ({
+        answers: [{ ok: true, messageId: 'priv-1' }],
+        errors: [],
+      })
+
+      // Mark bot-dev as private: owner DM still works, group push is blocked.
+      bots = bots.map((b) =>
+        b.id === 'bot-dev'
+          ? { ...b, collab: { acceptHandoffs: true, private: true, exceptions: [] } }
+          : b,
+      )
+      expect(manager.listPairedTargets('bot-dev').map((t) => t.chatId)).toEqual(['dm-owner'])
+      const privDm = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Private DM ok' },
+      })
+      expect(privDm).toMatchObject({ ok: true, messageId: 'priv-1' })
+
+      const privGroup = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'grp-ops',
+        payload: { body: 'Private group blocked' },
+      })
+      expect(privGroup).toMatchObject({ ok: false, code: 'private_bot' })
+
+      // Mark bot-dev as paused: even owner DM is blocked.
+      bots = bots.map((b) => (b.id === 'bot-dev' ? { ...b, paused: true } : b))
+      const pausedRes = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Paused blocked' },
+      })
+      expect(pausedRes).toMatchObject({ ok: false, code: 'paused' })
+    })
+
+    it('gracefully reports unsupported for existing channel plugins without botChannel.send and separates plugin errors', async () => {
+      await setupPairedDevBot()
+
+      // 1. Existing channel plugin with no botChannel.send listener -> empty answers & errors.
+      onProactiveSendImpl = async () => ({ answers: [], errors: [] })
+      const noListener = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Hello legacy plugin' },
+      })
+      expect(noListener).toMatchObject({
+        ok: false,
+        unsupported: true,
+        code: 'unsupported',
+        messageId: null,
+      })
+
+      // 2. Listener returning undefined/null without error -> unsupported.
+      onProactiveSendImpl = async () => ({ answers: [null], errors: [] })
+      const nullAnswer = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'No-op listener' },
+      })
+      expect(nullAnswer).toMatchObject({ ok: false, unsupported: true, code: 'unsupported' })
+
+      // 3. Listener explicitly returning { ok: false, code: 'unsupported' }.
+      onProactiveSendImpl = async () => ({
+        answers: [{ ok: false, code: 'unsupported', error: 'Platform API does not allow push' }],
+        errors: [],
+      })
+      const explicitUnsupported = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Explicit unsupported' },
+      })
+      expect(explicitUnsupported).toMatchObject({
+        ok: false,
+        unsupported: true,
+        code: 'unsupported',
+        error: 'Platform API does not allow push',
+      })
+
+      // 4. Throwing listener -> plugin_error (NOT misclassified as unsupported).
+      onProactiveSendImpl = async () => ({ answers: [], errors: ['Error: 502 Bad Gateway'] })
+      const listenerError = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Throws' },
+      })
+      expect(listenerError).toMatchObject({
+        ok: false,
+        code: 'plugin_error',
+        error: 'Error: 502 Bad Gateway',
+      })
+      expect(listenerError.unsupported).not.toBe(true)
+
+      // 5. Plugin declaring capabilities.proactiveSend = false fails fast without invoking hook.
+      const sendsBefore = proactiveSends.length
+      installed = installed.map((item) =>
+        item.channelKey === TG_KEY
+          ? {
+              ...item,
+              channel: {
+                ...item.channel,
+                capabilities: { ...item.channel.capabilities, proactiveSend: false },
+              },
+            }
+          : item,
+      )
+      const capDisabled = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Disabled in manifest' },
+      })
+      expect(capDisabled).toMatchObject({ ok: false, unsupported: true, code: 'unsupported' })
+      expect(proactiveSends).toHaveLength(sendsBefore)
+    })
+
+    it('enforces per-target and per-Bot sliding-window rate limits and persists audit trail', async () => {
+      const devId = await setupPairedDevBot()
+      // Add extra joined groups to test the per-Bot window across multiple targets.
+      for (let g = 1; g <= 5; g++) {
+        await manager.handlePluginInbound(TG, {
+          channel: 'telegram',
+          connection: devId,
+          dedupId: `grp-extra-${g}`,
+          chatId: `grp-${g}`,
+          chatTitle: `Group ${g}`,
+          senderId: 'owner-1',
+          senderLabel: 'Alice',
+          isDirect: false,
+          text: `join ${g}`,
+        })
+        await manager.answerGroup('bot-dev', TG_KEY, `grp-${g}`, true)
+      }
+
+      // Unsupported plugin calls do NOT consume rate-limit quota.
+      onProactiveSendImpl = async () => ({ answers: [], errors: [] })
+      for (let i = 0; i < BOT_CHANNEL_SEND_TARGET_MAX + 2; i++) {
+        const res = await manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId: 'dm-owner',
+          payload: { body: `probe ${i}` },
+        })
+        expect(res.code).toBe('unsupported')
+      }
+
+      // 1. Per-target rate limit: 5 sends succeed, 6th is rate_limited.
+      onProactiveSendImpl = async () => ({
+        answers: [{ ok: true, messageId: 'ok-msg' }],
+        errors: [],
+      })
+      for (let i = 0; i < BOT_CHANNEL_SEND_TARGET_MAX; i++) {
+        const res = await manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId: 'dm-owner',
+          payload: { body: `burst ${i}` },
+        })
+        expect(res.ok).toBe(true)
+      }
+      const blockedTarget = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'too fast' },
+      })
+      expect(blockedTarget).toMatchObject({ ok: false, code: 'rate_limited' })
+      expect(blockedTarget.retryAfterSeconds).toBeGreaterThan(0)
+
+      // Advancing past the target window unlocks dm-owner again.
+      now += BOT_CHANNEL_SEND_TARGET_WINDOW_MS + 1_000
+      const afterTargetWindow = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'window passed' },
+      })
+      expect(afterTargetWindow.ok).toBe(true)
+
+      // 2. Per-Bot window (20 sends / 10m across multiple targets; 6 already consumed above).
+      const remaining = BOT_CHANNEL_SEND_BOT_MAX - (BOT_CHANNEL_SEND_TARGET_MAX + 1)
+      const groupTargets = ['grp-ops', 'grp-1', 'grp-2', 'grp-3', 'grp-4', 'grp-5']
+      for (let i = 0; i < remaining; i++) {
+        const res = await manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId: groupTargets[i % groupTargets.length]!,
+          payload: { body: `fanout ${i}` },
+        })
+        expect(res.ok).toBe(true)
+      }
+      const blockedBot = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'grp-5',
+        payload: { body: 'bot cap hit' },
+      })
+      expect(blockedBot).toMatchObject({ ok: false, code: 'rate_limited' })
+
+      // Advancing past the per-Bot window resets the quota.
+      now += BOT_CHANNEL_SEND_BOT_WINDOW_MS + 1_000
+      const afterBotWindow = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'grp-5',
+        payload: { body: 'bot window passed' },
+      })
+      expect(afterBotWindow.ok).toBe(true)
+
+      // 3. Audit trail persisted and survives reload without exposing credentials.
+      await manager.dispose()
+      const reloaded = makeManager()
+      await reloaded.load()
+      const audit = reloaded.recentOutboundAudit('bot-dev')
+      expect(audit.length).toBeGreaterThan(0)
+      expect(audit.some((entry) => entry.ok && entry.messageId === 'ok-msg')).toBe(true)
+      expect(audit.some((entry) => !entry.ok && entry.code === 'rate_limited')).toBe(true)
+      expect(JSON.stringify(audit)).not.toContain('111:aaa')
+      await reloaded.dispose()
+      // Re-initialize manager for afterEach cleanup.
+      manager = makeManager()
+      await manager.load()
+    })
+
+    it('enforces explicit allowlist on shared channels and rejects arbitrary chatIds when allowedChatIds is empty', async () => {
+      const SHARED_PLUGIN = 'p999999999999'
+      const SHARED_KEY = botChannelKey(SHARED_PLUGIN, 'bridge')
+      const sharedChan = channel(SHARED_PLUGIN, {
+        id: 'bridge',
+        title: { en: 'Custom Bridge' },
+        shortLabel: 'CB',
+        capabilities: {
+          sharedApp: true,
+          direct: true,
+          group: true,
+          pairing: true,
+          proactiveSend: true,
+        },
+      })
+      installed = [...installed, sharedChan]
+      bots = bots.map((b) =>
+        b.id === 'bot-dev'
+          ? { ...b, channels: { ...b.channels, [SHARED_KEY]: { enabled: true } } }
+          : b,
+      )
+      await manager.configureChannel(SHARED_KEY, {
+        enabled: true,
+        defaultBotId: 'bot-dev',
+        allowGroupMention: true,
+        allowedChatIds: [],
+      })
+      const { code } = manager.startPairing(SHARED_KEY)
+      await manager.handlePluginInbound(SHARED_PLUGIN, {
+        channel: 'bridge',
+        dedupId: 'sh-pair-1',
+        chatId: 'shared-dm-1',
+        senderId: 'owner-shared',
+        senderLabel: 'Owner',
+        isDirect: true,
+        text: `/pair ${code}`,
+      })
+
+      onProactiveSendImpl = async () => ({
+        answers: [{ ok: true, messageId: 'sh-1' }],
+        errors: [],
+      })
+
+      // Paired owner DM is allowed.
+      const dmOk = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: SHARED_KEY,
+        chatId: 'shared-dm-1',
+        payload: { body: 'Shared DM push' },
+      })
+      expect(dmOk).toMatchObject({ ok: true, messageId: 'sh-1' })
+
+      // Arbitrary group chatId is refused when allowedChatIds is empty.
+      const unallowed = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: SHARED_KEY,
+        chatId: 'shared-grp-random',
+        payload: { body: 'Should not broadcast' },
+      })
+      expect(unallowed).toMatchObject({ ok: false, code: 'target_not_allowed' })
+
+      // Adding chatId to allowedChatIds enables proactive push to that group.
+      await manager.configureChannel(SHARED_KEY, { allowedChatIds: ['shared-grp-ops'] })
+      expect(
+        manager
+          .listPairedTargets('bot-dev')
+          .filter((t) => t.channelKey === SHARED_KEY)
+          .map((t) => t.chatId),
+      ).toEqual(['shared-dm-1', 'shared-grp-ops'])
+
+      const allowedGrp = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: SHARED_KEY,
+        chatId: 'shared-grp-ops',
+        payload: { body: 'Allowlisted shared group push' },
+      })
+      expect(allowedGrp).toMatchObject({ ok: true, messageId: 'sh-1' })
+    })
+  })
+
+  describe('concurrent connect() state preservation and cancellation (#8410)', () => {
+    function deferred() {
+      let resolve!: () => void
+      const promise = new Promise<void>((r) => {
+        resolve = r
+      })
+      return { promise, resolve }
+    }
+
+    async function readPersistedConnections(): Promise<Record<string, unknown>> {
+      const raw = await readFile(path.join(tmpDir, 'state', 'bots-channels.json'), 'utf8')
+      const parsed = JSON.parse(raw) as { connections?: Record<string, unknown> }
+      return parsed.connections ?? {}
+    }
+
+    it('preserves concurrent /pair, unbindOwner, and group updates made during runTest() and credentials.set()', async () => {
+      const id = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's1' })
+
+      // 1. Pause reconnect inside runTest() while pairing and group states mutate concurrently.
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const reconnect1 = manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's2' })
+      await enteredTest.promise
+
+      const { code: code1 } = manager.startPairing(FS_KEY, 'bot-dev')
+      expect(
+        await manager.handlePluginInbound(FS, {
+          ...message(id, { channel: 'feishu', senderId: 'ou-owner-1', senderLabel: 'Alice' }),
+          dedupId: 'pair-during-test',
+          text: `/pair ${code1}`,
+        }),
+      ).toEqual({ accepted: true, action: 'paired', botId: 'bot-dev' })
+
+      const groupMention = (dedupId: string, chatId: string, chatTitle: string) =>
+        manager.handlePluginInbound(FS, {
+          ...message(id, {
+            channel: 'feishu',
+            senderId: 'ou-owner-1',
+            senderLabel: 'Alice',
+            isDirect: false,
+            chatId,
+            chatTitle,
+          }),
+          dedupId,
+          text: 'hello group',
+        })
+      await groupMention('g-join-1', 'grp-join', 'Join Group')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-join', true)
+      await groupMention('g-ask-1', 'grp-ask', 'Ask Group')
+      await groupMention('g-dec-1', 'grp-dec', 'Declined Group')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-dec', false)
+
+      releaseTest.resolve()
+      expect(await reconnect1).toBe(id)
+      onTestHookImpl = null
+
+      const afterTest = connectionOf(FS_KEY, 'bot-dev')
+      expect(store.get(id)).toEqual({ appId: 'cli_dev', appSecret: 's2' })
+      expect(afterTest?.owners.map((o) => o.id)).toEqual(['ou-owner-1'])
+      expect(
+        afterTest?.groups?.map((g) => [g.chatId, g.state]).sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'asking'],
+        ['grp-dec', 'declined'],
+        ['grp-join', 'joined'],
+      ])
+      expect(
+        manager
+          .listPairedTargets('bot-dev')
+          .map((t) => t.chatId)
+          .sort(),
+      ).toEqual(['dm-1', 'grp-join'])
+
+      // 2. Pause reconnect inside credentials.set() while pairing, unbinding, approving, and removing groups.
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.appSecret === 's3') {
+          enteredCredSet.resolve()
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const reconnect2 = manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's3' })
+      await enteredCredSet.promise
+
+      const { code: code2 } = manager.startPairing(FS_KEY, 'bot-dev')
+      expect(
+        await manager.handlePluginInbound(FS, {
+          ...message(id, {
+            channel: 'feishu',
+            chatId: 'dm-2',
+            senderId: 'ou-owner-2',
+            senderLabel: 'Bob',
+          }),
+          dedupId: 'pair-during-cred-set',
+          text: `/pair ${code2}`,
+        }),
+      ).toEqual({ accepted: true, action: 'paired', botId: 'bot-dev' })
+      await manager.unbindOwner('bot-dev', FS_KEY, 'ou-owner-1')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-ask', true)
+      await manager.removeGroup('bot-dev', FS_KEY, 'grp-dec')
+
+      releaseCredSet.resolve()
+      expect(await reconnect2).toBe(id)
+      onCredentialsSetImpl = null
+
+      const afterCredSet = connectionOf(FS_KEY, 'bot-dev')
+      expect(store.get(id)).toEqual({ appId: 'cli_dev', appSecret: 's3' })
+      expect(afterCredSet?.owners.map((o) => o.id)).toEqual(['ou-owner-2'])
+      expect(
+        afterCredSet?.groups
+          ?.map((g) => [g.chatId, g.state])
+          .sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'joined'],
+        ['grp-join', 'joined'],
+      ])
+
+      // 3. Preserved concurrent updates survive reload from disk.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      const reloaded = connectionOf(FS_KEY, 'bot-dev')
+      expect(reloaded?.owners.map((o) => o.id)).toEqual(['ou-owner-2'])
+      expect(
+        reloaded?.groups?.map((g) => [g.chatId, g.state]).sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'joined'],
+        ['grp-join', 'joined'],
+      ])
+    })
+
+    it('still clears connection-scoped owners when switching to a different app identity during concurrent pairing', async () => {
+      const id = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_old', appSecret: 's1' })
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const switchApp = manager.connect('bot-dev', FS_KEY, { appId: 'cli_new', appSecret: 's2' })
+      await enteredTest.promise
+      await pairOwner('bot-dev', FS_KEY, FS, 'feishu')
+      expect(connectionOf(FS_KEY, 'bot-dev')?.owners).toHaveLength(1)
+
+      releaseTest.resolve()
+      expect(await switchApp).toBe(id)
+      onTestHookImpl = null
+
+      const updated = connectionOf(FS_KEY, 'bot-dev')
+      expect(updated?.identity).toEqual({ id: 'cli_new', label: 'App cli_new' })
+      expect(updated?.owners).toEqual([])
+      expect(manager.listPairedTargets('bot-dev')).toEqual([])
+    })
+
+    it('aborts reconnect and cleans up credentials on concurrent disconnect() during runTest() or credentials.set()', async () => {
+      // 1. Concurrent disconnect() during runTest() aborts before touching the key store.
+      const id1 = await manager.connect('bot-dev', TG_KEY, { botToken: '111:old' })
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+      const writesDuringTest: Array<{
+        id: string
+        values: Readonly<Record<string, string>> | null
+      }> = []
+      onCredentialsSetImpl = async (connId, values, apply) => {
+        writesDuringTest.push({ id: connId, values })
+        apply()
+      }
+
+      const reconnectDuringTest = manager.connect('bot-dev', TG_KEY, { botToken: '111:new' })
+      await enteredTest.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseTest.resolve()
+
+      await expect(reconnectDuringTest).rejects.toMatchObject({ code: 'unavailable' })
+      onTestHookImpl = null
+      onCredentialsSetImpl = null
+
+      expect(writesDuringTest).toEqual([{ id: id1, values: null }])
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id1)).toBe(false)
+      expect(await readPersistedConnections()).toEqual({})
+
+      // 2. Concurrent disconnect() during credentials.set() aborts write-back and deletes newly saved credentials.
+      const id2 = await manager.connect('bot-dev', TG_KEY, { botToken: '111:old2' })
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:new2') {
+          enteredCredSet.resolve()
+          // Pause before applying so connect()'s write lands AFTER disconnect()'s null delete.
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const reconnectDuringCredSet = manager.connect('bot-dev', TG_KEY, { botToken: '111:new2' })
+      await enteredCredSet.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id2)).toBe(false)
+
+      releaseCredSet.resolve()
+      await expect(reconnectDuringCredSet).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id2)).toBe(false)
+      expect(store.size).toBe(0)
+      expect(await readPersistedConnections()).toEqual({})
+
+      // Reloading from disk confirms the disconnected connection was never revived.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+    })
+
+    it('aborts first-time connect() and cleans up credentials on concurrent disconnect()', async () => {
+      // 1. First-time connect() cancelled by disconnect() during runTest().
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const firstDuringTest = manager.connect('bot-dev', TG_KEY, { botToken: '111:first' })
+      await enteredTest.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseTest.resolve()
+
+      await expect(firstDuringTest).rejects.toMatchObject({ code: 'unavailable' })
+      onTestHookImpl = null
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.size).toBe(0)
+
+      // 2. First-time connect() cancelled by disconnect() during credentials.set().
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:first2') {
+          enteredCredSet.resolve()
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const firstDuringCredSet = manager.connect('bot-dev', TG_KEY, { botToken: '111:first2' })
+      await enteredCredSet.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseCredSet.resolve()
+
+      await expect(firstDuringCredSet).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.size).toBe(0)
+      expect(await readPersistedConnections()).toEqual({})
+    })
+
+    it('handles superseded concurrent connect(), removeBot(), dispose(), and duplicate identity races cleanly', async () => {
+      // 1. Newer concurrent first-time connect() supersedes an older in-flight connect() without orphan credentials.
+      const enteredFirstCred = deferred()
+      const releaseFirstCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:stale') {
+          enteredFirstCred.resolve()
+          await releaseFirstCred.promise
+        }
+        apply()
+      }
+
+      const staleConnect = manager.connect('bot-dev', TG_KEY, { botToken: '111:stale' })
+      await enteredFirstCred.promise
+      const winningId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:winner' })
+      releaseFirstCred.resolve()
+
+      await expect(staleConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+
+      const tgConns = manager.listChannels().find((c) => c.channelKey === TG_KEY)?.connections ?? []
+      expect(tgConns.map((c) => c.id)).toEqual([winningId])
+      expect([...store.entries()]).toEqual([[winningId, { botToken: '111:winner' }]])
+
+      // 2. Newer concurrent reconnect supersedes older reconnect without clobbering the winner's credentials.
+      const enteredOldReconnect = deferred()
+      const releaseOldReconnect = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:old-reconnect') {
+          apply()
+          enteredOldReconnect.resolve()
+          await releaseOldReconnect.promise
+          return
+        }
+        apply()
+      }
+
+      const oldReconnect = manager.connect('bot-dev', TG_KEY, { botToken: '111:old-reconnect' })
+      await enteredOldReconnect.promise
+      expect(await manager.connect('bot-dev', TG_KEY, { botToken: '111:new-reconnect' })).toBe(
+        winningId,
+      )
+      releaseOldReconnect.resolve()
+
+      await expect(oldReconnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(store.get(winningId)).toEqual({ botToken: '111:new-reconnect' })
+
+      // 3. Concurrent duplicate identity race across two Bots rejects the late writer and cleans its credentials.
+      const enteredDupCred = deferred()
+      const releaseDupCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '333:shared-race-b') {
+          enteredDupCred.resolve()
+          await releaseDupCred.promise
+        }
+        apply()
+      }
+
+      const lifeDup = manager.connect('bot-life', TG_KEY, { botToken: '333:shared-race-b' })
+      await enteredDupCred.promise
+      await manager.connect('bot-dev', TG_KEY, { botToken: '333:shared-race-a' })
+      releaseDupCred.resolve()
+
+      await expect(lifeDup).rejects.toMatchObject({ code: 'duplicate' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
+
+      // 4. Concurrent removeBot() during connect() aborts and cleans up newly written credentials.
+      const enteredRemoveCred = deferred()
+      const releaseRemoveCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '444:removed') {
+          enteredRemoveCred.resolve()
+          await releaseRemoveCred.promise
+        }
+        apply()
+      }
+
+      const removedBotConnect = manager.connect('bot-life', TG_KEY, { botToken: '444:removed' })
+      await enteredRemoveCred.promise
+      await manager.removeBot('bot-life')
+      releaseRemoveCred.resolve()
+
+      await expect(removedBotConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
+
+      // 5. Concurrent dispose() during first-time connect() aborts and cleans up newly written credentials.
+      const enteredDisposeCred = deferred()
+      const releaseDisposeCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.appId === 'cli_disposed') {
+          enteredDisposeCred.resolve()
+          await releaseDisposeCred.promise
+        }
+        apply()
+      }
+
+      const disposedConnect = manager.connect('bot-dev', FS_KEY, {
+        appId: 'cli_disposed',
+        appSecret: 'sec',
+      })
+      await enteredDisposeCred.promise
+      await manager.dispose()
+      releaseDisposeCred.resolve()
+
+      await expect(disposedConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(FS_KEY, 'bot-dev')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
     })
   })
 })

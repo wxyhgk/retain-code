@@ -12,6 +12,8 @@ import type { AgyContextEstimator } from '../agy-context'
 import type { AgyStepReader } from '../agy-metrics'
 import type { AgyStore } from '../agy-subagents'
 import type { AcpTransport } from './transport'
+import type { RequestLog } from '../acp-metrics'
+import type { AcpStderrTracker } from '../crow-mcp'
 
 /** What ACP needs to know of the agent behind it, besides the neutral hooks. */
 export interface AcpOptions {
@@ -21,8 +23,12 @@ export interface AcpOptions {
   name?: string
   /** Accounts its vendor moved to another harness, whose refusal is no sign-in to ask for. */
   movedAccounts?: MovedAccounts
+  /** Its commands that stack at the start of a message, as its definition lists them. */
+  stackableCommands?: readonly string[]
   /** Where agy's sub-agents are read from, its own conversation store unless given. */
   agyStore?: AgyStore
+  /** Explicit `--gemini-dir` of a provider-isolated agy process, so live summary reads follow its mirror. */
+  agyGeminiDir?: string
   /** 启动该代理的可执行命令与参数，用于执行 agy 的只读查询子命令（如 /skills）。 */
   spec?: LaunchSpec
   /** 启动该代理时的环境变量。 */
@@ -38,8 +44,12 @@ export interface AcpOptions {
    * read under it, and its print mode runs with it as the home folder.
    */
   home?: string
+  /** An administrator's agy settings file elsewhere than its usual place, injectable for tests. */
+  agyAdminSettings?: string
   /** 读取 agy transcript 单步用量的函数，便于单元测试注入。 */
   agyStepReader?: AgyStepReader
+  /** The agent's own record of its model requests, for one that reports only a turn's total. */
+  requestLog?: RequestLog
   /** agy 上下文定义估算器，便于单元测试注入。 */
   agyContext?: AgyContextEstimator
   /** Optional agy transcript tail reader for background-wait detection, injectable for tests. */
@@ -70,6 +80,10 @@ export interface AcpOptions {
   agyStreamRetryPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
+  /** Bounded stderr tracker for the child process, used for harness-specific startup diagnostics. */
+  stderr?: AcpStderrTracker
+  /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
+  crowMcpStderrSettleMs?: number
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions

@@ -136,7 +136,7 @@ export class HostControl {
           ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
           platform,
         }),
-        text: this.parts.web.pluginTransport,
+        text: this.parts.web.pluginNet.text,
       },
       sample: {
         agentFor: () => this.parts.lightTasks.sampleAgent(null),

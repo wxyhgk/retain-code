@@ -16,7 +16,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
-import { CONFIRM } from './controls'
 import { RowText } from './rows'
 
 export type Conflict = Extract<ThemeInstallResult, { status: 'conflict' }>
@@ -57,7 +56,9 @@ export function ThemeRow() {
             <Icon icon={Alert02Icon} size={14} />
           </span>
         )}
-        <span className="text-[12.5px] text-(--text-secondary)">{currentName}</span>
+        <span className="text-[calc(12.5px*var(--ui-scale))] text-(--text-secondary)">
+          {currentName}
+        </span>
         <span className="k-chevron">
           <Icon icon={ArrowRight01Icon} size={14} />
         </span>
@@ -80,8 +81,8 @@ export function ReplaceDialog({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   return (
-    <AlertDialog surface="install" open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={CONFIRM}>
+    <AlertDialog protected surface="install" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('appearance.theme.replaceTitle', { name: conflict?.installedName })}

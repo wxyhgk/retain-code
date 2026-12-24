@@ -12,6 +12,7 @@ import {
   type RuntimeAnswer,
 } from '@shared/artifact-capabilities'
 import { PRODUCT_NAME } from '@shared/product'
+import { isContentWrite } from '@shared/artifact-runtime/content'
 import { artifactHeaders } from './policy'
 
 /** How long one answer may take; a question to the user waits under this, and a stream has none. */
@@ -94,7 +95,6 @@ export function relayMessage(
   }
   if (CAPABILITIES_READING.has(cap)) relay.reading(artifactId)
   if (kind === 'stream') return streamed(message, artifactId, relay, signal, header)
-  const isContentWrite = kind === 'call' && cap === 'content' && op === 'write'
   return new Promise<Response>((resolve) => {
     let settled = false
     let cancel = (): void => {}
@@ -115,7 +115,7 @@ export function relayMessage(
     signal.addEventListener('abort', () => {
       // Once a viewer's content.write body has been received, let it finish committing even if
       // the iframe unmounts before the response returns.
-      if (isContentWrite) return
+      if (isContentWrite({ kind, cap, op })) return
       cancel()
       finish(new Response(null, { status: 499 }))
     })

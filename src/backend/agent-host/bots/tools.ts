@@ -1,18 +1,22 @@
 // Bot MCP tool group for Kettu's MCP service:
 // 1. list_bots, get_bot, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows
 //    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
-// 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
-//    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
+// 2. Controlled self-management tools: create_bot, update_bot, delete_bot. In Full access and Auto
+//    they apply directly and leave a receipt line; below Auto they show a bot_change confirmation
+//    card (except the direct applies the deps allow), at most 1 at a time.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
-import { isAgentId, type AgentId } from '@shared/agents'
+import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_CHAT_TITLE_CHARS,
   BOT_DESCRIPTION_CHARS,
   BOT_GRANT_LEVELS,
+  BOT_INACTIVITY_LIMIT_MAX,
+  BOT_INACTIVITY_LIMIT_MIN,
   BOT_MAX_CONCURRENT_MAX,
   BOT_MAX_CONCURRENT_MIN,
   BOT_MAX_DAILY_MAX,
@@ -34,6 +38,7 @@ import {
   isBotPlaceGrant,
   normalizeBotLimits,
   normalizeBotProjectPath,
+  resolveAuthorizedTarget,
   slugifyBotHandle,
   type BotAvatar,
   type BotCardFields,
@@ -57,19 +62,39 @@ import {
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
+  effectiveBotRequestLevel,
   grantLevelForTarget,
   grantLevelRank,
   highestGrantLevel,
   normalizeBotGrants,
   scopeOfLevel,
 } from '@shared/bot-grants'
+import type { BotReplyFile } from '@shared/bot-reply-files'
+import { roleSummary } from '@shared/bot-role-summary'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
-import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
+import { MAX_REPLY_LIMIT } from '../session-tools/limits'
+import { sliceReply } from '../session-tools/reply'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
+import {
+  BOT_CHANNEL_SEND_MAX_BODY_CHARS,
+  BOT_CHANNEL_SEND_MAX_META_CHARS,
+  BOT_CHANNEL_SEND_MAX_TITLE_CHARS,
+} from './channels/manager'
+import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
+import type { BotTargetAccessCardDraft } from './manager-deps'
+import {
+  ATTACH_REPLY_FILES,
+  ATTACH_REPLY_FILES_TOOL,
+  attachedText,
+  FILE_PATHS_SCHEMA,
+  parseFilePaths,
+  sentFilesText,
+} from './reply-file-tools'
+import type { AttachedFiles } from './reply-files'
 
 export const LIST_BOTS = 'list_bots'
 export const GET_BOT = 'get_bot'
@@ -81,6 +106,8 @@ export const ANSWER_WORK_REQUEST = 'answer_work_request'
 export const ESCALATE_WORK_REQUEST = 'escalate_work_request'
 export const HANDOFF_TO_BOT = 'handoff_to_bot'
 export const OPEN_BOT_CHAT = 'open_bot_chat'
+export const LIST_BOT_CHANNEL_TARGETS = 'list_bot_channel_targets'
+export const SEND_BOT_CHANNEL_MESSAGE = 'send_bot_channel_message'
 export const CREATE_BOT = 'create_bot'
 export const UPDATE_BOT = 'update_bot'
 export const DELETE_BOT = 'delete_bot'
@@ -89,6 +116,8 @@ export const DELETE_BOT = 'delete_bot'
 export const MAX_OPEN_BOT_CHATS_PER_TURN = 2
 /** Maximum character length of the handoff brief passed to `open_bot_chat`. */
 export const OPEN_BOT_CHAT_BRIEF_CHARS = 12_000
+/** Maximum number of proactive outbound channel pushes allowed in a single user turn. */
+export const MAX_BOT_CHANNEL_SENDS_PER_TURN = 3
 
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
@@ -101,13 +130,24 @@ export const BOT_TOOL_NAMES = [
   ESCALATE_WORK_REQUEST,
   HANDOFF_TO_BOT,
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
   REPORT_DELIVERY,
 ] as const
 
-/** Tools that always show a mandatory confirmation card regardless of permission mode. */
+/** Bot tools with external side effects that must remain outside harness auto-allow lists. */
+export const BOT_GUARDED_TOOLS = [SEND_BOT_CHANNEL_MESSAGE] as const
+
+/** Bot tools eligible for harness auto-allow (read-only, internal, or backed by Kettu cards). */
+export const BOT_AUTO_ALLOW_TOOLS = BOT_TOOL_NAMES.filter(
+  (name) => !(BOT_GUARDED_TOOLS as readonly string[]).includes(name),
+)
+
+/** Tools backed by Kettu's own confirmation cards (passed directly in Full access and Auto). */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
@@ -125,11 +165,13 @@ const NAMES = new Set<string>(BOT_TOOL_NAMES)
 /** Bot tools exposed to derived or child user sessions: only card-confirmed Bot creation. */
 const DERIVED_USER_BOT_TOOLS: ReadonlySet<string> = new Set([CREATE_BOT])
 
-/** A top-level session's Bot tools: listing, inspection, hand-off and card-confirmed changes. */
+/** A top-level session's Bot tools: listing, inspection, hand-off, paired channel push and card-confirmed changes. */
 const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   GET_BOT,
   HANDOFF_TO_BOT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -142,6 +184,9 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
@@ -161,7 +206,11 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   REGISTER_PROJECT,
   UNREGISTER_PROJECT,
   REPORT_DELIVERY,
+  ATTACH_REPLY_FILES,
 ])
+
+/** What a Routine's session gets in a turn that is the user's own. */
+const ROUTINE_OWNER_BOT_TOOLS: ReadonlySet<string> = new Set([LIST_BOTS, HANDOFF_TO_BOT])
 
 /** A request's place in its task, when it redoes earlier work or was redone, or waits for other work. */
 function attemptMeta(request: BotRequest): string[] {
@@ -182,8 +231,12 @@ export function botToolsForRole(params: {
   isDerived: boolean
   isSubsession?: boolean
   hasWorktree?: boolean
+  /** Whether the session's reply goes back to a channel. */
+  answersChannel?: boolean
+  /** Whether a Routine's session runs a turn that is the user's own. */
+  routineOwnerTurn?: boolean
 }): Tool[] {
-  const { origin, isDerived, isSubsession, hasWorktree } = params
+  const { origin, isDerived, isSubsession, hasWorktree, answersChannel, routineOwnerTurn } = params
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
@@ -191,14 +244,22 @@ export function botToolsForRole(params: {
     )
   }
   if (origin === 'bot_main') {
-    return BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name))
+    return BOT_TOOLS.filter(
+      (tool) =>
+        BOT_MAIN_BOT_TOOLS.has(tool.name) &&
+        (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
+    )
   }
   if (origin === 'bot_work') {
     return BOT_TOOLS.filter(
       (tool) =>
         BOT_WORK_BOT_TOOLS.has(tool.name) &&
-        (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+        (tool.name !== REPORT_DELIVERY || hasWorktree !== false) &&
+        (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
     )
+  }
+  if (origin === 'routine' && routineOwnerTurn === true && !isDerived && !isSubsession) {
+    return BOT_TOOLS.filter((tool) => ROUTINE_OWNER_BOT_TOOLS.has(tool.name))
   }
   if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
@@ -212,12 +273,7 @@ export function botToolsForRole(params: {
 /** Whether a session may call a Bot tool, checked again at tools/call. */
 export function isBotToolAllowedForRole(
   name: string,
-  params: {
-    origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
-    isDerived: boolean
-    isSubsession?: boolean
-    hasWorktree?: boolean
-  },
+  params: Parameters<typeof botToolsForRole>[0],
 ): boolean {
   if (!NAMES.has(name)) return false
   if (params.origin === null) return true
@@ -225,9 +281,10 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-  'This action ALWAYS waits for the user to approve an interactive confirmation card in this ' +
-  'session, even in Full access mode; nothing changes until they click confirm (declined or ' +
-  'unanswered for 10 minutes cancels it). Propose at most one Bot change at a time. If this ' +
+  'In Full access and Auto this applies at once and the thread keeps a receipt line. Otherwise ' +
+  'it may wait for the user to approve an interactive confirmation card in this session; ' +
+  'nothing changes until they click confirm (declined or unanswered for 10 minutes cancels ' +
+  'it). Propose at most one Bot change at a time. If this ' +
   'call returns saying the user has not answered yet, call it again with the same arguments to ' +
   'wait for the same card.'
 
@@ -335,6 +392,14 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
       `Optional per-session time limit in minutes for triggered work (flat top-level integer: ${TIME_LIMITS.join(', ')}, or null for unlimited; ` +
       'omit unless the user explicitly asks for a timeout; do not nest under limits).',
   },
+  inactivityLimitMinutes: {
+    type: ['integer', 'null'],
+    minimum: BOT_INACTIVITY_LIMIT_MIN,
+    maximum: BOT_INACTIVITY_LIMIT_MAX,
+    description:
+      `Optional inactivity/stall timeout in minutes for running work sessions (${BOT_INACTIVITY_LIMIT_MIN}-${BOT_INACTIVITY_LIMIT_MAX}, or null for unlimited; ` +
+      'omit unless the user explicitly asks for an inactivity timeout; do not nest under limits).',
+  },
   roleMarkdown: {
     type: 'string',
     maxLength: BOT_ROLE_CHARS,
@@ -431,8 +496,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
       'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
-      'inheriting its existing computer-level grant). ALWAYS waits for an explicit interactive ' +
-      'confirmation card from the user even in Full access mode — never auto-registers. Rejects ' +
+      'inheriting its existing computer-level grant). Applies at once in Full access and Auto; ' +
+      'otherwise waits for an interactive confirmation card from the user. Rejects ' +
       'system roots, home/secret directories, Kettu internal directories, and path traversal.',
     inputSchema: {
       type: 'object',
@@ -472,8 +537,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes removing one or more currently registered local projects from Kettu sidebar ' +
       'projects (and optionally removing matching standalone local project grants on this Bot). ' +
-      'ALWAYS waits for an explicit interactive confirmation card from the user even in Full ' +
-      'access mode or when Strict permissions is off — never auto-removes, and NEVER deletes ' +
+      'Applies at once in Full access and Auto, leaving a line in the thread; otherwise waits ' +
+      'for an interactive confirmation card from the user. It NEVER deletes ' +
       'local disk directories or existing session history. Pass either `path` (single project) ' +
       'or `paths` (batch list; the user can check or uncheck individual projects in the card).',
     inputSchema: {
@@ -648,10 +713,11 @@ export const BOT_TOOLS: Tool[] = [
       'session. The Bot works on each job in a session of its own; send follow-ups for a job ' +
       'with send_message to that session while it works, and hand a new job off again. ' +
       'Work the user started (in person or in their own Routine) may be passed on ' +
-      'again, but never back to a Bot already on its chain; work from outside (group chats, ' +
-      'comments, email, webhooks) is never handed to any Bot. A Bot can turn off taking work ' +
-      'from other Bots, and a private Bot is not found. Requires Settings › Bots › ' +
-      'allowAgentHandoff to be enabled.',
+      'again, but never back to a Bot already on its chain. Work from outside (group chats, ' +
+      'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
+      'answers a card; if this call returns while the card waits, call it again with the same ' +
+      'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
+      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -671,6 +737,13 @@ export const BOT_TOOLS: Tool[] = [
           type: 'string',
           maxLength: 4_000,
           description: 'Concise context summary from this session.',
+        },
+        mode: {
+          type: 'string',
+          minLength: 1,
+          maxLength: START_MODE_CHARS,
+          description:
+            'Optional permission mode to narrow the handed-off session (never exceeds caller or target Bot ceiling).',
         },
       },
       required: ['bot', 'text'],
@@ -717,6 +790,97 @@ export const BOT_TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: LIST_BOT_CHANNEL_TARGETS,
+    title: 'List paired external channel targets for a Bot',
+    description:
+      'Lists verified paired owner direct chats and allowlisted/joined group chats on installed ' +
+      'external Bot channels (such as Telegram or Feishu) eligible for send_bot_channel_message. ' +
+      'Works ONLY during a direct user-initiated turn in a personal Bot chat or top-level user ' +
+      'session; never exposes credentials, unapproved groups, or other Bots from inside a Bot session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: {
+          type: 'string',
+          description:
+            'Bot id or @handle (optional in a personal Bot chat, where it always scopes to the ' +
+            'current Bot; optional in a top-level user session to inspect one Bot instead of all visible Bots).',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: SEND_BOT_CHANNEL_MESSAGE,
+    title: 'Send a proactive message to a paired Bot channel target',
+    description:
+      'Proactively delivers an outbound message through an installed Bot channel plugin ' +
+      '(via botChannel.send) to a verified paired owner DM or allowlisted/joined group chat ' +
+      'returned by list_bot_channel_targets. Works ONLY during a direct user-initiated turn in ' +
+      'a personal Bot chat or top-level user session; external channel messages, webhooks, ' +
+      'routines, handoff_to_bot chains, work sessions, derived sessions, and unverified chat IDs ' +
+      `are strictly refused. Capped at ${MAX_BOT_CHANNEL_SENDS_PER_TURN} per turn plus sliding-window ` +
+      'rate limits, with mandatory audit logging.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: {
+          type: 'string',
+          description:
+            'Bot id or @handle sending the message. Optional in a personal Bot chat (defaults to ' +
+            'the current Bot; cannot name another Bot); required in a top-level user session.',
+        },
+        channelKey: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 300,
+          description:
+            'Global plugin channel key (plugin:<pluginId>:<channelId>) from list_bot_channel_targets.',
+        },
+        chatId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description:
+            'Verified paired owner DM or allowlisted/joined group chatId from list_bot_channel_targets.',
+        },
+        threadId: {
+          type: ['string', 'null'],
+          maxLength: 200,
+          description:
+            'Optional forum topic or thread ID within an allowlisted group chat (omit or pass null for direct chats).',
+        },
+        title: {
+          type: 'string',
+          maxLength: BOT_CHANNEL_SEND_MAX_TITLE_CHARS,
+          description: `Optional short heading or subject line (up to ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters).`,
+        },
+        body: {
+          type: 'string',
+          minLength: 1,
+          maxLength: BOT_CHANNEL_SEND_MAX_BODY_CHARS,
+          description: `Message body to deliver proactively (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
+        },
+        meta: {
+          type: 'string',
+          maxLength: BOT_CHANNEL_SEND_MAX_META_CHARS,
+          description: `Optional short footer or metadata line (up to ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters).`,
+        },
+        files: FILE_PATHS_SCHEMA,
+        recordInChannelChat: {
+          type: 'boolean',
+          description:
+            'Whether to record the delivered message in the matching open channel chat transcript when present (default true).',
+        },
+      },
+      required: ['channelKey', 'chatId', 'body'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  ATTACH_REPLY_FILES_TOOL,
+  {
     name: CREATE_BOT,
     title: 'Create a Bot',
     description:
@@ -725,7 +889,7 @@ export const BOT_TOOLS: Tool[] = [
       "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
       'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
-      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (null for unlimited; not nested ' +
+      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily, timeLimitMinutes and inactivityLimitMinutes (null for unlimited; not nested ' +
       `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -741,12 +905,13 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
-      'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
-      'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
-      'receipt; changing grants, loosening limits, changing agent, updating another Bot, or calling ' +
-      `outside owner-direct Full access always waits for a confirmation card. ${WAITS}`,
+      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
+      'no-op updates with no effective changes are refused. In Full access and Auto every update ' +
+      'applies immediately with an inline receipt. Below Auto, interactive sessions apply it ' +
+      'directly too; elsewhere an owner-direct Bot main chat applies non-privilege self-updates ' +
+      '(name, handle, description, avatar, roleMarkdown, model, effort, tightening limits, or ' +
+      'showWorkInProjects) directly, and anything else waits for a confirmation card. ' +
+      `${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -818,7 +983,7 @@ export const BOT_TOOLS: Tool[] = [
           type: 'array',
           description:
             'The automated git delivery steps (push, pr, ci, merge) the rule asks for, in order, ' +
-            'each with its state now. Leave empty when rule is null.',
+            'each with its state now. Leave empty when rule is null unless reporting completed follow-up steps.',
           items: {
             type: 'object',
             properties: {
@@ -850,27 +1015,7 @@ export type BotAnswer =
   | { decision: 'confirm'; keepSessions?: boolean; createdBotId?: string }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-export type BotTargetAccessAsk = Pick<
-  BotTargetAccessEntry,
-  | 'botId'
-  | 'botName'
-  | 'botHandle'
-  | 'hostId'
-  | 'hostName'
-  | 'platform'
-  | 'online'
-  | 'alreadyAuthorizedHost'
-  | 'requestedProjectPath'
-  | 'requestedProjectName'
-  | 'requestedFolder'
-  | 'registerProjectOnly'
-  | 'unregisterProjectOnly'
-  | 'existingFolderGrantLevel'
-  | 'availableProjects'
-  | 'existingProjects'
-  | 'reason'
-  | 'level'
->
+export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
 export type BotTargetAccessAnswer =
   | {
@@ -972,6 +1117,7 @@ export interface BotToolsDeps {
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   answerWorkRequest?(params: {
     botId: string
+    callerSessionId?: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
@@ -989,15 +1135,25 @@ export interface BotToolsDeps {
     text: string
     contextSummary?: string
     title?: string
+    mode?: string
+    allowedByOwner?: true
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
+  /** The card the owner answers before a hand-off starts; null when it needs none. */
+  handoffAsk?(params: {
+    botId: string
+    sessionId: string
+    text: string
+    contextSummary?: string
+    mode?: string
+  }): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
-  countSessions(botId: string): number
+  countSessions(botId: string): number | Promise<number>
   allowAgentHandoff(): boolean
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
@@ -1005,9 +1161,8 @@ export interface BotToolsDeps {
    */
   canCreateBot?(sessionId: string): boolean
   /**
-   * True when `create_bot` must always show an interactive confirmation card in `sessionId`
-   * (child sub-sessions and derived sessions), even when Strict permissions is off or the
-   * session is in Full access mode.
+   * True when `create_bot` must show an interactive confirmation card in `sessionId` below Auto
+   * (child sub-sessions and derived sessions), even when Strict permissions is off.
    */
   mustConfirmCreateBot?(sessionId: string): boolean
   /**
@@ -1029,6 +1184,36 @@ export interface BotToolsDeps {
     started: boolean
   }>
   /**
+   * Whether `sessionId` is currently running a direct user-initiated turn in a personal Bot chat
+   * or top-level user session eligible for proactive external channel listing and messaging.
+   */
+  canSendBotChannelMessage?(sessionId: string): boolean
+  /** Lists verified paired owner DMs and allowlisted/joined groups for one Bot. */
+  listBotChannelTargets?(botId: string): Promise<ChannelPairedTarget[]>
+  /** Proactively delivers a message to a verified paired/allowlisted channel target via `botChannel.send`. */
+  sendBotChannelMessage?(params: {
+    callerSessionId: string
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId?: string | null
+    title?: string
+    body: string
+    meta?: string
+    files?: readonly string[]
+    recordInChannelChat?: boolean
+  }): Promise<
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
+  >
+  /** Whether a session's reply goes back to a channel, so files may be attached to it. */
+  answersChannel?(sessionId: string): boolean
+  /** Attaches files to the reply of a session's running turn, or takes them back with no paths. */
+  attachReplyFiles?(sessionId: string, paths: readonly string[]): Promise<AttachedFiles>
+  /**
    * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
    * hold, and captures provenance (`createdBy`) for the create card and created Bot.
    */
@@ -1045,8 +1230,11 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
-  /** True when `sessionId` is in Full access mode (bypasses all Bot confirmation cards). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` bypasses every Bot confirmation card
+   * (Full access and Auto); `default` keeps the rules of the other deps.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
    * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
@@ -1107,7 +1295,10 @@ interface TargetAccessJob {
 }
 
 class Refusal extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code: string = 'refused',
+  ) {
     super(message)
     this.name = 'Refusal'
   }
@@ -1129,10 +1320,14 @@ function okResult(text: string, data?: Record<string, unknown>): CallToolResult 
   }
 }
 
-function errResult(message: string): CallToolResult {
+function errResult(
+  message: string,
+  code = 'refused',
+  extra?: Record<string, unknown>,
+): CallToolResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code: 'refused', message },
+    structuredContent: { code, message, ...extra },
     isError: true,
   }
 }
@@ -1210,7 +1405,8 @@ function isStrictlyTightenedLimits(before: BotLimits, after: BotLimits): boolean
     isTightenedLimit(before.maxConcurrent, after.maxConcurrent) &&
     isTightenedLimit(before.maxDaily, after.maxDaily) &&
     isTightenedLimit(before.timeLimitMinutes, after.timeLimitMinutes) &&
-    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds)
+    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds) &&
+    isTightenedLimit(before.inactivityLimitMinutes ?? null, after.inactivityLimitMinutes ?? null)
   )
 }
 
@@ -1281,7 +1477,7 @@ function parseToolArgs(name: string, input: unknown): Record<string, unknown> {
     const hints: string[] = []
     if (unknown.includes('limits') && (name === CREATE_BOT || name === UPDATE_BOT)) {
       hints.push(
-        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes) instead of a nested "limits" object.',
+        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes, inactivityLimitMinutes) instead of a nested "limits" object.',
       )
     }
     if (unknown.includes('ownerPermissionMode')) {
@@ -1319,9 +1515,7 @@ function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAva
   const palette =
     o.avatarPalette !== undefined
       ? o.avatarPalette
-      : fallback.kind !== 'image'
-        ? fallback.palette
-        : 'fox'
+      : ((fallback.kind !== 'image' ? fallback.palette : undefined) ?? 'fox')
   return { kind: 'preset', preset, palette }
 }
 
@@ -1444,6 +1638,20 @@ function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits>
     }
     out.timeLimitMinutes = o.timeLimitMinutes
   }
+  if (o.inactivityLimitMinutes !== undefined) {
+    if (
+      o.inactivityLimitMinutes !== null &&
+      (typeof o.inactivityLimitMinutes !== 'number' ||
+        !Number.isInteger(o.inactivityLimitMinutes) ||
+        o.inactivityLimitMinutes < BOT_INACTIVITY_LIMIT_MIN ||
+        o.inactivityLimitMinutes > BOT_INACTIVITY_LIMIT_MAX)
+    ) {
+      throw new Refusal(
+        `inactivityLimitMinutes must be null or an integer from ${BOT_INACTIVITY_LIMIT_MIN} to ${BOT_INACTIVITY_LIMIT_MAX}.`,
+      )
+    }
+    out.inactivityLimitMinutes = o.inactivityLimitMinutes
+  }
   return out
 }
 
@@ -1498,6 +1706,19 @@ function sanitizeAvatarForInspect(avatar: BotAvatar): BotAvatar {
   if (avatar.kind === 'monogram') {
     return { kind: 'monogram', text: avatar.text, palette: avatar.palette }
   }
+  if (avatar.kind === 'pack') {
+    return {
+      kind: 'pack',
+      packId: avatar.packId,
+      avatarId: avatar.avatarId,
+      mode: avatar.mode,
+      ...(avatar.palette ? { palette: avatar.palette } : {}),
+      file: avatar.file,
+      ...(avatar.stateFiles ? { stateFiles: { ...avatar.stateFiles } } : {}),
+      ...(avatar.rigFile ? { rigFile: avatar.rigFile } : {}),
+      ...(avatar.rigAssets ? { rigAssets: [...avatar.rigAssets] } : {}),
+    }
+  }
   return {
     kind: 'image',
     file: avatar.file,
@@ -1532,16 +1753,25 @@ export class BotTools {
   private readonly targetJobs = new Map<string, TargetAccessJob>()
   /** Number of sibling chats opened by `open_bot_chat` in each session's active turn. */
   private readonly openChatTurnCounts = new Map<string, number>()
+  /** Number of proactive channel sends attempted by `send_bot_channel_message` in each active turn. */
+  private readonly channelSendTurnCounts = new Map<string, number>()
 
   constructor(private readonly deps: BotToolsDeps) {}
 
+  /** Whether Kettu's shared gate lets `action` through without a card in `sessionId`. */
+  private passes(sessionId: string, action: GateAction): boolean {
+    return this.deps.gate?.(sessionId, action) === 'allow'
+  }
+
   /**
-   * The session's turn ended: resets per-turn `open_bot_chat` quota, keeps any pending target
-   * authorization card open for its own wait window, and reports an unconsumed outcome back to
-   * the session. A card already reported clears once the turn it woke ends.
+   * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
+   * quotas, keeps any pending target authorization card open for its own wait window, and reports
+   * an unconsumed outcome back to the session. A card already reported clears once the turn it woke
+   * ends.
    */
   turnEnded(sessionId: string): void {
     this.openChatTurnCounts.delete(sessionId)
+    this.channelSendTurnCounts.delete(sessionId)
     const job = this.targetJobs.get(sessionId)
     if (!job) return
     if (job.told) {
@@ -1578,6 +1808,12 @@ export class BotTools {
           return await this.handoff(caller, o)
         case OPEN_BOT_CHAT:
           return await this.openBotChat(caller, o)
+        case LIST_BOT_CHANNEL_TARGETS:
+          return await this.listBotChannelTargets(caller, o)
+        case SEND_BOT_CHANNEL_MESSAGE:
+          return await this.sendBotChannelMessage(caller, o)
+        case ATTACH_REPLY_FILES:
+          return await this.attachReplyFiles(caller, o)
         case CREATE_BOT:
           return await this.proposeCreate(caller, o)
         case UPDATE_BOT:
@@ -1590,7 +1826,7 @@ export class BotTools {
           return errResult(`Unknown tool ${name}`)
       }
     } catch (error) {
-      if (error instanceof Refusal) return errResult(error.message)
+      if (error instanceof Refusal) return errResult(error.message, error.code)
       return errResult(error instanceof Error ? error.message : String(error))
     }
   }
@@ -1657,6 +1893,10 @@ export class BotTools {
       maxConcurrent: found.limits.maxConcurrent,
       maxDaily: found.limits.maxDaily,
       timeLimitMinutes: found.limits.timeLimitMinutes,
+      ...(found.limits.inactivityLimitMinutes !== undefined &&
+      found.limits.inactivityLimitMinutes !== null
+        ? { inactivityLimitMinutes: found.limits.inactivityLimitMinutes }
+        : {}),
     }
     const showWorkInProjects = botShowsWorkInProjects(found)
     const bot: Record<string, unknown> = {
@@ -1690,7 +1930,7 @@ export class BotTools {
       `Description: ${found.description || '(none)'}`,
       `Avatar: ${avatarSummary}`,
       `Status: ${found.status} (active=${found.activeCount}, needsYou=${found.needsYouCount}, pendingHost=${found.pendingHostCount}, today=${found.todayCount})`,
-      `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}`,
+      `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}${limits.inactivityLimitMinutes !== undefined ? `, inactivityLimitMinutes=${limits.inactivityLimitMinutes}` : ''}`,
       `ShowWorkInProjects: ${showWorkInProjects ? 'true' : 'false'}`,
       `Grants (${grants.length}):`,
       ...(grants.length > 0 ? grants.map((g) => `- ${formatGrantForInspect(g)}`) : ['- (none)']),
@@ -1811,10 +2051,24 @@ export class BotTools {
   }): BotGrantLevel | null {
     const { grants, host } = params
     if (params.folder) {
+      const verdict = resolveAuthorizedTarget(
+        { authorizedHosts: authorizedHostsFromGrants(grants) },
+        host.hostId,
+        params.folder.path,
+        [host],
+      )
+      if (!verdict.ok) return null
       return grantLevelForTarget(
         grants,
         [],
-        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
+        {
+          hostId: host.hostId,
+          path: verdict.project.path,
+          source: verdict.source,
+          ...(verdict.inheritedProjectPath
+            ? { inheritedProjectPath: verdict.inheritedProjectPath }
+            : {}),
+        },
         host.platform,
       )
     }
@@ -2028,7 +2282,7 @@ export class BotTools {
         : undefined)
 
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const projectMode: BotHostProjectMode =
@@ -2138,8 +2392,8 @@ export class BotTools {
   }
 
   /**
-   * Proposes registering an existing local folder as a sidebar project via a mandatory user
-   * confirmation card. Never auto-approves or silently registers projects even in Full access mode.
+   * Proposes registering an existing local folder as a sidebar project: applied directly in Full
+   * access and Auto (or an owner-direct Bot main chat), otherwise through a confirmation card.
    */
   private async registerProject(
     caller: Caller,
@@ -2189,7 +2443,7 @@ export class BotTools {
     }
     const askedLevel = card.level ?? level ?? 'read'
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'project.register') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
@@ -2271,9 +2525,9 @@ export class BotTools {
   }
 
   /**
-   * Proposes removing one or more registered local sidebar projects via a mandatory user
-   * confirmation card. Never auto-approves even when Strict permissions is off or in Full access,
-   * and never deletes local disk files or existing session history.
+   * Proposes removing one or more registered local sidebar projects: applied directly in Full
+   * access and Auto with a line in the thread, otherwise through a confirmation card. Never
+   * deletes local disk files or existing session history.
    */
   private async unregisterProject(
     caller: Caller,
@@ -2343,7 +2597,7 @@ export class BotTools {
     }
 
     const { card, notRegistered } = inspected
-    if (this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.passes(caller.sessionId, 'project.register')) {
       const targetPaths = card.availableProjects.map((p) => p.path)
       const applied = await this.deps.applyUnregisterProjects({
         botId,
@@ -2500,10 +2754,14 @@ export class BotTools {
         (this.deps.readWorkReply ? await this.deps.readWorkReply(botId, req.id) : null)
       const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
       const cut = slice !== null && slice.nextOffset !== null
+      const effectiveLevel = effectiveBotRequestLevel(req)
       const meta = [
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        `level=${effectiveLevel}`,
+        `scope=${req.scope.level}`,
+        ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
         ...attemptMeta(req),
         ...(req.sessionId ? [`session=${req.sessionId}`] : []),
         ...(req.branch ? [`branch=${req.branch}`] : []),
@@ -2551,7 +2809,13 @@ export class BotTools {
         : r.summary
           ? ` — ${r.summary.slice(0, 140)}`
           : ''
-      const meta = [`status=${r.status}`, ...attemptMeta(r)].join(', ')
+      const effectiveLevel = effectiveBotRequestLevel(r)
+      const meta = [
+        `status=${r.status}`,
+        `level=${effectiveLevel}`,
+        ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
+        ...attemptMeta(r),
+      ].join(', ')
       return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
@@ -2622,6 +2886,7 @@ export class BotTools {
     }
     const res = await this.deps.answerWorkRequest({
       botId,
+      callerSessionId: caller.sessionId,
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
@@ -2690,20 +2955,58 @@ export class BotTools {
     if (o.title !== undefined && typeof o.title !== 'string') {
       throw new Refusal('title must be a string.')
     }
-    const res = await this.deps.handoff({
+    let mode: string | undefined
+    if (o.mode !== undefined) {
+      if (typeof o.mode !== 'string' || !o.mode.trim() || o.mode.trim().length > START_MODE_CHARS) {
+        throw new Refusal(
+          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
+        )
+      }
+      mode = o.mode.trim()
+    }
+    const job = {
       botId: target.id,
-      sessionId: caller.sessionId,
+      sessionId:
+        caller.external?.transport === 'plugin' ? caller.external.starterId : caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
+      ...(mode ? { mode } : {}),
+    }
+    const key = `handoff:${JSON.stringify(job)}`
+    // The card this call already opened answers it, whatever has changed since.
+    const open = this.targetJobs.get(caller.sessionId)
+    if (open?.key === key && !open.ended) return this.followTargetJob(caller.sessionId, open)
+    const ask = (await this.deps.handoffAsk?.(job)) ?? null
+    if (!ask) return this.startHandoff(caller, target, job)
+    const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
+    return this.runTargetAccessCard(caller, key, ask, waitMs, {
+      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
+      onRejected: (decision) =>
+        errResult(
+          decision === 'decline'
+            ? `The user does not want this handed to ${target.name}. Do it here or leave it, and ` +
+                'do not ask again unless they do.'
+            : `The user did not answer whether ${target.name} may take this, so it was not handed on.`,
+        ),
     })
+  }
+
+  private async startHandoff(
+    caller: Caller,
+    target: Pick<BotView, 'name' | 'handle'>,
+    job: Parameters<BotToolsDeps['handoff']>[0],
+  ): Promise<CallToolResult> {
+    const res = await this.deps.handoff(job)
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
+    const answer = caller.external
+      ? `Read its answer with ${READ_BOT_WORK}.`
+      : 'Its answer comes back here as a report that wakes this session. Send follow-ups for ' +
+        'this job with send_message to that session while it works; a new job is a new hand-off.'
     return okResult(
-      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} Its answer comes back ` +
-        'here as a report that wakes this session. Send follow-ups for this job with ' +
-        'send_message to that session while it works; a new job is a new hand-off.',
+      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} ${answer}`,
       res,
     )
   }
@@ -2776,6 +3079,270 @@ export class BotTools {
     })
   }
 
+  private assertAuthorizedChannelPushCaller(caller: Caller, toolName: string): void {
+    if (
+      !this.deps.canSendBotChannelMessage ||
+      !this.deps.canSendBotChannelMessage(caller.sessionId)
+    ) {
+      throw new Refusal(
+        `${toolName} only works during a direct user-initiated turn in a personal Bot chat or ` +
+          'top-level user session; external channel chats, webhooks, routines, handoff_to_bot ' +
+          'chains, work sessions, derived sessions, and external callers are blocked.',
+        'unauthorized',
+      )
+    }
+  }
+
+  private async listBotChannelTargets(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.listBotChannelTargets) {
+      throw new Refusal('Listing paired Bot channel targets is unavailable in this session.')
+    }
+    this.assertAuthorizedChannelPushCaller(caller, LIST_BOT_CHANNEL_TARGETS)
+
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    let botsToInspect: Pick<BotView, 'id' | 'handle' | 'name'>[]
+    if (ownBotId) {
+      if (o.bot !== undefined) {
+        const requested = await this.resolveBot(o.bot, caller)
+        if (requested.id !== ownBotId) {
+          throw new Refusal(
+            'A Bot session cannot inspect paired channel targets belonging to another Bot.',
+            'unauthorized',
+          )
+        }
+        botsToInspect = [requested]
+      } else {
+        botsToInspect = [await this.deps.get(ownBotId)]
+      }
+    } else if (o.bot !== undefined) {
+      botsToInspect = [await this.resolveBot(o.bot, caller)]
+    } else {
+      const all = (await this.deps.list()).bots
+      const canSee = this.deps.canSeeBot
+      botsToInspect = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
+    }
+
+    const targets: (ChannelPairedTarget & { botHandle: string; botName: string })[] = []
+    for (const bot of botsToInspect) {
+      const list = await this.deps.listBotChannelTargets(bot.id)
+      for (const item of list) {
+        targets.push({ ...item, botHandle: bot.handle, botName: bot.name })
+      }
+    }
+    if (targets.length === 0) {
+      return okResult('No paired or allowlisted external Bot channel targets found.', {
+        targets: [],
+      })
+    }
+    const lines = targets.map((t) => {
+      const kind = t.isDirect ? 'direct_dm' : 'joined_group'
+      const fields = [
+        `bot=@${t.botHandle} (${t.botId})`,
+        `channelKey=${t.channelKey}`,
+        `chatId=${t.chatId}`,
+        `kind=${kind}`,
+        ...(t.threadId ? [`threadId=${t.threadId}`] : []),
+        ...(t.chatTitle ? [`title=${t.chatTitle}`] : []),
+        ...(t.peerId ? [`peerId=${t.peerId}`] : []),
+        ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
+        `active=${t.active}`,
+        ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
+        ...(t.outboundFiles !== undefined ? [`files=${t.outboundFiles}`] : []),
+      ]
+      return `- ${t.channelTitle} (${fields.join(', ')})`
+    })
+    return okResult(lines.join('\n'), { targets })
+  }
+
+  /** Whether a session's reply goes back to a channel, which `attach_reply_files` is listed for. */
+  answersChannel(sessionId: string): boolean {
+    return this.deps.answersChannel?.(sessionId) === true
+  }
+
+  private async attachReplyFiles(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.attachReplyFiles) {
+      throw new Refusal('Attaching files to a reply is unavailable in this session.')
+    }
+    const paths = parseFilePaths(o.paths)
+    if (!paths) throw new Refusal('paths must be a list of file paths.')
+    const attached = await this.deps.attachReplyFiles(caller.sessionId, paths)
+    return okResult(attachedText(attached), { ...attached })
+  }
+
+  private async sendBotChannelMessage(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.sendBotChannelMessage) {
+      throw new Refusal('Proactive Bot channel messaging is unavailable in this session.')
+    }
+    this.assertAuthorizedChannelPushCaller(caller, SEND_BOT_CHANNEL_MESSAGE)
+
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    let botId: string
+    if (ownBotId) {
+      if (o.bot !== undefined) {
+        const requested = await this.resolveBot(o.bot, caller)
+        if (requested.id !== ownBotId) {
+          throw new Refusal(
+            'A Bot session cannot send proactive channel messages on behalf of another Bot.',
+            'unauthorized',
+          )
+        }
+      }
+      botId = ownBotId
+    } else {
+      if (o.bot === undefined) {
+        throw new Refusal(
+          'bot (id or @handle) is required when calling send_bot_channel_message outside a Bot conversation.',
+        )
+      }
+      botId = (await this.resolveBot(o.bot, caller)).id
+    }
+
+    if (typeof o.channelKey !== 'string' || !o.channelKey.trim()) {
+      throw new Refusal('channelKey must be a non-empty plugin channel key.')
+    }
+    const channelKey = o.channelKey.trim()
+    if (channelKey.length > 300 || /[\r\n\0]/.test(channelKey)) {
+      throw new Refusal('channelKey must be a valid plugin channel key without control characters.')
+    }
+    if (typeof o.chatId !== 'string' || !o.chatId.trim()) {
+      throw new Refusal('chatId must be a non-empty paired or allowlisted target chatId.')
+    }
+    const chatId = o.chatId.trim()
+    if (chatId.length > 200 || /[\r\n\0]/.test(chatId)) {
+      throw new Refusal('chatId must be at most 200 characters without control characters.')
+    }
+    let threadId: string | null = null
+    if (o.threadId !== undefined && o.threadId !== null) {
+      if (typeof o.threadId !== 'string' || !o.threadId.trim()) {
+        throw new Refusal('threadId must be a non-empty string or null.')
+      }
+      threadId = o.threadId.trim()
+      if (threadId.length > 200 || /[\r\n\0]/.test(threadId)) {
+        throw new Refusal('threadId must be at most 200 characters without control characters.')
+      }
+    }
+    if (typeof o.body !== 'string' || !o.body.trim()) {
+      throw new Refusal(
+        `body must be a non-empty string (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
+      )
+    }
+    const body = o.body.trim()
+    if (body.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
+      throw new Refusal(`body must be at most ${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters.`)
+    }
+    let title: string | undefined
+    if (o.title !== undefined) {
+      if (typeof o.title !== 'string') throw new Refusal('title must be a string.')
+      const trimmed = o.title.trim()
+      if (trimmed.length > BOT_CHANNEL_SEND_MAX_TITLE_CHARS) {
+        throw new Refusal(`title must be at most ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters.`)
+      }
+      if (trimmed) title = trimmed
+    }
+    let meta: string | undefined
+    if (o.meta !== undefined) {
+      if (typeof o.meta !== 'string') throw new Refusal('meta must be a string.')
+      const trimmed = o.meta.trim()
+      if (trimmed.length > BOT_CHANNEL_SEND_MAX_META_CHARS) {
+        throw new Refusal(`meta must be at most ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters.`)
+      }
+      if (trimmed) meta = trimmed
+    }
+    if (o.recordInChannelChat !== undefined && typeof o.recordInChannelChat !== 'boolean') {
+      throw new Refusal('recordInChannelChat must be a boolean.')
+    }
+    const recordInChannelChat = o.recordInChannelChat !== false
+    const files = o.files === undefined ? [] : parseFilePaths(o.files)
+    if (!files) throw new Refusal('files must be a list of file paths.')
+
+    const used = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
+    if (used >= MAX_BOT_CHANNEL_SENDS_PER_TURN) {
+      return errResult(
+        `send_bot_channel_message is limited to at most ${MAX_BOT_CHANNEL_SENDS_PER_TURN} ` +
+          'proactive sends per user turn. Wait for the user to send another message before pushing more.',
+        'rate_limited',
+        { ok: false },
+      )
+    }
+    // Reserve synchronously before awaiting so parallel tool calls cannot race past the turn cap.
+    this.channelSendTurnCounts.set(caller.sessionId, used + 1)
+    const refundTurnSlot = () => {
+      const current = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
+      if (current <= 1) this.channelSendTurnCounts.delete(caller.sessionId)
+      else this.channelSendTurnCounts.set(caller.sessionId, current - 1)
+    }
+
+    let res: Awaited<ReturnType<NonNullable<BotToolsDeps['sendBotChannelMessage']>>>
+    try {
+      res = await this.deps.sendBotChannelMessage({
+        callerSessionId: caller.sessionId,
+        botId,
+        channelKey,
+        chatId,
+        threadId,
+        ...(title !== undefined ? { title } : {}),
+        body,
+        ...(meta !== undefined ? { meta } : {}),
+        ...(files.length > 0 ? { files } : {}),
+        recordInChannelChat,
+      })
+    } catch (error) {
+      refundTurnSlot()
+      throw error
+    }
+
+    if (!res.ok) {
+      if (res.code !== 'delivery_failed' && res.code !== 'plugin_error') {
+        refundTurnSlot()
+      }
+      const message =
+        res.error ??
+        (res.unsupported
+          ? 'The target channel plugin does not support proactive outbound messaging (botChannel.send).'
+          : 'Failed to deliver proactive Bot channel message.')
+      return errResult(message, res.code ?? 'delivery_failed', {
+        ok: false,
+        unsupported: res.unsupported === true,
+        ...(res.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: res.retryAfterSeconds }
+          : {}),
+        ...(res.auditId ? { auditId: res.auditId } : {}),
+      })
+    }
+
+    const where = res.target
+      ? `${res.target.channelTitle} (${res.target.isDirect ? 'owner DM' : (res.target.chatTitle ?? res.target.chatId)}, chatId=${res.target.chatId})`
+      : `${channelKey} (chatId=${chatId})`
+    const parts = [
+      `Sent proactive message to ${where}.`,
+      ...(res.messageId ? [`Platform messageId=${res.messageId}.`] : []),
+      ...(res.recordedInChannelChat ? ['Recorded in the channel chat transcript.'] : []),
+      ...sentFilesText(res.files ?? []),
+    ]
+    return okResult(parts.join(' '), {
+      ok: true,
+      botId,
+      channelKey: res.target?.channelKey ?? channelKey,
+      chatId: res.target?.chatId ?? chatId,
+      threadId: res.target?.threadId ?? threadId,
+      isDirect: res.target?.isDirect ?? null,
+      messageId: res.messageId,
+      auditId: res.auditId ?? null,
+      recordedInChannelChat: res.recordedInChannelChat,
+      ...(res.files ? { files: res.files } : {}),
+      ...(res.channelChatSessionId ? { channelChatSessionId: res.channelChatSessionId } : {}),
+    })
+  }
+
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     if (this.deps.canCreateBot && !this.deps.canCreateBot(caller.sessionId)) {
       throw new Refusal(
@@ -2794,13 +3361,15 @@ export class BotTools {
     const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
     const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
     const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    const description =
+      (o.description !== undefined ? parseDescriptionArg(o.description) : '') ||
+      roleSummary(roleMarkdown)
     let showWorkInProjects: boolean | undefined
     if (o.showWorkInProjects !== undefined) {
       if (typeof o.showWorkInProjects !== 'boolean') {
@@ -2851,9 +3420,8 @@ export class BotTools {
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
     if (
-      !mustConfirmCreate &&
-      (this.deps.fullAccess?.(caller.sessionId) ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId))
+      this.passes(caller.sessionId, 'bot.change') ||
+      (!mustConfirmCreate && this.deps.canAutoApplyBotChange?.(caller.sessionId))
     ) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
@@ -2934,16 +3502,22 @@ export class BotTools {
     if (
       o.maxConcurrent !== undefined ||
       o.maxDaily !== undefined ||
-      o.timeLimitMinutes !== undefined
+      o.timeLimitMinutes !== undefined ||
+      o.inactivityLimitMinutes !== undefined
     ) {
       const overrides = parseLimitsOverrideArgs(o)
       const nextLimits = normalizeBotLimits({ ...existing.limits, ...overrides })
       if (
         nextLimits.maxConcurrent !== existing.limits.maxConcurrent ||
         nextLimits.maxDaily !== existing.limits.maxDaily ||
-        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes
+        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes ||
+        (nextLimits.inactivityLimitMinutes ?? null) !==
+          (existing.limits.inactivityLimitMinutes ?? null)
       ) {
-        changes.limits = nextLimits
+        changes.limits = {
+          ...nextLimits,
+          ...(o.inactivityLimitMinutes === null ? { inactivityLimitMinutes: null } : {}),
+        }
       }
     }
     if (o.roleMarkdown !== undefined) {
@@ -3014,7 +3588,7 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
       (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
         isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
@@ -3047,7 +3621,7 @@ export class BotTools {
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot, caller)
-    const sessions = this.deps.countSessions(existing.id)
+    const sessions = await this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
     const proposer = await this.proposerOf(caller)
     const ask: BotAsk = {
@@ -3058,7 +3632,7 @@ export class BotTools {
       sessions,
       ...(proposer ? { proposer } : {}),
     }
-    if (this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.passes(caller.sessionId, 'bot.change')) {
       await this.deps.delete(existing.id)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -3269,7 +3843,7 @@ export class BotTools {
     }
     this.deps.tell(
       sessionId,
-      `What became of the target access request for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
+      `What became of the ${job.key.startsWith('handoff:') ? 'hand-off' : 'target access request'} for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
     )
   }
 

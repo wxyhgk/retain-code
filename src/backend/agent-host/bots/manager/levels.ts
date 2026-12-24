@@ -2,16 +2,22 @@
 // request came from.
 
 import { realpath } from 'node:fs/promises'
-import { type AgentId, harnessOf, isFullAccessMode } from '@shared/agents'
+import {
+  type AgentId,
+  harnessOf,
+  isFullAccessMode,
+  isUnrestrictedSandboxMode,
+} from '@shared/agents'
 import {
   type BotEntry,
   entryCeiling,
   grantLevelForTarget,
-  grantLevelOfScope,
   isOwnerBotSource,
   maxGrantLevel,
   minGrantLevel,
   scopeOfLevel,
+  grantLevelOfModeRank,
+  effectiveBotRequestLevel,
 } from '@shared/bot-grants'
 import {
   type Bot,
@@ -28,9 +34,9 @@ import {
   type BotSessionRef,
   isBotOutsideChat,
   shouldBotChatInheritAgentStartMode,
+  botRequestChatSession,
 } from '@shared/bots'
 import {
-  FULL_ACCESS_RANK,
   isRankedHarness,
   type ModeRank,
   normalizeModeAlias,
@@ -41,25 +47,22 @@ import type { PermissionScope } from '@shared/routines'
 import { canonicalizePath, samePath } from '../../../../common/node/paths'
 import { startModeIn } from '../../agent-config/agent-options'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import type { FromSession } from '@shared/thread'
-import { botRequestChatSession } from '@shared/bots'
-import { cleanText } from './helpers'
-
-/** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
-export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
-
-/** How long a grant card waits for the owner's own work, and for work from someone else. */
-const OWNER_ACCESS_WAIT_MS = 10 * 60_000
-
-const EXTERNAL_ACCESS_WAIT_MS = 24 * 60 * 60_000
+import type { BotManagerDeps } from '../manager-deps'
+import { cleanText } from '../chat-text'
+import { WORKSPACE_SCOPED_HARNESSES } from '../grants'
+import { pluginOfStarter } from '@shared/plugin-caller'
+import { EXTERNAL_ACCESS_WAIT_MS, OWNER_ACCESS_WAIT_MS } from '../manager-timings'
 
 export class BotLevels {
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'platform' | 'sessions' | 'settings'>,
     private readonly core: BotCore,
-    private readonly parts: Pick<BotParts, 'chats' | 'grants' | 'handoffs' | 'queries' | 'queue'>,
+    private readonly parts: Pick<
+      BotParts,
+      'chats' | 'grants' | 'handoffs' | 'mainTurns' | 'queries' | 'queue'
+    >,
   ) {}
 
   /**
@@ -86,19 +89,18 @@ export class BotLevels {
     }
   }
 
-  /** 将会话原生权限等级映射为 Bot 工作区四档权限级别（1→read, 2→write, 3→commands, 4→full）。 */
-  private grantLevelOfModeRank(rank: ModeRank): BotGrantLevel {
-    if (rank === FULL_ACCESS_RANK) return 'full'
-    if (rank === 3) return 'commands'
-    if (rank === 2) return 'write'
-    return 'read'
+  /** The level of a plugin's job: how far its own sessions may go; reading for anything else. */
+  async pluginLevel(starterId: string, agentId: AgentId): Promise<BotGrantLevel> {
+    const plugin = pluginOfStarter(starterId)
+    if (plugin === null) return 'read'
+    return grantLevelOfModeRank((await this.deps.sessions.pluginCeiling?.(plugin, agentId)) ?? 1)
   }
 
   /**
    * Resolves the grant level implied by the agent's global default start mode when a personal Bot
    * chat inherits `settings.startModes[bot.agentId]` (unopened chat with no explicit chat level).
    */
-  private inheritedAgentStartLevel(
+  inheritedAgentStartLevel(
     bot: Bot,
     chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined,
   ): BotGrantLevel | null {
@@ -109,10 +111,10 @@ export class BotLevels {
     if (!raw) return null
     const harness = harnessOf(bot.agentId)
     const normalized = isRankedHarness(harness) ? normalizeModeAlias(harness, raw) : raw
-    if (isFullAccessMode(normalized)) return 'full'
+    if (isFullAccessMode(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
     if (isRankedHarness(harness)) {
       const startRank = permissionModeRank(harness, normalized)
-      return startRank !== null ? this.grantLevelOfModeRank(startRank) : null
+      return startRank !== null ? grantLevelOfModeRank(startRank) : null
     }
     return null
   }
@@ -129,19 +131,30 @@ export class BotLevels {
       botChatOfSession(bot, chatSessionId) ?? botDefaultChat(bot) ?? botChats(bot)[0]
     const ceiling = botChatCeiling(bot, resolvedChat)
     const sessionId = chatSessionId ?? resolvedChat?.sessionId ?? bot.mainSessionId
+    if (sessionId && resolvedChat && isBotOutsideChat(resolvedChat)) {
+      const turn = this.deps.sessions.turnLevel?.(sessionId)
+      if (turn !== 'own') return minGrantLevel(turn ?? 'read', ceiling)
+    }
     const rank = this.safeStarterRank(sessionId)
     const level =
       rank !== null
-        ? this.grantLevelOfModeRank(rank)
+        ? grantLevelOfModeRank(rank)
         : (this.inheritedAgentStartLevel(bot, resolvedChat) ?? botChatLevel(bot, resolvedChat))
     return minGrantLevel(level, ceiling)
   }
 
   /** The level a Bot session uses SSH servers at: a chat's own level, or its work's. */
-  sshSessionLevel(bot: Bot, ref: BotSessionRef, sessionId?: string): BotGrantLevel {
-    if (ref.role === 'main') return this.parts.chats.chatLevelOf(bot, sessionId)
+  sshSessionLevel(
+    bot: Bot,
+    ref: BotSessionRef,
+    sessionId: string | undefined,
+    standing: boolean,
+  ): BotGrantLevel {
+    const turn = standing ? null : this.parts.queries.narrowTurn(sessionId)
+    if (ref.role === 'main')
+      return minGrantLevel(this.parts.chats.chatLevelOf(bot, sessionId), turn)
     const request = ref.requestId ? this.core.requests.get(ref.requestId) : undefined
-    return request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'read')
+    return request ? minGrantLevel(effectiveBotRequestLevel(request), turn) : 'read'
   }
 
   /** The local work in this Bot's own folder that runs in the session, if any. */
@@ -164,26 +177,71 @@ export class BotLevels {
     return this.folderRequestOf(sessionId) !== undefined
   }
 
-  /** The level a grant card from work in the Bot's own folder asks for: no wider than that work. */
-  folderDispatchLevel(sessionId: string): BotGrantLevel {
-    return minGrantLevel('commands', this.folderRequestOf(sessionId)?.level ?? 'read')
+  /** The level work in the Bot's own folder was given; null for any other session. */
+  folderWorkLevel(sessionId: string, botId: string): BotGrantLevel | null {
+    const folder = this.folderRequestOf(sessionId, botId)
+    return folder
+      ? minGrantLevel(effectiveBotRequestLevel(folder), this.parts.queries.narrowTurn(sessionId))
+      : null
   }
 
   /**
-   * The level a grant card from a chat asks for: at most read-write + commands, and no wider than
-   * the chat's own level.
+   * The level a grant card from work in the Bot's own folder asks for: no wider than that work.
+   * Owner-initiated folder work (including owner-origin `handoff_to_bot`) preserves its caller cap
+   * when Strict permissions is off; routine, external, and Strict-permissions callers stay capped
+   * at `commands`.
+   */
+  folderDispatchLevel(sessionId: string): BotGrantLevel {
+    const folder = this.folderRequestOf(sessionId)
+    if (!folder) return 'read'
+    const folderLevel = minGrantLevel(
+      effectiveBotRequestLevel(folder),
+      this.parts.queries.narrowTurn(sessionId),
+    )
+    const strict = this.deps.settings().strictPermissions === true
+    if (strict || this.parts.queue.isRequestFromOutside(folder)) {
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (folder.source.kind === 'routine' || folder.handoffOrigin === 'routine') {
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (folder.source.kind === 'handoff') {
+      const handoff = this.parts.handoffs.handoffOfSource(folder.source)
+      if (handoff?.origin === 'owner') {
+        return minGrantLevel(folderLevel, handoff.callerLevel)
+      }
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (isOwnerBotSource(folder.source.kind)) {
+      return folderLevel
+    }
+    return minGrantLevel('commands', folderLevel)
+  }
+
+  /**
+   * The level a grant card from a chat asks for: no wider than the chat's own level or active
+   * entry ceiling. Owner chats and owner-origin `@Bot` handoffs preserve their caller cap when
+   * Strict permissions is off; routine, external, and Strict-permissions callers stay capped at
+   * `commands`.
    */
   mainDispatchLevel(botId: string, sessionId?: string): BotGrantLevel {
     const bot = this.core.bots.get(botId)
     if (!bot) return 'read'
-    const fromMain = sessionId === undefined || sessionId === bot.mainSessionId
-    return minGrantLevel(
-      minGrantLevel(
-        'commands',
-        entryCeiling(this.parts.handoffs.entryOf(bot, undefined, fromMain)),
-      ),
-      this.parts.chats.chatLevelOf(bot, sessionId),
+    const source: BotRequestSource | undefined = sessionId ? { kind: 'main', sessionId } : undefined
+    const fromMainChat = this.isMainChatSource(bot, source)
+    const entry = this.parts.handoffs.entryOf(bot, source, fromMainChat)
+    const ceiling = entryCeiling(entry)
+    const chatLevel = minGrantLevel(
+      this.workspaceBaseLevel(bot, sessionId),
+      this.parts.queries.narrowTurn(sessionId),
     )
+    const isOwnerOrigin =
+      entry.kind === 'owner' || (entry.kind === 'handoff' && entry.origin === 'owner')
+    const strict = this.deps.settings().strictPermissions === true
+    if (isOwnerOrigin && !strict) {
+      return minGrantLevel(ceiling, chatLevel)
+    }
+    return minGrantLevel('commands', ceiling, chatLevel)
   }
 
   /** The Bot's name and avatar, which head the message it writes into the user's session. */
@@ -198,13 +256,20 @@ export class BotLevels {
     if (!bot) return null
     const request = botRef.requestId ? this.core.requests.get(botRef.requestId) : undefined
     const resolvedLevel: BotGrantLevel =
-      level ?? request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'commands')
-    return this.buildWorkFrom(bot, request, resolvedLevel)
+      level ?? (request ? effectiveBotRequestLevel(request) : 'commands')
+    return this.buildWorkFrom(bot, request, resolvedLevel, botRef.sourceKind)
   }
 
-  buildWorkFrom(bot: Bot, request: BotRequest | undefined, level: BotGrantLevel): FromSession {
-    const chatSessionId =
-      (request ? botRequestChatSession(bot, request) : null) ?? bot.mainSessionId ?? ''
+  buildWorkFrom(
+    bot: Bot,
+    request: BotRequest | undefined,
+    level: BotGrantLevel,
+    sourceKind?: BotRequestSource['kind'],
+  ): FromSession {
+    const isHandoff = request?.source.kind === 'handoff' || sourceKind === 'handoff'
+    const chatSessionId = isHandoff
+      ? ''
+      : ((request ? botRequestChatSession(bot, request) : bot.mainSessionId) ?? '')
     const chat = chatSessionId ? botChatOfSession(bot, chatSessionId) : null
     const title =
       cleanText(chat?.title) ??
@@ -213,13 +278,23 @@ export class BotLevels {
     return {
       sessionId: chatSessionId,
       title,
+      report: false,
       bot: {
         id: bot.id,
         name: bot.name,
         avatar: bot.avatar,
         level,
       },
+      ...this.outsideMark(request),
+      ...(request ? this.parts.queries.askerOf(request) : {}),
     }
+  }
+
+  /** Marks what is sent about work that someone else's text opened, on any computer. */
+  outsideMark(...requests: (BotRequest | undefined)[]): { outside?: true } {
+    return requests.some((request) => request && this.parts.queue.isRequestFromOutside(request))
+      ? { outside: true }
+      : {}
   }
 
   /**
@@ -244,10 +319,14 @@ export class BotLevels {
     if (grant === null) return null
     if (ref?.role === 'work') {
       const request = ref.requestId ? this.core.requests.get(ref.requestId) : undefined
-      return minGrantLevel(grant, request?.level ?? 'read')
+      const level = request ? effectiveBotRequestLevel(request) : 'read'
+      return minGrantLevel(grant, level, this.parts.queries.narrowTurn(sessionId))
     }
     const outside = this.outsideChatOf(bot, sessionId)
-    if (outside) return minGrantLevel(grant, botChatCeiling(bot, outside))
+    if (outside) {
+      const turn = this.parts.queries.outsideTurnLevel(sessionId)
+      return minGrantLevel(grant, turn, botChatCeiling(bot, outside))
+    }
     const fromMainChat = this.isMainChatSource(bot, { kind: 'main', sessionId })
     const entry = this.parts.handoffs.entryOf(bot, { kind: 'main', sessionId }, fromMainChat)
     const callerLevel = this.ownerCallerLevel(
@@ -257,21 +336,27 @@ export class BotLevels {
       sessionId,
     )
     const effectiveGrant = callerLevel !== null ? maxGrantLevel(grant, callerLevel) : grant
-    return minGrantLevel(effectiveGrant, entryCeiling(entry))
+    return minGrantLevel(
+      effectiveGrant,
+      entryCeiling(entry),
+      this.parts.queries.narrowTurn(sessionId),
+    )
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
   accessWaitMs(ref: BotSessionRef | null, sessionId?: string): number {
     const external =
       (ref?.role === 'work' && ref.sourceKind !== undefined && !isOwnerBotSource(ref.sourceKind)) ||
-      (sessionId !== undefined && this.parts.queries.isSessionFromOutsideChat(sessionId))
+      (sessionId !== undefined &&
+        this.parts.handoffs.handoffTrailOf(sessionId).origin === 'outside')
     return external ? EXTERNAL_ACCESS_WAIT_MS : OWNER_ACCESS_WAIT_MS
   }
 
   /** Whether work comes from the main chat rather than another of the Bot's chats. */
   isMainChatSource(bot: Bot, source: BotRequestSource | undefined): boolean {
     const sessionId = source?.sessionId
-    if (!sessionId || sessionId === bot.mainSessionId) return true
+    if (!sessionId || sessionId === bot.mainSessionId || this.parts.mainTurns.has(sessionId))
+      return true
     const kind = botChatOfSession(bot, sessionId)?.kind
     return kind !== 'user' && kind !== 'channel'
   }
@@ -296,11 +381,11 @@ export class BotLevels {
     if (parent) {
       if (this.parts.queue.isRequestFromOutside(parent) || parent.source.kind === 'routine')
         return null
-      return parent.level ?? grantLevelOfScope(parent.scope.level)
+      return effectiveBotRequestLevel(parent)
     }
     if (source?.kind === 'routine') return null
     const callerRank = this.safeStarterRank(callerSessionId)
-    return callerRank !== null ? this.grantLevelOfModeRank(callerRank) : null
+    return callerRank !== null ? grantLevelOfModeRank(callerRank) : null
   }
 
   /**

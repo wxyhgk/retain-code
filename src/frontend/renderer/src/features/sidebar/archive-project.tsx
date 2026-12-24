@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Archive01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
-import { archiveProject, unarchiveProject } from '@renderer/app/actions'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,8 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   archivedHostKey,
@@ -24,8 +21,9 @@ import {
 } from '@renderer/stores/archived-sessions'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { archiveProjectNow, type ProjectArchiveWorkState } from './archive-project-actions'
 import { useHostLabel } from './host-label'
-import { workAtStake, type WorkItem } from './running-work'
+import { EMPTY_WORK_AT_STAKE, workAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { isRunning } from './session-menu-model'
 
@@ -37,10 +35,12 @@ export function ArchiveProjectDialog({
   project,
   open,
   onOpenChange,
+  initialWork,
 }: {
   project: Project
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialWork?: ProjectArchiveWorkState
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const hostId = hostOfPath(project.path)
@@ -72,84 +72,96 @@ export function ArchiveProjectDialog({
     }),
   )
   const sessions = activeSessions + (archivedStats?.byProject[project.path] ?? 0)
-  const [workState, setWorkState] = useState<{ key: string; items: WorkItem[] }>({
+  const [workState, setWorkState] = useState<ProjectArchiveWorkState>({
     key: '',
-    items: [],
+    stake: EMPTY_WORK_AT_STAKE,
   })
 
   useEffect(() => {
     if (!open || !sessionIdsKey) return
+    if (initialWork && initialWork.key === sessionIdsKey) return
     const ids = sessionIdsKey.split('\n')
     let cancelled = false
     void workAtStake(ids)
-      .then((items) => {
-        if (!cancelled) setWorkState({ key: sessionIdsKey, items })
+      .then((stake) => {
+        if (!cancelled) setWorkState({ key: sessionIdsKey, stake })
       })
-      .catch(() => {
-        if (!cancelled) setWorkState({ key: sessionIdsKey, items: [] })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setWorkState({
+            key: sessionIdsKey,
+            stake: {
+              items: [],
+              failedHosts: [{ hostId, sessionIds: ids, error }],
+              unverifiedSessionIds: ids,
+              unverified: true,
+            },
+          })
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [open, sessionIdsKey])
+  }, [open, sessionIdsKey, hostId, initialWork])
 
-  const work = open && sessionIdsKey && workState.key === sessionIdsKey ? workState.items : []
+  const stake =
+    !open || !sessionIdsKey
+      ? EMPTY_WORK_AT_STAKE
+      : workState.key === sessionIdsKey
+        ? workState.stake
+        : initialWork?.key === sessionIdsKey
+          ? initialWork.stake
+          : EMPTY_WORK_AT_STAKE
+  const work = stake.items
+  const workUnverified = stake.unverified
   const stopsRunning = running > 0 || work.length > 0
 
   const archive = async () => {
     onOpenChange(false)
-    try {
-      await archiveProject(project.path)
-      toast(
-        t('project.archive.archived', { name: project.name }),
-        {
-          label: t('row.undo'),
-          onClick: () => {
-            void unarchiveProject(project.path).catch((error: unknown) =>
-              toast(errorMessage(error)),
-            )
-          },
-        },
-        { icon: Archive01Icon },
-      )
-    } catch (error) {
-      toast(errorMessage(error))
-    }
+    await archiveProjectNow(project)
   }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-[440px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('project.archive.title', { name: project.name })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {[
+              sessions > 0
+                ? t('project.archive.sessions', { count: sessions })
+                : t('project.archive.noSessions'),
+              running > 0 && work.length === 0 && t('project.archive.running', { count: running }),
+              !project.missing &&
+                (hostId === null
+                  ? t('project.archive.folderStays')
+                  : t('project.archive.folderStaysOn', { host: hostName })),
+            ]
+              .filter(Boolean)
+              .join(t('project.archive.separator')) + t('project.archive.end')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {[
-            sessions > 0
-              ? t('project.archive.sessions', { count: sessions })
-              : t('project.archive.noSessions'),
-            running > 0 && work.length === 0 && t('project.archive.running', { count: running }),
-            !project.missing &&
-              (hostId === null
-                ? t('project.archive.folderStays')
-                : t('project.archive.folderStaysOn', { host: hostName })),
-          ]
-            .filter(Boolean)
-            .join(t('project.archive.separator'))}
-        </AlertDialogDescription>
         {work.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <p className="text-small text-secondary">{t('project.archive.runningWork')}</p>
             <RunningWorkList items={work} />
           </div>
         )}
-        <AlertDialogFooter className="pt-1">
+        {workUnverified && (
+          <DialogNote tone="warn">
+            {work.length > 0
+              ? t('project.archive.runningWorkPartialUnknown')
+              : t('project.archive.runningWorkUnknown')}
+          </DialogNote>
+        )}
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant={stopsRunning ? 'destructive' : 'default'}
-            onClick={() => void archive()}
-          >
-            {stopsRunning ? t('project.archive.confirmStop') : t('project.archive.confirm')}
+          <AlertDialogAction onClick={() => void archive()}>
+            {stopsRunning
+              ? t('project.archive.confirmStop')
+              : workUnverified
+                ? t('project.archive.confirmAnyway')
+                : t('project.archive.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

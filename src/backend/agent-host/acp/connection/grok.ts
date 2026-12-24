@@ -35,7 +35,7 @@ interface GrokAccess {
 
 export class GrokModes {
   /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
-  private readonly grokAccess = new Map<string, GrokAccess>()
+  readonly grokAccess = new Map<string, GrokAccess>()
 
   constructor(
     private readonly core: AcpCore,

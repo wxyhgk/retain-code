@@ -6,38 +6,42 @@ import type { AgentManagerDeps } from './deps'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import type { AgentRun } from '../system/agent-process'
 
 export class AgentIdle {
   constructor(
     private readonly deps: Pick<AgentManagerDeps, 'diagnostics'>,
     private readonly core: AgentCore,
-    private readonly parts: Pick<AgentParts, 'antigravity' | 'externalConfig' | 'processes'>,
+    private readonly parts: Pick<
+      AgentParts,
+      'antigravity' | 'configWatch' | 'processes' | 'status' | 'usageLimits'
+    >,
   ) {}
 
   /** Arms or clears the idle stop after the agent's live session count changed. */
   sessionsChanged(agentId: AgentId): void {
     const slot = this.core.slots.get(agentId)
     if (!slot) return
-    this.parts.antigravity.scheduleDeferredLimitsFlush(slot)
+    this.parts.usageLimits.scheduleDeferredLimitsFlush(slot)
     const live = this.core.hooks.liveSessions(agentId)
     if (live === 0 && slot.openCodeRestartPending && !this.core.stopped) {
-      this.parts.externalConfig.scheduleOpenCodePendingFlush(slot)
+      this.parts.configWatch.scheduleOpenCodePendingFlush(slot)
       return
     }
     const busy = (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(agentId)
     if (busy === 0 && slot.proxyRestartPending && !this.core.stopped) {
-      this.scheduleProxyPendingFlush(slot)
+      this.parts.configWatch.scheduleProxyPendingFlush(slot)
       return
     }
     if (busy === 0 && slot.codexRestartPending && !this.core.stopped) {
-      this.parts.externalConfig.scheduleCodexPendingFlush(slot)
+      this.parts.configWatch.scheduleCodexPendingFlush(slot)
       return
     }
     if (
       !this.core.stopped &&
       ((busy === 0 && slot.claudeRefreshPending) || (live === 0 && slot.claudeRestartPending))
     ) {
-      this.parts.externalConfig.scheduleClaudePendingFlush(slot)
+      this.parts.configWatch.scheduleClaudePendingFlush(slot)
       return
     }
     if (live === 0 && slot.unhealthyRestartPending && !this.core.stopped) {
@@ -84,22 +88,22 @@ export class AgentIdle {
     const becameIdle = wasBusy && agyBusy === 0
     // When sessions become idle or pause into background wait, flush deferred reads and follow up
     // on expired or cooldown-eligible Antigravity limits.
-    this.parts.antigravity.scheduleDeferredLimitsFlush(slot, true, becameIdle)
+    this.parts.usageLimits.scheduleDeferredLimitsFlush(slot, true, becameIdle)
     if (slot.def.id === 'antigravity' && agyBusy === 0 && !this.core.stopped) {
       this.parts.antigravity.flushPendingAntigravityOptions(slot)
     }
     if (busy === 0 && slot.proxyRestartPending && !this.core.stopped) {
-      this.scheduleProxyPendingFlush(slot)
+      this.parts.configWatch.scheduleProxyPendingFlush(slot)
     }
     if (busy === 0 && slot.codexRestartPending && !this.core.stopped) {
-      this.parts.externalConfig.scheduleCodexPendingFlush(slot)
+      this.parts.configWatch.scheduleCodexPendingFlush(slot)
     }
     if (
       !this.core.stopped &&
       ((busy === 0 && slot.claudeRefreshPending) ||
         (this.core.hooks.liveSessions(agentId) === 0 && slot.claudeRestartPending))
     ) {
-      this.parts.externalConfig.scheduleClaudePendingFlush(slot)
+      this.parts.configWatch.scheduleClaudePendingFlush(slot)
     }
     if (
       !this.core.stopped &&
@@ -153,51 +157,81 @@ export class AgentIdle {
   }
 
   /**
-   * Applies a proxy change for `slot` without interrupting running turns: drops prepared sessions,
-   * releases idle sessions and stops an idle process now, or defers process recycling until all
-   * busy turns finish.
+   * Probes whether a running shared agent connection still responds to lightweight control-plane
+   * checks; immediately terminates and detaches the process if the probe times out.
    */
-  async reconcileProxyRuntime(slot: Slot): Promise<void> {
-    if (this.core.hooks.liveSessions(slot.id) > 0) {
-      await this.core.hooks.accountChanged(slot.id)
-    }
-    if (this.core.hooks.liveSessions(slot.id) > 0 && this.core.hooks.dropPrepared) {
-      await this.core.hooks.dropPrepared(slot.id)
-    }
-    if (!slot.runtime) {
-      slot.proxyRestartPending = false
-      return
-    }
-    if (this.core.hooks.liveSessions(slot.id) === 0) {
-      slot.proxyRestartPending = false
-      await this.parts.processes.stopProcess(slot)
-      return
-    }
-    slot.proxyRestartPending = true
+  async probeUnresponsive(agentId: AgentId, reason: string): Promise<boolean> {
+    const slot = this.core.slots.get(agentId)
+    if (!slot || this.core.stopped || slot.intentionalStop || slot.stopping) return false
+    const runtime = slot.runtime
+    const launched = slot.launched
+    if (!runtime || !launched || runtime.connection.isClosed) return false
+    if (!runtime.connection.probeLiveness) return false
+    if (slot.livenessCheck) return slot.livenessCheck
+    const check = (async (): Promise<boolean> => {
+      const alive = await runtime.connection.probeLiveness!().catch(() => true)
+      if (alive || this.core.stopped || slot.launched !== launched || runtime.connection.isClosed) {
+        return false
+      }
+      await this.terminateUnresponsive(slot, launched, reason)
+      return true
+    })().finally(() => {
+      if (slot.livenessCheck === check) slot.livenessCheck = null
+    })
+    slot.livenessCheck = check
+    return check
   }
 
-  private scheduleProxyPendingFlush(slot: Slot): void {
-    if (slot.proxyIdleFlush || this.core.stopped) return
-    if (slot.idleTimer) {
-      clearTimeout(slot.idleTimer)
-      slot.idleTimer = null
+  /**
+   * Force-terminates a wedged or runtime-panicked agent process immediately without waiting for
+   * active sessions to go idle. Closes the connection first to unblock pending RPCs and leaves
+   * `intentionalStop` false so `onExit`/`letGo` notifies sessions via `agentExited`. During a start
+   * it fails that start, which ends the process itself. Null when nothing was done.
+   */
+  terminateUnresponsive(slot: Slot, launched: AgentRun, reason: string): Promise<void> | null {
+    if (
+      this.core.stopped ||
+      slot.intentionalStop ||
+      slot.stopping ||
+      slot.launched !== launched ||
+      slot.terminatingLaunched === launched
+    ) {
+      return null
     }
-    slot.proxyIdleFlush = (async () => {
-      try {
-        if (this.core.stopped || !slot.proxyRestartPending) return
-        if ((this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(slot.id) > 0) return
-        if (this.core.hooks.liveSessions(slot.id) > 0) {
-          await this.core.hooks.accountChanged(slot.id)
-        }
-        if (this.core.hooks.liveSessions(slot.id) > 0 && this.core.hooks.dropPrepared) {
-          await this.core.hooks.dropPrepared(slot.id)
-        }
-        if (this.core.hooks.liveSessions(slot.id) > 0) return
-        slot.proxyRestartPending = false
-        if (slot.runtime) await this.parts.processes.stopProcess(slot)
-      } finally {
-        slot.proxyIdleFlush = null
-      }
-    })()
+    if (slot.starting) {
+      if (!slot.failStart) return null
+      this.deps.diagnostics.event(slot.id, 'unhealthy start', reason)
+      slot.failStart(reason)
+      return Promise.resolve()
+    }
+    slot.terminatingLaunched = launched
+    slot.unresponsiveReason = reason
+    for (const timer of [slot.idleTimer, slot.progressTimer]) {
+      if (timer) clearTimeout(timer)
+    }
+    slot.idleTimer = slot.progressTimer = null
+    slot.proxyRestartPending = false
+    slot.unhealthyRestartPending = false
+    this.deps.diagnostics.event(slot.id, 'unhealthy terminate', reason)
+    this.deps.diagnostics.log(
+      'warn',
+      `${slot.name} became unresponsive (${reason}); terminating process`,
+    )
+    const connection = slot.runtime?.connection ?? null
+    slot.state = 'stopping'
+    this.parts.status.emit(slot)
+    const stopRun = this.parts.processes
+      .noteTree(launched)
+      .then(() => launched.stop(this.parts.processes.tools()))
+      .then((info) => {
+        if (!launched.hasExited) this.parts.processes.letGo(slot, launched, info)
+        return this.parts.processes.reapTree(slot, launched)
+      })
+    slot.stopping = stopRun
+    connection?.close()
+    return stopRun.finally(() => {
+      if (slot.stopping === stopRun) slot.stopping = null
+      if (slot.terminatingLaunched === launched) slot.terminatingLaunched = null
+    })
   }
 }

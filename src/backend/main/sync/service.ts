@@ -13,10 +13,13 @@ import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
   isOwnRelaySyncBackendId,
+  LOCAL_SYNC_ACCOUNT_ID,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   ownRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
+  SYNC_MASTER_KEY_EXISTS_CODE,
+  SYNC_MASTER_KEY_EXISTS_MESSAGE,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
   type ConfigSyncBotTakeoverFallback,
@@ -34,6 +37,7 @@ import {
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
+  type SyncBackupSnapshot,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
@@ -47,17 +51,31 @@ import type {
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
+import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
+import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
-import { readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
+import { readJsonFile, writeFileAtomic, UnreadFileError } from '../../../common/node/json-file'
 import type { IdentityCipher } from '../../../common/node/remote-identity'
+import { noteUnread } from '../../../common/node/unread-files'
+import {
+  AutoSync,
+  type AutoSyncEnvironment,
+  type AutoSyncOutcome,
+} from '../../../common/node/auto-sync'
 import { KettuCloudSyncBackend } from './cloud-backend'
+import { canKeepBoth } from './conflict-copy'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
   SafeStorageSyncKeyStore,
   type SyncKeyStore,
 } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
+import {
+  ConfigSyncManager,
+  type LocalSyncAdapter,
+  type SyncRunOptions,
+  type SyncRunResult,
+} from './manager'
 import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity, LocalSyncInput } from './provider'
 
@@ -67,13 +85,9 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
-/** How long after a change here it is synced, so that several changes go in one run. */
-const CHANGE_SYNC_MS = 3_000
 /** The most ciphertext a notice to the other computers carries. */
 const MAX_PUSHED_BYTES = 1024 * 1024
-/** How often a computer syncs besides, for what no change announced and notices it missed. */
-const PERIODIC_SYNC_MS = 5 * 60_000
-const LOCAL_ACCOUNT_FALLBACK = '__local__'
+const LOCAL_ACCOUNT_FALLBACK = LOCAL_SYNC_ACCOUNT_ID
 
 const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   settings: true,
@@ -391,14 +405,15 @@ function extractConflictPreview(value: unknown): string {
   return value === null || value === undefined ? '' : String(value)
 }
 
+/** The name of an item, or the title of a memory. */
+function nameIn(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined
+  const { name, title } = value as Record<string, unknown>
+  return name ?? title
+}
+
 function conflictTitleOf(conflict: SyncConflictCopy): string {
-  const candidate =
-    (conflict.localValue && typeof conflict.localValue === 'object'
-      ? (conflict.localValue as Record<string, unknown>).name
-      : undefined) ??
-    (conflict.remoteValue && typeof conflict.remoteValue === 'object'
-      ? (conflict.remoteValue as Record<string, unknown>).name
-      : undefined)
+  const candidate = nameIn(conflict.localValue) ?? nameIn(conflict.remoteValue)
   if (typeof candidate === 'string' && candidate.trim().length > 0) {
     if (conflict.domain === 'commands-roles') {
       return conflict.itemId.startsWith('command:') ? `/${candidate}.md` : `${candidate}.md`
@@ -408,7 +423,14 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
-export type ConfigSyncServiceErrorCode = 'master_key_exists'
+/** What automatic sync does after a sync that ended this way. */
+function outcomeOf({ status, needsUser }: SyncRunResult): AutoSyncOutcome {
+  if (status === 'ok') return 'ok'
+  if (status === 'disabled') return 'skipped'
+  return status === 'error' && !needsUser ? 'retry' : 'blocked'
+}
+
+export type ConfigSyncServiceErrorCode = typeof SYNC_MASTER_KEY_EXISTS_CODE
 
 export class ConfigSyncServiceError extends Error {
   readonly code: ConfigSyncServiceErrorCode
@@ -420,8 +442,7 @@ export class ConfigSyncServiceError extends Error {
   }
 }
 
-const MASTER_KEY_EXISTS_MESSAGE =
-  'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+const MASTER_KEY_EXISTS_MESSAGE = SYNC_MASTER_KEY_EXISTS_MESSAGE
 
 /**
  * 配置 E2EE 云同步主进程编排服务。
@@ -444,8 +465,11 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
-  private soonTimer: ReturnType<typeof setTimeout> | null = null
-  private periodicTimer: ReturnType<typeof setInterval> | null = null
+  /** The plugin backend and its settings, as last seen. */
+  private seenPlugin: string | null = null
+  private auto: AutoSync | null = null
+  /** The sync that runs by itself, which one the user asks for follows. */
+  private automaticSync: Promise<void> | null = null
   private enableFreshInFlight = false
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
@@ -482,31 +506,16 @@ export class ConfigSyncService {
 
   /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
   async start(): Promise<void> {
-    await this.ensureLoaded()
+    try {
+      await this.ensureLoaded()
+    } catch (error) {
+      if (!(error instanceof UnreadFileError)) throw error
+      this.deps.log?.warn(`Config sync waits for its settings: ${error.message}`)
+      return
+    }
     await this.reconcileManager()
     await this.emitChanged()
     await this.takeUpAccountKey(true)
-    if (this.stopped) return
-    this.periodicTimer ??= setInterval(() => this.syncSoon(), PERIODIC_SYNC_MS)
-    this.periodicTimer.unref?.()
-  }
-
-  /**
-   * Syncs in a moment, as after a change here. Only for an account with its own key, whose
-   * computers are to hold the same without being told to; others sync when the user asks.
-   */
-  syncSoon(): void {
-    if (this.stopped || !this.config.enabled || !this.deps.getAccountSyncKey?.()) return
-    if (this.soonTimer) clearTimeout(this.soonTimer)
-    this.soonTimer = setTimeout(() => {
-      this.soonTimer = null
-      // A run under way may have read what changed already, so this one waits for its end.
-      if (this.syncing) return this.syncSoon()
-      void this.syncNow().catch((error: unknown) => {
-        this.deps.log?.warn(`Config sync after a change failed: ${String(error)}`)
-      })
-    }, CHANGE_SYNC_MS)
-    this.soonTimer.unref?.()
   }
 
   /**
@@ -549,11 +558,76 @@ export class ConfigSyncService {
     return true
   }
 
+  /**
+   * Syncs by itself from now on, while sync is on. Each data folder has one process that calls
+   * this: the app for its own, the daemon for the one it keeps apart from the app's.
+   */
+  startAutomatic(environment: AutoSyncEnvironment): void {
+    if (this.stopped || this.auto) return
+    this.auto = new AutoSync({
+      ...environment,
+      folders: [USER_COMMANDS_DIR, USER_ROLES_DIR, 'workflows'].map((folder) =>
+        join(this.deps.userDataPath, folder),
+      ),
+      enabled: () => this.loaded && !this.stopped && this.config.enabled,
+      ready: () => this.canSync(),
+      changes: async () => (await this.manager?.pendingLocalChanges()) ?? null,
+      sync: () => this.syncAutomatically(),
+      // An account with a key of its own holds the same everywhere without being told to.
+      prompt: () => Boolean(this.deps.getAccountSyncKey?.()),
+      warn: (message) => this.deps.log?.warn(message),
+    })
+    this.auto.update()
+  }
+
+  /** The computer woke up, so what others changed meanwhile is fetched. */
+  resumed(): void {
+    this.auto?.request()
+  }
+
+  /** Something in the workspace may have changed; whether it did is looked up once it is quiet. */
+  localChanged(): void {
+    this.auto?.localChanged()
+  }
+
+  /** Before a quit: uploads what still waits, for a few seconds at most, and ends automatic sync. */
+  async flushAutomatic(): Promise<void> {
+    await this.auto?.flush()
+  }
+
+  private async canSync(): Promise<boolean> {
+    const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
+    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') return false
+    return this.keyStore.hasKey(this.storageAccountId())
+  }
+
+  private syncAutomatically(): Promise<void> {
+    this.automaticSync ??= (async () => {
+      let manager: ConfigSyncManager | null
+      try {
+        if (isOwnRelaySyncBackendId(this.config.backendId)) {
+          await this.ensureOwnRelayCapabilitiesIfNeeded()
+        }
+        manager = await this.reconcileManager()
+      } catch (error) {
+        // No sync began that would report this; one that runs by hand reports itself.
+        if (!this.syncing) this.auto?.ended('retry')
+        throw error
+      }
+      // Its relay or plugin is not there yet, which the state already says.
+      if (!manager) this.auto?.ended('retry')
+      else await this.runSyncInternal(manager, { automatic: true })
+      await this.emitChanged()
+    })().finally(() => {
+      this.automaticSync = null
+    })
+    return this.automaticSync
+  }
+
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
-    if (this.soonTimer) clearTimeout(this.soonTimer)
-    if (this.periodicTimer) clearInterval(this.periodicTimer)
+    this.auto?.stop()
     const prev = this.manager
     this.manager = null
     this.managerKey = null
@@ -582,6 +656,7 @@ export class ConfigSyncService {
     await this.reconcileManager()
     await this.emitChanged()
     await this.takeUpAccountKey()
+    this.auto?.accountChanged()
   }
 
   /**
@@ -624,14 +699,32 @@ export class ConfigSyncService {
   /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
   async onPluginBackendsChanged(): Promise<void> {
     if (this.stopped) return
-    this.syncSoon()
+    this.localChanged()
     await this.ensureLoaded()
+    await this.reconcileManager()
     await this.emitChanged()
+    const { backendId } = this.config
+    const plugin = this.deps.listPluginBackends?.().find(({ id }) => id === backendId)
+    const seen = plugin && `${plugin.id} ${plugin.settingsRevision ?? 0}`
+    // Its settings may hold the right password now. Not there, it is being loaded again.
+    if (seen && seen !== this.seenPlugin) {
+      this.seenPlugin = seen
+      this.auto?.accountChanged()
+    }
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
   handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
-    if (this.stopped || !this.config.enabled || !this.config.relayPushEnabled) return
+    if (
+      this.stopped ||
+      !this.config.enabled ||
+      !this.config.relayPushEnabled ||
+      !this.manager ||
+      this.auto?.waitsForUser ||
+      this.resolveConfiguredBackendUnavailableError() !== null
+    ) {
+      return
+    }
     const notification: SyncPeerChangeNotification = {
       accountId: wire.accountId,
       sourceDeviceId: wire.sourceDeviceId,
@@ -851,6 +944,9 @@ export class ConfigSyncService {
       this.config.enabled = true
       this.config.lastKeyVerifiedAt = verifiedAt
       this.lastError = null
+      if (this.activeHandoff?.direction === 'outgoing') {
+        this.activeHandoff = null
+      }
       this.reconcilePeerListening(manager)
       await this.saveConfig()
 
@@ -879,6 +975,9 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = this.now()
     this.lastError = null
+    if (this.activeHandoff?.direction === 'outgoing') {
+      this.activeHandoff = null
+    }
     this.reconcilePeerListening(manager)
     await this.saveConfig()
 
@@ -915,6 +1014,10 @@ export class ConfigSyncService {
     const accountId = this.storageAccountId()
     if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
       throw new Error('Sign in to your Kettu account before requesting a key handoff')
+    }
+    const unavailable = this.resolveConfiguredBackendUnavailableError()
+    if (unavailable) {
+      throw new Error(unavailable)
     }
     const peers = this.deps.listOnlinePeers?.() ?? []
     const chosen = targetHostId ? peers.find((p) => p.hostId === targetHostId) : peers[0]
@@ -1032,6 +1135,12 @@ export class ConfigSyncService {
   /** 切换配置云同步总开关。 */
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    if (enabled) {
+      const unavailable = this.resolveConfiguredBackendUnavailableError()
+      if (unavailable) {
+        throw new Error(unavailable)
+      }
+    }
     this.config.enabled = enabled
     if (!enabled) {
       this.lastError = null
@@ -1065,6 +1174,7 @@ export class ConfigSyncService {
       enabledDomainsFromConfig(this.config),
       this.config.optionalDomains,
     )
+    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1198,6 +1308,7 @@ export class ConfigSyncService {
       throw new Error(unavailableBackendErrorMessage(target))
     }
     this.config.backendId = resolvedId
+    this.lastError = null
     await this.saveConfig()
     await this.reconcileManager(true)
     return this.emitChanged()
@@ -1222,6 +1333,7 @@ export class ConfigSyncService {
     if (input.rejectIds.length > 0) {
       await manager.rejectExecutables(input.rejectIds)
     }
+    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1230,6 +1342,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     const manager = await this.requireManager()
     await manager.resolveConflict(input.id, input.strategy)
+    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1238,6 +1351,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     const manager = await this.requireManager()
     await manager.rollback(snapshotId)
+    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1305,6 +1419,15 @@ export class ConfigSyncService {
 
   private async loadConfigInternal(): Promise<void> {
     const read = await readJsonFile(this.configPath)
+    if (read.kind === 'failed') {
+      noteUnread(this.configPath, async () => {
+        await this.ensureLoaded()
+        await this.start()
+        this.auto?.update()
+        return true
+      })
+      throw new UnreadFileError(this.configPath, read.reason)
+    }
     if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
       const parsed = read.value as Partial<PersistedSyncConfig>
       if (parsed.version === CONFIG_FILE_VERSION) {
@@ -1500,6 +1623,37 @@ export class ConfigSyncService {
     })
   }
 
+  private resolveConfiguredBackendUnavailableError(
+    availableBackends?: readonly ConfigSyncBackendOption[],
+  ): string | null {
+    const backendId = this.config.backendId
+    if (backendId === OFFICIAL_BACKEND_ID) return null
+    if (isOwnRelaySyncBackendId(backendId)) {
+      if (!this.deps.listOwnRelaySyncConfigs && !this.deps.getOwnRelaySyncConfig) {
+        return null
+      }
+      const ownRelay = this.resolveOwnRelayForBackend(backendId)
+      if (ownRelay?.supportsSync) return null
+      const backends = availableBackends ?? this.listAvailableBackends()
+      const option =
+        backends.find((item) => item.id === backendId && item.kind === 'own-relay') ??
+        (backendId === OWN_RELAY_SYNC_BACKEND_ID
+          ? backends.find((item) => item.kind === 'own-relay')
+          : undefined)
+      if (option) return unavailableBackendErrorMessage(option)
+      return 'Self-hosted relay sync backend is not available or lacks sync support'
+    }
+    const backends = availableBackends ?? this.deps.listPluginBackends?.() ?? []
+    const pluginOption = backends.find((item) => item.id === backendId && item.kind === 'plugin')
+    if (!pluginOption) {
+      return `Sync backend plugin "${backendId}" is not installed or enabled`
+    }
+    if (pluginOption.disabled) {
+      return unavailableBackendErrorMessage(pluginOption)
+    }
+    return null
+  }
+
   private reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
     return this.runReconcile(async () => {
       if (this.stopped) {
@@ -1513,14 +1667,11 @@ export class ConfigSyncService {
       const backendId = this.config.backendId
       const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
       const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
-      if (
-        targetsOwnRelay &&
-        (this.deps.listOwnRelaySyncConfigs || this.deps.getOwnRelaySyncConfig) &&
-        !ownRelay?.supportsSync
-      ) {
+      if (this.resolveConfiguredBackendUnavailableError() !== null) {
         const prev = this.manager
         this.manager = null
         this.managerKey = null
+        this.lastError = null
         await prev?.dispose()
         return null
       }
@@ -1596,6 +1747,7 @@ export class ConfigSyncService {
       const nextManager = new ConfigSyncManager({
         accountId,
         deviceId: this.deps.getDeviceId(),
+        getDeviceName: this.deps.getDeviceName,
         dataDir: backendDir,
         keyStore: this.keyStore,
         backend,
@@ -1610,7 +1762,7 @@ export class ConfigSyncService {
         untouched: UNTOUCHED,
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
-        warn: (message) => this.deps.log?.warn(message),
+        ...(this.deps.log ? { log: this.deps.log } : {}),
       })
 
       this.reconcilePeerListening(nextManager)
@@ -1649,7 +1801,11 @@ export class ConfigSyncService {
 
   private async requireManager(): Promise<ConfigSyncManager> {
     const manager = await this.reconcileManager()
-    if (!manager) throw new Error('Config sync manager is unavailable')
+    if (!manager) {
+      throw new Error(
+        this.resolveConfiguredBackendUnavailableError() ?? 'Config sync manager is unavailable',
+      )
+    }
     return manager
   }
 
@@ -1657,11 +1813,15 @@ export class ConfigSyncService {
     manager: ConfigSyncManager,
     options: SyncRunOptions = {},
   ): Promise<void> {
+    if (!options.automatic) await this.automaticSync?.catch(() => {})
     if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
-    await this.emitChanged()
+    this.auto?.began()
+    let outcome: AutoSyncOutcome = 'retry'
     try {
+      await this.emitChanged()
       const result = await manager.sync(options)
+      outcome = outcomeOf(result)
       if (this.manager !== manager || this.stopped) return
       if (result.status === 'error') {
         this.lastError = result.error ?? 'Config sync failed'
@@ -1676,6 +1836,7 @@ export class ConfigSyncService {
       }
     } finally {
       this.syncing = false
+      this.auto?.ended(outcome)
     }
   }
 
@@ -1692,22 +1853,36 @@ export class ConfigSyncService {
     const stats = manager
       ? await manager.getObjectStats()
       : { objectCount: 0, syncedDomainCount: 0 }
-    const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
-    const snapshots = manager ? await manager.listBackups() : []
+    let snapshots: SyncBackupSnapshot[] = []
+    let backupListError: string | null = null
+    if (manager) {
+      try {
+        snapshots = await manager.listBackups()
+      } catch (error) {
+        backupListError = error instanceof Error ? error.message : String(error)
+      }
+    }
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
+    const deviceNames = manager?.deviceNames ?? {}
+    const pendingApprovals = ((await manager?.listPendingApprovals()) ?? []).map((approval) => ({
+      ...approval,
+      sourceDevice: deviceNames[approval.sourceDevice ?? ''] ?? null,
+    }))
 
     const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
       id: c.id,
       domain: c.domain,
       itemId: c.itemId,
+      ...(c.entry ? { entry: c.entry } : {}),
+      canKeepBoth: canKeepBoth(c),
       title: conflictTitleOf(c),
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,
       remoteUpdatedAt: c.remoteUpdatedAt,
-      localDeviceName: c.localDeviceId || localDeviceName,
-      remoteDeviceName: c.remoteDeviceId || 'Remote computer',
+      localDeviceName,
+      remoteDeviceName: deviceNames[c.remoteDeviceId ?? ''] ?? '',
       localPreview: extractConflictPreview(c.localValue),
       remotePreview: extractConflictPreview(c.remoteValue),
     }))
@@ -1729,20 +1904,26 @@ export class ConfigSyncService {
         ? accountStatus.manageUrl
         : `${(this.deps.accountBaseUrl ?? ACCOUNT_URL).replace(/\/+$/, '')}/account/`
 
-    const derivedStatus = this.syncing
-      ? 'syncing'
-      : !this.config.enabled
-        ? 'disabled'
-        : !keyInitialized
-          ? 'locked'
-          : (summary?.state ?? 'idle')
+    const availableBackends = this.listAvailableBackends()
+    const backendUnavailableError = this.resolveConfiguredBackendUnavailableError(availableBackends)
+    const effectiveEnabled = this.config.enabled && backendUnavailableError === null
+    const derivedStatus =
+      this.config.enabled && backendUnavailableError !== null
+        ? 'error'
+        : this.syncing
+          ? 'syncing'
+          : !this.config.enabled
+            ? 'disabled'
+            : !keyInitialized
+              ? 'locked'
+              : (summary?.state ?? 'idle')
 
     const enabledCoreCount = CONFIG_SYNC_CORE_DOMAINS.filter(
       (d) => this.config.coreDomains[d],
     ).length
 
     return {
-      enabled: this.config.enabled,
+      enabled: effectiveEnabled,
       status: derivedStatus,
       plan,
       cloudOff: !cloudEnabled,
@@ -1760,7 +1941,7 @@ export class ConfigSyncService {
       botPersonasBackupOnly: this.config.botPersonasBackupOnly,
       remoteBotBackups,
       backendId: this.config.backendId,
-      availableBackends: this.listAvailableBackends(),
+      availableBackends,
       relayPushEnabled: this.config.relayPushEnabled,
       autoTrustPairedKeyHandoff: this.config.autoTrustPairedKeyHandoff,
       requireExecutableGate: this.config.requireExecutableGate,
@@ -1772,7 +1953,15 @@ export class ConfigSyncService {
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
       ...(this.deps.ownAccount ? { ownAccount: this.deps.ownAccount() } : {}),
-      error: this.lastError ?? summary?.error ?? null,
+      error:
+        (this.config.enabled ? backendUnavailableError : null) ??
+        this.lastError ??
+        summary?.error ??
+        backupListError ??
+        null,
+      ...(derivedStatus === 'error' && backendUnavailableError === null && summary?.errorCode
+        ? { errorCode: summary.errorCode }
+        : {}),
     }
   }
 
@@ -1789,6 +1978,7 @@ export class ConfigSyncService {
   private async emitChanged(): Promise<ConfigSyncState> {
     const state = await this.buildState()
     if (!this.stopped) this.broadcast(state)
+    this.auto?.update()
     return state
   }
 }

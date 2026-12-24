@@ -7,9 +7,10 @@
 import satisfies from 'semver/functions/satisfies'
 import valid from 'semver/functions/valid'
 import validRange from 'semver/ranges/valid'
-import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
-import type { Fetch } from '../system/proxy-fetch'
+import { verifySignature } from '../../main/update-sources'
+import type { Fetch } from '../../../common/node/proxy-fetch'
+import { hostFetch } from '../network'
 import { readLimited } from './registry'
 
 export const MANIFEST_URL = 'https://download.kettu.sh/harnesses.json'
@@ -232,7 +233,7 @@ export async function fetchManifest(options: ManifestFetchOptions): Promise<stri
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let response: Response
   try {
-    response = await (options.fetch ?? fetch)(url, {
+    response = await (options.fetch ?? hostFetch)(url, {
       signal,
       redirect: 'error',
       ...(options.userAgent ? { headers: { 'User-Agent': options.userAgent } } : {}),

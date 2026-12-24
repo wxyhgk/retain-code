@@ -24,11 +24,14 @@
 
 /* ---------- The page ---------- */
 
-.k-apps-drag {
-  position: absolute;
-  z-index: 0;
-  inset: 0 0 auto;
-  height: 40px;
+.k-apps-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.k-apps-shell > .k-scroll {
+  flex: 1;
+  min-height: 0;
 }
 .k-apps {
   position: relative;

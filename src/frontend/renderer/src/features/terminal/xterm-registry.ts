@@ -1,4 +1,4 @@
-import type { ITheme, Terminal } from '@xterm/xterm'
+import type { ILinkHandler, ITheme, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
@@ -6,6 +6,8 @@ import { DEFAULT_TERMINAL_SIZE, TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
+import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
+import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminalHost, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
@@ -15,7 +17,7 @@ import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores
 import { onColorsChange } from '@renderer/stores/themes'
 import { terminalFileLinks } from './file-links'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
-import { createTerminalKeyController } from './terminal-keys'
+import { createTerminalKeyController, terminalPasteShortcut } from './terminal-keys'
 import {
   loadTerminalFont,
   setLiveTerminalSizeProvider,
@@ -128,6 +130,8 @@ function readTheme(): ITheme {
     }
     return {
       background: v('--terminal-background'),
+      // The line beside the scrollbar; xterm.js draws it in a light color unless told otherwise.
+      overviewRulerBorder: v('--terminal-background'),
       foreground: v('--terminal-foreground'),
       cursor: v('--terminal-cursor'),
       cursorAccent: v('--terminal-background'),
@@ -232,13 +236,31 @@ export function openTerminalLink(
   event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
   uri: string,
 ): boolean {
-  if (!isMod(event) || !/^https?:\/\//i.test(uri)) return false
+  if (!isMod(event)) return false
+  return routeTerminalLink(terminalId, uri)
+}
+
+/**
+ * Opens the links a program marks itself (OSC 8), whose text may differ from their address: a
+ * plain click is enough, and "Open link?" always shows the address first. Without a handler,
+ * xterm.js opens an empty window before giving it the address, which main blocks.
+ */
+export function terminalLinkHandler(terminalId: string): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      if (event.button === 0) routeTerminalLink(terminalId, uri, true)
+    },
+  }
+}
+
+function routeTerminalLink(terminalId: string, uri: string, ask = false): boolean {
+  if (!/^https?:\/\//i.test(uri)) return false
   const terminal = useTerminalsStore.getState().byId[terminalId]
   const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId ?? null
   const readOnly = sessionId
     ? isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sessionId])
     : false
-  return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly })
+  return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly, ask })
 }
 
 export function getInstance(id: string): Promise<Instance> {
@@ -276,6 +298,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     macOptionIsMeta: false,
     theme: readTheme(),
     rightClickSelectsWord: false,
+    linkHandler: terminalLinkHandler(id),
   })
   // Register modern Unicode 15+ widths and grapheme joining for emoji, flags, and CJK.
   if (term.unicode) {
@@ -317,6 +340,8 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     clearSelection: () => instance.term.clearSelection(),
     copy: () =>
       void copySelection(instance).catch((error: unknown) => console.warn('Copy failed', error)),
+    // A browser lets the page have what its own paste brings, even where it may not read the clipboard.
+    pastesItself: isWeb,
     paste: () =>
       void pasteClipboard(instance).catch((error: unknown) => console.warn('Paste failed', error)),
     askSelection: () => {
@@ -725,12 +750,22 @@ function dispose(id: string, detachHost = false): void {
 
 export async function copySelection(instance: Instance): Promise<void> {
   const text = instance.term.getSelection()
-  if (text) await navigator.clipboard.writeText(text)
+  if (text) await copyOrTell(text)
 }
 
 export async function pasteClipboard(instance: Instance): Promise<void> {
   if (holdsTerminalInput(instance.id) || isTerminalReadOnly(instance.id)) return held(instance)
-  const text = await navigator.clipboard.readText()
+  let text: string
+  try {
+    text = await readClipboardText()
+  } catch (error) {
+    if (!(error instanceof ClipboardBlocked)) throw error
+    const { ctrlCopyPaste } = useSettingsStore.getState().settings.terminal
+    tellPasteBlocked(terminalPasteShortcut(isMac, ctrlCopyPaste))
+    // The keys the notice names go to the terminal.
+    instance.term.focus()
+    return
+  }
   if (!text) return
   instance.term.paste(text)
 }

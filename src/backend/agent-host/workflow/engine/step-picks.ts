@@ -2,7 +2,11 @@
 // the steps after its own.
 
 import { carriedEffort } from '@shared/effort'
-import { type TaskPermissionPolicy, resolveStepPermissionPolicy } from '@shared/permission-modes'
+import {
+  type TaskPermissionPolicy,
+  resolveStepPermissionPolicy,
+  narrowTaskPermissionPolicy,
+} from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import {
   type AutoModelCandidate,
@@ -15,6 +19,7 @@ import {
   isBackArrow,
   isInAutoModelPool,
   stepIndex,
+  stepPermissionCapMode,
 } from '@shared/workflow'
 import { stepOf } from '../graph'
 import type { HeldPick, RoundRecord, TaskRecord, WaitingRecord } from '../model'
@@ -35,9 +40,9 @@ import {
   reviewed,
 } from '../picks'
 import type { TaskEngineDeps } from './deps'
-import { isInteractiveStep } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { isInteractiveStep } from '../round-state'
 
 export class StepPicks {
   constructor(
@@ -169,6 +174,7 @@ export class StepPicks {
     for (const candidate of candidates) {
       const models = candidate.models ?? []
       for (const m of models) {
+        if (m.byDefault) continue
         const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
         const collides = reviewedDone.some(
           (done) => done.agentId === pick.agentId && done.model === pick.model,
@@ -435,6 +441,7 @@ export class StepPicks {
         pick.model === null &&
         pick.effort === null &&
         (pick.fast ?? null) === null &&
+        !pick.serviceTier &&
         pick.agentId === task.first.agentId &&
         previous?.by &&
         previous.pickedBy.kind === kind &&
@@ -745,9 +752,12 @@ export class StepPicks {
     return true
   }
 
+  // Helpers.
+
   /**
    * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy.
+   * task pin override > workflow pin override > task-level permission policy narrowed by any
+   * step-declared `options.permission` ceiling (which narrows only and never widens).
    */
   stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
     const taskPin = task.pins[stepId]
@@ -758,7 +768,17 @@ export class StepPicks {
         : wfPin?.permissionMode !== undefined
           ? wfPin.permissionMode
           : null
-    return resolveStepPermissionPolicy(task.permission ?? null, override)
+    if (override !== null) {
+      return resolveStepPermissionPolicy(task.permission ?? null, override)
+    }
+    const step = stepOf(task.workflow, stepId)
+    if (step?.permission) {
+      return narrowTaskPermissionPolicy(task.permission ?? null, {
+        level: stepPermissionCapMode(step.permission),
+        ...(step.permission === 'read-only' ? { readOnly: true } : {}),
+      })
+    }
+    return resolveStepPermissionPolicy(task.permission ?? null, null)
   }
 
   async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {

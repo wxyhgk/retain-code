@@ -6,6 +6,7 @@ import {
   parseClosing,
   parseHello,
   parseWelcome,
+  PLUGIN_AGENTS_FEATURE,
   STRUCTURED_DIFF_FEATURE,
 } from './protocol'
 
@@ -45,6 +46,15 @@ describe("a welcome's account", () => {
     expect(parseWelcome({ ...WELCOME, account: 'acc_01J9' })?.account).toBe('acc_01J9')
     expect(parseWelcome(WELCOME)).not.toHaveProperty('account')
     expect(parseWelcome({ ...WELCOME, account: 'a\u0007b' })).not.toHaveProperty('account')
+  })
+
+  it('keeps the device id the host connects as, ignoring one that is none', () => {
+    const named = (deviceId: unknown) =>
+      parseWelcome({ ...WELCOME, host: { ...WELCOME.host, deviceId } })?.host
+    expect(named('ab'.repeat(16))).toHaveProperty('deviceId', 'ab'.repeat(16))
+    for (const bad of [undefined, null, 7, 'not an id']) {
+      expect(named(bad)).toEqual(WELCOME.host)
+    }
   })
 
   it('keeps optional clientId and host.systemName when valid, ignoring invalid ones', () => {
@@ -99,6 +109,17 @@ describe('structured-diff feature negotiation', () => {
       id,
       name: 'Legacy',
     })
+  })
+})
+
+describe('plugin-agents feature negotiation', () => {
+  it('is in the hello of this version, and names a port only when it is true', () => {
+    const own = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(own.features).toContain(PLUGIN_AGENTS_FEATURE)
+    const device = { id: '0123456789abcdef0123456789abcdef', name: 'Web' }
+    const parsed = { ...device, pluginAgents: true }
+    expect(parsePortDevice(parsed)).toEqual(parsed)
+    expect(parsePortDevice({ ...device, pluginAgents: 'yes' })).toEqual(device)
   })
 })
 

@@ -1,6 +1,9 @@
 import { create } from 'zustand'
-import { errorMessage, host } from '@renderer/lib/host'
+import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
+import { thoughtNeedsTranslation, type ThoughtEntry } from '@shared/thought-auto-translate'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { useSettingsStore } from './settings'
 
 export type ThoughtViewMode = 'original' | 'translation'
 
@@ -99,6 +102,8 @@ interface ThoughtTranslationsState {
     language: string,
     view: ThoughtViewMode,
   ): void
+  /** Drops one record, so its thought shows as never translated. */
+  forget(key: string): void
   clearSession(sessionId: string): void
   reset(): void
 }
@@ -145,8 +150,9 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
       }),
     }))
 
-    const request = requester({ sessionId, entryId, text: sourceText, language })
+    const request: Promise<void> = requester({ sessionId, entryId, text: sourceText, language })
       .then((result) => {
+        if (inFlight.get(key) !== request) return
         const translated = result.translation.trim()
         if (translated === '') {
           set((state) => ({
@@ -181,6 +187,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
         }))
       })
       .catch((error: unknown) => {
+        if (inFlight.get(key) !== request) return
         set((state) => ({
           records: {
             ...state.records,
@@ -217,8 +224,19 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
     }))
   },
 
+  forget(key) {
+    set((state) => {
+      const records = { ...state.records }
+      delete records[key]
+      return { records }
+    })
+  },
+
   clearSession(sessionId) {
     const prefix = `${sessionId}\0`
+    for (const key of inFlight.keys()) {
+      if (key.startsWith(prefix)) inFlight.delete(key)
+    }
     set((state) => {
       let changed = false
       const next: Record<string, ThoughtTranslationRecord> = {}
@@ -235,3 +253,27 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
     set({ records: {} })
   },
 }))
+
+/**
+ * Translates a thought that just finished, when the setting is on and it is in another language
+ * than the interface. It is asked once: after a failure only the user's own click tries again.
+ */
+export function translateFinishedThought(sessionId: string, entry: ThoughtEntry): void {
+  if (!useSettingsStore.getState().settings.thread.autoTranslateThoughts) return
+  const text = entry.markdown
+  if (text.length > THOUGHT_TRANSLATE_MAX_CHARS) return
+  const language = i18n.language || 'en'
+  const store = useThoughtTranslationsStore.getState()
+  const key = thoughtTranslationKey(sessionId, entry.id, text, language)
+  if (Object.hasOwn(store.records, key) || !thoughtNeedsTranslation(text, language)) return
+  let noAgent = false
+  const request: ThoughtTranslateRequester = (params) =>
+    host('sessions.translateThought', { ...params, auto: true }).catch((error: unknown) => {
+      noAgent = errorCode(error) === 'unavailable'
+      throw error
+    })
+  void store.translate(sessionId, entry.id, text, language, request).then(() => {
+    // Settings says that no agent can translate; the thread does not repeat it at every thought.
+    if (noAgent) useThoughtTranslationsStore.getState().forget(key)
+  })
+}

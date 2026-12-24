@@ -4,7 +4,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { TokenTotals } from '@shared/thread'
-import type { CollectedTurn, ModelTokens, PromptBlock } from '../../connection'
+import type { CollectedTurn, ModelTokens, PromptBlock, CollectOptions } from '../../connection'
 import { addTokenTotals } from '../../session-updates'
 import { agyDirectCli, type AgySessionCleaner, createAgySessionCleaner } from '../agy-clean'
 import { addModels } from '../agy-steering'
@@ -13,7 +13,7 @@ import { DELETE_AGAIN_MS, promptsHidden, type Removal } from '../hidden-sessions
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
-import type { CollectOptions } from '../../connection'
+import { stripAgySystemMessage } from '../agy-system-message'
 
 export interface HiddenCollector {
   onUpdate: (update: SessionUpdate) => void
@@ -24,17 +24,17 @@ export interface HiddenCollector {
 
 export class AcpHidden {
   /** Sessions Kettu runs a report in, which no thread shows. */
-  private readonly collectors = new Map<string, HiddenCollector>()
+  readonly collectors = new Map<string, HiddenCollector>()
   /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
-  private readonly hiddenCwds = new Map<string, string>()
+  readonly hiddenCwds = new Map<string, string>()
   /** Hidden sessions an agent keeps once prompted: open to read, never to prompt. */
-  private readonly unprompted = new Set<string>()
+  readonly unprompted = new Set<string>()
   /** How its hidden sessions go, once `initialize` has answered. */
-  private removal: Removal | null = null
+  removal: Removal | null = null
   /** agy 打开的隐藏会话集合，用于识别发过 prompt 后需要静默清理的会话。 */
-  private readonly agyHidden = new Set<string>()
+  readonly agyHidden = new Set<string>()
   /** 已落盘（发过 prompt 或由隐藏 fork 创建）、关闭后必须执行清理的 agy 隐藏会话集合。 */
-  private readonly agyDirtyHidden = new Set<string>()
+  readonly agyDirtyHidden = new Set<string>()
   /** agy 隐藏会话的外部静默清理器（基于 `agy conversations clean --yes`）。 */
   private readonly agyCleaner: AgySessionCleaner | null = null
 
@@ -138,7 +138,9 @@ export class AcpHidden {
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     return {
-      texts: messages.map((message) => message.text),
+      texts: messages.map((message) =>
+        this.core.agy ? stripAgySystemMessage(message.text) : message.text,
+      ),
       tokens: totalTokens,
       model: totalModels[0]?.model ?? null,
       models: totalModels,
@@ -228,10 +230,6 @@ export class AcpHidden {
     if (this.core.agy && this.agyHidden.has(sessionId)) {
       this.agyDirtyHidden.add(sessionId)
     }
-  }
-
-  learnRemoval(removal: Removal | null): void {
-    this.removal = removal
   }
 
   /** Forgets a closed or deleted session. */

@@ -2,26 +2,31 @@
 // anti-loop / anti-spam guardrails, brief seeding, work routing isolation, and
 // BotSessions.isUserBotMainTurn gating.
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import { botChatOfSession, botChats, botRequestChatSession, type BotRequest } from '@shared/bots'
+import {
+  BOT_MAX_IGNORED_REMOTE_SESSIONS,
+  botChatOfSession,
+  botChats,
+  botRequestChatSession,
+  type BotRemoteAnswer,
+  type BotRequest,
+} from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { FromChannel, FromSession, UserContent } from '@shared/thread'
+import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
+import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { InstalledBotChannel } from '../plugins/service'
 import { BotSessions } from '../sessions/bot-sessions'
-import {
-  BotManager,
-  type BotManagerDeps,
-  type BotSessionBridge,
-  DELIVERY_CLEANUP_MAX_RETRIES,
-  isPermanentDeliveryCleanupError,
-} from './manager'
+import { BotManager } from './manager'
 import { botInternals } from '../testing/bot-internals'
+import type { BotWorkPermissionSnapshot } from '../sessions/deps'
+import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotStorage,
   STORED_TERMINAL_ASKED_CHARS,
@@ -95,6 +100,7 @@ function createHarness(tmpDir: string) {
   const createdMain: Array<{
     sessionId: string
     botId: string
+    chatId: string | undefined
     workspaceDir: string
     title: string
     level: string | undefined
@@ -119,7 +125,7 @@ function createHarness(tmpDir: string) {
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(
-      async ({ bot, workspaceDir, title, level, inheritAgentMode, autoTitle, outside }) => {
+      async ({ bot, chatId, workspaceDir, title, level, inheritAgentMode, autoTitle, outside }) => {
         if (failNextCreateMain) {
           failNextCreateMain = false
           throw new Error('simulated createMainSession failure')
@@ -135,6 +141,7 @@ function createHarness(tmpDir: string) {
         createdMain.push({
           sessionId,
           botId: bot.id,
+          chatId,
           workspaceDir,
           title,
           level,
@@ -310,6 +317,7 @@ describe('BotManager openSiblingChat (open_bot_chat)', () => {
     const createdMeta = h.createdMain.find((item) => item.sessionId === result.sessionId)
     const mainMeta = h.createdMain.find((item) => item.sessionId === mainSessionId)
     expect(createdMeta).toBeDefined()
+    expect(createdMeta?.chatId).toBe(result.chatId)
     expect(createdMeta?.workspaceDir).toBe(mainMeta?.workspaceDir)
     expect(createdMeta?.title).toBe('Release prep v2.1')
     expect(createdMeta?.autoTitle).toBeUndefined()
@@ -913,6 +921,113 @@ describe('BotManager.update agent switching model/effort preservation', () => {
   })
 })
 
+describe('BotManager retry_of on work that has not ended (#9777)', () => {
+  let tmpDir = ''
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-replaced-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const app = { targetHostId: null, projectPath: '/Users/dev/app' }
+
+  async function writerAndQueued() {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Retry Bot',
+      handle: 'retry',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      ],
+    })
+    const writer = await manager.dispatch({ botId: bot.id, title: 'A', prompt: 'A', ...app })
+    expect(writer.status).toBe('running')
+    const queued = await manager.dispatch({ botId: bot.id, title: 'B', prompt: 'B', ...app })
+    expect(queued.status).toBe('queued')
+    const find = async (id: string, from = manager): Promise<BotRequest> =>
+      (await from.workOf(bot.id)).find((request) => request.id === id)!
+    return { manager, bot, writer, queued, find }
+  }
+
+  function finish(manager: BotManager, request: BotRequest) {
+    return manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+  }
+
+  it('cancels queued work in the step that replaces it, so the write lock never starts it', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+
+    const next = await manager.dispatch({
+      botId: bot.id,
+      title: 'C',
+      prompt: 'C',
+      retryOf: queued.id,
+      ...app,
+    })
+    expect(next.status).toBe('queued')
+    expect(await find(queued.id)).toMatchObject({ status: 'cancelled', supersededBy: next.id })
+
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(next.id)).status).toBe('running'))
+    const replaced = await find(queued.id)
+    expect(replaced.status).toBe('cancelled')
+    expect(replaced.sessionId).toBeNull()
+  })
+
+  it('refuses to replace running work and names its session, until that has ended', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(queued.id)).status).toBe('running'))
+    const running = await find(queued.id)
+    const retry = { botId: bot.id, title: 'C', prompt: 'C', retryOf: queued.id, ...app }
+
+    const before = (await manager.workOf(bot.id)).length
+    await expect(manager.dispatch(retry)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining(running.sessionId!),
+    })
+    expect(await manager.workOf(bot.id)).toHaveLength(before)
+    expect((await find(queued.id)).supersededBy).toBeUndefined()
+
+    await finish(manager, running)
+    const next = await manager.dispatch(retry)
+    expect(next.status).toBe('running')
+    expect((await find(queued.id)).supersededBy).toBe(next.id)
+  })
+
+  it('never starts replaced work an earlier version stored as queued', async () => {
+    const { manager, bot, writer, queued } = await writerAndQueued()
+    const next = await manager.dispatch({ botId: bot.id, title: 'C', prompt: 'C', ...app })
+    type Internal = { requests: Map<string, BotRequest> }
+    const stored = botInternals<Internal>(manager).requests.get(queued.id)!
+    stored.supersededBy = next.id
+    await finish(manager, writer)
+    await manager.dispose()
+
+    const reloaded = h.makeManager()
+    await reloaded.load()
+    await vi.waitFor(async () => {
+      const work = await reloaded.workOf(bot.id)
+      expect(work.find((request) => request.id === queued.id)).toMatchObject({
+        status: 'cancelled',
+        sessionId: null,
+      })
+    })
+  })
+})
+
 describe('BotManager circular dependency protection for retry_of + after (#6335)', () => {
   let tmpDir = ''
   let h: ReturnType<typeof createHarness>
@@ -985,6 +1100,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       expect(afterDirect).toHaveLength(countBeforeDirect)
       expect(afterDirect.find((r) => r.id === a0.id)?.supersededBy).toBeUndefined()
 
+      await manager.onLocalSessionUpdate({
+        sessionId: a0.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
       // 2. Older superseded attempts of the same logical task (A0 -> A1).
       const a1 = await manager.dispatch({
         botId: bot.id,
@@ -1076,10 +1198,19 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     const manager = h.makeManager()
     const bot = await createBot(manager)
 
+    const holder = await manager.dispatch({
+      botId: bot.id,
+      title: 'Holder',
+      prompt: 'keeps A and B in line',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
     const a = await manager.dispatch({
       botId: bot.id,
       title: 'Concurrent A',
       prompt: 'run A',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1088,6 +1219,7 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       botId: bot.id,
       title: 'Concurrent B',
       prompt: 'run B',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1247,6 +1379,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       projectPath: '',
       workspace: true,
     })
+    await manager.onLocalSessionUpdate({
+      sessionId: writerA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
     const waiterRec = internal.requests.get(writerWaiter.id)!
     waiterRec.status = 'queued'
     waiterRec.waitsFor = writerA.id
@@ -1375,7 +1514,7 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     }
   })
 
-  it('writes compact JSON and trims prompts only on non-retryable terminal records while preserving retryable prompts', async () => {
+  it('keeps every text whole, trimming settled ones only in the file for older versions', async () => {
     const storage = new BotStorage(tmpDir, () => {})
     const bigPrompt = 'P'.repeat(5_000)
     const bigSummary = 'S'.repeat(3_000)
@@ -1422,19 +1561,23 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
       base('req-delivered-pinned', { status: 'delivered' }),
     ]
 
-    await storage.saveRequests(records, new Set(['req-delivered-pinned']))
+    await storage.saveRequests(records)
+    await storage.leaveForOlder([], records, new Set(['req-delivered-pinned']))
+    await storage.close()
 
     // Raw JSON must be compact (no 2-space pretty-printing).
     const raw = await readFile(path.join(tmpDir, 'state', 'bots-requests.json'), 'utf8')
     expect(raw.includes('\n  ')).toBe(false)
 
-    // In-memory request objects must never be mutated by saveRequests.
+    // In-memory request objects must never be mutated by what is written.
     for (const r of records) {
       expect(r.prompt.length).toBe(5_000)
       expect(r.summary?.length).toBe(3_000)
     }
 
-    const loaded = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+    const loaded = new Map(
+      (JSON.parse(raw) as { requests: BotRequest[] }).requests.map((r) => [r.id, r]),
+    )
 
     // Active, queued, pinned, and retryable records keep full prompts.
     for (const id of [
@@ -1464,6 +1607,115 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     expect(loaded.get('req-failed-retryable')?.source.asked).toBe(bigAsked)
     expect(loaded.get('req-failed-retryable')?.summary?.length).toBe(STORED_TERMINAL_SUMMARY_CHARS)
     expect(loaded.get('req-failed-retryable')?.error?.length).toBe(STORED_TERMINAL_ERROR_CHARS)
+
+    // The next start reads the file back and keeps the whole texts, even of one changed since.
+    const changed = (JSON.parse(raw) as { requests: BotRequest[] }).requests.map((r) =>
+      r.id === 'req-delivered' ? { ...r, archivedAt: 3_000, updatedAt: 3_000 } : r,
+    )
+    await writeFile(
+      path.join(tmpDir, 'state', 'bots-requests.json'),
+      JSON.stringify({ version: 1, requests: changed }),
+    )
+    const again = new BotStorage(tmpDir, () => {})
+    const whole = await again.loadRequests()
+    expect(whole).toHaveLength(records.length)
+    for (const r of whole) {
+      expect([r.prompt, r.summary, r.error, r.source.asked]).toEqual([
+        bigPrompt,
+        bigSummary,
+        bigError,
+        bigAsked,
+      ])
+    }
+    expect(whole.find((r) => r.id === 'req-delivered')?.archivedAt).toBe(3_000)
+    await again.close()
+  })
+
+  it('sanitizes, deduplicates, bounds, and backward-compatibly loads ignoredRemoteSessionIds (#8157)', async () => {
+    const storage = new BotStorage(tmpDir, () => {})
+    const stateDir = path.join(tmpDir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    const makeRaw = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      botId: 'bot-persist1',
+      title: id,
+      prompt: 'Run task',
+      source: { kind: 'main' },
+      targetHostId: 'win11-31',
+      targetHostName: 'win11-31',
+      targetPlatform: 'win32',
+      projectPath: 'C:\\work\\app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: null,
+      sessionId: null,
+      status: 'waiting_host',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      startedAt: null,
+      endedAt: null,
+      archivedAt: null,
+      ...extra,
+    })
+
+    const oversizedList = Array.from(
+      { length: BOT_MAX_IGNORED_REMOTE_SESSIONS + 16 },
+      (_, idx) => `sess-${idx + 1}`,
+    )
+
+    await writeFile(
+      path.join(stateDir, 'bots-requests.json'),
+      JSON.stringify({
+        version: 1,
+        requests: [
+          makeRaw('req-legacy'),
+          makeRaw('req-empty', {
+            ignoredRemoteSessionIds: ['', '   ', 42, null, 'x'.repeat(300)],
+          }),
+          makeRaw('req-dedup', {
+            ignoredRemoteSessionIds: ['sess-a', ' sess-b ', '', 'sess-a', 'sess-c'],
+          }),
+          makeRaw('req-capped', {
+            ignoredRemoteSessionIds: oversizedList,
+          }),
+          makeRaw('req-failed-retry', {
+            status: 'failed',
+            ignoredRemoteSessionIds: ['sess-prev-1', 'sess-prev-2'],
+          }),
+        ],
+      }),
+    )
+
+    const loaded = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+
+    // Legacy entries without the field and entries with only invalid items omit it cleanly.
+    expect(loaded.get('req-legacy')).toBeDefined()
+    expect('ignoredRemoteSessionIds' in loaded.get('req-legacy')!).toBe(false)
+    expect('ignoredRemoteSessionIds' in loaded.get('req-empty')!).toBe(false)
+
+    // Duplicates keep latest-occurrence order and trim whitespace.
+    expect(loaded.get('req-dedup')?.ignoredRemoteSessionIds).toEqual(['sess-b', 'sess-a', 'sess-c'])
+
+    // Oversized lists retain only the newest BOT_MAX_IGNORED_REMOTE_SESSIONS entries.
+    expect(loaded.get('req-capped')?.ignoredRemoteSessionIds).toEqual(
+      oversizedList.slice(-BOT_MAX_IGNORED_REMOTE_SESSIONS),
+    )
+
+    // Persisting loaded requests back preserves ignoredRemoteSessionIds on retryable records and
+    // omits the property on records without excluded sessions.
+    await storage.saveRequests([...loaded.values()])
+    const savedById = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+    expect('ignoredRemoteSessionIds' in savedById.get('req-legacy')!).toBe(false)
+    expect(savedById.get('req-failed-retry')?.ignoredRemoteSessionIds).toEqual([
+      'sess-prev-1',
+      'sess-prev-2',
+    ])
   })
 })
 
@@ -1522,7 +1774,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     const bot = await manager.create({ name: 'Sweeper', handle: 'sweeper', agentId: 'claude-code' })
     type InternalSweep = {
       requests: Map<string, BotRequest>
-      sweepDeliveries: () => Promise<void>
+      deliveryActions: { sweepDeliveries: () => Promise<void> }
     }
     const internal = botInternals<InternalSweep>(manager)
     internal.requests.set('req-timeout', {
@@ -1567,38 +1819,38 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
 
     const MIN = 60_000
     // Attempt 1 fails -> next retry in 30m (15m * 2^1).
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(1)
     expect(fetched).toHaveLength(1)
 
     // 15m later: backed off -> neither fetchProject nor removeBotWorktree runs.
     clock += 15 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(1)
     expect(fetched).toHaveLength(1)
 
     // +15m (30m total): attempt 2 runs and fails -> next retry in 60m.
     clock += 15 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(2)
     expect(fetched).toHaveLength(2)
 
     // +30m (< 60m): still backed off.
     clock += 30 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(2)
     expect(fetched).toHaveLength(2)
 
     // Run remaining transient retries up to DELIVERY_CLEANUP_MAX_RETRIES.
     for (let attempt = 3; attempt <= DELIVERY_CLEANUP_MAX_RETRIES; attempt++) {
       clock += 24 * 60 * MIN
-      await internal.sweepDeliveries()
+      await internal.deliveryActions.sweepDeliveries()
       expect(removeCalls).toHaveLength(attempt)
     }
 
     // Once DELIVERY_CLEANUP_MAX_RETRIES is reached, automatic sweeps stop completely.
     clock += 24 * 60 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
     expect(fetched).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
 
@@ -1606,6 +1858,78 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     h.bridge.removeBotWorktree = vi.fn(async () => 'removed' as const)
     await manager.deliveryAction('req-timeout', 'merge')
     expect(internal.requests.get('req-timeout')?.delivery?.cleanedAt).toBe(clock)
+  })
+
+  it('runs one recheck per project at a time, with one more pass for those asked meanwhile (#8965)', async () => {
+    const clock = 1_500_000_000
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const removeCalls: string[] = []
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      removeCalls.push(sessionId)
+      await gate
+      return 'kept' as const
+    })
+    const manager = h.makeManager({ now: () => clock })
+    const bot = await manager.create({ name: 'Recheck', handle: 'recheck', agentId: 'claude-code' })
+    const internal = botInternals<{
+      requests: Map<string, BotRequest>
+      recheckProjectDeliveries: (
+        projectPath: string,
+        targetHostId: string | null,
+        excludeRequestId?: string,
+      ) => Promise<void>
+    }>(manager)
+    for (const id of ['one', 'two']) {
+      internal.requests.set(id, {
+        id,
+        botId: bot.id,
+        title: id,
+        prompt: 'test',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Test Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/busy-repo',
+        projectName: 'busy-repo',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        branch: `bot/${id}`,
+        sessionId: `sess-${id}`,
+        status: 'delivered',
+        summary: 'done',
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 10_000,
+        updatedAt: clock - 5_000,
+        startedAt: clock - 9_000,
+        endedAt: clock - 5_000,
+        archivedAt: null,
+        delivery: {
+          summary: 'done',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: clock - 5_000,
+        },
+      })
+    }
+    const recheck = () => internal.recheckProjectDeliveries('/Users/dev/busy-repo', null)
+    const passes = [recheck(), recheck(), recheck()]
+    await vi.waitFor(() => expect(removeCalls.length).toBeGreaterThan(0))
+    expect(removeCalls).toEqual(['sess-one'])
+    release()
+    await Promise.all(passes)
+    expect(removeCalls).toEqual(['sess-one', 'sess-two', 'sess-one', 'sess-two'])
   })
 
   it('stops retrying immediately on permanent errors while healthy projects continue sweeping', async () => {
@@ -1630,7 +1954,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     const bot = await manager.create({ name: 'PermBot', handle: 'permbot', agentId: 'claude-code' })
     type InternalSweep = {
       requests: Map<string, BotRequest>
-      sweepDeliveries: () => Promise<void>
+      deliveryActions: { sweepDeliveries: () => Promise<void> }
     }
     const internal = botInternals<InternalSweep>(manager)
     const makeDelivered = (id: string, projectPath: string, sessionId: string): BotRequest => ({
@@ -1678,13 +2002,13 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     )
     internal.requests.set('req-ok', makeDelivered('req-ok', '/Users/dev/healthy-repo', 'sess-ok'))
 
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removed).toEqual(['sess-ok'])
     expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
 
     // Even days later, the permanently failed project is never fetched or retried again.
     clock += 24 * 60 * 60_000
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
     expect(h.bridge.removeBotWorktree).toHaveBeenCalledTimes(2)
   })
@@ -1765,11 +2089,12 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(lastLocalCall?.from).toEqual({
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
         avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-        level: 'commands',
+        level: 'full',
       },
     })
 
@@ -1782,6 +2107,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     ).toEqual({
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -1792,6 +2118,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(manager.workFrom({ botId: bot.id, role: 'work', homeHostId: null })).toEqual({
       sessionId: mainId,
       title: 'Start triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -1809,6 +2136,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(manager.workFrom({ botId: freshBot.id, role: 'work', homeHostId: null })).toEqual({
       sessionId: '',
       title: 'Fresh Bot',
+      report: false,
       bot: {
         id: freshBot.id,
         name: 'Fresh Bot',
@@ -1834,14 +2162,2405 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
           sessionId: sibling.sessionId,
           title: 'Issue #6594 Triage',
           hostName: 'Studio Mac',
+          report: false,
           bot: {
             id: bot.id,
             name: 'Github Issue',
             avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-            level: 'write',
+            level: 'full',
           },
         },
       },
     ])
+  })
+
+  it('never targets target Bot main or promoted sibling chat in handoff workFrom and reports only to caller (#7976)', async () => {
+    const deliveredReports: Array<{ sessionId: string; text: string; from?: FromSession }> = []
+    h.bridge.deliverReport = vi.fn(async (sessionId, text, from) => {
+      deliveredReports.push({ sessionId, text, from })
+      return true
+    })
+    const repliesBySession = new Map<string, string>()
+    h.bridge.readLatestReply = vi.fn(async (sessionId) => repliesBySession.get(sessionId) ?? null)
+
+    const manager = h.makeManager()
+    const botA = await manager.create({
+      name: 'Bot A',
+      handle: 'bot-a',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const botB = await manager.create({
+      name: 'Bot B',
+      handle: 'bot-b',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessionId: botAMainId } = await manager.sendMain({
+      botId: botA.id,
+      text: 'Coordinate with Bot B',
+    })
+    const { sessionId: botBMainId } = await manager.sendMain({
+      botId: botB.id,
+      text: 'Original Bot B main chat',
+    })
+    const botBSibling = await manager.openSiblingChat({
+      callerSessionId: botBMainId,
+      title: 'Unrelated Sibling Chat',
+      brief: 'Separate personal topic',
+      startTurn: false,
+    })
+
+    // Case 1: Bot B has active mainSessionId.
+    const handoff1 = await manager.handoff({
+      botId: botB.id,
+      sessionId: botAMainId,
+      title: 'Check status 1',
+      text: 'Run isolated check 1',
+    })
+    const call1 = vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+    expect(call1?.from).toEqual({
+      sessionId: '',
+      title: 'Bot B',
+      report: false,
+      bot: {
+        id: botB.id,
+        name: 'Bot B',
+        avatar: botB.avatar,
+        level: expect.any(String),
+      },
+    })
+    expect(
+      manager.workFrom({
+        botId: botB.id,
+        role: 'work',
+        requestId: handoff1.requestId!,
+        sourceKind: 'handoff',
+        homeHostId: null,
+      }),
+    ).toMatchObject({ sessionId: '', title: 'Bot B', report: false })
+    // Even if the request record is absent, sourceKind: 'handoff' must not fall back to mainSessionId.
+    expect(
+      manager.workFrom({
+        botId: botB.id,
+        role: 'work',
+        sourceKind: 'handoff',
+        homeHostId: null,
+      }),
+    ).toMatchObject({ sessionId: '', title: 'Bot B', report: false })
+
+    const storedBotB = await manager.get(botB.id)
+    const req1 = (await manager.workOf(botB.id)).find((r) => r.id === handoff1.requestId)!
+    expect(botRequestChatSession(storedBotB, req1)).toBeNull()
+
+    repliesBySession.set(handoff1.botSessionId!, 'Handoff 1 answer')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff1.botSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    expect(deliveredReports).toHaveLength(1)
+    expect(deliveredReports[0]?.sessionId).toBe(botAMainId)
+    expect(deliveredReports[0]?.from?.handoff?.status).toBe('completed')
+    expect(deliveredReports[0]?.text).toContain('Handoff 1 answer')
+
+    // Case 2: Archive Bot B's original main chat so syncDefaultChat() promotes the sibling chat.
+    const originalMainChat = storedBotB.chats!.find((c) => c.sessionId === botBMainId)!
+    await manager.archiveChat(botB.id, originalMainChat.id)
+    const promotedBotB = await manager.get(botB.id)
+    expect(promotedBotB.mainSessionId).toBe(botBSibling.sessionId)
+
+    const handoff2 = await manager.handoff({
+      botId: botB.id,
+      sessionId: botAMainId,
+      title: 'Check status 2',
+      text: 'Run isolated check 2',
+    })
+    const call2 = vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+    expect(call2?.from).toEqual({
+      sessionId: '',
+      title: 'Bot B',
+      report: false,
+      bot: {
+        id: botB.id,
+        name: 'Bot B',
+        avatar: botB.avatar,
+        level: expect.any(String),
+      },
+    })
+    const req2 = (await manager.workOf(botB.id)).find((r) => r.id === handoff2.requestId)!
+    expect(botRequestChatSession(promotedBotB, req2)).toBeNull()
+
+    repliesBySession.set(handoff2.botSessionId!, 'Handoff 2 answer')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff2.botSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now() + 1000,
+    })
+    expect(deliveredReports).toHaveLength(2)
+    expect(deliveredReports[1]?.sessionId).toBe(botAMainId)
+    expect(deliveredReports[1]?.from?.handoff?.status).toBe('completed')
+    expect(deliveredReports[1]?.text).toContain('Handoff 2 answer')
+    expect(
+      deliveredReports.some(
+        (item) => item.sessionId === botBMainId || item.sessionId === botBSibling.sessionId,
+      ),
+    ).toBe(false)
+  })
+})
+
+describe('BotManager auto-archive finished Bot work (#7038)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id,
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-auto-archive-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('auto-archives finished read-only Bot work after delivering the completion report, and leaves it unarchived when disabled', async () => {
+    let autoArchive = false
+    let clock = 1_700_000_000_000
+    const archivedIds: string[] = []
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 25,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: autoArchive }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops-auto-archive',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // 1. Disabled by default: finished read-only work reports back and stays unarchived.
+    const reqOff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only check (off)',
+      prompt: 'Inspect status',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOff.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Read-only check (off)'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOff.id)?.archivedAt).toBeNull()
+
+    // 2. Enabled: does NOT archive before the debounced report is delivered, then archives immediately after.
+    autoArchive = true
+    const reqOn = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only check (on)',
+      prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOn.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Before debounce flushes, work session is NOT archived yet so report delivery cannot be dropped.
+    expect(archivedIds).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).toBeNull()
+
+    await vi.waitFor(() => expect(archivedIds).toEqual([reqOn.sessionId!]))
+    expect(
+      h.sentMessages.some(
+        (m) => m.sessionId === mainSessionId && m.text.includes('Read-only check (on)'),
+      ),
+    ).toBe(true)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).not.toBeNull()
+
+    // 3. Failed or cancelled Bot work stays unarchived even when the setting is enabled.
+    const reqFailed = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Failing check',
+      prompt: 'Run failing check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqFailed.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Command failed',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'failed',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Failing check'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).toEqual([reqOn.sessionId!])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqFailed.id)?.archivedAt).toBeNull()
+
+    // 4. Manual unarchive does not re-trigger auto-archive on subsequent idle updates.
+    await manager.unarchiveRequests([reqOn.id])
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOn.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).toEqual([reqOn.sessionId!])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).toBeNull()
+  })
+
+  it.each([
+    ['while their report waits', true],
+    ['as the first of them is archived', false],
+  ])(
+    'auto-archives work that ended two days ago when memory lets old work go %s',
+    async (_, early) => {
+      let clock = 1_700_000_000_000
+      const manager = h.makeManager({
+        now: () => clock,
+        reportDebounceMs: 60_000,
+        settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+        agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops',
+        handle: 'ops-late-report',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+      })
+      const mainSessionId = await manager.ensureMainSession(bot.id)
+      const ended: string[] = []
+      for (const title of ['First check', 'Second check']) {
+        const work = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title,
+          prompt: 'Inspect status',
+          source: { kind: 'main', sessionId: mainSessionId },
+        })
+        await manager.onLocalSessionUpdate({
+          sessionId: work.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: (clock += 1000),
+          lastTurnReason: 'end_turn',
+        })
+        ended.push(work.id)
+      }
+
+      const inside = botInternals<{
+        requests: Map<string, BotRequest>
+        persistRequests(): Promise<void>
+        flushMainReports(botId: string): Promise<void>
+      }>(manager)
+      clock += 49 * 60 * 60_000
+      const done = inside.requests.get(ended[0]!)!
+      for (let n = 0; n < 700; n++) {
+        const id = `req_newer_${n}`
+        inside.requests.set(id, {
+          ...done,
+          id,
+          sessionId: `newer-${n}`,
+          createdAt: clock - 700 + n,
+          updatedAt: clock,
+          archivedAt: clock,
+        })
+      }
+      if (early) await inside.persistRequests()
+      await inside.flushMainReports(bot.id)
+
+      const work = await manager.workOf(bot.id)
+      for (const id of ended) {
+        expect(work.find((item) => item.id === id)?.archivedAt).toBe(clock)
+      }
+    },
+  )
+
+  it('waits for worktree merge/cleanup before auto-archiving delivered work and preserves pending review or unmerged worktrees', async () => {
+    let clock = 1_700_000_100_000
+    const archivedIds: string[] = []
+    const worktreeOutcomes = new Map<string, 'removed' | 'merged_kept' | 'kept' | 'gone'>()
+    const worktreeStates = new Map<string, 'active' | 'removed' | 'none'>()
+    let releaseSlowCleanup: (() => void) | null = null
+
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+    h.bridge.createWorkSession = vi.fn(async (params) => {
+      const sessionId = `wt-work-${archivedIds.length + worktreeStates.size + 1}`
+      worktreeStates.set(sessionId, params.worktree ? 'active' : 'none')
+      return {
+        sessionId,
+        branch: params.worktree ? `kettu/${sessionId}` : null,
+        worktree: params.worktree,
+      }
+    })
+    h.bridge.worktreeState = (sessionId) => worktreeStates.get(sessionId) ?? null
+    h.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 10,
+      removed: 2,
+      files: 1,
+      uncommitted: 0,
+    }))
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      if (releaseSlowCleanup) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseSlowCleanup
+          releaseSlowCleanup = () => {
+            prev?.()
+            resolve()
+          }
+        })
+      }
+      const outcome = worktreeOutcomes.get(sessionId) ?? 'kept'
+      if (outcome === 'removed' || outcome === 'gone') {
+        worktreeStates.set(sessionId, 'removed')
+      }
+      return outcome
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Builder',
+      handle: 'builder-auto-archive',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // Case A: Pending delivery card (rule: null) stays unarchived until merged & cleaned or discarded.
+    const reqPending = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Pending review fix',
+      prompt: 'Fix issue',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const pendingSid = reqPending.sessionId!
+    worktreeOutcomes.set(pendingSid, 'kept')
+    await manager.reportDelivery(pendingSid, {
+      summary: 'Prepared fix',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 500,
+      rule: null,
+      steps: [],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: pendingSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Pending review fix'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(pendingSid)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqPending.id)?.archivedAt,
+    ).toBeNull()
+
+    // Once merged and worktree removed via sweepDeliveries, it auto-archives automatically.
+    worktreeOutcomes.set(pendingSid, 'removed')
+    await botInternals<{ deliveryActions: { sweepDeliveries: () => Promise<void> } }>(
+      manager,
+    ).deliveryActions.sweepDeliveries()
+    expect(archivedIds).toContain(pendingSid)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqPending.id)?.archivedAt,
+    ).not.toBeNull()
+
+    // Case B: User discards a pending delivery card -> worktree removed -> auto-archives.
+    const reqDiscard = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Discardable fix',
+      prompt: 'Draft change',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const discardSid = reqDiscard.sessionId!
+    worktreeOutcomes.set(discardSid, 'kept')
+    await manager.reportDelivery(discardSid, {
+      summary: 'Draft change',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 200,
+      rule: null,
+      steps: [],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: discardSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Discardable fix'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(discardSid)
+
+    worktreeOutcomes.set(discardSid, 'removed')
+    await manager.deliveryAction(reqDiscard.id, 'discard')
+    expect(archivedIds).toContain(discardSid)
+
+    // Case C: Undelivered worktree with NO changes -> cleanUpUndelivered removes it (even if slower than report flush) -> auto-archives.
+    const reqNoChange = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only in git repo',
+      prompt: 'Analyze repo without edits',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const noChangeSid = reqNoChange.sessionId!
+    worktreeOutcomes.set(noChangeSid, 'removed')
+    let release!: () => void
+    releaseSlowCleanup = () => {
+      release()
+    }
+    const slowGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: noChangeSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Report flushes while worktree cleanup is still running -> must NOT archive yet.
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Read-only in git repo'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(noChangeSid)
+    // Now finish worktree cleanup -> auto-archives right away.
+    const triggerRelease = releaseSlowCleanup
+    releaseSlowCleanup = null
+    triggerRelease?.()
+    await slowGate
+    await vi.waitFor(() => expect(archivedIds).toContain(noChangeSid))
+
+    // Case D: Undelivered worktree that STILL holds unmerged changes ('kept') stays unarchived.
+    const reqDirty = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Unreported dirty worktree',
+      prompt: 'Edit without report_delivery',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const dirtySid = reqDirty.sessionId!
+    worktreeOutcomes.set(dirtySid, 'kept')
+    await manager.onLocalSessionUpdate({
+      sessionId: dirtySid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Unreported dirty worktree'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(dirtySid)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqDirty.id)?.archivedAt).toBeNull()
+
+    // Case E: Fast worktree cleanup finishing BEFORE report debounce must NOT drop the Bot main report,
+    // and auto-archives immediately once the report flushes.
+    const reqMergedFast = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fast merged delivery',
+      prompt: 'Fix and merge',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const mergedFastSid = reqMergedFast.sessionId!
+    worktreeOutcomes.set(mergedFastSid, 'removed')
+    await manager.reportDelivery(mergedFastSid, {
+      summary: 'Merged cleanly',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 300,
+      rule: 'merge to dev',
+      steps: [{ kind: 'merge', state: 'done', into: 'dev' }],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: mergedFastSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Wait for both completion report AND auto-archive.
+    await vi.waitFor(() => expect(archivedIds).toContain(mergedFastSid))
+    expect(
+      h.sentMessages.some(
+        (m) => m.sessionId === mainSessionId && m.text.includes('Fast merged delivery'),
+      ),
+    ).toBe(true)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqMergedFast.id)?.archivedAt,
+    ).not.toBeNull()
+  })
+
+  it('respects running work, pinned/detached guards, transient context holds, routine exclusion, and remote archive results', async () => {
+    let clock = 1_700_000_200_000
+    const archivedIds: string[] = []
+    const remoteArchived: Array<{ hostId: string; sessionId: string }> = []
+    let remoteArchiveAllowed = true
+    const runningWorkIds = new Set<string>()
+    const pinnedIds = new Set<string>()
+    const holdReasons = new Map<string, string>()
+
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+    h.bridge.hasRunningWork = (sessionId) => runningWorkIds.has(sessionId)
+    h.bridge.sessionHoldReason = (sessionId) => holdReasons.get(sessionId) ?? null
+    h.bridge.workState = (sessionId) => ({
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      workPending: false,
+      ...(pinnedIds.has(sessionId) ? { pinnedAt: clock - 500 } : {}),
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-box',
+                name: 'Remote Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${++clock}`, branch: null } }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Remote done.' }
+        }
+        if (call.kind === 'archive_session') {
+          if (!remoteArchiveAllowed) {
+            return { ok: false, code: 'failed', message: 'bot_work_disabled on remote host' }
+          }
+          remoteArchived.push({ hostId: call.hostId, sessionId: call.sessionId })
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'GuardBot',
+      handle: 'guard-bot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' },
+      ],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // 1. Busy descendant/terminal (`hasRunningWork`) prevents auto-archive.
+    const reqBusy = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Running bg terminal',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    runningWorkIds.add(reqBusy.sessionId!)
+    await manager.onLocalSessionUpdate({
+      sessionId: reqBusy.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Running bg terminal'))).toBe(true),
+    )
+    expect(archivedIds).not.toContain(reqBusy.sessionId!)
+
+    // 2. Pinned work session stays unarchived.
+    const reqPinned = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Pinned check',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    pinnedIds.add(reqPinned.sessionId!)
+    await manager.onLocalSessionUpdate({
+      sessionId: reqPinned.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Pinned check'))).toBe(true),
+    )
+    expect(archivedIds).not.toContain(reqPinned.sessionId!)
+
+    // 3. Transient `/context` hold does NOT block auto-archive of finished idle work.
+    const reqContext = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Context probe check',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    holdReasons.set(reqContext.sessionId!, 'context')
+    await manager.onLocalSessionUpdate({
+      sessionId: reqContext.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => expect(archivedIds).toContain(reqContext.sessionId!))
+
+    // 4. Remote Bot work: auto-archives when remote host allows it; stays unarchived when remote host refuses.
+    remoteArchiveAllowed = true
+    const reqRemoteOk = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote ok',
+      prompt: 'Inspect remote',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqRemoteOk.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqRemoteOk.sessionId!,
+      }),
+    )
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqRemoteOk.id)?.archivedAt,
+    ).not.toBeNull()
+
+    remoteArchiveAllowed = false
+    const reqRemoteRefused = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote refused',
+      prompt: 'Inspect remote',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqRemoteRefused.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Remote refused'))).toBe(true),
+    )
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqRemoteRefused.id)?.archivedAt,
+    ).toBeNull()
+
+    // 5. Direct handoff (`scheduled === false`) auto-archives right after finishRequest without waiting on main report.
+    const reqHandoff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Direct handoff read-only',
+      prompt: 'Inspect for caller',
+      source: { kind: 'handoff', sessionId: 'caller-session-1' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqHandoff.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).toContain(reqHandoff.sessionId!)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqHandoff.id)?.archivedAt,
+    ).not.toBeNull()
+
+    // 6. Routine runs (`source.kind === 'routine'`) are excluded from bot_work auto-archive.
+    const routine = {
+      id: 'rt-1',
+      name: 'Nightly audit',
+      prompt: 'Audit repo',
+      projectPath: '/Users/dev/app',
+      options: [],
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['routine']
+    const run = {
+      id: 'run-1',
+      status: 'succeeded',
+      output: 'All green',
+      endedAt: (clock += 1000),
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId: 'routine-sess-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.notifyRoutineRunEnded(bot.id, routine, run)
+    await manager.onLocalSessionUpdate({
+      sessionId: 'routine-sess-1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).not.toContain('routine-sess-1')
+  })
+})
+
+describe('BotManager per-routine reportPolicy completion filtering (#7835)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-routine-report-policy-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function makeRoutineStub(id: string, name: string, reportPolicy?: RoutineReportPolicy): Routine {
+    return {
+      id,
+      name,
+      prompt: `Run ${name}`,
+      agentId: 'claude-code',
+      projectPath: '/Users/dev/app',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1 } },
+      scope: { level: 'read', web: false },
+      ...(reportPolicy !== undefined ? { reportPolicy } : {}),
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+    }
+  }
+
+  function makeRunStub(id: string, routineId: string): RoutineRun {
+    return {
+      id,
+      routineId,
+      trigger: 'schedule',
+      scheduledFor: 1,
+      count: 1,
+      status: 'running',
+      reason: null,
+      sessionId: null,
+      startedAt: 1,
+      endedAt: null,
+      workingMs: 0,
+      stopReason: null,
+      error: null,
+      output: null,
+      usage: null,
+      changedFiles: [],
+      seen: false,
+    }
+  }
+
+  async function waitForDebounce(ms = 40): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {
+    let clock = 1_700_000_000_000
+    const livePolicies = new Map<string, RoutineReportPolicy>()
+    let nextReply = 'Routine note saved.'
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
+      sessions: {
+        ...h.bridge,
+        readLatestReply: vi.fn(async () => nextReply),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Notes Bot',
+      handle: 'notes-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+
+    // 1. Default omitted policy ('always') reports succeeded runs to main chat.
+    const defaultRoutine = makeRoutineStub('r-000000000001', 'Default Sync')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: defaultRoutine,
+      run: makeRunStub('run-default-ok', defaultRoutine.id),
+      sessionId: 'sess-default-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-default-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(1)
+    })
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('[Bot work report')
+    expect(h.sentMessages[0]!.text).toContain('Default Sync')
+    h.sentMessages.length = 0
+
+    // 2. 'on_error' suppresses successful completion reports while preserving run record & summary.
+    const onErrorRoutine = makeRoutineStub('r-000000000002', 'OnError Sync', 'on_error')
+    livePolicies.set(onErrorRoutine.id, 'on_error')
+    nextReply = 'Wrote daily note cleanly.'
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-onerror-ok', onErrorRoutine.id),
+      sessionId: 'sess-onerror-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-onerror-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await waitForDebounce()
+    expect(h.sentMessages).toHaveLength(0)
+    const onErrorOkReq = (await manager.workOf(bot.id)).find(
+      (r) => r.sessionId === 'sess-onerror-ok',
+    )
+    expect(onErrorOkReq?.status).toBe('delivered')
+    expect(onErrorOkReq?.summary).toBe('Wrote daily note cleanly.')
+
+    // 3. 'on_error' DOES report failed runs to main chat.
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-onerror-fail', onErrorRoutine.id),
+      sessionId: 'sess-onerror-fail',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-onerror-fail',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Database unreachable',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: null,
+    })
+    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(1)
+    })
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('OnError Sync')
+    expect(h.sentMessages[0]!.text).toContain('Database unreachable')
+    h.sentMessages.length = 0
+
+    // 4. 'never' suppresses both succeeded AND failed runs, while preserving history and errors.
+    const neverRoutine = makeRoutineStub('r-000000000003', 'Silent Note Job', 'never')
+    livePolicies.set(neverRoutine.id, 'never')
+    nextReply = 'Appended silent entry.'
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: neverRoutine,
+      run: makeRunStub('run-never-ok', neverRoutine.id),
+      sessionId: 'sess-never-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-never-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: neverRoutine,
+      run: makeRunStub('run-never-fail', neverRoutine.id),
+      sessionId: 'sess-never-fail',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-never-fail',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Silent job timeout',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: null,
+    })
+    await waitForDebounce()
+    expect(h.sentMessages).toHaveLength(0)
+
+    const work = await manager.workOf(bot.id)
+    const neverOkReq = work.find((r) => r.sessionId === 'sess-never-ok')
+    const neverFailReq = work.find((r) => r.sessionId === 'sess-never-fail')
+    expect(neverOkReq?.status).toBe('delivered')
+    expect(neverOkReq?.summary).toBe('Appended silent entry.')
+    expect(neverFailReq?.status).toBe('failed')
+    expect(neverFailReq?.error).toBe('Silent job timeout')
+  })
+
+  it('coalesces mixed batches with only tasks requiring reports and honors live policy updates before flush', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let clock = 1_700_000_000_000
+      const livePolicies = new Map<string, RoutineReportPolicy>()
+      const manager = h.makeManager({
+        now: () => clock,
+        reportDebounceMs: 30,
+        routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Batch Bot',
+        handle: 'batch-bot-7835',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const mainSessionId = await manager.ensureMainSession(bot.id)
+      h.sentMessages.length = 0
+
+      // Prepare 4 routine runs + 1 regular main-chat task finishing within the same debounce window.
+      const rNever = makeRoutineStub('r-000000000010', 'Quiet Never', 'never')
+      const rOnErrorOk = makeRoutineStub('r-000000000011', 'Quiet OnError OK', 'on_error')
+      const rOnErrorFail = makeRoutineStub('r-000000000012', 'Loud OnError Fail', 'on_error')
+      const rAlways = makeRoutineStub('r-000000000013', 'Loud Always', 'always')
+      livePolicies.set(rNever.id, 'never')
+      livePolicies.set(rOnErrorOk.id, 'on_error')
+      livePolicies.set(rOnErrorFail.id, 'on_error')
+      livePolicies.set(rAlways.id, 'always')
+
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rNever,
+        run: makeRunStub('run-b1', rNever.id),
+        sessionId: 'sess-b1',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rOnErrorOk,
+        run: makeRunStub('run-b2', rOnErrorOk.id),
+        sessionId: 'sess-b2',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rOnErrorFail,
+        run: makeRunStub('run-b3', rOnErrorFail.id),
+        sessionId: 'sess-b3',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rAlways,
+        run: makeRunStub('run-b4', rAlways.id),
+        sessionId: 'sess-b4',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      const regularWork = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Regular Main Task',
+        prompt: 'Do regular work',
+        source: { kind: 'main', sessionId: mainSessionId },
+      })
+
+      // Finish all five near-simultaneously; fake timers prevent disk I/O from splitting the batch.
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b1',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b2',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b3',
+        status: 'failed',
+        permissionCount: 0,
+        error: 'API 503',
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: null,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b4',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: regularWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+
+      expect(h.sentMessages).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(h.sentMessages).toHaveLength(1)
+      const batchText = h.sentMessages[0]!.text
+      expect(batchText).toContain('[Bot work report — 3 items finished]')
+      expect(batchText).toContain('Loud OnError Fail')
+      expect(batchText).toContain('Loud Always')
+      expect(batchText).toContain('Regular Main Task')
+      expect(batchText).not.toContain('Quiet Never')
+      expect(batchText).not.toContain('Quiet OnError OK')
+      h.sentMessages.length = 0
+
+      // Live policy switch to 'never' while already queued in debounce window suppresses flush completely.
+      const rDynamic = makeRoutineStub('r-000000000014', 'Dynamic Quiet')
+      livePolicies.set(rDynamic.id, 'always')
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rDynamic,
+        run: makeRunStub('run-dyn', rDynamic.id),
+        sessionId: 'sess-dyn',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-dyn',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      // Policy updated to 'never' before the 30ms debounce fires.
+      livePolicies.set(rDynamic.id, 'never')
+      await vi.advanceTimersByTimeAsync(80)
+      expect(h.sentMessages).toHaveLength(0)
+    } finally {
+      await h.disposeAll()
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves interactive permission prompts and escalations for silent routines without waking main chat on completion', async () => {
+    let clock = 1_700_000_000_000
+    const escalatedCards: Array<{ mainSessionId: string; requestId: string; title: string }> = []
+    const settledCards: Array<{ mainSessionId: string; requestId: string }> = []
+    const answeredPermissions: Array<{ workSessionId: string; requestId: string }> = []
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async (mainSessionId, entry) => {
+          escalatedCards.push({
+            mainSessionId,
+            requestId: entry.permission?.requestId ?? '',
+            title: entry.workSessionTitle,
+          })
+          return `esc-entry-${escalatedCards.length}`
+        }),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId) => {
+          settledCards.push({ mainSessionId, requestId })
+          return true
+        }),
+        respondWorkPermission: vi.fn(async (workSessionId, requestId) => {
+          answeredPermissions.push({ workSessionId, requestId })
+          return { optionId: 'allow', kind: 'allow_once' as const }
+        }),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Guarded Bot',
+      handle: 'guarded-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+    h.workReports.length = 0
+
+    const silentRoutine = makeRoutineStub('r-000000000020', 'Silent Guarded Routine', 'never')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: silentRoutine,
+      run: makeRunStub('run-perm-1', silentRoutine.id),
+      sessionId: 'sess-perm-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+
+    // 1. Permission request from the silent routine still wakes/escalates normally.
+    const snapshot: BotWorkPermissionSnapshot = {
+      workSessionId: 'sess-perm-1',
+      botId: bot.id,
+      requestId: 'perm-req-1',
+      toolEntryId: 'tool-1',
+      toolTitle: 'Write notes.md',
+      toolKind: 'edit',
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'Test Mac',
+      projectPath: '/Users/dev/app',
+      locations: [],
+      permission: {
+        requestId: 'perm-req-1',
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      reason: 'outside_scope',
+      requiresUser: true,
+    }
+    await manager.onWorkPermissionRequested(snapshot)
+    expect(h.workReports).toHaveLength(1)
+    expect(h.workReports[0]!.sessionId).toBe(mainSessionId)
+
+    const escalated = await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'sess-perm-1',
+      requestId: 'perm-req-1',
+      reason: 'Needs user confirmation to write notes',
+    })
+    expect(escalated.entryId).toBe('esc-entry-1')
+    expect(escalatedCards).toEqual([
+      { mainSessionId, requestId: 'perm-req-1', title: 'Silent Guarded Routine' },
+    ])
+    const waitingReq = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-perm-1')
+    expect(waitingReq?.status).toBe('waiting_user')
+    expect(waitingReq?.escalatedEntryId).toBe('esc-entry-1')
+
+    // 2. User answers the escalated card -> permission settles and routine finishes silently.
+    await manager.answerEscalatedWorkRequest(mainSessionId, 'perm-req-1', { optionId: 'allow' })
+    expect(answeredPermissions).toEqual([{ workSessionId: 'sess-perm-1', requestId: 'perm-req-1' }])
+    expect(settledCards).toEqual([{ mainSessionId, requestId: 'perm-req-1' }])
+
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-perm-1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await waitForDebounce()
+
+    // Completion report is still suppressed while the finished request record stays intact.
+    expect(h.sentMessages).toHaveLength(0)
+    const finishedReq = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-perm-1')
+    expect(finishedReq?.status).toBe('delivered')
+    expect(finishedReq?.summary).toBe('Completed work cleanly.')
+  })
+
+  it('persists valid source.reportPolicy in BotStorage and strips malformed values on reload', async () => {
+    const storage = new BotStorage(tmpDir, () => {})
+    const baseReq: BotRequest = {
+      id: 'req-rp-1',
+      botId: 'bot-abc12345',
+      title: 'Silent Job',
+      prompt: 'Write note',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000030',
+        runId: 'run-rp-1',
+        reportPolicy: 'never',
+      },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'read', web: false },
+      worktree: false,
+      branch: null,
+      sessionId: 'sess-rp-1',
+      status: 'delivered',
+      summary: 'Saved',
+      error: null,
+      dedupKey: 'routine:run-rp-1',
+      createdAt: 1,
+      updatedAt: 2,
+      startedAt: 1,
+      endedAt: 2,
+      archivedAt: null,
+    }
+    const malformedReq = {
+      ...baseReq,
+      id: 'req-rp-2',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000031',
+        runId: 'run-rp-2',
+        reportPolicy: 'invalid_value',
+      },
+    } as unknown as BotRequest
+    await storage.saveRequests([baseReq, malformedReq])
+    const loaded = await storage.loadRequests()
+    expect(loaded.find((r) => r.id === 'req-rp-1')?.source.reportPolicy).toBe('never')
+    expect(loaded.find((r) => r.id === 'req-rp-2')?.source.reportPolicy).toBeUndefined()
+  })
+
+  it('reports expired on_error routine runs and drops persisted silent pendingReports on reload', async () => {
+    const manager = h.makeManager({
+      reportDebounceMs: 10,
+      approvalReleaseMs: 10,
+      approvalExpireMs: 25,
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async () => 'esc-exp-1'),
+        settleBotWorkRequestEntry: vi.fn(() => true),
+        stopSession: vi.fn(async () => {}),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Expiry Bot',
+      handle: 'expiry-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+
+    // 1. An 'on_error' routine whose escalated approval expires reports the expiry to main chat.
+    const onErrorRoutine = makeRoutineStub('r-000000000040', 'OnError Expiring', 'on_error')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-exp-1', onErrorRoutine.id),
+      sessionId: 'sess-exp-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onWorkPermissionRequested({
+      workSessionId: 'sess-exp-1',
+      botId: bot.id,
+      requestId: 'perm-exp-1',
+      toolEntryId: 'tool-exp-1',
+      toolTitle: 'Run migration',
+      toolKind: 'execute',
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'Test Mac',
+      projectPath: '/Users/dev/app',
+      locations: [],
+      permission: {
+        requestId: 'perm-exp-1',
+        options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+      },
+      reason: 'outside_scope',
+      requiresUser: true,
+    })
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'sess-exp-1',
+      requestId: 'perm-exp-1',
+      reason: 'Need owner decision',
+    })
+    await vi.waitFor(
+      () => {
+        expect(h.sentMessages).toHaveLength(1)
+      },
+      { timeout: 10_000 },
+    )
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('OnError Expiring')
+    expect(h.sentMessages[0]!.text).toContain('No one answered within 24 hours')
+    await manager.dispose()
+
+    // 2. Restarting with a persisted silent routine request in runtime pendingReports never wakes main chat.
+    const storage = new BotStorage(tmpDir, () => {})
+    const existingReqs = await storage.loadRequests()
+    const now = Date.now()
+    const silentReq: BotRequest = {
+      id: 'req-persisted-silent',
+      botId: bot.id,
+      title: 'Persisted Silent Routine',
+      prompt: 'Quietly write notes',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000041',
+        runId: 'run-persisted-silent',
+        reportPolicy: 'never',
+      },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'read', web: false },
+      worktree: false,
+      branch: null,
+      sessionId: 'sess-persisted-silent',
+      status: 'delivered',
+      summary: 'Quietly done.',
+      error: null,
+      dedupKey: 'routine:run-persisted-silent',
+      createdAt: now,
+      updatedAt: now,
+      startedAt: now,
+      endedAt: now,
+      archivedAt: null,
+    }
+    await storage.saveRequests([...existingReqs, silentReq])
+    const runtime = await storage.loadRuntime()
+    await storage.saveRuntime({
+      ...runtime,
+      pendingReports: { [bot.id]: [silentReq.id] },
+    })
+
+    h.sentMessages.length = 0
+    const reloaded = h.makeManager({
+      reportDebounceMs: 10,
+    })
+    await reloaded.load()
+    await waitForDebounce(60)
+    expect(h.sentMessages).toHaveLength(0)
+  })
+})
+
+describe('BotManager ZCode usability checks (#8132)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-zcode-usable-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('accepts ZCode as a Bot main agent when mcpHttp is supported and rejects older CLI versions with mcpHttp: false', async () => {
+    const makeStatus = (mcpHttp: boolean): AgentStatus =>
+      ({
+        id: 'zcode',
+        name: 'ZCode',
+        harnessId: 'zcode',
+        installed: true,
+        registered: true,
+        disabled: false,
+        capabilities: { mcpHttp },
+      }) as unknown as AgentStatus
+
+    let currentStatus = makeStatus(true)
+    const manager = h.makeManager({
+      agents: () => [currentStatus],
+    })
+    await manager.load()
+
+    const created = await manager.create({
+      name: 'ZCode Bot',
+      handle: 'zcode-bot',
+      agentId: 'zcode',
+      description: 'Assist with repository tasks.',
+    })
+    expect(created.agentId).toBe('zcode')
+
+    currentStatus = makeStatus(false)
+    await expect(
+      manager.create({
+        name: 'Legacy ZCode Bot',
+        handle: 'legacy-zcode-bot',
+        agentId: 'zcode',
+        description: 'Should be rejected when mcpHttp is false.',
+      }),
+    ).rejects.toMatchObject({
+      data: { reason: 'agent_unusable' },
+    })
+  })
+})
+
+describe('BotManager remote work permission answer race (#8140)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id,
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-remote-perm-8140-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('withdraws a card in the chat whose request is gone when it is answered (#10216)', async () => {
+    const settle = vi.fn(() => true)
+    const manager = h.makeManager({
+      sessions: { ...h.bridge, settleBotWorkRequestEntry: settle },
+    })
+    await manager.load()
+    await expect(
+      manager.answerEscalatedWorkRequest('chat-1', 'perm-gone', { optionId: 'allow' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(settle.mock.calls).toEqual([['chat-1', 'perm-gone', 'withdrawn']])
+  })
+
+  it('guards in-flight remote answerEscalatedWorkRequest against out-of-order session_update and read_work_requests (#8140)', async () => {
+    let clock = 5_000_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readWorkRequestsCount = 0
+    let remotePendingEntries: ToolEntry[] = [
+      {
+        kind: 'tool',
+        id: 'tool-remote-1',
+        title: 'Run shell command',
+        toolKind: 'execute',
+        status: 'pending',
+        content: [],
+        locations: [],
+        permission: {
+          requestId: 'perm-remote-8140',
+          options: [
+            { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      },
+    ]
+    let resolveRespondPermission: ((answer: BotRemoteAnswer) => void) | null = null
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async () => 'card-entry-8140'),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'work-remote-8140', branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readWorkRequestsCount++
+          return { ok: true, data: remotePendingEntries }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            resolveRespondPermission = resolve
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Remote Ops',
+      handle: 'remote-ops-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Run remote command',
+      prompt: 'Run remote command',
+    })
+
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(1))
+    await vi.waitFor(() => expect(h.workReports.length).toBe(1))
+
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'work-remote-8140',
+      requestId: 'perm-remote-8140',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-entry-8140',
+      escalatedSessionId: mainId,
+    })
+
+    // User clicks Allow once -> respond_permission RPC is now in flight.
+    const answerPromise = manager.answerEscalatedWorkRequest(mainId, 'perm-remote-8140', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(resolveRespondPermission).not.toBeNull())
+
+    // 1. Out-of-order session_update (running, permissionCount: 0) arrives before RPC response.
+    clock += 100
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-entry-8140',
+      escalatedSessionId: mainId,
+    })
+
+    // 2. Concurrent read_work_requests([]) poll while respond_permission is still pending.
+    remotePendingEntries = []
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(2))
+    expect(settledCards).toEqual([])
+
+    // 3. Real RPC response resolves -> card settles with allow_once, never 'withdrawn'.
+    resolveRespondPermission!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(answerPromise).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-remote-8140',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'running',
+      waitingTitle: null,
+      escalatedEntryId: null,
+      escalatedSessionId: null,
+    })
+  })
+
+  it('settles positively when remote turn finishes before respond_permission resolves and polls follow-up permissions (#8140)', async () => {
+    let clock = 5_100_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readCount = 0
+    const pendingBySession = new Map<string, ToolEntry[]>()
+    const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
+
+    const makeToolEntry = (requestId: string, title: string): ToolEntry => ({
+      kind: 'tool',
+      id: `tool-${requestId}`,
+      title,
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: {
+        requestId,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    })
+
+    let dispatchSeq = 0
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(
+          async (_chatId, card) => `card-${card.permission?.requestId}`,
+        ),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `work-remote-seq-${++dispatchSeq}`, branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readCount++
+          return { ok: true, data: pendingBySession.get(call.sessionId) ?? [] }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'All checks passed.' }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            respondResolvers.set(call.requestId, resolve)
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Fast Turn Bot',
+      handle: 'fast-turn-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+
+    // Case A: Remote finishes the entire turn (ready, permissionCount: 0) before RPC resolves.
+    const reqA = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Quick command',
+      prompt: 'Quick command',
+    })
+    const wsA = reqA.sessionId!
+    pendingBySession.set(wsA, [makeToolEntry('perm-fast-1', 'Run echo')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsA,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(1))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsA,
+      requestId: 'perm-fast-1',
+    })
+
+    const ansA = manager.answerEscalatedWorkRequest(mainId, 'perm-fast-1', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-fast-1')).toBe(true))
+
+    clock += 1000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsA,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(settledCards).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqA.id)?.status).toBe('delivered')
+
+    respondResolvers.get('perm-fast-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(ansA).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-fast-1',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqA.id)?.status).toBe('delivered')
+
+    // Case B: A second remote permission arrives while perm-1's respond_permission is still in flight.
+    const reqB = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Two-step command',
+      prompt: 'Two-step command',
+    })
+    const wsB = reqB.sessionId!
+    pendingBySession.set(wsB, [makeToolEntry('perm-step-1', 'Step 1')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(2))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsB,
+      requestId: 'perm-step-1',
+    })
+
+    const ansB1 = manager.answerEscalatedWorkRequest(mainId, 'perm-step-1', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-step-1')).toBe(true))
+
+    // Remote emits running(0), then immediately hits a second permission perm-step-2.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'running',
+      permissionCount: 0,
+    })
+    pendingBySession.set(wsB, [makeToolEntry('perm-step-2', 'Step 2')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(3))
+
+    // Escalate perm-step-2 and confirm perm-step-1 was never prematurely withdrawn.
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsB,
+      requestId: 'perm-step-2',
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([])
+
+    // Resolve perm-step-1 -> perm-step-1 settles as allow_once while request stays waiting on perm-step-2.
+    respondResolvers.get('perm-step-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(ansB1).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-step-1',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqB.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-perm-step-2',
+    })
+  })
+
+  it('reconciles failed/rejected remote answer RPCs and preserves genuine remote withdrawals (#8140)', async () => {
+    let clock = 5_200_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readCount = 0
+    const pendingBySession = new Map<string, ToolEntry[]>()
+    const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
+
+    const makeToolEntry = (requestId: string): ToolEntry => ({
+      kind: 'tool',
+      id: `tool-${requestId}`,
+      title: `Run ${requestId}`,
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: {
+        requestId,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    })
+
+    let dispatchSeq = 0
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(
+          async (_chatId, card) => `card-${card.permission?.requestId}`,
+        ),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `work-fail-${++dispatchSeq}`, branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readCount++
+          return { ok: true, data: pendingBySession.get(call.sessionId) ?? [] }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Done.' }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            respondResolvers.set(call.requestId, resolve)
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Reconcile Bot',
+      handle: 'reconcile-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+
+    const spawnAndEscalate = async (requestId: string) => {
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-remote',
+        projectPath: '/Users/dev/app',
+        title: `Task ${requestId}`,
+        prompt: `Task ${requestId}`,
+      })
+      const ws = req.sessionId!
+      const beforeReads = readCount
+      pendingBySession.set(ws, [makeToolEntry(requestId)])
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-remote',
+        sessionId: ws,
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      await vi.waitFor(() => expect(readCount).toBe(beforeReads + 1))
+      await manager.escalateWorkRequestFromBot({
+        botId: bot.id,
+        workSessionId: ws,
+        requestId,
+      })
+      return { req, ws }
+    }
+
+    const finishWork = async (ws: string) => {
+      clock += 1000
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-remote',
+        sessionId: ws,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+    }
+
+    // 1. Deferred withdrawal + remote not_found -> settles cleanly as 'withdrawn' (never stuck).
+    const c1 = await spawnAndEscalate('perm-gone-deferred')
+    const p1 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-deferred', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-gone-deferred')).toBe(true))
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c1.ws,
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards).toEqual([])
+    respondResolvers.get('perm-gone-deferred')!({
+      ok: false,
+      code: 'not_found',
+      message: 'That request is no longer waiting.',
+    })
+    await expect(p1).rejects.toMatchObject({ code: 'not_found' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-gone-deferred',
+      result: 'withdrawn',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c1.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+      waitingTitle: null,
+    })
+    await finishWork(c1.ws)
+
+    // 2. Remote not_found WITHOUT any prior session_update -> settles immediately as 'withdrawn'.
+    const c2 = await spawnAndEscalate('perm-gone-direct')
+    const p2 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-direct', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-gone-direct')).toBe(true))
+    respondResolvers.get('perm-gone-direct')!({
+      ok: false,
+      code: 'not_found',
+      message: 'That request is no longer waiting.',
+    })
+    await expect(p2).rejects.toMatchObject({ code: 'not_found' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-gone-direct',
+      result: 'withdrawn',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c2.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+    })
+    await finishWork(c2.ws)
+
+    // 3. Session failed while RPC in flight + RPC fails offline -> reconciles to deferred 'cancelled'.
+    const c3 = await spawnAndEscalate('perm-failed-offline')
+    const p3 = manager.answerEscalatedWorkRequest(mainId, 'perm-failed-offline', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-failed-offline')).toBe(true))
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c3.ws,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Remote process crashed',
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-failed-offline')).toEqual([])
+    respondResolvers.get('perm-failed-offline')!({
+      ok: false,
+      code: 'offline',
+      message: 'Host host-remote is offline.',
+    })
+    await expect(p3).rejects.toMatchObject({ code: 'unavailable' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-failed-offline',
+      result: 'cancelled',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c3.req.id)?.status).toBe('failed')
+
+    // 4. Transient offline error WITHOUT session_update -> stays pending so user can retry cleanly.
+    const c4 = await spawnAndEscalate('perm-transient-retry')
+    const p4First = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
+    respondResolvers.get('perm-transient-retry')!({
+      ok: false,
+      code: 'offline',
+      message: 'Temporary disconnect',
+    })
+    respondResolvers.delete('perm-transient-retry')
+    await expect(p4First).rejects.toMatchObject({ code: 'unavailable' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c4.req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-perm-transient-retry',
+    })
+
+    // Retrying succeeds and settles positively.
+    const p4Retry = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
+    respondResolvers.get('perm-transient-retry')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(p4Retry).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-transient-retry',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    await finishWork(c4.ws)
+
+    // 5. Genuine remote withdrawal when NOT answering -> settles immediately as 'withdrawn'.
+    const c5 = await spawnAndEscalate('perm-genuine-withdraw')
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c5.ws,
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-genuine-withdraw')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-genuine-withdraw',
+        result: 'withdrawn',
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c5.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+      waitingTitle: null,
+    })
+    await finishWork(c5.ws)
+
+    // 6. Selective syncRemoteWorkPermissions withdrawal: when perm-a is in flight and perm-b is
+    // not, read_work_requests([]) withdraws perm-b immediately while protecting perm-a until its
+    // RPC resolves positively.
+    const c6Req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Two concurrent permissions',
+      prompt: 'Two concurrent permissions',
+    })
+    const ws6 = c6Req.sessionId!
+    const readsBeforeC6 = readCount
+    pendingBySession.set(ws6, [
+      makeToolEntry('perm-in-flight-a'),
+      makeToolEntry('perm-unanswered-b'),
+    ])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws6,
+      status: 'awaiting_permission',
+      permissionCount: 2,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 1))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws6,
+      requestId: 'perm-in-flight-a',
+    })
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws6,
+      requestId: 'perm-unanswered-b',
+    })
+
+    const p6 = manager.answerEscalatedWorkRequest(mainId, 'perm-in-flight-a', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-in-flight-a')).toBe(true))
+
+    pendingBySession.set(ws6, [])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws6,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 2))
+    await vi.waitFor(() =>
+      expect(settledCards.filter((c) => c.requestId === 'perm-unanswered-b')).toEqual([
+        {
+          mainSessionId: mainId,
+          requestId: 'perm-unanswered-b',
+          result: 'withdrawn',
+        },
+      ]),
+    )
+    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([])
+
+    respondResolvers.get('perm-in-flight-a')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(p6).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-in-flight-a',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    await finishWork(ws6)
+
+    // 7. answerWorkRequestFromBot is also guarded against out-of-order session_update(running, 0)
+    // and main-turn-end auto-escalation while respond_permission is in flight.
+    const c7Req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Bot-answered task',
+      prompt: 'Bot-answered task',
+    })
+    const ws7 = c7Req.sessionId!
+    const readsBefore7 = readCount
+    pendingBySession.set(ws7, [makeToolEntry('perm-bot-answer-1')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws7,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBefore7 + 1))
+
+    const botAnswerPromise = manager.answerWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws7,
+      requestId: 'perm-bot-answer-1',
+      answer: { optionId: 'reject-once' },
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-bot-answer-1')).toBe(true))
+
+    // Out-of-order running(0) + main turn end while respond_permission is in flight:
+    // must NOT auto-escalate a phantom card and must settle cleanly on RPC response.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws7,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: mainId,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 500),
+      lastTurnReason: 'end_turn',
+    })
+    respondResolvers.get('perm-bot-answer-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'reject-once', kind: 'reject_once' } },
+    })
+    await expect(botAnswerPromise).resolves.toMatchObject({
+      data: { sessionId: ws7, requestId: 'perm-bot-answer-1' },
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-bot-answer-1')).toEqual([])
   })
 })

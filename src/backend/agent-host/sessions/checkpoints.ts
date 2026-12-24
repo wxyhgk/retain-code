@@ -1,18 +1,15 @@
 // Each session's thread in the thread store, so that it opens without its agent: written as it
 // changes, trimmed in memory to its recent turns, read back, and reported when the disk is full.
 
-import type { Patch, ThreadEntry } from '@shared/thread'
+import type { Patch, ThreadEntry, AgentId } from '@shared/thread'
 import type { TurnUsage } from '@shared/turn-usage'
-import { createHash } from 'node:crypto'
 import { agentEntryBefore } from '../artifacts/entries'
 import { isDiskFullError } from '../system/disk-full'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import {
-  INLINE_MEDIA_LIMIT,
   LEFT_KINDS,
-  mapRefs,
   opensTurn,
   PAGE_LIMIT,
   settled,
@@ -20,7 +17,6 @@ import {
   storedSession,
   WINDOW_TURNS,
   type PositionedEntry,
-  type StoredBlob,
   type StoredEntry,
   type StoredSession,
   type StoredThread,
@@ -31,140 +27,24 @@ import {
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { isSyntheticOnlyConfig } from './option-values'
-import { sanitizeEntries, sanitizePositioned } from './thread-entries'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** The longest a thread's write waits after writes that failed. */
-const MAX_RETRY_MS = 5 * 60_000
-
-/** Memory lets go of earlier entries in batches of at least this many, not one by one. */
-const TRIM_BATCH = 200
-
-/** How long memory keeps a thread it read back whole, for the edit, fork or handover that asked. */
-const WHOLE_HOLD_MS = 10 * 60_000
-
-const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()
-
-/**
- * Extracts inline images larger than `INLINE_MEDIA_LIMIT` before persisting entries, hashing each
- * payload to SHA-256 and replacing base64 data with a blob ref. Reuses hashes weakly per image
- * ref across checkpoint retries and shares a per-checkpoint `seenData` map across entries and
- * `setAside` without strongly retaining base64 strings.
- */
-export function prepareEntryImagesForWrite(
-  entries: readonly PositionedEntry[],
-  blobs: StoredBlob[],
-  options?: {
-    seenData?: Map<string, string>
-    decodeAndHash?: (base64: string) => { bytes: Buffer; hash: string }
-    decode?: (base64: string) => Buffer
-  },
-): {
-  entries: PositionedEntry[]
-  downgrades: Map<string, Map<string, string>>
-} {
-  const existingHashes = new Set(blobs.map((b) => b.hash))
-  const seenData = options?.seenData ?? new Map<string, string>()
-  const decode = options?.decode ?? ((base64: string) => Buffer.from(base64, 'base64'))
-  const decodeAndHash =
-    options?.decodeAndHash ??
-    ((base64: string) => {
-      const bytes = decode(base64)
-      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
-    })
-  const downgrades = new Map<string, Map<string, string>>()
-  let anyChanged = false
-  const outEntries = entries.map((item) => {
-    let entryDowngrades: Map<string, string> | null = null
-    const mapped = mapRefs(item.entry as unknown as Record<string, unknown>, (ref) => {
-      if (
-        ref.kind !== 'image' ||
-        typeof ref.data !== 'string' ||
-        ref.data.length <= INLINE_MEDIA_LIMIT
-      ) {
-        return ref
-      }
-      const cachedRef = preparedImageRefCache.get(ref)
-      let hash: string | undefined =
-        cachedRef && cachedRef.data === ref.data ? cachedRef.hash : seenData.get(ref.data)
-      if (hash !== undefined) {
-        if (!cachedRef || cachedRef.data !== ref.data) {
-          preparedImageRefCache.set(ref, { data: ref.data, hash })
-        }
-        seenData.set(ref.data, hash)
-        if (!existingHashes.has(hash)) {
-          existingHashes.add(hash)
-          blobs.push({ hash, mime: String(ref.mimeType), data: decode(ref.data) })
-        }
-      } else {
-        const computed = decodeAndHash(ref.data)
-        hash = computed.hash
-        preparedImageRefCache.set(ref, { data: ref.data, hash })
-        seenData.set(ref.data, hash)
-        if (!existingHashes.has(hash)) {
-          existingHashes.add(hash)
-          blobs.push({ hash, mime: String(ref.mimeType), data: computed.bytes })
-        }
-      }
-      entryDowngrades ??= new Map()
-      entryDowngrades.set(ref.data, hash)
-      const moved: Record<string, unknown> = { ...ref, blob: hash }
-      delete moved.data
-      return moved
-    }) as unknown as ThreadEntry
-    if (mapped !== item.entry) {
-      anyChanged = true
-      if (entryDowngrades) downgrades.set(item.entry.id, entryDowngrades)
-      return { pos: item.pos, entry: mapped }
-    }
-    return item
-  })
-  return { entries: anyChanged ? outEntries : [...entries], downgrades }
-}
-
-/** 仅按精确匹配的字符串将单个条目内已落盘的大图片 base64 降级为 blob 引用。 */
-function downgradeEntryImages(
-  entry: ThreadEntry,
-  savedDataToHash: ReadonlyMap<string, string>,
-): ThreadEntry {
-  return mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
-    if (ref.kind !== 'image' || typeof ref.data !== 'string') return ref
-    const hash = savedDataToHash.get(ref.data)
-    if (!hash) return ref
-    const moved: Record<string, unknown> = { ...ref, blob: hash }
-    delete moved.data
-    return moved
-  }) as unknown as ThreadEntry
-}
-
-/** SQLite 落盘成功后，原地降级 live.thread.byId 中对应条目的大图片引用以释放堆内存。 */
-function downgradeLiveEntryImages(
-  byId: Record<string, ThreadEntry>,
-  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): void {
-  for (const [entryId, savedDataToHash] of downgrades) {
-    const current = byId[entryId]
-    if (!current) continue
-    const downgraded = downgradeEntryImages(current, savedDataToHash)
-    if (downgraded !== current) byId[entryId] = downgraded
-  }
-}
-
-/** SQLite 落盘成功后，同步降级 live.setAside 中对应条目的大图片引用。 */
-function downgradeSetAsideImages(
-  setAside: PositionedEntry[],
-  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): void {
-  for (let i = 0; i < setAside.length; i++) {
-    const item = setAside[i]!
-    const savedDataToHash = downgrades.get(item.entry.id)
-    if (!savedDataToHash) continue
-    const downgraded = downgradeEntryImages(item.entry, savedDataToHash)
-    if (downgraded !== item.entry) setAside[i] = { pos: item.pos, entry: downgraded }
-  }
-}
+import { isSyntheticOnlyConfig } from './config-values'
+import {
+  sanitizeEntries,
+  sanitizePositioned,
+  prepareEntryImagesForWrite,
+  downgradeLiveEntryImages,
+  downgradeSetAsideImages,
+  hasReadableStoredThread,
+} from './stored-entries'
+import { TRIM_BATCH, WHOLE_HOLD_MS, MAX_RETRY_MS } from './constants'
+import { logText } from '../localized-error'
+import type {
+  AntigravitySessionUsageTarget,
+  AntigravitySessionUsageSnapshot,
+} from '../usage/antigravity-subagents'
+import { repriceTurnUsage } from '../usage/record'
 
 export class SessionCheckpoints {
   /** Sessions whose thread was read whole since the host started, so it holds no #156 links. */
@@ -186,7 +66,7 @@ export class SessionCheckpoints {
       | 'usage'
     >,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'models' | 'pages' | 'switching' | 'viewers'>,
+    private readonly parts: Pick<SessionParts, 'models' | 'switching' | 'threadPages' | 'viewers'>,
   ) {}
 
   hasChanges(live: Live): boolean {
@@ -277,9 +157,10 @@ export class SessionCheckpoints {
       replace || live.setAsideDirty
         ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
         : null
-    const inboxKeepBlobs = replace
-      ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
-      : []
+    const inboxKeepBlobs =
+      replace || setAsidePrepared !== null
+        ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
+        : []
     const change: ThreadWrite = {
       head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
       entries: prepared.entries,
@@ -377,7 +258,7 @@ export class SessionCheckpoints {
       return
     }
     const { order, byId } = live.thread
-    const held = this.parts.pages.indexAt(live, live.windowFrom)
+    const held = this.parts.threadPages.indexAt(live, live.windowFrom)
     if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
     // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
     let opens = -1
@@ -423,7 +304,7 @@ export class SessionCheckpoints {
 
   /** Puts an entry the window left in the store back in memory, in its place. */
   private holdAgain(live: Live, entry: ThreadEntry): void {
-    const at = this.parts.pages.indexAt(live, live.positions.get(entry.id)!)
+    const at = this.parts.threadPages.indexAt(live, live.positions.get(entry.id)!)
     live.thread.order.splice(at, 0, entry.id)
     live.thread.byId[entry.id] = entry
   }
@@ -454,7 +335,7 @@ export class SessionCheckpoints {
     }
     const patches = [patch]
     live.lateLoads.set(id, patches)
-    void this.parts.pages.readStoredEntry(live.record, id, 'refs').then((entry) => {
+    void this.parts.threadPages.readStoredEntry(live.record, id, 'refs').then((entry) => {
       // A replay since started the thread over.
       if (live.lateLoads.get(id) !== patches) return
       live.lateLoads.delete(id)
@@ -622,8 +503,7 @@ export class SessionCheckpoints {
       const fallback = this.diskFullFallbackRecord(sessionId)
       if (fallback) {
         this.diskFullAttentionAt = now
-        const label =
-          fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
+        const label = this.core.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
         this.deps.events.attention(fallback.id, 'error', label, title)
       }
     }
@@ -677,13 +557,16 @@ export class SessionCheckpoints {
     return [candidates[0]!]
   }
 
+  // Snapshots and pages: a session's view with the latest page of its thread, from memory while
+  // it is live and from the thread store otherwise.
+
   /** The stored thread's page, or null when there is none for the session's current ACP session. */
   async readPage<T extends ThreadPage>(
     record: SessionRecord,
     read: (store: ThreadStore) => Promise<T | null>,
   ): Promise<T | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     let page: T | null
     try {
       page = await read(store)
@@ -713,7 +596,7 @@ export class SessionCheckpoints {
   /** 仅读取单条会话头与 StoredSession（走 reader 单行查表），避免为配置或存在性判断加载整段长会话。 */
   async readHead(record: SessionRecord): Promise<(ThreadHead & { session: StoredSession }) | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.head !== 'function') {
       const full = await this.readThread(record)
       return full ? { ...full.head, session: full.session } : null
@@ -736,7 +619,7 @@ export class SessionCheckpoints {
     kind: ThreadEntry['kind'],
   ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.byKind !== 'function') {
       const full = await this.readThread(record)
       return full
@@ -758,7 +641,7 @@ export class SessionCheckpoints {
   /** 仅按唯一索引读取单条条目（走 reader），用于精确校验某条目是否存在而无需加载整条会话。 */
   async readEntry(record: SessionRecord, entryId: string): Promise<StoredEntry | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.entry !== 'function') {
       const full = await this.readThread(record)
       const hit = full?.entries.find((item) => item.entry.id === entryId)
@@ -787,7 +670,7 @@ export class SessionCheckpoints {
    */
   async readThread(record: SessionRecord, window = false): Promise<StoredThread | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     let thread: StoredThread | null
     try {
       thread =
@@ -811,32 +694,91 @@ export class SessionCheckpoints {
     return await this.hydrateStoredThread(record.id, sanitized)
   }
 
+  async readSessionTurnUsage(
+    sessionId: string,
+    turnEntryIds?: readonly string[],
+  ): Promise<Record<string, TurnUsage>> {
+    const usage = this.deps.usage
+    if (!usage?.sessionTurnUsage) return {}
+    try {
+      return turnEntryIds === undefined
+        ? await usage.sessionTurnUsage(sessionId)
+        : await usage.sessionTurnUsage(sessionId, turnEntryIds)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read per-turn usage for session ${sessionId}: ${logText(error)}`,
+      )
+      return {}
+    }
+  }
+
+  async readSubagentTurnUsage(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null> {
+    const usage = this.deps.usage
+    if (!usage?.subagentTurnUsage) return null
+    try {
+      return await usage.subagentTurnUsage(agentId, acpSessionId)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read subagent usage for ${agentId}/${acpSessionId}: ${logText(error)}`,
+      )
+      return null
+    }
+  }
+
+  async readAntigravitySessionSnapshot(
+    target: AntigravitySessionUsageTarget,
+  ): Promise<AntigravitySessionUsageSnapshot | null> {
+    const usage = this.deps.usage
+    if (!usage?.readAntigravitySessionSnapshot) return null
+    try {
+      return await usage.readAntigravitySessionSnapshot(target)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read Antigravity session snapshot for ${target.acpSessionId}: ${logText(error)}`,
+      )
+      return null
+    }
+  }
+
   /**
    * Fills missing `turn_end.usage` on legacy stored entries using one prefix query against the
-   * usage database; returns the input unchanged with zero I/O when all turns already carry usage.
+   * usage database and reprices any previously unpriced models against the current price list;
+   * returns the input unchanged with zero I/O when all turns already carry fully priced usage.
    */
   private async hydrateTurnEntries(
     sessionId: string,
     entries: ThreadEntry[],
   ): Promise<ThreadEntry[]> {
-    const reader = this.deps.usage?.sessionTurnUsage
-    if (!reader) return entries
     const missingIds: string[] = []
+    let hasRepriceable = false
     for (const entry of entries) {
-      if (entry.kind === 'turn_end' && entry.usage === undefined) missingIds.push(entry.id)
+      if (entry.kind !== 'turn_end') continue
+      if (entry.usage === undefined) missingIds.push(entry.id)
+      else if (entry.usage.costUsd === null || entry.usage.partialCost === true) {
+        hasRepriceable = true
+      }
     }
-    if (missingIds.length === 0) return entries
-    const byTurn = await reader(sessionId, missingIds).catch(
-      () => ({}) as Record<string, TurnUsage>,
-    )
-    if (Object.keys(byTurn).length === 0) return entries
+    if (missingIds.length === 0 && !hasRepriceable) return entries
+    const byTurn =
+      missingIds.length > 0
+        ? await this.readSessionTurnUsage(sessionId, missingIds)
+        : ({} as Record<string, TurnUsage>)
     let changed = false
     const next = entries.map((entry) => {
-      if (entry.kind !== 'turn_end' || entry.usage !== undefined) return entry
-      const usage = byTurn[entry.id]
-      if (!usage) return entry
+      if (entry.kind !== 'turn_end') return entry
+      if (entry.usage === undefined) {
+        const usage = byTurn[entry.id]
+        if (!usage) return entry
+        changed = true
+        return { ...entry, usage }
+      }
+      const repriced = repriceTurnUsage(entry.usage)
+      if (repriced === entry.usage) return entry
       changed = true
-      return { ...entry, usage }
+      return { ...entry, usage: repriced }
     })
     return changed ? next : entries
   }
@@ -845,26 +787,33 @@ export class SessionCheckpoints {
     sessionId: string,
     thread: T,
   ): Promise<T> {
-    const reader = this.deps.usage?.sessionTurnUsage
-    if (!reader) return thread
     const missingIds: string[] = []
+    let hasRepriceable = false
     for (const item of thread.entries) {
-      if (item.entry.kind === 'turn_end' && item.entry.usage === undefined) {
-        missingIds.push(item.entry.id)
+      if (item.entry.kind !== 'turn_end') continue
+      if (item.entry.usage === undefined) missingIds.push(item.entry.id)
+      else if (item.entry.usage.costUsd === null || item.entry.usage.partialCost === true) {
+        hasRepriceable = true
       }
     }
-    if (missingIds.length === 0) return thread
-    const byTurn = await reader(sessionId, missingIds).catch(
-      () => ({}) as Record<string, TurnUsage>,
-    )
-    if (Object.keys(byTurn).length === 0) return thread
+    if (missingIds.length === 0 && !hasRepriceable) return thread
+    const byTurn =
+      missingIds.length > 0
+        ? await this.readSessionTurnUsage(sessionId, missingIds)
+        : ({} as Record<string, TurnUsage>)
     let changed = false
     const entries = thread.entries.map((item) => {
-      if (item.entry.kind !== 'turn_end' || item.entry.usage !== undefined) return item
-      const usage = byTurn[item.entry.id]
-      if (!usage) return item
+      if (item.entry.kind !== 'turn_end') return item
+      if (item.entry.usage === undefined) {
+        const usage = byTurn[item.entry.id]
+        if (!usage) return item
+        changed = true
+        return { ...item, entry: { ...item.entry, usage } }
+      }
+      const repriced = repriceTurnUsage(item.entry.usage)
+      if (repriced === item.entry.usage) return item
       changed = true
-      return { ...item, entry: { ...item.entry, usage } }
+      return { ...item, entry: { ...item.entry, usage: repriced } }
     })
     return changed ? { ...thread, entries } : thread
   }

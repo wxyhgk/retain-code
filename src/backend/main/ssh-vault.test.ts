@@ -7,6 +7,7 @@ import { createLogger } from '../../common/node/log'
 import type { IdentityCipher } from '../../common/node/remote-identity'
 import { SshAuditLog, sshAuditFile } from '../../common/node/ssh-audit'
 import {
+  SshSecretsError,
   SshSecretsStore,
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
@@ -33,10 +34,12 @@ function fakeCipher(): IdentityCipher {
  * 生成公钥/私钥均完整的 Ed25519 测试密钥对，规避 ssh2@1.17.0 `lib/keygen.js`
  * 在公钥首字节为 0x00 时（约 1/256 概率）误裁为 31 字节导致公私钥均畸形的上游缺陷。
  */
-function generateEd25519Pair(): { private: string; public: string } {
+function generateEd25519Pair(passphrase?: string): { private: string; public: string } {
   for (let attempt = 0; attempt < 16; attempt++) {
-    const pair = sshUtils.generateKeyPairSync('ed25519')
-    const parsed = sshUtils.parseKey(pair.private)
+    const pair = passphrase
+      ? sshUtils.generateKeyPairSync('ed25519', { passphrase, cipher: 'aes256-ctr', rounds: 4 })
+      : sshUtils.generateKeyPairSync('ed25519')
+    const parsed = sshUtils.parseKey(pair.private, passphrase)
     if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair
   }
   throw new Error('Failed to generate a valid OpenSSH ed25519 test key pair')
@@ -297,8 +300,16 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     expect(saved.username).toBe('张三')
 
+    // A blank alias is not an error: one is made from the address.
+    const unnamed = await vault.upsertServer({
+      alias: '   ',
+      host: '10.0.1.22',
+      username: 'deploy',
+      tier: 'standard',
+    })
+    expect(unnamed.alias).toBe('10.0.1.22')
+
     const badAliases: Array<[string, RegExp]> = [
-      ['   ', /Server alias is required/],
       ['生产服务器', /Invalid server alias "生产服务器": .*non-ASCII/],
       ['prod web', /Invalid server alias "prod web": .*spaces are not allowed/],
       ['prod@01', /Invalid server alias "prod@01": .*unsupported characters/],
@@ -635,6 +646,204 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(updated?.lastCheck?.errorCode).toBe('unsupported_key_format')
     expect(updated?.lastCheck?.error).toContain('Unsupported key format')
     expect(updated?.lastCheck?.error).not.toContain('SECRET')
+  })
+
+  it('preserves, rotates, and explicitly clears saved passphrases when editing key_file credentials (#7675)', async () => {
+    const secretsFile = sshSecretsFile(dir)
+    const vaultFile = sshVaultFile(dir)
+    const secrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-keyfile-passphrase'),
+    })
+    const vault = await SshVault.load({
+      file: vaultFile,
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-keyfile-passphrase'),
+    })
+
+    const encryptedPair = generateEd25519Pair('initial-passphrase')
+    const plainPair = generateEd25519Pair()
+    const encryptedKeyPath = join(dir, 'id_ed25519_enc')
+    const plainKeyPath = join(dir, 'id_ed25519_plain')
+    await Promise.all([
+      writeFile(encryptedKeyPath, encryptedPair.private, 'utf8'),
+      writeFile(plainKeyPath, plainPair.private, 'utf8'),
+    ])
+
+    // 1. Create key_file credential with a saved passphrase.
+    const created = await vault.upsertCredential({
+      name: 'prod-key-file',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+      passphrase: 'initial-passphrase',
+    })
+    expect(created.hasPassphrase).toBe(true)
+    expect(secrets.get(created.id)).toEqual({ passphrase: 'initial-passphrase' })
+
+    // 2. Editing without re-entering passphrase (omitted or empty string) preserves the saved passphrase.
+    const renamed = await vault.upsertCredential({
+      id: created.id,
+      name: 'prod-key-file-renamed',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+    })
+    expect(renamed.id).toBe(created.id)
+    expect(renamed.name).toBe('prod-key-file-renamed')
+    expect(renamed.hasPassphrase).toBe(true)
+    expect(secrets.get(created.id)).toEqual({ passphrase: 'initial-passphrase' })
+
+    const blankPassphraseEdit = await vault.upsertCredential({
+      id: created.id,
+      name: 'prod-key-file-blank-edit',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+      passphrase: '',
+    })
+    expect(blankPassphraseEdit.hasPassphrase).toBe(true)
+    expect(secrets.get(created.id)).toEqual({ passphrase: 'initial-passphrase' })
+
+    // 3. Reloading from disk confirms preserved passphrase and metadata.
+    const reloadedSecrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-keyfile-passphrase-reload'),
+    })
+    const reloadedVault = await SshVault.load({
+      file: vaultFile,
+      secrets: reloadedSecrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-keyfile-passphrase-reload'),
+    })
+    expect(reloadedSecrets.get(created.id)).toEqual({ passphrase: 'initial-passphrase' })
+    expect(
+      reloadedVault.snapshot().credentials.find((c) => c.id === created.id)?.hasPassphrase,
+    ).toBe(true)
+
+    // 4. Supplying a new passphrase replaces the saved passphrase; conflicting flags reject cleanly.
+    await expect(
+      vault.upsertCredential({
+        id: created.id,
+        name: 'prod-key-file-conflict',
+        authType: 'key_file',
+        keyFilePath: encryptedKeyPath,
+        passphrase: 'conflicting-passphrase',
+        clearPassphrase: true,
+      }),
+    ).rejects.toThrow(/clear passphrase/i)
+    expect(secrets.get(created.id)).toEqual({ passphrase: 'initial-passphrase' })
+
+    const rotated = await vault.upsertCredential({
+      id: created.id,
+      name: 'prod-key-file-rotated',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+      passphrase: 'rotated-passphrase',
+    })
+    expect(rotated.hasPassphrase).toBe(true)
+    expect(secrets.get(created.id)).toEqual({ passphrase: 'rotated-passphrase' })
+
+    // 5. Explicit clearPassphrase removes the saved passphrase and sets hasPassphrase = false.
+    const cleared = await vault.upsertCredential({
+      id: created.id,
+      name: 'prod-key-file-cleared',
+      authType: 'key_file',
+      keyFilePath: plainKeyPath,
+      clearPassphrase: true,
+    })
+    expect(cleared.hasPassphrase).toBe(false)
+    expect(secrets.get(created.id)).toBeUndefined()
+    expect(secrets.has(created.id)).toBe(false)
+
+    // Subsequent edits without passphrase keep hasPassphrase = false.
+    const afterClear = await vault.upsertCredential({
+      id: created.id,
+      name: 'prod-key-file-plain',
+      authType: 'key_file',
+      keyFilePath: plainKeyPath,
+    })
+    expect(afterClear.hasPassphrase).toBe(false)
+    expect(secrets.has(created.id)).toBe(false)
+
+    // 6. Converting a managed_key credential to key_file without a passphrase drops the old secret.
+    const managed = await vault.upsertCredential({
+      name: 'managed-to-keyfile',
+      authType: 'managed_key',
+      privateKey: encryptedPair.private,
+      passphrase: 'initial-passphrase',
+    })
+    expect(secrets.get(managed.id)?.privateKey).toBeTruthy()
+    expect(secrets.get(managed.id)?.passphrase).toBe('initial-passphrase')
+
+    const converted = await vault.upsertCredential({
+      id: managed.id,
+      name: 'managed-now-keyfile',
+      authType: 'key_file',
+      keyFilePath: plainKeyPath,
+    })
+    expect(converted.authType).toBe('key_file')
+    expect(converted.hasPassphrase).toBe(false)
+    expect(secrets.has(managed.id)).toBe(false)
+
+    // 7. Read-only secret store: preserving passphrase on rename succeeds without altering secrets
+    // on disk, while explicit clear or passphrase rotation fails cleanly with SshSecretsError.
+    const protectedKey = await vault.upsertCredential({
+      name: 'ro-key-file',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+      passphrase: 'ro-passphrase',
+    })
+    const savedSecretsRaw = await readFile(secretsFile, 'utf8')
+    const roSecrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: {
+        available: async () => true,
+        encrypt: async (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+        decrypt: async () => {
+          throw new Error('keychain denied')
+        },
+        plainText: () => false,
+      },
+      changed: () => {},
+      log: createLogger('ssh-secrets-keyfile-ro'),
+    })
+    const roVault = await SshVault.load({
+      file: vaultFile,
+      secrets: roSecrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-keyfile-ro'),
+    })
+    const roRenamed = await roVault.upsertCredential({
+      id: protectedKey.id,
+      name: 'ro-key-file-renamed',
+      authType: 'key_file',
+      keyFilePath: encryptedKeyPath,
+    })
+    expect(roRenamed.hasPassphrase).toBe(true)
+    expect(await readFile(secretsFile, 'utf8')).toBe(savedSecretsRaw)
+
+    await expect(
+      roVault.upsertCredential({
+        id: protectedKey.id,
+        name: 'ro-key-file-clear',
+        authType: 'key_file',
+        keyFilePath: encryptedKeyPath,
+        clearPassphrase: true,
+      }),
+    ).rejects.toBeInstanceOf(SshSecretsError)
+    await expect(
+      roVault.upsertCredential({
+        id: protectedKey.id,
+        name: 'ro-key-file-rotate',
+        authType: 'key_file',
+        keyFilePath: encryptedKeyPath,
+        passphrase: 'new-passphrase',
+      }),
+    ).rejects.toBeInstanceOf(SshSecretsError)
+    expect(await readFile(secretsFile, 'utf8')).toBe(savedSecretsRaw)
   })
 
   it('upserts and deletes synced managed credentials while protecting local-only credentials', async () => {
@@ -1083,20 +1292,11 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vaultChanges).toBe(1)
     expect(savedServer.alias).toBe('prod-retry')
 
-    // Create a credential bound to the server, then fail vault persistence during deleteCredential.
+    // Create an unused credential, then fail vault persistence during deleteCredential.
     const cred = await vault.upsertCredential({
       name: 'ops-pass',
       authType: 'managed_password',
       password: 'top-secret-password',
-    })
-    await vault.upsertServer({
-      id: savedServer.id,
-      alias: savedServer.alias,
-      host: savedServer.host,
-      port: savedServer.port,
-      username: savedServer.username,
-      tier: savedServer.tier,
-      credentialId: cred.id,
     })
     const changesBeforeDelete = vaultChanges
 
@@ -1106,9 +1306,6 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     // Underlying secret and vault binding must remain intact when vault persistence fails.
     expect(secrets.get(cred.id)).toEqual({ password: 'top-secret-password' })
     expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(true)
-    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
-      cred.id,
-    )
 
     // Retrying after disk recovery persists the deletion, notifies listeners, and deletes the secret.
     await rm(tmpBlocker, { recursive: true, force: true })
@@ -1116,9 +1313,6 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vaultChanges).toBe(changesBeforeDelete + 1)
     expect(secrets.has(cred.id)).toBe(false)
     expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(false)
-    expect(
-      vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId,
-    ).toBeUndefined()
 
     const reloaded = await SshVault.load({
       file: vaultFile,
@@ -1128,5 +1322,196 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     expect(reloaded.snapshot().servers.map((s) => s.alias)).toEqual(['prod-retry'])
     expect(reloaded.snapshot().credentials).toHaveLength(0)
+  })
+
+  describe('server names and the logins that travel with servers', () => {
+    async function open() {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-login-test'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-login-test'),
+      })
+      return { secrets, vault }
+    }
+
+    it('takes a name in any language, generates the alias, and refuses a taken name', async () => {
+      const { vault } = await open()
+      const tokyo = await vault.upsertServer({
+        name: '  东京   VPS ',
+        host: '198.51.100.24',
+        username: 'root',
+        tier: 'standard',
+      })
+      expect(tokyo.name).toBe('东京 VPS')
+      expect(tokyo.alias).toBe('198.51.100.24')
+
+      const second = await vault.upsertServer({
+        host: '198.51.100.24',
+        port: 2222,
+        username: 'root',
+        tier: 'standard',
+      })
+      expect(second.alias).toBe('198.51.100.24-2222')
+      expect(second.name).toBeUndefined()
+
+      const third = await vault.upsertServer({
+        host: '198.51.100.24',
+        username: 'deploy',
+        tier: 'standard',
+      })
+      expect(third.alias).toBe('198.51.100.24-2')
+
+      await expect(
+        vault.upsertServer({
+          name: '东京 vps',
+          host: '203.0.113.1',
+          username: 'root',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/already exists/)
+      // A name may not shadow another server's alias either, since agents look servers up by both.
+      await expect(
+        vault.upsertServer({
+          name: '198.51.100.24-2222',
+          host: '203.0.113.1',
+          username: 'root',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/already exists/)
+
+      // Editing without a name keeps it; null clears it; the alias never changes.
+      const kept = await vault.upsertServer({
+        id: tokyo.id,
+        host: tokyo.host,
+        username: 'admin',
+        tier: 'standard',
+      })
+      expect(kept.name).toBe('东京 VPS')
+      expect(kept.alias).toBe(tokyo.alias)
+      const cleared = await vault.upsertServer({
+        id: tokyo.id,
+        name: null,
+        host: tokyo.host,
+        username: 'admin',
+        tier: 'standard',
+      })
+      expect(cleared.name).toBeUndefined()
+    })
+
+    it('reads stored names in one form and keeps servers whose names became equal', async () => {
+      const server = (id: string, alias: string, host: string, name?: string) => ({
+        ...{ id, alias, host, port: 22, username: 'root', groups: ['g'], tier: 'standard' },
+        ...{ note: `note of ${id}`, signIn: 'credential', source: 'manual', updatedAt: 5 },
+        ...(name === undefined ? {} : { name }),
+      })
+      const stored = [
+        server('a', 'one', '10.0.0.1', 'caf\u00E9'),
+        server('b', 'two', '10.0.0.2', 'cafe\u0301'),
+        server('c', 'three', '10.0.0.3', 'f\u2060our'),
+        server('d', 'four', '10.0.0.4'),
+        server('e', 'five', '10.0.0.5', '\u200B'),
+      ]
+      await writeFile(
+        sshVaultFile(dir),
+        JSON.stringify({
+          ...{ version: 1, enabled: true, configSignInMigrated: true },
+          ...{ servers: stored, credentials: [] },
+        }),
+      )
+      const { vault } = await open()
+      expect(vault.snapshot().servers).toEqual([
+        stored[0],
+        { ...stored[1], name: 'caf\u00E9' },
+        { ...stored[2], name: 'four' },
+        stored[3],
+        server('e', 'five', '10.0.0.5'),
+      ])
+
+      // Anything else of them still saves, with the name sent back or left out.
+      const input = { username: 'admin', tier: 'standard' as const }
+      const b = { ...input, id: 'b', alias: 'two', host: '10.0.0.2' }
+      const d = { ...input, id: 'd', alias: 'four', host: '10.0.0.4' }
+      await vault.upsertServer({ ...b, name: 'cafe\u0301' })
+      await vault.upsertServer(b)
+      expect((await vault.upsertServer({ ...d, name: null })).username).toBe('admin')
+      // A new name must be free, and the old one is not free to come back to.
+      await expect(vault.upsertServer({ ...b, name: 'fo\u200Bur' })).rejects.toThrow(/already/)
+      expect((await vault.upsertServer({ ...b, name: 'bar' })).name).toBe('bar')
+      await expect(vault.upsertServer({ ...b, name: 'cafe\u0301' })).rejects.toThrow(/already/)
+    })
+
+    it('tells which hosts of the SSH config it cannot offer for their name', async () => {
+      const { vault } = await open()
+      const home = join(dir, 'home')
+      await mkdir(join(home, '.ssh'), { recursive: true })
+      await writeFile(join(home, '.ssh', 'config'), 'Host web\nHost \u901A\u5DDE\n')
+      const discovered = await vault.discoverFromSshConfig({
+        home,
+        platform: 'linux',
+        // OpenSSH refuses such a name: "hostname contains invalid characters".
+        resolve: async (alias) =>
+          alias === 'web' ? { stdout: 'user root\nhostname 10.0.0.1\nport 22\n' } : 'failed',
+      })
+      expect(discovered).toMatchObject({
+        candidates: [{ alias: 'web' }],
+        nonAsciiHosts: ['\u901A\u5DDE'],
+      })
+    })
+
+    it('deletes a login with the last server that uses it and keeps a shared one', async () => {
+      const { secrets, vault } = await open()
+      const shared = await vault.upsertCredential({
+        name: 'shared',
+        authType: 'managed_password',
+        password: 'shared-pw',
+      })
+      const own = await vault.upsertCredential({
+        name: 'own',
+        authType: 'managed_password',
+        password: 'own-pw',
+      })
+      const a = await vault.upsertServer({
+        name: 'A',
+        host: '10.0.0.1',
+        username: 'root',
+        tier: 'standard',
+        credentialId: shared.id,
+      })
+      const b = await vault.upsertServer({
+        name: 'B',
+        host: '10.0.0.2',
+        username: 'root',
+        tier: 'standard',
+        credentialId: shared.id,
+      })
+      const c = await vault.upsertServer({
+        name: 'C',
+        host: '10.0.0.3',
+        username: 'root',
+        tier: 'standard',
+        credentialId: own.id,
+      })
+
+      // A login still in use cannot be deleted, so no server is silently unbound.
+      await expect(vault.deleteCredential(shared.id)).rejects.toThrow(/still used by A, B/)
+
+      await vault.deleteServers([a.id, c.id])
+      let snap = vault.snapshot()
+      expect(snap.credentials.map((x) => x.id)).toEqual([shared.id])
+      expect(secrets.get(own.id)).toBeUndefined()
+      expect(secrets.get(shared.id)).toEqual({ password: 'shared-pw' })
+
+      await vault.deleteServers([b.id])
+      snap = vault.snapshot()
+      expect(snap.credentials).toEqual([])
+      expect(secrets.get(shared.id)).toBeUndefined()
+    })
   })
 })

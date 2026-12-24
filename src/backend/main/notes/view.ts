@@ -1,6 +1,7 @@
 // RetainNote's page over the Notes page: one view the window keeps, so a note stays open and
 // scrolled where it was while other pages show. It has no preload and a storage of its own.
 
+import { liveContents } from '../live-contents'
 import {
   session as electronSession,
   WebContentsView,
@@ -206,7 +207,8 @@ export class NotesView {
   private appShortcut(input: Input): boolean {
     if (!this.host || (NOTES_KEYS.has(input.code) && !input.shift)) return false
     const key = forwardedKey(input, process.platform, this.deps.shortcuts())
-    if (key) sendEvent(this.host.webContents, 'app:shortcut', key)
+    const contents = key ? liveContents(this.host) : null
+    if (key && contents) sendEvent(contents, 'app:shortcut', key)
     return key !== null
   }
 

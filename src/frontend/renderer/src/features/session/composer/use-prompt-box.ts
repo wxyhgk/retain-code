@@ -10,19 +10,24 @@ import {
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { resolveComposerPasteAction } from '@shared/composer-attachments'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
+import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import type { ModelMentionRef } from '@shared/model-mentions'
+import type { PendingSend } from '@shared/pending-send'
 import type { PluginMentionRef } from '@shared/plugin-refs'
-import { mentionedSkills } from '@shared/slash'
+import { applySlashChoice, leadingCommands, leadingNames, mentionedSkills } from '@shared/slash'
+import { isSkillCommand, isStackableCommand } from '@shared/thread'
 import { putBackDraft } from '@renderer/app/actions'
-import { onAppEvent, type AppEvent } from '@renderer/app/events'
+import { onAppEvent, type AppEvent, type CaptureAnswer } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
@@ -60,12 +65,22 @@ import {
   attachImages,
   attachPastedFiles,
   attachPastedText,
+  attachPicture,
+  commitRemovals,
   pastedImages,
   pastedText,
   pasteAsText,
   pickAttachments,
 } from './attachments'
-import { clearDraft, flushDraft, readDraft, writeDraft, type DraftQuote } from './drafts'
+import { showsDraft, watchDraftSend } from './draft-send'
+import {
+  clearDraft,
+  flushDraft,
+  readDraft,
+  readPendingSend,
+  writeDraft,
+  type DraftQuote,
+} from './drafts'
 import {
   CLIPBOARD_QUOTES_MIME,
   addDraftQuote,
@@ -81,17 +96,27 @@ import {
 import type { ComposerEditorHandle } from './editor'
 import { mapCaretOffset, normalizeLineBreaks } from './editor-selection'
 import {
+  draftModelMentions,
+  hydrateDraftModelMentions,
+  restoreDraftModelMentions,
+  setDraftModelMentions,
+} from './model-mentions'
+import {
   draftMentions,
   hydrateDraftMentions,
   restoreDraftMentions,
   setDraftMentions,
 } from './plugin-mentions'
 import {
+  addDraftSessionMention,
   draftSessionMentions,
+  findExistingSessionMentionEnd,
   hydrateDraftSessionMentions,
   restoreDraftSessionMentions,
   setDraftSessionMentions,
+  type AddSessionMentionInput,
 } from './session-mentions'
+import { pictureError, takePictures, type MessagePictureRef } from '../media/picture-source'
 import { useInputHistory } from './use-input-history'
 import { useStableCallback } from './use-stable-callback'
 
@@ -104,9 +129,12 @@ export interface Taken {
   mentions: readonly PluginMentionRef[]
   quotes: readonly DraftQuote[]
   sessionMentions: readonly SessionMentionRef[]
+  modelMentions: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
+  /** The send of this draft that got no answer. */
+  pending?: PendingSend | null
 }
 
 export type PromptBoxState = ReturnType<typeof usePromptBox>
@@ -225,12 +253,16 @@ export function usePromptBox({
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
     hydrateDraftSessionMentions(draft)
+    hydrateDraftModelMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
     return new BoxText(readDraft(draft))
   })
-  const [error, setError] = useState<string | null>(null)
+  const unsureText = t('prompt.sendUnsure')
+  const [error, setError] = useState<string | null>(() =>
+    readPendingSend(draft)?.unsure ? unsureText : null,
+  )
   // Each Mod+Shift+A for this composer asks the plus menu to open once more.
   const [addRequest, setAddRequest] = useState(0)
   const [artifactPickerOpen, setArtifactPickerOpen] = useState(false)
@@ -243,6 +275,7 @@ export function usePromptBox({
   const {
     position: historyPosition,
     move: moveHistory,
+    cancel: cancelHistory,
     close: closeHistory,
     leave: leaveHistory,
   } = useInputHistory({
@@ -250,9 +283,8 @@ export function usePromptBox({
     disabled,
     editor,
     // Not written to the draft: the draft stays what it was until the text is edited.
-    onRecall: (next) => {
+    onShow: (next) => {
       source.set(next, null)
-      editor.current?.setText(next)
       setError(null)
     },
     onError: () => setError(t('prompt.historyFailed')),
@@ -273,21 +305,25 @@ export function usePromptBox({
   const activeDraft = useRef(draft)
   useEffect(() => {
     if (activeDraft.current === draft) return
-    flushDraft(activeDraft.current)
+    const previous = activeDraft.current
+    flushDraft(previous)
     activeDraft.current = draft
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
     hydrateDraftSessionMentions(draft)
+    hydrateDraftModelMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
     closeHistory()
     const next = readDraft(draft)
     const current = editor.current?.text() ?? source.text
-    // 同输入框切换发送目标并原地迁移草稿时，文本已一致则保留编辑器选区与撤销栈，避免闪烁。
-    if (next !== current) {
+    // A draft carried along to the new target left the old one, so the box goes on with its caret
+    // and undo history. Any other draft starts anew, even one with the same text.
+    const carried = next === current && readDraft(previous) !== current
+    if (!carried) {
       source.set(next, null)
-      editor.current?.setText(next)
+      editor.current?.openDraft(next)
     } else if (source.text !== next) {
       source.set(next, source.caret)
     }
@@ -295,8 +331,11 @@ export function usePromptBox({
     setDelegatePickerOpen(false)
     setRemoteFolderPickerOpen(false)
     setRemoteFilePickerOpen(false)
-    setError(null)
-  }, [draft, source, closeHistory])
+    setError(readPendingSend(draft)?.unsure ? unsureText : null)
+  }, [draft, source, closeHistory, unsureText])
+  useEffect(() => showsDraft(draft, () => editor.current?.text() ?? source.text), [draft, source])
+  // A send that got no answer, from before the app restarted or the session was left, too.
+  useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
 
   const activeHostId = useRef(hostId)
   useEffect(() => {
@@ -434,9 +473,27 @@ export function usePromptBox({
         capturing.current = false
       })
   })
+  const attachCapture = (file: File): CaptureAnswer => {
+    if (attachmentsDisabled && attachmentsDisabledReason) {
+      return { kind: 'refused', reason: attachmentsDisabledReason }
+    }
+    if (disabled || attachmentsDisabled) {
+      return { kind: 'refused', reason: t('areaCapture.unavailable') }
+    }
+    if (!isTargetHostOnline()) {
+      return { kind: 'refused', reason: t('common:errors.hostOffline') }
+    }
+    if (full) return { kind: 'refused', reason: t('attachments.limit') }
+    onActivity?.()
+    limitError(attachImages(draft, [file], hostId))
+    editor.current?.focus()
+    return { kind: 'attached' }
+  }
   const onEvent = useEffectEvent((event: AppEvent) => {
     if (event.kind === 'add-attachments' && focused.current) pick('files')
     if (event.kind === 'open-add-menu' && focused.current) setAddRequest((n) => n + 1)
+    if (event.kind === 'attach-capture' && focused.current)
+      event.take(() => attachCapture(event.file))
     if (event.kind === 'drop-attachments' && event.draft === draft && !disabled) {
       if (attachmentsDisabled) {
         notifyAttachmentsDisabled()
@@ -448,6 +505,22 @@ export function usePromptBox({
       )
     }
   })
+
+  const addPicture = useStableCallback((picture: MessagePictureRef) => {
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
+    onActivity?.()
+    attachPicture(draft, picture, hostId).then(limitError, (e: unknown) =>
+      setError(pictureError(e)),
+    )
+    editor.current?.focus()
+  })
+  useEffect(
+    () => (disabled ? undefined : takePictures(draft, addPicture)),
+    [draft, disabled, addPicture],
+  )
 
   /** Adds `added` after what the box holds, on lines of its own. */
   const addText = useCallback(
@@ -500,6 +573,55 @@ export function usePromptBox({
     [draft, insertAtCaret, source],
   )
 
+  /**
+   * Inserts one or more session reference chips at the active caret (or end if never focused).
+   * Already referenced sessions are not duplicated; when all requested sessions are already
+   * present, moves the caret right after the last matching chip.
+   */
+  const insertSessionMentions = useCallback(
+    (inputs: readonly AddSessionMentionInput[]) => {
+      if (inputs.length === 0) return
+      let live = editor.current?.text() ?? source.text
+      const tokens: string[] = []
+      let existingCaret: number | null = null
+      let hitLimit = false
+
+      for (const item of inputs) {
+        const existingEnd = findExistingSessionMentionEnd(draft, live, item.sessionId)
+        if (existingEnd !== null) {
+          existingCaret = live[existingEnd] === ' ' ? existingEnd + 1 : existingEnd
+          continue
+        }
+        const token = addDraftSessionMention(draft, live, item)
+        if (token === null) {
+          hitLimit = true
+          break
+        }
+        tokens.push(token)
+        // Update virtual text so subsequent items in a multi-select batch count against the limit.
+        live = `${live} ${token}`
+      }
+
+      if (tokens.length > 0) {
+        insertAtCaret(tokens.join(' '))
+        if (hitLimit) {
+          setError(t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT }))
+        }
+        return
+      }
+      if (hitLimit) {
+        setError(t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT }))
+        return
+      }
+      if (existingCaret !== null) {
+        source.set(source.text, existingCaret)
+        editor.current?.setSelection(existingCaret)
+        requestAnimationFrame(() => editor.current?.focus())
+      }
+    },
+    [draft, insertAtCaret, setError, source, t],
+  )
+
   /** Puts a mention after what the box holds, in the same line, with a space after it. */
   const addMention = useCallback(
     (mention: string) => {
@@ -532,15 +654,30 @@ export function usePromptBox({
           next = `${current}${sep}${command} `
         }
       } else {
+        const listed =
+          (sessionId && useThreadsStore.getState().replicas[sessionId]?.state?.session.commands) ||
+          []
+        const chosen = listed.find((c) => !isSkillCommand(c) && c.name === name)
+        const { names, stackable } = leadingNames(listed)
+        const stacks = leadingCommands(current, names, stackable).some((c) =>
+          stackable.includes(c.name),
+        )
         const has = current.startsWith(command) && /^(\s|$)/.test(current.slice(command.length))
-        next = has ? current : `${command} ${current.trimStart()}`
+        if (stacks || (chosen && isStackableCommand(chosen))) {
+          // As if picked from the list at the end of the text.
+          const text = current === '' || /\s$/.test(current) ? current : `${current} `
+          const entry = chosen ?? { name, description: '' }
+          next = applySlashChoice(text, { start: text.length, query: '' }, entry, listed).text
+        } else {
+          next = has ? current : `${command} ${current.trimStart()}`
+        }
       }
       source.set(next, null)
       writeDraft(draft, next)
       editor.current?.setText(next)
       requestAnimationFrame(() => editor.current?.focus())
     },
-    [draft, source],
+    [draft, sessionId, source],
   )
 
   useEffect(
@@ -559,6 +696,9 @@ export function usePromptBox({
           source.set(next, null)
           editor.current?.setText(next)
           if (event.focus) editor.current?.focus()
+        }
+        if (event.kind === 'send-arrived' && event.draft === draft) {
+          setError(null)
         }
         if (
           event.kind === 'insert-into-composer' &&
@@ -594,6 +734,14 @@ export function usePromptBox({
           closeHistory()
           addMention(event.mention)
         }
+        if (
+          event.kind === 'session-into-composer' &&
+          event.draft === draft &&
+          (event.paneId == null || event.paneId === paneId)
+        ) {
+          closeHistory()
+          insertSessionMentions(event.sessions)
+        }
       }),
     [
       draft,
@@ -604,6 +752,7 @@ export function usePromptBox({
       addText,
       insertAtCaret,
       insertQuote,
+      insertSessionMentions,
       addCommand,
       addMention,
     ],
@@ -624,6 +773,8 @@ export function usePromptBox({
     source.set(next, at)
     onActivity?.()
   })
+  /** Whether the draft `key` is the one on screen here now. */
+  const shows = useStableCallback((key: string) => key === draft && editor.current !== null)
 
   /** Empties the box for a send. */
   const take = useStableCallback((): Taken => {
@@ -634,18 +785,22 @@ export function usePromptBox({
     const mentions = draftMentions(draft)
     const quotes = draftQuotes(draft)
     const sessionMentions = draftSessionMentions(draft)
+    const modelMentions = draftModelMentions(draft)
     const attachedArtifacts = draftArtifactAttachments(draft)
     const annotations = draftBrowserAnnotations(draft)
     const delegate = draftDelegateTarget(draft)
+    const pending = readPendingSend(draft)
     editor.current?.setText('')
     // A draft put back after a failed send opens no mention until the caret moves.
     source.set('', null)
     // Clear auxiliary draft stores before `clearDraft` so their persistence hooks do not schedule
     // a trailing write after the draft entry and timer have been removed.
     setDraftAttachments(draft, [])
+    commitRemovals(draft)
     setDraftMentions(draft, [])
     setDraftQuotes(draft, [])
     setDraftSessionMentions(draft, [])
+    setDraftModelMentions(draft, [])
     setDraftArtifactAttachments(draft, [])
     setDraftBrowserAnnotations(draft, [])
     setDraftDelegateTarget(draft, null)
@@ -657,9 +812,11 @@ export function usePromptBox({
       mentions,
       quotes,
       sessionMentions,
+      modelMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
+      pending,
     }
   })
   /** A failed send's handler: its error, and its message back in the draft above what is there. */
@@ -670,14 +827,16 @@ export function usePromptBox({
       mentions,
       quotes,
       sessionMentions,
+      modelMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
     }: Taken) =>
       (e: unknown) => {
-        setError(errorMessage(e))
+        setError(sendErrorMessage(e))
         restoreDraftQuotes(draft, quotes)
         restoreDraftSessionMentions(draft, sessionMentions)
+        restoreDraftModelMentions(draft, modelMentions)
         putBackDraft(draft, prompt, held)
         restoreDraftMentions(draft, mentions)
         restoreDraftArtifactAttachments(draft, attachedArtifacts)
@@ -836,10 +995,12 @@ export function usePromptBox({
       take,
       restore,
       editor,
+      shows,
       focus,
       changed,
       historyPosition,
       moveHistory,
+      cancelHistory,
       leaveHistory,
       // For the view.
       addRequest,
@@ -882,10 +1043,12 @@ export function usePromptBox({
       update,
       take,
       restore,
+      shows,
       focus,
       changed,
       historyPosition,
       moveHistory,
+      cancelHistory,
       leaveHistory,
       addRequest,
       setCaret,

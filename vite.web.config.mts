@@ -12,22 +12,22 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
-import { appShim, sandboxShim } from './tools/build/sandbox-shim'
+import { appShim, sandboxShim, pluginFrame } from './tools/build/sandbox-shim'
 import { webChunkGroups } from './tools/build/web-chunks'
 import { webSandbox } from './tools/build/web-sandbox'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { integrity } from './tools/build/integrity'
 import { precompress } from './tools/build/precompress'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
 import { artifactFileType } from './src/common/shared/artifact-files'
 import {
-  ARTIFACT_PERMISSIONS_POLICY,
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
   SANDBOX_VIEWER_PREFIX,
-  sandboxFrameCsp,
+  sandboxFrameHeaders,
 } from './src/common/shared/artifact-policy'
 
 const source = (file: string): string => fileURLToPath(new URL(file, import.meta.url))
@@ -118,8 +118,8 @@ export default defineConfig(({ mode }) => {
         { find: '@shared', replacement: source('src/common/shared') },
         // A page fetches the language it shows, where the app has both on the disk.
         {
-          find: '@renderer/lib/locale-messages',
-          replacement: source('src/frontend/renderer/src/web/locale-messages.ts'),
+          find: '@renderer/lib/locale-catalogs',
+          replacement: source('src/frontend/renderer/src/web/locale-catalogs.ts'),
         },
         { find: '@renderer', replacement: source('src/frontend/renderer/src') },
         // The shadcn CLI imports cn from the package; give it the theme-aware instance.
@@ -131,6 +131,7 @@ export default defineConfig(({ mode }) => {
       devSourceLinks(),
       stylesAfterStart(),
       themeIcons(source('.')),
+      iconSet(source('.')),
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/frontend/renderer') }),
@@ -138,18 +139,19 @@ export default defineConfig(({ mode }) => {
       standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
       pageRuntime(source('src/common/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/frontend/renderer/src/web/sandbox-shim.ts')),
+      pluginFrame(source('src/frontend/renderer/src/lib/plugin-frame/runtime.ts')),
       appShim(source('src/frontend/renderer/src/web/app-shim.ts')),
       ...(hosted || relay
         ? [
             webSandbox({
               viewersDir: source('out/viewers'),
               frames: {
-                [SANDBOX_FRAME_PATHS.default]: sandboxFrameCsp('default'),
-                [SANDBOX_FRAME_PATHS.strict]: sandboxFrameCsp('strict'),
-                [SANDBOX_FRAME_PATHS.viewer]: sandboxFrameCsp('viewer'),
+                [SANDBOX_FRAME_PATHS.default]: sandboxFrameHeaders('default'),
+                [SANDBOX_FRAME_PATHS.strict]: sandboxFrameHeaders('strict'),
+                [SANDBOX_FRAME_PATHS.viewer]: sandboxFrameHeaders('viewer'),
+                [SANDBOX_FRAME_PATHS.plugin]: sandboxFrameHeaders('plugin'),
               },
               shellHtml: SANDBOX_SHELL_HTML,
-              permissionsPolicy: ARTIFACT_PERMISSIONS_POLICY,
               viewerPrefix: SANDBOX_VIEWER_PREFIX,
               mimeType: artifactFileType,
             }),

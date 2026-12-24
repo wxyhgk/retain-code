@@ -3,7 +3,6 @@
 
 import type { PlanProgress } from '@shared/agent-host'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
-import { firstLine } from '@shared/outline'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -15,9 +14,9 @@ import {
   type Patch,
   type PlanEntry,
   type PlanItem,
-  type ThreadEntry,
   type ThreadState,
   type ToolEntry,
+  isValidEntryId,
 } from '@shared/thread'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -25,118 +24,23 @@ import { currentLocale, t } from '../i18n'
 import { compactToolDiffPatch } from '../threads/diff-normalize'
 import { workflowToolStructured } from '../workflow/tools'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { isConversationEntry } from './thread-entries'
+import { type Live, leftEntryOf } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** Whether a patch can change the latest plan, which the session's summary carries. */
-function changesPlan(thread: ThreadState, patch: Patch): boolean {
-  if (patch.op === 'entry.add') {
-    return patch.entry.kind === 'plan' || (patch.entry.kind === 'user' && !patch.entry.steered)
-  }
-  if (patch.op === 'entry.update') {
-    const kind = thread.byId[patch.id]?.kind
-    return kind === 'plan' || kind === 'user'
-  }
-  return patch.op === 'thread.reset' || patch.op === 'thread.truncate'
-}
-
-/** Thread entry kinds that are external records rather than output of a running turn. */
-const NON_TURN_OUTPUT_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
-  'turn_end',
-  'git',
-  'task_delivery',
-  'remote_delegation',
-  'takeover',
-  'session_message',
-])
-
-/** Whether a patch applied during a turn adds visible output, work, or steered input to it. */
-function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
-  if (patch.op === 'entry.add') {
-    if (NON_TURN_OUTPUT_KINDS.has(patch.entry.kind)) return false
-    if (patch.entry.kind === 'agent') {
-      return patch.entry.markdown !== '' || patch.entry.attachments.length > 0
-    }
-    if (patch.entry.kind === 'thought') return patch.entry.markdown !== ''
-    return true
-  }
-  if (patch.op === 'entry.appendText' && patch.text !== '') {
-    const kind = thread.byId[patch.id]?.kind
-    return kind === 'agent' || kind === 'thought'
-  }
-  if (patch.op === 'entry.appendOutput' && patch.text !== '') {
-    return thread.byId[patch.id]?.kind === 'tool'
-  }
-  if (patch.op === 'entry.update') {
-    const entry = thread.byId[patch.id]
-    if (!entry) return false
-    if (entry.kind === 'plan') return true
-    if (entry.kind === 'agent') {
-      const changes = patch.changes as Partial<Extract<ThreadEntry, { kind: 'agent' }>>
-      return (
-        (typeof changes.markdown === 'string' && changes.markdown !== '') ||
-        (Array.isArray(changes.attachments) && changes.attachments.length > 0)
-      )
-    }
-  }
-  return false
-}
-
-/** The id of the entry a patch is for, when the window left that entry in the store. */
-function leftEntryOf(live: Live, patch: Patch): string | null {
-  const id =
-    patch.op === 'entry.add'
-      ? patch.entry.id
-      : patch.op === 'entry.update' ||
-          patch.op === 'entry.appendText' ||
-          patch.op === 'entry.appendOutput'
-        ? patch.id
-        : null
-  if (id === null || id in live.thread.byId) return null
-  // An entry put back after an edit has its position before it is added again.
-  const pos = live.positions.get(id)
-  return pos !== undefined && pos < live.windowFrom ? id : null
-}
-
-/** The latest plan's progress in the current turn; null without one, or for an empty plan. */
-function planProgress({ order, byId }: ThreadState): PlanProgress | null {
-  for (let i = order.length - 1; i >= 0; i--) {
-    const entry = byId[order[i]!]
-    if (!entry) continue
-    // A non-steered user prompt starts a new turn; never leak a prior turn's plan into it.
-    if (entry.kind === 'user' && !entry.steered) return null
-    if (entry.kind !== 'plan') continue
-    const { items } = entry
-    if (items.length === 0) return null
-    const index = items.findIndex((item) => item.status === 'in_progress')
-    let lastDoneIndex = -1
-    for (let j = items.length - 1; j >= 0; j--) {
-      if (items[j]!.status === 'completed') {
-        lastDoneIndex = j
-        break
-      }
-    }
-    return {
-      done: items.filter((item) => item.status === 'completed').length,
-      total: items.length,
-      current: index === -1 ? null : { index, text: firstLine(items[index]!.content) },
-      ...(lastDoneIndex === -1
-        ? {}
-        : {
-            lastCompleted: { index: lastDoneIndex, text: firstLine(items[lastDoneIndex]!.content) },
-          }),
-    }
-  }
-  return null
-}
+import { isConversationEntry } from './stored-entries'
+import { planProgress } from './plan-progress'
+import { isUncontinuedOneOff, isWrittenMessage } from './one-off'
+import { isTurnOutputPatch } from './thread-activity'
+import { changesPlan } from './limit-windows'
 
 export class SessionPlans {
   constructor(
-    private readonly deps: Pick<SessionManagerDeps, 'diagnostics' | 'settings'>,
+    private readonly deps: Pick<SessionManagerDeps, 'diagnostics' | 'onThreadEntry' | 'settings'>,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'cancel' | 'checkpoints'>,
+    private readonly parts: Pick<
+      SessionParts,
+      'cancel' | 'checkpoints' | 'pluginSessions' | 'prompts' | 'streamedText'
+    >,
   ) {}
 
   /**
@@ -199,6 +103,30 @@ export class SessionPlans {
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
   private apply(live: Live, patch: Patch): boolean {
+    if (patch.op === 'entry.add') {
+      if (!patch.entry || typeof patch.entry !== 'object') return false
+      if (!isValidEntryId(patch.entry.id)) {
+        const repairedId = this.core.nextId(live)
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id}: repaired missing entry id on ${String(patch.entry.kind)} entry -> ${repairedId}`,
+        )
+        patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
+      }
+    } else if (
+      (patch.op === 'entry.appendText' ||
+        patch.op === 'entry.appendOutput' ||
+        patch.op === 'entry.update' ||
+        patch.op === 'thread.truncate') &&
+      !isValidEntryId(patch.id)
+    ) {
+      this.deps.diagnostics.log(
+        'error',
+        `Session ${live.id}: dropped ${patch.op} with invalid entry id ${String(patch.id)}`,
+      )
+      return false
+    }
+    patch = this.parts.streamedText.whole(live, patch)
     const late = this.parts.checkpoints.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
     if (late !== null) {
       if (patch.op === 'entry.add') {
@@ -212,6 +140,15 @@ export class SessionPlans {
       return false
     }
     const normalized = compactToolDiffPatch(live.thread, patch)
+    if (
+      normalized.op === 'entry.add' &&
+      !live.replaying &&
+      isUncontinuedOneOff(live.record) &&
+      isWrittenMessage(normalized.entry) &&
+      (live.record.hasMessages || this.parts.prompts.userMessages(live) > 0)
+    ) {
+      live.record.continued = true
+    }
     try {
       live.thread = applyPatchInPlace(live.thread, normalized)
     } catch (error) {
@@ -236,6 +173,20 @@ export class SessionPlans {
       live.turn.hadOutput = true
     }
     this.core.track(live, normalized)
+    if (!live.replaying && this.deps.onThreadEntry) {
+      if (
+        normalized.op === 'entry.add' &&
+        (normalized.entry.kind === 'tool' || normalized.entry.kind === 'user')
+      ) {
+        this.deps.onThreadEntry(live.id, live.record.agentId, normalized.entry)
+      } else if (normalized.op === 'entry.update') {
+        const updated = live.thread.byId[normalized.id]
+        if (updated?.kind === 'tool') {
+          this.deps.onThreadEntry(live.id, live.record.agentId, updated)
+        }
+      }
+    }
+    this.parts.pluginSessions.patched(live, normalized)
     live.queue.push(normalized)
     return true
   }
@@ -320,6 +271,16 @@ export class SessionPlans {
 
   /** Attaches a newly spawned child/subagent session to the active step of the session's plan. */
   private linkChildToActivePlan(live: Live, childId: string): boolean {
+    const child = this.core.live.get(childId)?.record ?? this.core.records.get(childId)
+    if (
+      child &&
+      child.origin === 'user' &&
+      child.parentId === null &&
+      child.startedBy === undefined &&
+      child.remoteStartedBy === undefined
+    ) {
+      return false
+    }
     const latest = latestPlanInThread(live.thread)
     if (!latest) return false
     if (!latest.ownTurn && !latest.hasActiveStep) return false

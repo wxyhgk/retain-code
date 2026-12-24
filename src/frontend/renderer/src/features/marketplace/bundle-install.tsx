@@ -25,11 +25,13 @@ import { Button } from '@renderer/components/affect/button'
 import { TextField } from '@renderer/components/affect/text-field'
 import { toast } from '@renderer/components/ui/toast'
 import { IconAction, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { downloadToastActions } from '@renderer/features/settings'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, updateCommunityServer, type AgentChoice } from './actions'
 import { useInstalling } from './hooks'
 import { AgentPicker, InputLabel } from './install'
@@ -42,6 +44,12 @@ const EMPTY_BUNDLE_KEYS: string[] = []
 
 function warn(message: string): void {
   toast(message, undefined, { tone: 'warning' })
+}
+
+/** Says that a bundle did not come, with another try and, for the network, the proxy's settings. */
+function notDownloaded(message: string, error: unknown, start: () => Promise<void>): void {
+  const { retry, proxy } = downloadToastActions(error, () => void start())
+  toast(message, retry, { tone: 'warning', secondaryAction: proxy })
 }
 
 /** The values for the host's arguments and for the key store, from the form's values by key. */
@@ -338,6 +346,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
   const { t, i18n } = useTranslation('marketplace')
   const name = communityName(listing, i18n.language)
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const installing = useInstalling(kettuId(listing.id))
   const [preparing, setPreparing] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)
@@ -355,7 +364,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
       const staged = await scope.request('market.bundlePrepare', { id: listing.id })
       setPlan(staged)
     } catch (e) {
-      warn(t('toast.installFailed', { name, error: errorMessage(e) }))
+      notDownloaded(t('toast.installFailed', { name, error: errorMessage(e) }), e, start)
     } finally {
       setPreparing(false)
     }
@@ -364,6 +373,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
   return (
     <span className="ui-as-anchor">
       <Button
+        disabled={offline}
         loading={busy}
         aria-expanded={plan !== null}
         onClick={() => !busy && plan === null && void start()}
@@ -406,6 +416,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
 export function BundleUpdateButton({ kept, version }: { kept: MarketServer; version: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? EMPTY_BUNDLE_KEYS)
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
@@ -425,7 +436,8 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
     try {
       staged = await scope.request('market.bundlePrepare', { id: listingId })
     } catch (e) {
-      warn(t('toast.updateFailed', { name: kept.title, error: errorMessage(e) }))
+      const message = t('toast.updateFailed', { name: kept.title, error: errorMessage(e) })
+      notDownloaded(message, e, start)
       setBusy(false)
       return
     }
@@ -442,7 +454,11 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
   }
   return (
     <span className="ui-as-anchor">
-      <Button loading={busy} onClick={() => !busy && plan === null && void start()}>
+      <Button
+        disabled={offline}
+        loading={busy}
+        onClick={() => !busy && plan === null && void start()}
+      >
         {busy ? t('community.updating') : t('community.update', { version })}
       </Button>
       <Popover

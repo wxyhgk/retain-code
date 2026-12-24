@@ -7,16 +7,16 @@ import { t } from '../../i18n'
 import { stepOf } from '../graph'
 import { carryOnPrompt, structuredCarryOnPrompt } from '../prompts'
 import { WORKING } from '../views'
-import { isInteractiveStep } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { isInteractiveStep } from '../round-state'
 
 export class PlanLimits {
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly core: TaskCore,
-    private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'turns'>,
+    private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'remote' | 'turns'>,
   ) {}
 
   /** Stops the timer that looks again when a plan limit resets. */
@@ -61,9 +61,19 @@ export class PlanLimits {
           .filter(Boolean)
           .join('\n\n')
         if (round.sessionId) {
-          if (round.hostId)
-            void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, message)
-          else void this.core.message(round.sessionId, message)
+          if (round.hostId) {
+            const sendToken = this.parts.remote.resetRemoteRuntimeForSend(round.id)
+            void this.parts.hosts.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
+              round.hostId,
+              round.sessionId,
+              message,
+              { sendToken },
+            )
+          } else {
+            void this.core.message(round.sessionId, message)
+          }
         }
       }
 

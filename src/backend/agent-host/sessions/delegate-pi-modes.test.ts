@@ -10,7 +10,8 @@ import type { SessionOptions } from '../connection'
 import { Diagnostics } from '../agent-config/diagnostics'
 import type { Projects } from '../projects/projects'
 import type { ScratchFolders } from '../projects/scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const CLAUDE_MODES: ConfigOption = {

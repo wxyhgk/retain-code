@@ -3,7 +3,6 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
-import { LOCALES } from '@shared/locale'
 import {
   harnessOf,
   threadEntries,
@@ -11,7 +10,6 @@ import {
   type ConfigOption,
   type Patch,
   type ThreadEntry,
-  type ThreadState,
 } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import { mergePreservedConfig, restoreOrder } from '../acp/agy-access'
@@ -20,12 +18,21 @@ import { isValidAgyModelId } from '../acp/agy-model'
 import { agentError, type AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import { lostValues, lostValuesNotice } from '../agent-config/config-notice'
-import { AgentRequestError, type AgentConnection, type SessionOptions } from '../connection'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type SessionOptions,
+  ForkSubagentUnsupportedError,
+} from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { mergeConfig } from '../session-updates'
-import type { SessionRecord } from '../storage'
+import type { SessionRecord, WorktreeRecord } from '../storage'
 import { settled, storedBlobs, type StoredBlob } from '../threads/model'
+import type { SessionManagerDeps } from './deps'
+import type { Live } from './live'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
 import {
   carriedBoundaryIndex,
   FORK_CARRY_PREFIX,
@@ -34,60 +41,17 @@ import {
   isForkCarriedNotice,
   isolateCopiedEntries,
   replyBeforeTurn,
-} from './carry'
-import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
-import { agentValues, resentOnResume, resolveRestoredModelValues } from './option-values'
-import { idNumber, workDir } from './records'
-import { busyError, removedWhileStarting, unknownSession } from './turn-errors'
-import type { SessionCore } from './core'
-import type { SessionParts } from './parts'
-import { ForkSubagentUnsupportedError } from '../connection'
-
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** A title without the fork suffix the host adds, in any language it writes in. */
-function forkBase(title: string): string {
-  const titleMark = '\u0001'
-  const numberMark = '\u0002'
-  for (const lng of LOCALES) {
-    for (const marked of [
-      t('session.forkTitle', { lng, title: titleMark }),
-      t('session.forkTitleNumbered', { lng, title: titleMark, n: numberMark }),
-    ]) {
-      const pattern = escapeRegExp(marked).replace(titleMark, '(.+)').replace(numberMark, '\\d+')
-      const match = new RegExp(`^${pattern}$`, 's').exec(title)
-      if (match) return match[1]!
-    }
-  }
-  return title
-}
-
-/** A fork's title: the first one in a project adds "(fork)", the later ones number it. */
-function forkTitle(base: string, taken: ReadonlySet<string>): string {
-  const first = t('session.forkTitle', { title: base })
-  if (!taken.has(first)) return first
-  for (let n = 1; ; n++) {
-    const numbered = t('session.forkTitleNumbered', { title: base, n })
-    if (!taken.has(numbered)) return numbered
-  }
-}
-
-/** The last agent message before the turn in progress, or undefined when it is the first turn. */
-/** The agent that had the session when `entryId` was written, by the takeovers before it. */
-function writerOf(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-  firstAgent: AgentId,
-): AgentId {
-  let agentId = firstAgent
-  for (const id of thread.order) {
-    if (id === entryId) break
-    const entry = thread.byId[id]
-    if (entry?.kind === 'takeover') agentId = entry.agentId
-  }
-  return agentId
-}
+  idNumber,
+  writerOf,
+  forkTitle,
+  forkBase,
+} from './fork-values'
+import { agentValues, resolveRestoredModelValues } from './config-values'
+import { resentOnResume } from './resume'
+import { workDir, cloneWorktreeRecord } from './worktree-records'
+import { busyError, unknownSession } from './notices'
+import { removedWhileStarting } from './start-cancelled'
+import { refuseMovedChat } from './moved-bot-chats'
 
 export class SessionFork {
   constructor(
@@ -95,10 +59,10 @@ export class SessionFork {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'upstreamTitles'
       | 'attach'
       | 'botSessions'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
       | 'promptPrefixes'
       | 'prompts'
@@ -108,7 +72,8 @@ export class SessionFork {
       | 'startOptions'
       | 'summaries'
       | 'switching'
-      | 'worktrees'
+      | 'upstreamTitles'
+      | 'worktreesUnit'
     >,
   ) {}
 
@@ -130,6 +95,7 @@ export class SessionFork {
     if (this.core.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noFork'))
     }
+    refuseMovedChat(this.core.recordOf(sessionId))
     const source = await this.parts.release.revive(sessionId)
     if (
       !this.parts.switching.isLiveCurrent(sessionId, source) ||
@@ -215,7 +181,7 @@ export class SessionFork {
       // underlying session, so never pass their messageId to native session/fork.
       const beforeBoundary = cut !== null && atIndex >= 0 && atIndex < boundary
       if (cut && (writer !== source.record.agentId || (beforeBoundary && !isAgy))) {
-        return await this.forkToEarlier(source, cut.entries, writer, assertSourceStable)
+        return await this.forkToEarlier(source, cut.entries, writer, worktree, assertSourceStable)
       }
       if (cut && beforeBoundary && isAgy) {
         const runtime = await this.deps.agents.ensureReady(source.record.agentId)
@@ -282,6 +248,9 @@ export class SessionFork {
       const sourceRecordSnapshot: SessionRecord = {
         ...source.record,
         ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+        ...(source.record.worktree
+          ? { worktree: cloneWorktreeRecord(source.record.worktree) }
+          : {}),
       }
       const sourceTitleSnapshot = source.record.customTitle ?? source.thread.session.title
       const sourceConfigSnapshot = source.thread.session.config
@@ -297,12 +266,15 @@ export class SessionFork {
         ),
       )
       const forkId = randomUUID()
-      const own = await this.parts.worktrees.forkWorktree(sourceRecordSnapshot, worktree)
+      const own = await this.parts.worktreesUnit.forkWorktree(sourceRecordSnapshot, worktree)
       let forkAttach: SessionOptions | undefined
       try {
         assertSourceStable()
-        const forkCwd = own?.path ?? workDir(sourceRecordSnapshot)
-        forkAttach = await this.forkAttachOptions(forkId, source, runtime)
+        const forkCwd = own ? (own.cwd ?? own.path) : workDir(sourceRecordSnapshot)
+        forkAttach = await this.forkAttachOptions(forkId, source, runtime, {
+          own,
+          sourceRecord: sourceRecordSnapshot,
+        })
         assertSourceStable()
         const emptyForkSource =
           entries.length === 0 &&
@@ -311,6 +283,10 @@ export class SessionFork {
         let setup
         let renewedEmpty = false
         try {
+          if (source.proactiveCompact) {
+            await this.parts.compact.abortProactiveCompact(source)
+            assertSourceStable()
+          }
           try {
             setup = await runtime.connection.forkSession(
               sourceRecordSnapshot.acpSessionId,
@@ -331,7 +307,8 @@ export class SessionFork {
         } catch (error) {
           forkAttach.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
-          if (own) void this.parts.worktrees.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (own)
+            void this.parts.worktreesUnit.discardWorktree(sourceRecordSnapshot.projectPath, own)
           if (
             isAgy &&
             error instanceof ForkSubagentUnsupportedError &&
@@ -361,7 +338,8 @@ export class SessionFork {
         } catch (error) {
           forkAttach.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
-          if (own) void this.parts.worktrees.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (own)
+            void this.parts.worktreesUnit.discardWorktree(sourceRecordSnapshot.projectPath, own)
           if (runtime.init.capabilities.closeSession && !runtime.connection.isClosed) {
             void runtime.connection.closeSession(setup.sessionId).catch(() => {})
           }
@@ -389,12 +367,18 @@ export class SessionFork {
           branch: null,
           ...(own ? { worktree: own } : {}),
         }
+        this.parts.botSessions.keepStart(record, sessionId)
         if (own) delete record.folders
         // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
         delete record.bot
         delete record.botDelivery
+        delete record.botResumedAt
         delete record.startedBy
         delete record.remoteStartedBy
+        delete record.turnOrigin
+        delete record.turnLevel
+        delete record.turnRole
+        delete record.botTurnRestore
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -405,8 +389,12 @@ export class SessionFork {
         delete record.leftSubSessions
         delete record.routine
         delete record.task
+        delete record.stepAllowedPaths
+        delete record.stepPathBase
         delete record.interrupted
         delete record.sessionAlwaysAllow
+        delete record.botOutsideOnly
+        delete record.botDroppedCalls
         delete record.waitingDecisions
         delete record.memorySentAt
         delete record.promptPrefixRef
@@ -465,7 +453,7 @@ export class SessionFork {
         })
         this.core.save(live)
         this.core.touch(live.id)
-        if (own) this.parts.worktrees.prepareWorktree(record.projectPath, own)
+        if (own) this.parts.worktreesUnit.prepareWorktree(record.projectPath, own)
         // Not every agent carries the source's settings over to a fork, such as its model.
         const carried = sourceConfigSnapshot
         const { connection } = runtime
@@ -510,7 +498,8 @@ export class SessionFork {
         if (!this.core.records.has(forkId)) {
           forkAttach?.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
-          if (own) void this.parts.worktrees.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (own)
+            void this.parts.worktreesUnit.discardWorktree(sourceRecordSnapshot.projectPath, own)
         }
         throw error
       }
@@ -521,17 +510,46 @@ export class SessionFork {
     }
   }
 
-  /** 构造分支会话的附着参数：若源会话已处于完全访问模式则透传 `fullAccess`，避免分支后立即重启子进程。 */
+  /** Builds attach options for a forked session, preserving full-access mode and targeting `own` when given. */
   async forkAttachOptions(
     sessionId: string,
     source: Live,
     runtime: AgentRuntime,
+    options?: {
+      own?: WorktreeRecord | null
+      sourceRecord?: SessionRecord
+    },
   ): Promise<SessionOptions> {
-    const forkRecord: SessionRecord = { ...source.record, origin: 'user', parentId: null }
+    const baseRecord = options?.sourceRecord ?? source.record
+    const own = options?.own ?? null
+    const forkRecord: SessionRecord = {
+      ...baseRecord,
+      ...(baseRecord.folders ? { folders: [...baseRecord.folders] } : {}),
+      id: sessionId,
+      origin: 'user',
+      parentId: null,
+      ...(own ? { worktree: own } : {}),
+    }
+    if (own) delete forkRecord.folders
     delete forkRecord.bot
     delete forkRecord.botDelivery
+    delete forkRecord.botResumedAt
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.turnOrigin
+    delete forkRecord.turnLevel
+    delete forkRecord.turnRole
+    delete forkRecord.botTurnRestore
+    delete forkRecord.routine
+    delete forkRecord.task
+    delete forkRecord.stepAllowedPaths
+    delete forkRecord.stepPathBase
+    // Drop inherited frozen prompt prefix when moving to a new worktree or leaving a non-user/Bot
+    // origin so workspace blocks and guides rebuild for the forked session.
+    if (own || baseRecord.origin !== 'user' || baseRecord.bot !== undefined) {
+      delete forkRecord.promptPrefixRef
+      delete forkRecord.promptPrefixSnapshot
+    }
     const attach = await this.parts.attach.attachOptions(sessionId, forkRecord, runtime)
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
@@ -647,13 +665,13 @@ export class SessionFork {
       ),
     )
     const forkId = randomUUID()
-    const own = await this.parts.worktrees.forkWorktree(source.record, worktree)
+    const own = await this.parts.worktreesUnit.forkWorktree(source.record, worktree)
     let blobs: StoredBlob[]
     try {
       blobs = (await reading).filter((blob) => blob !== null)
       assertSourceStable?.()
     } catch (error) {
-      if (own) void this.parts.worktrees.discardWorktree(source.record.projectPath, own)
+      if (own) void this.parts.worktreesUnit.discardWorktree(source.record.projectPath, own)
       throw error
     }
     const now = this.core.now()
@@ -677,12 +695,19 @@ export class SessionFork {
       branch: null,
       ...(own ? { worktree: own } : {}),
     }
+    this.parts.botSessions.keepStart(record, source.id)
     if (own) delete record.folders
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -691,11 +716,17 @@ export class SessionFork {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
+      'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'promptPrefixRef',
       'promptPrefixSnapshot',
@@ -748,7 +779,7 @@ export class SessionFork {
     this.core.save(live)
     this.core.persist(live)
     this.core.touch(live.id)
-    if (own) this.parts.worktrees.prepareWorktree(record.projectPath, own)
+    if (own) this.parts.worktreesUnit.prepareWorktree(record.projectPath, own)
     return this.parts.summaries.summary(live.id)
   }
 
@@ -760,114 +791,149 @@ export class SessionFork {
     source: Live,
     entries: ThreadEntry[],
     agentId: AgentId,
+    worktree: 'new' | 'same',
     assertSourceStable?: () => void,
   ): Promise<SessionSummary> {
     this.deps.agents.assertEnabled(agentId)
-    const kept = entries.filter((entry) => entry.kind !== 'subagent')
-    const blobs = (
-      await Promise.all(
-        [...storedBlobs(kept)].map((hash) =>
-          this.parts.prompts.storedBlob(source.id, hash).catch(() => null),
-        ),
-      )
-    ).filter((blob) => blob !== null)
-    assertSourceStable?.()
-    const now = this.core.now()
-    const sourceTitle = source.record.customTitle ?? source.thread.session.title
-    const title =
-      sourceTitle === null
-        ? null
-        : forkTitle(forkBase(sourceTitle), this.core.titlesIn(source.record.projectPath))
-    const ids = new Set(kept.map((entry) => entry.id))
-    const record: SessionRecord = {
+    const sourceRecordSnapshot: SessionRecord = {
       ...source.record,
-      origin: 'user',
-      parentId: null,
-      id: randomUUID(),
-      agentId,
-      acpSessionId: '',
-      title,
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      branch: null,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      ...(source.record.worktree ? { worktree: cloneWorktreeRecord(source.record.worktree) } : {}),
     }
-    for (const key of [
-      'bot',
-      'botDelivery',
-      'startedBy',
-      'remoteStartedBy',
-      'queue',
-      'rewound',
-      'noRewind',
-      'noForkRewind',
-      'carried',
-      'pinnedAt',
-      'pinScope',
-      'archivedAt',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'configDir',
-      'cache',
-      'model',
-      'config',
-      'suggestRoute',
-      'interrupted',
-      'sessionAlwaysAllow',
-      'waitingDecisions',
-      'memorySentAt',
-      'memorySentTo',
-      'systemPromptSentTo',
-      'promptPrefixRef',
-      'promptPrefixSnapshot',
-    ] as const) {
-      delete record[key]
-    }
-    if (title === null) delete record.customTitle
-    else record.customTitle = title
-    // The takeovers it keeps, none of whose sessions it resumes: they belong to the source.
-    const earlier = (source.record.earlier ?? [])
-      .filter((item) => ids.has(item.endedAt))
-      .map((item) => ({ ...item, acpSessionId: '' }))
-    if (earlier.length > 0) record.earlier = earlier
-    else delete record.earlier
-    const live = this.parts.attach.makeLive(record, false, 'starting')
-    live.unread = false
-    live.used = true
-    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
-    for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-    const isolated = isolateCopiedEntries(kept, () => this.core.nextId(live))
-    const entryId = this.core.nextId(live)
-    record.carry = { entryId, fromTurn: 1 }
-    this.core.emit(
-      live,
-      isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
+    const sourceTitleSnapshot = source.record.customTitle ?? source.thread.session.title
+    const kept = entries.filter((entry) => entry.kind !== 'subagent')
+    const reading = Promise.all(
+      [...storedBlobs(kept)].map((hash) =>
+        this.parts.prompts.storedBlob(source.id, hash).catch(() => null),
+      ),
     )
-    this.core.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'takeover',
-          id: entryId,
-          agentId,
-          turns: 0,
-          omitted: 0,
-          carried: '',
-          after: agentEntryBefore(live.thread),
+    const forkId = randomUUID()
+    const own = await this.parts.worktreesUnit.forkWorktree(sourceRecordSnapshot, worktree)
+    try {
+      const blobs = (await reading).filter((blob) => blob !== null)
+      assertSourceStable?.()
+      const now = this.core.now()
+      const title =
+        sourceTitleSnapshot === null
+          ? null
+          : forkTitle(
+              forkBase(sourceTitleSnapshot),
+              this.core.titlesIn(sourceRecordSnapshot.projectPath),
+            )
+      const ids = new Set(kept.map((entry) => entry.id))
+      const record: SessionRecord = {
+        ...sourceRecordSnapshot,
+        ...(sourceRecordSnapshot.folders ? { folders: [...sourceRecordSnapshot.folders] } : {}),
+        origin: 'user',
+        parentId: null,
+        id: forkId,
+        agentId,
+        acpSessionId: '',
+        title,
+        createdAt: now,
+        updatedAt: now,
+        lastViewedAt: now,
+        branch: null,
+        ...(own ? { worktree: own } : {}),
+      }
+      this.parts.botSessions.keepStart(record, source.id)
+      if (own) delete record.folders
+      for (const key of [
+        'bot',
+        'botDelivery',
+        'botResumedAt',
+        'startedBy',
+        'remoteStartedBy',
+        'turnOrigin',
+        'turnLevel',
+        'turnRole',
+        'botTurnRestore',
+        'continued',
+        'queue',
+        'rewound',
+        'noRewind',
+        'noForkRewind',
+        'carried',
+        'branchLeafId',
+        'pinnedAt',
+        'pinScope',
+        'archivedAt',
+        'unarchivedAt',
+        'draftedOn',
+        'leftSubSessions',
+        'routine',
+        'task',
+        'stepAllowedPaths',
+        'stepPathBase',
+        'configDir',
+        'cache',
+        'model',
+        'config',
+        'suggestRoute',
+        'interrupted',
+        'sessionAlwaysAllow',
+        'botOutsideOnly',
+        'botDroppedCalls',
+        'waitingDecisions',
+        'memorySentAt',
+        'memorySentTo',
+        'systemPromptSentTo',
+        'promptPrefixRef',
+        'promptPrefixSnapshot',
+      ] as const) {
+        delete record[key]
+      }
+      if (title === null) delete record.customTitle
+      else record.customTitle = title
+      // The takeovers it keeps, none of whose sessions it resumes: they belong to the source.
+      const earlier = (sourceRecordSnapshot.earlier ?? [])
+        .filter((item) => ids.has(item.endedAt))
+        .map((item) => ({ ...item, acpSessionId: '' }))
+      if (earlier.length > 0) record.earlier = earlier
+      else delete record.earlier
+      const live = this.parts.attach.makeLive(record, false, 'starting')
+      live.unread = false
+      live.used = true
+      live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
+      for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
+      const isolated = isolateCopiedEntries(kept, () => this.core.nextId(live))
+      const entryId = this.core.nextId(live)
+      record.carry = { entryId, fromTurn: 1 }
+      this.core.emit(
+        live,
+        isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
+      )
+      this.core.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'takeover',
+            id: entryId,
+            agentId,
+            turns: 0,
+            omitted: 0,
+            carried: '',
+            after: agentEntryBefore(live.thread),
+          },
         },
-      },
-    ])
-    this.core.update(live, {
-      agentId,
-      acpSessionId: '',
-      config: this.deps.options?.get(agentId)?.config ?? [],
-      usage: null,
-      status: 'closed',
-    })
-    this.core.save(live)
-    this.core.persist(live)
-    this.core.touch(live.id)
-    return this.parts.summaries.summary(live.id)
+      ])
+      this.core.update(live, {
+        agentId,
+        acpSessionId: '',
+        config: this.deps.options?.get(agentId)?.config ?? [],
+        usage: null,
+        status: 'closed',
+      })
+      this.core.save(live)
+      this.core.persist(live)
+      this.core.touch(live.id)
+      if (own) this.parts.worktreesUnit.prepareWorktree(record.projectPath, own)
+      return this.parts.summaries.summary(live.id)
+    } catch (error) {
+      if (own && !this.core.records.has(forkId)) {
+        void this.parts.worktreesUnit.discardWorktree(sourceRecordSnapshot.projectPath, own)
+      }
+      throw error
+    }
   }
 }

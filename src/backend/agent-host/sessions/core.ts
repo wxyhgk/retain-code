@@ -8,7 +8,7 @@ import { effectiveEffortOf } from '@shared/effort'
 import type { BusyCounts } from '@shared/host-control'
 import { latestPlanWithLinks } from '@shared/plan-subagents'
 import type { PluginHookEvent } from '@shared/plugins'
-import { addTurnCacheSample } from '@shared/prompt-cache'
+import { patchTurnCache } from '@shared/prompt-cache'
 import { FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   coalescePatches,
@@ -18,7 +18,9 @@ import {
   type Patch,
   type PatchBatch,
   type SessionView,
-  type ThreadEntry,
+  type SlashCommand,
+  isValidEntryId,
+  type CompactionTrigger,
 } from '@shared/thread'
 import { ReplayKeeper } from '../artifacts/entries'
 import { isReservedCodexTitle } from '../codex/mapper'
@@ -28,99 +30,57 @@ import { planModeOn } from '../turns/next-message'
 import { modelOf } from '../session-updates'
 import type { JsonFileSaveOptions, SessionRecord, SessionsFile } from '../storage'
 import { changesStored } from '../threads/model'
-import { isTakeoverCarry } from './carry'
 import { SESSION_TIMINGS, type SessionManagerDeps, type SessionTimings } from './deps'
 import type { Live, TurnSender } from './live'
-import { agentValues, isSyntheticOnlyConfig } from './option-values'
-import { workDir } from './records'
 import { SecretScrub } from './secret-scrub'
-import { CONTINUE_AFTER_RESET_MS, knownUsed } from './thread-entries'
 import type { SessionParts } from './parts'
-import { effectiveRecordTitle } from './titles'
 import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
-
-/** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
-function isStreamOnlyPatch(patch: Patch): boolean {
-  return patch.op === 'entry.appendText' || patch.op === 'entry.appendOutput'
-}
-
-/**
- * 计算待发队列的推送节流模式与间隔：纯流式增量对齐前端 32ms 步进，其余变更维持 `flushMs` 即时响应。
- * `from` 之前的补丁已知全部是流式增量，不再重复扫描。
- */
-function patchFlushPolicy(
-  patches: readonly Patch[],
-  timings: Pick<SessionTimings, 'flushMs' | 'streamFlushMs'>,
-  from = 0,
-): { mode: 'normal' | 'stream'; intervalMs: number } {
-  let streamOnly = timings.streamFlushMs > timings.flushMs && patches.length > 0
-  for (let i = from; streamOnly && i < patches.length; i++) {
-    streamOnly = isStreamOnlyPatch(patches[i]!)
-  }
-  return streamOnly
-    ? { mode: 'stream', intervalMs: timings.streamFlushMs }
-    : { mode: 'normal', intervalMs: timings.flushMs }
-}
-
-/** How soon after the host starts a continuation that is already due goes, so startup stays fast. */
-const CONTINUE_AFTER_START_MS = 10_000
-
-/** 仅由当前会话自身 MCP 工具主动发起的交互卡片条目类型，命中时视为本轮存在真实活动。 */
-const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
-  'artifact',
-  'genui',
-  'decision',
-  'browser_origin',
-  'control_ask',
-  'device_access',
-  'surface_access',
-  'computer_app',
-  'computer_setup',
-  'file_access',
-  'problem_report',
-  'market_publish',
-  'settings_change',
-  'routine_change',
-  'mcp_change',
-  'extension_change',
-  'bot_target_access',
-  'bot_change',
-  'bot_ssh_access',
-  'ssh_access',
-  'ssh_exec',
-])
-
-/**
- * The record of the session whose page a browser call drives: a subagent's own record has no
- * page, so the call uses the top-level session it runs under, which does.
- */
-function sessionWithPage<T extends Pick<SessionRecord, 'id' | 'origin' | 'parentId'>>(
-  record: T,
-  find: (id: string) => T | undefined,
-): T {
-  let current = record
-  const seen = new Set<string>()
-  while (current.origin === 'subagent' && current.parentId !== null && !seen.has(current.id)) {
-    seen.add(current.id)
-    const parent = find(current.parentId)
-    if (!parent) break
-    current = parent
-  }
-  return current
-}
+import { isTakeoverCarry } from './fork-values'
+import { isSyntheticOnlyConfig } from './config-values'
+import { workDir } from './worktree-records'
+import { CONTINUE_AFTER_RESET_MS, CONTINUE_AFTER_START_MS } from './constants'
+import { knownUsed } from './usage-values'
+import type { SessionSummary } from '@shared/agent-host'
+import { sessionSentRefs } from './sent-refs'
+import type { UnreadableEntries } from '../unreadable'
+import { isBotRoutineTitle } from '@shared/prompt-headers'
+import { sanitizedTitle } from './title-values'
+import { sessionWithPage } from './stored-entries'
+import { endThinking } from './thinking-estimate'
+import { notePeakContext } from './plugin-sessions'
+import { INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS } from './thread-activity'
+import { isCompactCommand } from '../turns/context-overflow'
+import { patchFlushPolicy } from './patch-flush'
+import { moveProviderRefs } from '@shared/agent-providers'
+import { settingsKey, valuesToKeep } from './kept-settings'
 
 export class SessionCore {
   readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
-  private readonly serializedRecords = new Map<string, string>()
+  readonly serializedRecords = new Map<string, string>()
   /** 自上次落盘序列化以来发生变更的会话 ID。 */
-  private readonly dirtySerializedIds = new Set<string>()
+  readonly dirtySerializedIds = new Set<string>()
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   readonly live = new Map<string, Live>()
+
+  /** Monotonic per-agent skill/config generation used to invalidate cached draft command probes. */
+  readonly skillGeneration = new Map<AgentId, number>()
+
+  /** Short-lived in-memory cache of probed agent-native commands keyed by agent, folder, and provider. */
+  readonly commandProbeCache = new Map<
+    string,
+    { agentId: AgentId; commands: SlashCommand[]; generation: number; observedAt: number }
+  >()
+
+  /** In-flight command probes deduplicated by agent, folder, and provider key. */
+  readonly commandProbes = new Map<string, Promise<SlashCommand[]>>()
+
+  /** In-flight remote Bot work session creates deduplicated by `(homeHostId, botId, requestId)`. */
+  readonly inFlightBotWorkCreates = new Map<string, Promise<SessionSummary>>()
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
   private readonly childrenByParent = new Map<string, Set<string>>()
   /** 按 startedBy 维护的增量反向索引，服务于 cascadeDescendants() 与 startedBy() 查询。 */
@@ -142,12 +102,17 @@ export class SessionCore {
   private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   stopped = false
+
+  /** New sessions whose `session/new` and first options are not settled yet. */
+  readonly starts = new Set<Promise<void>>()
+
+  startsEnded = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
   /** Hides secrets' values in every patch before the thread keeps or sends it. */
   private readonly secrets = new SecretScrub()
   /** When `removeEmpty` ran, kept in the index; null before that. */
-  private emptySessionsRemovedAt: number | null = null
+  emptySessionsRemovedAt: number | null = null
   /** Server-authoritative identity of this host for cross-host scope checks. */
   readonly hostId: string
 
@@ -155,35 +120,50 @@ export class SessionCore {
     private readonly deps: Pick<
       SessionManagerDeps,
       | 'agents'
+      | 'attachments'
       | 'botChatName'
       | 'botWorkSuperseded'
+      | 'diagnostics'
       | 'events'
       | 'file'
       | 'hostId'
       | 'now'
+      | 'onBotWorkActivity'
       | 'plugins'
       | 'projectHooks'
       | 'projectMcp'
       | 'returned'
+      | 'routine'
       | 'runningSessions'
       | 'scratch'
       | 'settings'
+      | 'threads'
       | 'timings'
     >,
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
       | 'botAccess'
+      | 'botSessions'
       | 'checkpoints'
+      | 'decisionsUnit'
       | 'limits'
       | 'plans'
+      | 'pluginSessions'
       | 'prepared'
+      | 'projectGate'
       | 'promptPrefixes'
+      | 'providerEfforts'
+      | 'queue'
       | 'recovery'
       | 'release'
+      | 'replays'
+      | 'runningTurns'
+      | 'sends'
       | 'summaries'
       | 'viewers'
       | 'waits'
+      | 'worktrees'
     >,
   ) {
     this.hostId = deps.hostId ?? 'local'
@@ -194,6 +174,25 @@ export class SessionCore {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          statuses: [
+            deps.file.unreadable?.any ? 'corrupt' : deps.file.status,
+            deps.returned.status,
+          ],
+          records: this.records,
+          live: this.live,
+          kept: [
+            ...this.parts.prepared.returned,
+            ...[...this.parts.queue.unqueuedUndo.values()].map((held) => held.item),
+            ...[...this.parts.queue.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
+    })
   }
 
   async load(): Promise<void> {
@@ -236,8 +235,11 @@ export class SessionCore {
       this.deps.runningSessions ? await this.deps.runningSessions.load() : null,
     )
     this.parts.prepared.restoreReturned((await this.deps.returned.load()).messages)
+    await this.parts.sends.load()
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
+    await this.parts.projectGate.loadQuestions()
+    for (const id of this.waitingDecisionRecords) void this.parts.decisionsUnit.dropSettled(id)
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -266,17 +268,6 @@ export class SessionCore {
     return undefined
   }
 
-  /** Whether a session lists the agent's own session as an earlier agent's, which it may take back. */
-  takenEarlier(agentId: AgentId, acpSessionId: string): boolean {
-    const holds = (record: SessionRecord): boolean =>
-      record.earlier?.some(
-        (item) => item.agentId === agentId && item.acpSessionId === acpSessionId,
-      ) === true
-    for (const live of this.live.values()) if (holds(live.record)) return true
-    for (const record of this.records.values()) if (holds(record)) return true
-    return false
-  }
-
   recordOf(sessionId: string): SessionRecord {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) throw notFound(t('session.notFound'))
@@ -285,6 +276,35 @@ export class SessionCore {
 
   has(sessionId: string): boolean {
     return this.live.has(sessionId) || this.records.has(sessionId)
+  }
+
+  /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
+  isUnreadable(sessionId: string): boolean {
+    return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
+  }
+
+  /** What did not read of the session list. */
+  get unreadable(): UnreadableEntries | undefined {
+    return this.deps.file.unreadable
+  }
+
+  /** Whether the list is known in part only, so what no session refers to may still be needed. */
+  get listIncomplete(): boolean {
+    return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
+  }
+
+  /** Whether a session itself, an ancestor, or its owning project is archived. */
+  isSessionArchived(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record
+      ? this.isArchived(record) || this.parts.worktrees.isProjectArchived(record)
+      : false
+  }
+
+  /** Whether a live session currently has an active turn, pending work, or running subagent. */
+  hasOpenSessionWork(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return live ? this.parts.activity.workOpen(live, true) : false
   }
 
   /** The titles of a project's sessions, which a fork's title is chosen to differ from. */
@@ -299,14 +319,54 @@ export class SessionCore {
     return titles
   }
 
+  /**
+   * Resolves a session's stored or live title while protecting workflow step sessions from ever
+   * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
+   * A Bot Routine run whose title earlier versions cut from the prompt reads as its Routine's
+   * name; a title the user gave is `customTitle` and never comes here.
+   */
+  effectiveRecordTitle(
+    record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'routine'>,
+    rawTitle: string | null = record.title,
+  ): string | null {
+    if (record.origin === 'routine' && record.routine && isBotRoutineTitle(rawTitle)) {
+      const name = this.deps.routine?.current?.routineName?.(record.routine.routineId)?.trim()
+      if (name) return name
+    }
+    const cleaned = sanitizedTitle(rawTitle)
+    if (
+      record.origin === 'task' &&
+      record.task &&
+      !record.task.titleLocked &&
+      (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
+    ) {
+      return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+    }
+    return cleaned
+  }
+
+  /** Sends the runs again whose title is read from their Routine, after it was renamed or deleted. */
+  refreshRoutineTitles(routineId: string): void {
+    for (const record of this.records.values()) {
+      if (
+        record.origin === 'routine' &&
+        record.routine?.routineId === routineId &&
+        record.customTitle === undefined &&
+        isBotRoutineTitle(record.title)
+      ) {
+        this.touch(record.id)
+      }
+    }
+  }
+
   /** The session's title, null for one without a title yet, undefined for one not in the index. */
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return undefined
+    if (!record) return this.parts.botSessions.pluginName(sessionId) ?? undefined
     return (
       record.customTitle ??
-      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     )
   }
 
@@ -348,9 +408,10 @@ export class SessionCore {
     return sessionWithPage(record, (id) => this.live.get(id)?.record ?? this.records.get(id)).id
   }
 
-  /** Who sent the session's latest turn, which its browser calls go to; null for none in memory. */
+  /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
-    return this.live.get(sessionId)?.sender ?? null
+    const live = this.live.get(sessionId)
+    return live?.sender ?? live?.lastBrowserSender ?? live?.followedBrowser ?? null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */
@@ -557,8 +618,11 @@ export class SessionCore {
   /** Every sub-session below `sessionId`, deepest first. */
   descendants(sessionId: string, origin?: SessionRecord['origin']): SessionRecord[] {
     const out: SessionRecord[] = []
+    const seen = new Set<string>([sessionId])
     const visit = (id: string): void => {
       for (const child of this.children(id)) {
+        if (seen.has(child.id)) continue
+        seen.add(child.id)
         if (origin && child.origin !== origin) continue
         visit(child.id)
         out.push(child)
@@ -582,13 +646,16 @@ export class SessionCore {
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   touch(sessionId: string): void {
     if (!this.has(sessionId)) return
+    const live = this.live.get(sessionId)
+    if (live && this.parts.prepared.droppedPrepared.has(live)) return
     if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
     const summary = this.parts.summaries.summary(sessionId)
-    const live = this.live.get(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
+    const prev = this.parts.summaries.lastSent(sessionId)
     if (this.parts.summaries.isNews(summary)) {
       if (live) this.flushPatches(live)
       this.parts.summaries.noteSent(summary)
+      this.parts.pluginSessions.changed(prev, summary)
       this.parts.activity.updateBusy(sessionId)
       if (live?.prepared) {
         this.deps.events.summary(summary, [live.prepared.portId])
@@ -611,8 +678,28 @@ export class SessionCore {
     let plan = false
     let activity = false
     let becameNonEmpty = false
+    if (live.replaying) this.parts.replays.note(live, patches)
     for (const rawPatch of patches) {
-      let patch = this.secrets.scrub(live, rawPatch, (id) => live.thread.byId[id])
+      let patch = endThinking(live.thread.session, rawPatch)
+      if (patch.op === 'entry.add') {
+        if (!patch.entry || typeof patch.entry !== 'object') {
+          this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
+          continue
+        }
+        if (!isValidEntryId(patch.entry.id)) {
+          const repairedId = this.nextId(live)
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id}: repaired missing entry id on ${String(patch.entry.kind)} entry -> ${repairedId}`,
+          )
+          patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
+        }
+        if (patch.entry.kind === 'compaction' && patch.entry.trigger === undefined) {
+          const trigger = this.compactionTrigger(live)
+          if (trigger) patch = { op: 'entry.add', entry: { ...patch.entry, trigger } }
+        }
+      }
+      patch = this.secrets.scrub(live, patch, (id) => live.thread.byId[id])
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -622,12 +709,13 @@ export class SessionCore {
         if (nextReq === null || nextReq === undefined) {
           patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
         } else {
-          const nextTurnCache = addTurnCacheSample(
+          if (live.turn) notePeakContext(live.turn, nextReq)
+          const nextTurnCache = patchTurnCache(
             live.thread.session.turnCache,
             nextReq,
             live.thread.session.turnStartedAt,
           )
-          if (nextTurnCache) {
+          if (nextTurnCache !== undefined) {
             patch = { ...patch, changes: { ...patch.changes, turnCache: nextTurnCache } }
           }
         }
@@ -665,6 +753,11 @@ export class SessionCore {
         INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)
       ) {
         this.parts.waits.noteTurnStreamActivity(live.turn)
+        live.turn.lastActivityAt = this.now()
+        live.turn.lastOutputAt = null
+        if (live.record.origin === 'bot_work') {
+          this.deps.onBotWorkActivity?.(live.id, 'activity')
+        }
       }
       if (!hadMessages && live.record.hasMessages === true) becameNonEmpty = true
       plan ||= applied.changedPlan
@@ -694,20 +787,18 @@ export class SessionCore {
     return shouldTouch
   }
 
-  /** A replay ended: the kept entries it never came back to go at its end. */
-  restoreKept(live: Live): void {
-    const { keeper } = live
-    live.replayWorkflowResults = null
-    live.replayPlanItems = null
-    if (!keeper) return
-    live.keeper = null
-    this.emit(
-      live,
-      keeper.rest().map((entry) => ({
-        op: 'entry.add',
-        entry: this.parts.botAccess.normalizeReplayedEntry(live, entry),
-      })),
-    )
+  /** What set off a compaction that begins now; undefined when the agent or an overflow did. */
+  private compactionTrigger(live: Live): CompactionTrigger | undefined {
+    if (live.replaying) return undefined
+    if (live.proactiveCompact !== null) return 'idle'
+    const { turn } = live
+    return turn &&
+      !turn.ended &&
+      turn.autoCompact === undefined &&
+      live.userTurn &&
+      isCompactCommand(turn.content)
+      ? 'user'
+      : undefined
   }
 
   /** Notes what a patch changed for the next checkpoint. */
@@ -832,6 +923,7 @@ export class SessionCore {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
+    if (next.config) this.parts.providerEfforts.reported(live, next.config)
     if (
       prevStatus === 'awaiting_permission' &&
       next.status === 'running' &&
@@ -980,6 +1072,32 @@ export class SessionCore {
     return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
   }
 
+  /** Points sessions, their queued prompts and earlier agents at a provider's new id. */
+  moveProvider(fromId: string, toId: string): void {
+    const moved: string[] = []
+    const lives = new Map([...this.live.values()].map((live) => [live.record, live]))
+    for (const record of new Set([...this.records.values(), ...lives.keys()])) {
+      const { provider, earlier, queue, pendingInterSession, config, carry, model } = record
+      const refs = { provider, earlier, queue, pendingInterSession, config, carry, model }
+      const next = moveProviderRefs(refs, fromId, toId)
+      const live = lives.get(record)
+      const waiting = live?.thread.session.queue
+      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId)
+      if (next === refs && nextWaiting === waiting) continue
+      for (const [key, value] of Object.entries(next)) {
+        if (value !== undefined) Object.assign(record, { [key]: value })
+      }
+      if (live && nextWaiting) {
+        this.update(live, {
+          provider: record.provider ? { ...record.provider } : null,
+          ...(nextWaiting !== waiting ? { queue: nextWaiting } : {}),
+        })
+      }
+      if (this.records.has(record.id)) moved.push(record.id)
+    }
+    if (moved.length > 0) this.saveIndex(moved)
+  }
+
   saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void {
     if (dirtyIds === undefined) {
       this.dirtyAllSerialized = true
@@ -1004,6 +1122,7 @@ export class SessionCore {
   persist(live: Live): void {
     if (!live.saved || live.removing || !this.records.has(live.id)) return
     const session = live.thread.session
+    const before = settingsKey(live.record)
     live.record.title = session.title
     live.record.updatedAt = session.updatedAt
     if (session.queue.length > 0) live.record.queue = session.queue
@@ -1027,7 +1146,7 @@ export class SessionCore {
       session.config.length > 0 &&
       !isSyntheticOnlyConfig(session.config)
     ) {
-      live.record.config = agentValues(session.config)
+      live.record.config = valuesToKeep(live)
       const effort = effectiveEffortOf(session.config)
       if (effort !== null) live.record.effort = effort
       else delete live.record.effort
@@ -1035,16 +1154,19 @@ export class SessionCore {
     this.records.set(live.id, live.record)
     this.indexRecordLinks(live.record)
     this.saveIndex(live.id)
+    if (!live.replaying) this.parts.runningTurns.keepSettings(live, before)
   }
 
   save(live: Live): void {
+    if (this.parts.prepared.droppedPrepared.has(live)) return
     const added = !this.records.has(live.id)
     live.saved = true
     this.records.set(live.id, live.record)
     this.indexRecordLinks(live.record)
     this.persist(live)
     if (added) {
-      this.writeIndexNow()
+      if (!live.replaying) this.writeIndexNow()
+      this.parts.pluginSessions.added(live)
       this.tellPlugins(live, 'session.started')
     }
     this.parts.recovery.syncRunningSnapshot()
@@ -1060,10 +1182,11 @@ export class SessionCore {
     event: PluginHookEvent,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void {
     const plugins = this.deps.plugins
     if (!plugins?.wants(event) || live.replaying || live.record.origin !== 'user') return
-    plugins.emit(event, this.parts.summaries.summary(live.id), payload, content)
+    plugins.emit(event, this.parts.summaries.summary(live.id), payload, content, extra)
   }
 
   /** For a session new to the index, which a host that dies within the debounce would lose. */

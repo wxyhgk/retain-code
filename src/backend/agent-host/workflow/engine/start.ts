@@ -20,6 +20,8 @@ import {
   type WorkflowDefaultStepAgent,
   isInAutoModelPool,
   normalizeAutoModelPool,
+  withStepRoles,
+  stepName,
 } from '@shared/workflow'
 import { HostError } from '../../errors'
 import { t } from '../../i18n'
@@ -30,10 +32,13 @@ import { TASK_ID, type TaskRecord } from '../model'
 import { STEP_HARNESSES, blockedFor, resolveConcretePick } from '../picks'
 import { isSelfHostRef } from '../remote'
 import type { TaskEngineDeps } from './deps'
-import { MAIN, firstLine } from './helpers'
+import { MAIN } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
 import type { WorktreeRecord } from '../../storage'
+import { firstLine } from '@shared/outline'
+import { missingRolesText } from '../role-check'
+import { cutText } from '@shared/whole-text'
 
 export class TaskStarts {
   constructor(
@@ -56,19 +61,27 @@ export class TaskStarts {
       | 'worktrees'
     >,
     private readonly core: TaskCore,
-    private readonly parts: Pick<TaskParts, 'breakers' | 'flow' | 'hosts' | 'picks' | 'titles'>,
+    private readonly parts: Pick<
+      TaskParts,
+      'breakers' | 'flow' | 'hosts' | 'picks' | 'roles' | 'titles'
+    >,
   ) {}
 
   /**
    * Starts a task through a library workflow, or through `resolved`, one the user approved on a
-   * card, such as a session's agent wrote for this requirement alone.
+   * card, such as a session's agent wrote for this requirement alone. `from.outside` when someone
+   * else's text set off the turn that asked for it, which every step then keeps.
    */
   async start(
     params: TaskStart,
-    from?: { sessionId: string },
+    from?: { sessionId: string; outside?: boolean; channel?: boolean },
     given?: ResolvedWorkflow,
   ): Promise<TaskView> {
-    const resolved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const approved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const resolved: ResolvedWorkflow = {
+      ...approved,
+      workflow: withStepRoles(approved.workflow, params.stepRoles),
+    }
     const projectPath = await this.deps.resolveProject(params.projectPath)
     const first = resolved.workflow.steps[0]!
     const initialPins: Record<string, StepPick> = {
@@ -76,6 +89,21 @@ export class TaskStarts {
       ...(params.stepOverrides ?? {}),
     }
     const workflowPins = this.deps.library.pins(resolved.id)
+    // A start from a session, a routine's or a Bot's among them, has nobody to choose another role.
+    // One deleted after the client's own check fails its step, as one deleted mid-task does.
+    if (params.rolesChecked !== true) {
+      const { missing } = await this.parts.roles.rolesMissing(
+        resolved.workflow,
+        initialPins,
+        workflowPins,
+      )
+      if (missing.length > 0) {
+        throw new HostError(
+          'restricted',
+          missingRolesText(missing, (id) => stepName(resolved.workflow, id)),
+        )
+      }
+    }
     const firstHostSpec =
       initialPins[first.id]?.host ?? workflowPins[first.id]?.host ?? first.host ?? null
     const firstIsRemote =
@@ -364,12 +392,11 @@ export class TaskStarts {
     const createdWorktree = worktreeResult.status === 'fulfilled' ? worktreeResult.value : null
     const cleanupCreatedWorktree = async (): Promise<void> => {
       if (!createdWorktree || !worktrees) return
-      await worktrees.remove(projectPath, createdWorktree, 'delete').catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not remove orphaned task worktree: ${(error as Error).message}`,
-        )
-      })
+      const target = { projectPath, record: createdWorktree, into: [] }
+      const result = await worktrees.remove(target, 'delete')
+      if (!result.removed) {
+        this.deps.log('warn', `Kept an orphaned task worktree at ${createdWorktree.path}`)
+      }
     }
     if (worktreeResult.status === 'rejected') {
       throw worktreeResult.reason
@@ -399,7 +426,7 @@ export class TaskStarts {
     const task: TaskRecord = {
       id: `t-${this.core.random().padEnd(12, '0').slice(0, 12)}`,
       projectPath,
-      title: title.slice(0, 120),
+      title: cutText(title, 120),
       ...(explicitTitle ? { titleManuallySet: true } : {}),
       ...(params.language ? { language: params.language } : {}),
       text: params.text,
@@ -429,6 +456,8 @@ export class TaskStarts {
       ending: null,
       needing: false,
       from: from ? { sessionId: from.sessionId } : null,
+      outside: from?.outside === true,
+      ...(from?.channel ? { channel: true as const } : {}),
       pinnedAt: null,
       archivedAt: null,
       unread: false,

@@ -6,6 +6,7 @@ import {
   EXTERNAL_MCP_SERVER_NAME,
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
+  isExternalStarter,
 } from '@shared/external-mcp'
 import { PRODUCT_NAME, withProductName } from '@shared/product'
 import os from 'node:os'
@@ -21,14 +22,21 @@ import { bridgeDataArg, newTerminalKey, writeConnectFile } from '../marketplace/
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { type CliSessionEvent, cliAgentsCommand } from '../cli-agents'
+import { resolveCliAgentsSettings, type CliAgentsCommand } from '@shared/cli-agents'
+import type { AgentId } from '@shared/thread'
+import { pluginOfCaller } from '@shared/plugin-caller'
 
 export class HostExternalMcp {
   /** The connect file's key, which a terminal's bridge brings; new at each start of the service. */
   private _terminalKey: string | null = null
   /** 外部 MCP 本地 HTTP 端点的独立 Bearer Token 内存缓存。 */
-  private externalMcpToken: string | null = null
+  externalMcpToken: string | null = null
   /** 串行追踪最新一次外部 MCP 配置同步，确保状态查询总能读到落稳结果。 */
   private externalMcpSyncChain: Promise<void> = Promise.resolve()
+
+  /** Active event-driven listeners for local `kettu agents wait` requests. */
+  readonly cliSessionListeners = new Set<(event: CliSessionEvent) => void>()
   /** The bridge program, once it is found where main said; null without one. */
   private _mcpBridge: string | null = null
   /** The daemon's `kettu`, which its entries in agents' files run in place of the bridge. */
@@ -37,7 +45,10 @@ export class HostExternalMcp {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'browser' | 'service' | 'surfaces'>,
+    private readonly parts: Pick<
+      HostParts,
+      'browser' | 'computer' | 'service' | 'ssh' | 'surfaces'
+    >,
   ) {}
 
   get terminalKey(): string | null {
@@ -59,6 +70,22 @@ export class HostExternalMcp {
       port: this.parts.service.artifactService.listeningPort,
       externalPort: this.parts.service.artifactService.externalListeningPort,
     })
+  }
+
+  emitCliSessionEvent(event: CliSessionEvent): void {
+    for (const listener of [...this.cliSessionListeners]) {
+      try {
+        listener(event)
+      } catch {
+        // Keep session broadcasts resilient to listener errors.
+      }
+    }
+  }
+
+  syncCliAgents(): void {
+    this.parts.service.artifactService.configureCliAgents(
+      resolveCliAgentsSettings(this.core.settings.cli?.agents),
+    )
   }
 
   /** 将 `mcp.kettu.external` 设置同步到 `ArtifactService`（必要时生成 0600 令牌并启停独立 HTTP 服务）。 */
@@ -99,6 +126,13 @@ export class HostExternalMcp {
     this.options.send({ type: 'host:external-mcp-status', requestId, status })
   }
 
+  /** The agent a tool's caller stands for: a caller without a session, the user's default one. */
+  callerAgent(callerId: string): AgentId | null {
+    return isExternalStarter(callerId) || pluginOfCaller(callerId) !== null
+      ? (this.core.settings.defaultAgent ?? 'claude-code')
+      : this.core.sessions.sessionAgent(callerId)
+  }
+
   /** 将外部 MCP 客户端传入的工作目录解析为最深匹配的已注册项目与规范目录。 */
   resolveExternalMcpContext(rawDir: string | null): { project: string; folder: string } {
     const trimmed = rawDir?.trim() ?? ''
@@ -115,8 +149,11 @@ export class HostExternalMcp {
     return { project: project ?? '', folder }
   }
 
-  /** 外部 MCP 连接断开时回收该连接占用的设备租约、终端与浏览器标签，防止资源泄漏。 */
+  /** 外部 MCP 连接断开或插件停用时回收其占用的设备租约、终端、浏览器标签、桌面操控与 SSH 连接，防止资源泄漏。 */
   async releaseExternalMcpResources(connId: string): Promise<void> {
+    this.parts.ssh.sshTools.cleanupSession(connId)
+    this.parts.computer.computer?.forget(connId)
+    this.parts.computer.computerRouter.forget(connId)
     const tasks: Promise<unknown>[] = []
     tasks.push(
       this.parts.surfaces
@@ -163,7 +200,7 @@ export class HostExternalMcp {
         .catch(() => {}),
     )
     this.parts.browser.browserRoutes.removeSessions([connId])
-    if (this.parts.browser.usesBrowser(connId)) {
+    if (this.parts.browser.usesBrowser(connId) || pluginOfCaller(connId) !== null) {
       this.parts.browser.browserTurnEnded(connId)
       this.parts.browser.forgetBrowser(connId)
       if (this.options.hasMainBrowser === true) {
@@ -208,16 +245,11 @@ export class HostExternalMcp {
     } else if (this.externalMcpToken === null) {
       this.externalMcpToken = await readExternalMcpToken(this.options.userDataPath)
     }
-    if (this._mcpCommand === null && this._mcpBridge === null) {
+    if (this.mcpCommand === null && this.mcpBridge === null) {
       await this.findBridge(this.options.mcpBridgePath ?? null)
     }
-    const command = this._mcpCommand ?? this._mcpBridge
-    const dataArg = bridgeDataArg(
-      this.options.platform ?? process.platform,
-      this.options.homeDir ?? os.homedir(),
-      process.env,
-      this.options.userDataPath,
-    )
+    const command = this.mcpCommand ?? this.mcpBridge
+    const dataArg = this.bridgeData()
     const bridgeArgs = [
       'mcp',
       'connect',
@@ -237,6 +269,29 @@ export class HostExternalMcp {
       toolCount: this.parts.service.artifactService.externalTools().length,
       activeConnections: this.parts.service.artifactService.externalActiveConnections,
     }
+  }
+
+  /** The data folder a copied command names, or null where it finds this host's by itself. */
+  private bridgeData(): string | null {
+    return bridgeDataArg(
+      this.options.platform ?? process.platform,
+      this.options.homeDir ?? os.homedir(),
+      process.env,
+      this.options.userDataPath,
+    )
+  }
+
+  /** What runs `kettu agents` on this computer, for the switch that turns it on. */
+  private async cliCommand(): Promise<CliAgentsCommand | null> {
+    if (this.mcpCommand === null && this.mcpBridge === null) {
+      await this.findBridge(this.options.mcpBridgePath ?? null)
+    }
+    return cliAgentsCommand({
+      daemonCommand: this.mcpCommand,
+      bridge: this.mcpBridge,
+      appImage: this.options.appImagePath ?? null,
+      dataArg: this.bridgeData(),
+    })
   }
 
   /** The connect file a terminal's bridge reads: this start's port and a fresh key. */
@@ -274,7 +329,7 @@ export class HostExternalMcp {
   }
 
   /** For Settings › MCP servers, in the interface's words: Kettu's own server and where each agent keeps its own. */
-  private async mcpStatus(): Promise<McpStatus> {
+  async mcpStatus(): Promise<McpStatus> {
     const service = this.parts.service.artifactService
     return {
       servers: [
@@ -291,6 +346,7 @@ export class HostExternalMcp {
       ],
       places: await this.core.agents.mcpPlaces(),
       external: await this.externalMcpStatus(),
+      cli: await this.cliCommand(),
     }
   }
 

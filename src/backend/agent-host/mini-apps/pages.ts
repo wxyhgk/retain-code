@@ -161,6 +161,7 @@ export class AppPages {
     if (!address) throw new HostError('unavailable', t('appRun.down'))
     const target = backend ? `${backendPath(parsed.path)}${parsed.search}` : url
     const authority = authorityOf(address)
+    // eslint-disable-next-line kettu/one-way-out -- the app's own server on this computer.
     const socket = new WebSocket(`ws://${authority}${target}`, protocols, {
       origin: `http://${authority}`,
       followRedirects: false,
@@ -405,6 +406,7 @@ export class AppPages {
   ): Promise<AppResponse> {
     const bytes = body === undefined ? null : Buffer.from(body, 'base64')
     return new Promise((resolve) => {
+      // eslint-disable-next-line kettu/one-way-out -- the app's own server on this computer.
       const request = http.request({
         host: address.host,
         port: address.port,

@@ -30,17 +30,42 @@ const FORBIDDEN_TEST_PREFIXES = [
 // otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
 const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/frontend/renderer/src/app/host-sessions.test.ts',
+  'src/frontend/renderer/src/features/board/use-task-log.test.ts',
+  'src/frontend/renderer/src/features/files/use-preview-chat-resize.test.ts',
+  'src/frontend/renderer/src/features/git/use-git-data.test.ts',
   'src/frontend/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/frontend/renderer/src/features/requests/use-model-requests.test.ts',
+  // The one stored copy of an unsent message: cleared wrongly, what the user wrote is lost.
+  'src/frontend/renderer/src/features/session/composer/draft-send.test.ts',
+  'src/frontend/renderer/src/features/session/composer/image-work.test.ts',
+  'src/frontend/renderer/src/features/session/composer/use-pick.test.ts',
+  'src/frontend/renderer/src/features/session/composer/use-prompt-stash.test.ts',
+  'src/frontend/renderer/src/features/session/link-open.test.ts',
+  'src/frontend/renderer/src/features/session/markdown/diff-pool.test.ts',
+  'src/frontend/renderer/src/features/session/markdown/mermaid-render.test.ts',
+  'src/frontend/renderer/src/features/settings/providers/providers-section.test.ts',
+  'src/frontend/renderer/src/features/sidebar/use-import-sessions.test.ts',
+  'src/frontend/renderer/src/features/usage/plan-limits.test.ts',
   'src/frontend/renderer/src/lib/host.test.ts',
   'src/frontend/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/frontend/renderer/src/lib/protected-surface-core.test.ts',
   'src/frontend/renderer/src/stores/artifacts-isolation.test.ts',
   'src/frontend/renderer/src/stores/media-grants.test.ts',
+  'src/frontend/renderer/src/stores/routines-isolation.test.ts',
   'src/frontend/renderer/src/stores/store-sync.test.ts',
+  'src/frontend/renderer/src/stores/usage-isolation.test.ts',
   'src/frontend/renderer/src/stores/web-previews.test.ts',
+  // What the grid holds as the workbook that is saved: a cell missed here is lost from the file.
+  'src/frontend/renderer/src/viewers/sheet/univer-data.test.ts',
   'src/backend/agent-host/harnesses/sign-in-refresh.test.ts',
-  'src/backend/agent-host/vendor-usage/stored-sign-in.test.ts',
+  'src/backend/agent-host/model-requests/acp-messages.test.ts',
+  'src/backend/agent-host/model-requests/antigravity.test.ts',
   'src/backend/agent-host/model-requests/pages.test.ts',
+  'src/backend/agent-host/vendor-usage/kilo.test.ts',
+  'src/backend/agent-host/vendor-usage/qoder.test.ts',
+  'src/backend/agent-host/vendor-usage/stored-sign-in.test.ts',
+  // These rules guard against crashes that only show at runtime.
+  'tools/lint/eslint-plugin.test.mjs',
 ])
 
 // Only `src/backend/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
@@ -48,6 +73,10 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 const ALLOWED_INTEGRATION_GLOBS = new Set(['src/backend/agent-host/integration/**/*.test.ts'])
 
 const REACT_DOM_IMPORT_RE = /\bfrom\s+['"]react-dom(?:\/[^'"]+)?['"]/
+const TESTING_LIBRARY_IMPORT_RE = /\bfrom\s+['"]@testing-library\//
+// The render smoke tests: they mount every view to prove it opens, and assert nothing it shows.
+const RENDER_SMOKE_DIR = 'src/frontend/renderer/src/smoke/'
+const RENDER_SMOKE_FILE_RE = /\.render\.test\.tsx$/
 const RENDERER_LOCALE_IMPORT_RE = /\bfrom\s+['"]@shared\/locales\//
 const SOURCE_CSS_TSX_READ_RE = /\breadFile(?:Sync)?\([^)\n]*['"`][^'"`\n]*\.(?:tsx|css)['"`]/
 const START_TEST_HOST_RE = /\bstartTestHost\s*\(/
@@ -145,8 +174,13 @@ for (const rel of files) {
 
   const text = readFileSync(join(ROOT, rel), 'utf8')
 
-  // 4. Disallow React DOM rendering tests and renderer locale copy assertions.
-  if (REACT_DOM_IMPORT_RE.test(text)) {
+  // 4. Disallow React DOM rendering tests and renderer locale copy assertions, except the render
+  // smoke tests, which live in their own folder and only check that each view mounts.
+  const renderSmoke = rel.startsWith(RENDER_SMOKE_DIR) && RENDER_SMOKE_FILE_RE.test(rel)
+  if (RENDER_SMOKE_FILE_RE.test(rel) && !renderSmoke) {
+    errors.push(`${rel}: render smoke tests belong in ${RENDER_SMOKE_DIR}`)
+  }
+  if (REACT_DOM_IMPORT_RE.test(text) || (!renderSmoke && TESTING_LIBRARY_IMPORT_RE.test(text))) {
     errors.push(`${rel}: React DOM rendering tests are disallowed by AGENTS.md`)
   }
   if (rel.startsWith('src/frontend/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {

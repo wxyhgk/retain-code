@@ -11,6 +11,10 @@ import {
   maxGrantLevel,
   minGrantLevel,
   scopeOfLevel,
+  requestedModeGrantLevel,
+  effectiveBotRequestLevel,
+  grantLevelRank,
+  resolveBotHandoffWorkspaceLevel,
 } from '@shared/bot-grants'
 import {
   type Bot,
@@ -24,63 +28,31 @@ import {
   type BotRequestSource,
   botTaskIdOf,
   type BotTemporaryGrant,
-  type BotWorkVisibility,
   isBotWorkVisibility,
+  DEFAULT_BOT_CHAT_LEVEL,
 } from '@shared/bots'
-import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../../errors'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { cleanText, makeId } from './helpers'
 import type { BotParts } from './parts'
-
-export interface DispatchParams {
-  botId: string
-  targetHostId: string | null
-  projectPath: string
-  title: string
-  prompt: string
-  agentId?: AgentId
-  model?: string | null
-  effort?: string | null
-  mode?: string
-  serviceTier?: string
-  /** Optional explicit role reference to apply to the dispatched Bot work session. */
-  role?: string | null
-  /** A lower level than the grant and entry allow, asked for by the caller. */
-  level?: BotGrantLevel
-  /** Level the user allowed for this one target from a "Just this once" card. */
-  once?: BotGrantLevel
-  worktree?: boolean
-  /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
-  repositories?: string[]
-  /** Placement/visibility override for this work session (`bot_private` or `project`). */
-  visibility?: BotWorkVisibility
-  dedupKey?: string | null
-  source?: BotRequestSource
-  /** Runs in the Bot's own folder on its home computer instead of a granted target. */
-  workspace?: true
-  /**
-   * The Bot work session in the Bot's own folder this work comes from: it runs no wider than that
-   * session and its outcome goes back to it instead of the main chat.
-   */
-  parentSessionId?: string
-  /** An earlier request of this Bot that this work redoes; its task's latest attempt becomes superseded. */
-  retryOf?: string
-  /** Earlier work of this Bot that must be done before this work starts. */
-  after?: string
-}
+import type { BotManagerDeps, DispatchParams } from '../manager-deps'
+import { cleanText, makeId } from '../chat-text'
+import type { PortErrorCode } from '@shared/port-rpc'
+import { checkWorktreeBase } from '../../worktrees/names'
+import { validateTargetWorktreeRepositories } from '../../worktrees/task-folder'
+import { t } from '../../i18n'
+import { couldStillStart } from '../replaced-work'
 
 export class BotDispatch {
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'hostName' | 'platform' | 'sessions'>,
+    private readonly deps: Pick<BotManagerDeps, 'hostName' | 'log' | 'platform' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
       | 'chatTitles'
       | 'deliveries'
       | 'dependencies'
+      | 'folderReports'
       | 'grants'
       | 'handoffState'
       | 'handoffs'
@@ -91,10 +63,13 @@ export class BotDispatch {
       | 'records'
       | 'reports'
       | 'resumes'
+      | 'stops'
       | 'targetAccess'
       | 'targets'
+      | 'targetsUnit'
       | 'views'
       | 'waits'
+      | 'workLevels'
       | 'workState'
     >,
   ) {}
@@ -115,7 +90,10 @@ export class BotDispatch {
       | { kind: 'granted'; level: BotGrantLevel; once: boolean }
       | { kind: 'not_granted'; message: string; waiting: boolean }
     >,
-  ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+  ): Promise<
+    | { ok: true; request: BotRequest }
+    | { ok: false; hostName: string; error: string; code?: PortErrorCode }
+  > {
     await this.parts.lifecycle.load()
     const useWorkspace =
       params.workspace === true ||
@@ -137,11 +115,13 @@ export class BotDispatch {
           }),
         }
       } catch (error) {
-        if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+        if (error instanceof HostError) {
+          return { ok: false, hostName, error: error.message, code: error.code }
+        }
         throw error
       }
     }
-    const checked = await this.parts.targets.checkDispatchTarget({
+    const checked = await this.parts.targetsUnit.checkDispatchTarget({
       botId: params.botId,
       sessionId,
       targetHostId: params.targetHostId,
@@ -160,7 +140,7 @@ export class BotDispatch {
       }
       let folder: { path: string; name: string } | undefined
       if (code === 'project_unregistered') {
-        const found = await this.parts.targetAccess.checkFolder({
+        const found = await this.parts.targetsUnit.checkFolder({
           hostId: params.targetHostId,
           path: params.projectPath,
         })
@@ -186,7 +166,9 @@ export class BotDispatch {
     try {
       return { ok: true, request: await this.dispatch({ ...params, ...(once ? { once } : {}) }) }
     } catch (error) {
-      if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+      if (error instanceof HostError) {
+        return { ok: false, hostName, error: error.message, code: error.code }
+      }
       throw error
     }
   }
@@ -198,6 +180,8 @@ export class BotDispatch {
    */
   async dispatch(params: DispatchParams): Promise<BotRequest> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall([params.retryOf, params.after])
+    if (params.parentSessionId) await this.parts.queries.recallWorkOf(params.parentSessionId)
     const bot = this.core.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     if (bot.paused) {
@@ -215,7 +199,12 @@ export class BotDispatch {
         ? this.parts.dependencies.awaitedRequest(bot.id, params.after)
         : null
     this.parts.dependencies.assertNoDependencyCycle(retried, before)
+    if (retried) this.parts.dependencies.assertRetryable(retried)
 
+    const quiet = params.report === false ? { reportPolicy: 'on_error' as const } : {}
+    if (params.report === false) {
+      params = { ...params, source: { ...(params.source ?? { kind: 'main' }), ...quiet } }
+    }
     const parent =
       params.parentSessionId !== undefined
         ? this.parts.levels.folderRequestOf(params.parentSessionId, bot.id)
@@ -225,6 +214,17 @@ export class BotDispatch {
         'forbidden',
         "Only work in the Bot's own folder may start work in a project.",
       )
+    }
+    if (
+      !parent &&
+      params.source?.sessionId &&
+      this.parts.levels.outsideChatOf(bot, params.source.sessionId)
+    ) {
+      const { source: asked } = params
+      params = {
+        ...params,
+        source: { ...asked, ...this.parts.queries.askerOfTurn(params.source.sessionId) },
+      }
     }
     // Work from the Bot's own folder keeps its entry but carries none of its reply routing.
     const source: BotRequestSource | undefined = parent
@@ -241,6 +241,10 @@ export class BotDispatch {
           ...(parent.source.handoffId ? { handoffId: parent.source.handoffId } : {}),
           ...(parent.source.routineId ? { routineId: parent.source.routineId } : {}),
           ...(parent.source.runId ? { runId: parent.source.runId } : {}),
+          ...(this.parts.queries.narrowTurn(params.parentSessionId)
+            ? this.parts.queries.askerOfTurn(params.parentSessionId!)
+            : this.parts.queries.askerOf(parent)),
+          ...quiet,
         }
       : params.source
     const fromMain = !parent && (!source || source.kind === 'main')
@@ -256,8 +260,8 @@ export class BotDispatch {
           !BOT_TERMINAL_STATUSES.has(existing.status)
         ) {
           if (fromMainChat) {
-            const linked = this.parts.handoffState.attachRequestIdToActiveHandoff(
-              bot.id,
+            const linked = this.parts.queue.attachToHandoff(
+              this.parts.handoffState.mainTurnOf(bot, source),
               existing.id,
             )
             if (linked) {
@@ -283,8 +287,11 @@ export class BotDispatch {
       return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before, parent)
     }
     const targetHostId = params.targetHostId ?? null
-    const requestedPaths = await this.parts.targets.targetPaths(targetHostId, params.projectPath)
-    const allTargets = await this.parts.targets.discoverAllTargets()
+    const requestedPaths = await this.parts.targetsUnit.targetPaths(
+      targetHostId,
+      params.projectPath,
+    )
+    const allTargets = await this.parts.targetsUnit.discoverAllTargets()
     const freshBot = this.core.bots.get(bot.id) ?? bot
     const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
     const temporary = [
@@ -302,7 +309,7 @@ export class BotDispatch {
           ]
         : []),
     ]
-    const authorized = await this.parts.targets.authorizeTarget(
+    const authorized = await this.parts.targetsUnit.authorizeTarget(
       freshBot,
       targetHostId,
       params.projectPath,
@@ -311,39 +318,65 @@ export class BotDispatch {
     )
     if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
     const isExtraFolder = authorized.source === 'extra_folder'
-    const folderAccess: BotFolderAccess | undefined = isExtraFolder
-      ? (authorized.folderAccess ?? 'read')
-      : undefined
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
     const targetPlatform: Platform = hostInfo.platform
     let projectPath = authorized.project.path
     if (isExtraFolder && targetHostId === null) {
-      projectPath = await this.parts.targetAccess.assertLocalExtraFolderSafeAtDispatch(projectPath)
+      projectPath = await this.parts.targetAccess.assertLocalExtraFolderSafeAtDispatch(
+        projectPath,
+        this.parts.targetsUnit.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
+      )
     }
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
     const model = this.modelFor(bot, agentId, params.model)
     const effort = this.effortFor(bot, agentId, params.effort)
-    const granted =
-      grantLevelForTarget(
-        freshBot.grants,
-        temporary,
-        { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
-        targetPlatform,
-      ) ?? 'read'
-    const entry = this.parts.handoffs.entryOf(freshBot, source, fromMainChat)
+    const rawGranted = grantLevelForTarget(
+      freshBot.grants,
+      temporary,
+      {
+        hostId: targetHostId,
+        path: authorized.project.path,
+        source: authorized.source,
+        ...(authorized.inheritedProjectPath
+          ? { inheritedProjectPath: authorized.inheritedProjectPath }
+          : {}),
+      },
+      targetPlatform,
+    )
+    const granted = rawGranted ?? 'read'
+    const authorizedRoots =
+      isExtraFolder && targetHostId !== null
+        ? this.parts.targetsUnit.remoteAuthorizedRootsForTarget(
+            freshBot,
+            targetHostId,
+            authorized,
+            rawGranted,
+            temporary,
+          )
+        : undefined
+    const folderAccess: BotFolderAccess | undefined = isExtraFolder
+      ? authorized.inheritedProjectPath
+        ? granted === 'read'
+          ? 'read'
+          : 'write'
+        : (authorized.folderAccess ?? (granted === 'read' ? 'read' : 'write'))
+      : undefined
+    const entry = this.parts.handoffs.entryOf(freshBot, source, fromMainChat, parent)
     const callerLevel = this.parts.levels.ownerCallerLevel(entry, source, parent, callerSessionId)
     const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
-    // Narrow explicitly read-only mode requests to read-only level so Kettu enforces read scope
-    // and avoids forcing worktree isolation or writer serialization.
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(params.mode) ? 'read' : null
+    // Narrow explicit mode requests (e.g. auto, accept-edits, workspace-write, default, plan,
+    // read-only) so BotRequest.level, receipts, worktree isolation, and writer serialization stay
+    // consistent with the session's actual permission policy.
+    const modeLevel = requestedModeGrantLevel(agentId, params.mode)
     const level = minGrantLevel(
       effectiveGrant,
       entryCeiling(entry),
       params.level,
       modeLevel,
-      parent ? (parent.level ?? grantLevelOfScope(parent.scope.level)) : null,
+      parent ? effectiveBotRequestLevel(parent) : null,
+      this.parts.queries.narrowTurn(source?.sessionId),
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
@@ -355,6 +388,7 @@ export class BotDispatch {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
+        { reason: 'daily_limit' },
       )
     }
     if (targetHostId === null) {
@@ -368,13 +402,22 @@ export class BotDispatch {
       )
     }
 
-    // Only the owner's personal conversation may narrow its session further with an explicit mode.
-    const requestedMode =
-      fromMain &&
+    // Only the owner's personal conversation or a trusted handoff chain may narrow its session
+    // further with an explicit mode (never recording a mode wider than the resolved level).
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const isTrustedHandoffChild =
+      entry.kind === 'handoff' &&
       !this.parts.levels.outsideChatOf(freshBot, source?.sessionId) &&
-      typeof params.mode === 'string' &&
-      params.mode.trim() !== ''
-        ? params.mode.trim()
+      (!parent || !this.parts.queue.isRequestFromOutside(parent))
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
+    const requestedMode =
+      ((fromMain && !this.parts.levels.outsideChatOf(freshBot, source?.sessionId)) ||
+        (isTrustedHandoffChild && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -382,6 +425,28 @@ export class BotDispatch {
         : null
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
+    const requestedBaseBranch =
+      typeof params.baseBranch === 'string' && params.baseBranch.trim() !== ''
+        ? checkWorktreeBase(params.baseBranch.trim(), 'baseBranch')
+        : undefined
+    const isolates = botWorktreeForLevel(level, { extraFolder: isExtraFolder })
+    const currentBranch =
+      isolates &&
+      params.currentBranch === true &&
+      authorized.source === 'project' &&
+      authorized.project.botsOnCurrentBranch === true
+    const useWorktree = isolates && !currentBranch
+    if (useWorktree && !isExtraFolder && authorized.source === 'project') {
+      const repoCheck = validateTargetWorktreeRepositories({
+        project: authorized.project,
+        platform: targetPlatform,
+        requested: params.repositories,
+        baseMessage: t('worktree.tooManyRepos'),
+      })
+      if (!repoCheck.ok) {
+        throw invalidParams(repoCheck.message)
+      }
+    }
 
     // Re-evaluate `after` and check for cycles after all earlier awaits, right before registering
     // or superseding so concurrent dispatches cannot slip a cycle in across async boundaries.
@@ -389,29 +454,39 @@ export class BotDispatch {
       before = this.parts.dependencies.awaitedRequest(bot.id, params.after)
     }
     this.parts.dependencies.assertNoDependencyCycle(retried, before)
+    if (retried) this.parts.dependencies.assertRetryable(retried)
 
     // Work that would wait in line is not taken once the line is full.
     const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
-    const writesInPlace = isExtraFolder && level !== 'read'
+    const writesInPlace = currentBranch || (isExtraFolder && level !== 'read')
     const writerAhead = offline
       ? null
-      : this.parts.queue.writerAhead({ targetHostId, projectPath, targetPlatform, level, scope })
-    if (before || writerAhead || (!offline && !this.parts.queue.hasConcurrencySlot(bot))) {
-      this.parts.queue.assertQueueRoom(bot)
-    }
-
-    const activeSlot = fromMainChat ? this.parts.reports.activeMainTurn(bot.id) : null
+      : this.parts.queue.writerAhead({
+          agentId,
+          targetHostId,
+          projectPath,
+          targetPlatform,
+          level,
+          scope,
+          requestedMode,
+          ...(writesInPlace ? { inPlace: true as const } : {}),
+        })
+    const activeSlot = fromMainChat ? this.parts.handoffState.mainTurnOf(bot, source) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') ||
       this.parts.handoffState.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.parts.handoffState.handoffTrailForRequest(activeSlot, parent)
+    const madeAt = this.core.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
       title,
       prompt,
       source: source ?? { kind: 'main' },
+      ...this.parts.queries.channelMark(
+        source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null),
+      ),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -421,6 +496,7 @@ export class BotDispatch {
       projectPath,
       projectName,
       ...(isExtraFolder ? { extraFolder: true, folderAccess } : {}),
+      ...(authorizedRoots ? { authorizedRoots } : {}),
       agentId,
       model,
       ...(effort ? { effort } : {}),
@@ -433,19 +509,21 @@ export class BotDispatch {
       visibility: isBotWorkVisibility(params.visibility)
         ? params.visibility
         : botDefaultWorkVisibility(bot),
-      worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
+      worktree: useWorktree,
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
         : {}),
+      ...(requestedBaseBranch !== undefined ? { baseBranch: requestedBaseBranch } : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
+      ...(currentBranch ? { currentBranch: true as const } : {}),
       branch: null,
       sessionId: null,
       status: 'received',
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -458,7 +536,10 @@ export class BotDispatch {
     const titledBot = titleSync.bot
     this.parts.targets.syncRemoteEventsNeeded()
     const linkedHandoff = fromMainChat
-      ? this.parts.handoffState.attachRequestIdToActiveHandoff(titledBot.id, request.id)
+      ? this.parts.queue.attachToHandoff(
+          this.parts.handoffState.mainTurnOf(titledBot, source),
+          request.id,
+        )
       : null
 
     // Work that comes after other work waits for it first, wherever it runs.
@@ -524,7 +605,8 @@ export class BotDispatch {
 
   /**
    * Makes `next` the latest attempt of the task `retried` belongs to: the attempt that was latest
-   * is marked superseded by it, so only `next` counts as the result.
+   * is marked superseded by it, so only `next` counts as the result. One that has not started is
+   * cancelled in the same step, so nothing can start it in between.
    */
   private supersede(retried: BotRequest, next: BotRequest): void {
     const taskId = botTaskIdOf(retried)
@@ -541,6 +623,10 @@ export class BotDispatch {
       this.parts.workState.forgetTurns(earlier.id)
       this.parts.resumes.releaseStartupAutoResumeSlot(earlier.id)
       this.parts.reports.dropPendingReport(earlier.botId, earlier.id)
+      if (!BOT_TERMINAL_STATUSES.has(earlier.status)) {
+        this.cancelReplaced(earlier, next)
+        continue
+      }
       this.parts.views.emitRequest(earlier)
       this.parts.queries.refreshReleaseForRequest(this.core.bots.get(earlier.botId), earlier)
       // Cancel any scheduled plan-limit auto-continuation on the replaced work session so an
@@ -560,6 +646,38 @@ export class BotDispatch {
             .catch(() => {})
         }
       }
+    }
+  }
+
+  private cancelReplaced(earlier: BotRequest, next: BotRequest): void {
+    // Whoever waits for the replaced work now waits for `next`, and hears nothing of the switch.
+    this.parts.folderReports.folderReported.add(earlier.id)
+    for (const handoff of this.parts.handoffState.handoffs.values()) {
+      if (handoff.requestIds.includes(earlier.id)) handoff.requestIds.push(next.id)
+    }
+    // Its status changes before the first await in there.
+    void this.parts.stops
+      .cancelRequestInternal(earlier.id, new Set())
+      .then(() => this.parts.handoffState.persistHandoffs())
+      .catch((error: unknown) => {
+        this.deps.log('warn', `Could not clear replaced Bot work ${earlier.id}: ${String(error)}`)
+      })
+  }
+
+  /** Cancels work an earlier version left in line after it was replaced. */
+  cancelReplacedAtStart(): void {
+    const now = this.core.now()
+    for (const request of this.core.requests.values()) {
+      if (!couldStillStart(request)) continue
+      request.status = 'cancelled'
+      request.endedAt = now
+      request.updatedAt = now
+      this.parts.queue.clearWait(request)
+      delete request.queuedSince
+      delete request.queueAt
+      delete request.waitingSince
+      const bot = this.core.bots.get(request.botId)
+      if (bot) this.parts.deliveries.syncMainDispatchCard(bot, request)
     }
   }
 
@@ -598,6 +716,7 @@ export class BotDispatch {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
+        { reason: 'daily_limit' },
       )
     }
     const agentId = params.agentId ?? bot.agentId
@@ -613,23 +732,55 @@ export class BotDispatch {
     const entry = this.parts.handoffs.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
     // 外部渠道与 Webhook 按用户配置的入口上限运行（若源自外部群聊对话，则同时不高于该对话自身级别）；
-    // 主对话与交接入口按目标 Bot 主对话/配置级别运行，不再硬编码截断为 BOT_WORKSPACE_LEVEL，
-    // 最终仍通过 minGrantLevel 严格受限于发起方 ceiling 与显式 params.level。
+    // handoff_to_bot 在主人/定时任务受信任链路下不锁死在目标 Bot 旧主对话模式，按
+    // min(callerLevel, targetBase) 计算（未显式固定 bot.chatLevel 时取最高授权与配置级别较大值），
+    // 并严格向下收窄可选 mode；主对话派发仍按目标对话实时/配置级别运行。
     const targetChatSessionId = fromMain
       ? (params.source?.sessionId ?? bot.mainSessionId)
       : (botDefaultChat(bot)?.sessionId ?? bot.mainSessionId)
-    const baseLevel =
-      entry.kind === 'external'
-        ? outsideChat
-          ? minGrantLevel(ceiling, this.parts.levels.workspaceBaseLevel(bot, outsideChat.sessionId))
-          : ceiling
-        : this.parts.levels.workspaceBaseLevel(bot, targetChatSessionId)
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(params.mode) ? 'read' : null
-    const level = minGrantLevel(baseLevel, ceiling, params.level, modeLevel)
-    // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const isDirectHandoff = entry.kind === 'handoff' && params.source?.kind === 'handoff'
+    const turnLevel = this.parts.queries.narrowTurn(
+      params.parentSessionId ?? params.source?.sessionId,
+    )
+    const parentLevel = parent
+      ? minGrantLevel(effectiveBotRequestLevel(parent), turnLevel)
+      : turnLevel
+    const modeLevel = requestedModeGrantLevel(agentId, params.mode)
+    const level = isDirectHandoff
+      ? resolveBotHandoffWorkspaceLevel({
+          callerLevel: ceiling,
+          targetChatLevel: bot.chatLevel,
+          targetConfiguredLevel:
+            this.parts.levels.inheritedAgentStartLevel(bot, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+          targetGrants: bot.grants,
+          targetAgentId: agentId,
+          levelCap: parentLevel ? minGrantLevel(parentLevel, params.level) : params.level,
+          requestedMode: params.mode,
+        })
+      : minGrantLevel(
+          entry.kind === 'external'
+            ? outsideChat
+              ? minGrantLevel(
+                  ceiling,
+                  this.parts.levels.workspaceBaseLevel(bot, outsideChat.sessionId),
+                )
+              : ceiling
+            : this.parts.levels.workspaceBaseLevel(bot, targetChatSessionId),
+          ceiling,
+          params.level,
+          modeLevel,
+          parentLevel,
+        )
+    // 仅个人主对话与受信任交接允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
     const requestedMode =
-      fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
-        ? params.mode.trim()
+      ((fromMain && !outsideChat) || (isDirectHandoff && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -644,9 +795,8 @@ export class BotDispatch {
         ? this.parts.dependencies.awaitedRequest(bot.id, params.after)
         : before
     this.parts.dependencies.assertNoDependencyCycle(retried, resolvedBefore)
-    if (resolvedBefore || !this.parts.queue.hasConcurrencySlot(bot))
-      this.parts.queue.assertQueueRoom(bot)
-    const activeSlot = fromMainChat ? this.parts.reports.activeMainTurn(bot.id) : null
+    if (retried) this.parts.dependencies.assertRetryable(retried)
+    const activeSlot = fromMainChat ? this.parts.handoffState.mainTurnOf(bot, params.source) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
     // A job handed over through the tools carries its own hand-off's chain.
@@ -654,15 +804,19 @@ export class BotDispatch {
     const trail: Pick<BotRequest, 'handoffChain' | 'handoffOrigin'> = served
       ? {
           handoffChain: [...served.chain],
-          ...(served.origin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+          ...(served.origin === 'owner' ? {} : { handoffOrigin: served.origin }),
         }
       : this.parts.handoffState.handoffTrailForRequest(activeSlot, undefined)
+    const madeAt = this.core.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
       title,
       prompt,
       source: params.source ?? { kind: 'main' },
+      ...this.parts.queries.channelMark(
+        params.source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null),
+      ),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -688,8 +842,8 @@ export class BotDispatch {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -706,7 +860,10 @@ export class BotDispatch {
     const linkedHandoff =
       linkedWorkHandoff ??
       (fromMainChat
-        ? this.parts.handoffState.attachRequestIdToActiveHandoff(titledBot.id, request.id)
+        ? this.parts.queue.attachToHandoff(
+            this.parts.handoffState.mainTurnOf(titledBot, params.source),
+            request.id,
+          )
         : null)
     if (resolvedBefore) {
       await this.parts.dependencies.queueBehind(titledBot, request, resolvedBefore, linkedHandoff)
@@ -756,6 +913,7 @@ export class BotDispatch {
               hostId: request.targetHostId,
               projectMode: 'selected_projects' as const,
               projectPaths: [request.projectPath],
+              ...(request.extraFolder ? { folderPaths: [request.projectPath] } : {}),
               level: request.level ?? 'read',
             },
           ]
@@ -767,16 +925,28 @@ export class BotDispatch {
   capRequestLevel(
     bot: Bot,
     request: BotRequest,
-    target: { host: BotHostTarget; project: { path: string }; source: BotGrantTarget['source'] },
+    target: {
+      host: BotHostTarget
+      project: { path: string }
+      source: BotGrantTarget['source']
+      inheritedProjectPath?: string
+    },
     temporary: readonly BotTemporaryGrant[],
-  ): void {
-    const granted =
-      grantLevelForTarget(
-        bot.grants,
-        temporary,
-        { hostId: request.targetHostId, path: target.project.path, source: target.source },
-        target.host.platform,
-      ) ?? 'read'
+  ): BotGrantLevel | null {
+    const rawGranted = grantLevelForTarget(
+      bot.grants,
+      temporary,
+      {
+        hostId: request.targetHostId,
+        path: target.project.path,
+        source: target.source,
+        ...(target.inheritedProjectPath
+          ? { inheritedProjectPath: target.inheritedProjectPath }
+          : {}),
+      },
+      target.host.platform,
+    )
+    const granted = rawGranted ?? 'read'
     let effectiveGrant = granted
     if (!request.handedOff && !this.parts.queue.isRequestFromOutside(request)) {
       const parent = request.parentRequestId
@@ -794,9 +964,7 @@ export class BotDispatch {
       )
       if (callerLevel !== null) effectiveGrant = maxGrantLevel(granted, callerLevel)
     }
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(request.requestedMode)
-      ? 'read'
-      : null
+    const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
     const level = minGrantLevel(
       request.level ?? grantLevelOfScope(request.scope.level),
       effectiveGrant,
@@ -804,9 +972,16 @@ export class BotDispatch {
     )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    request.worktree = botWorktreeForLevel(level, {
-      workspace: request.workspace,
-      extraFolder: target.source === 'extra_folder',
-    })
+    this.parts.workLevels.capToEntry(request)
+    if (request.level === 'read') {
+      delete request.inPlace
+      delete request.currentBranch
+    }
+    request.worktree =
+      botWorktreeForLevel(request.level, {
+        workspace: request.workspace,
+        extraFolder: target.source === 'extra_folder',
+      }) && !request.currentBranch
+    return rawGranted
   }
 }

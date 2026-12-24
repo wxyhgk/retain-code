@@ -213,6 +213,8 @@ export interface QueryOptions {
   includePartialMessages?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean
+  /** The level the session starts at, until its flag settings name another. */
+  effort?: string
   /** A `prompt_suggestion` after each turn, which Claude Code skips on its own in some cases. */
   promptSuggestions?: boolean
   settingSources?: SettingSource[]
@@ -311,7 +313,14 @@ export interface UserInput {
 
 export interface AssistantMessage {
   type: 'assistant'
-  message: { id: string; model?: string; content: ContentBlock[]; usage?: ApiUsage }
+  message: {
+    id: string
+    model?: string
+    content: ContentBlock[]
+    usage?: ApiUsage
+    /** `refusal` on the message Claude Code writes itself when safeguards end the turn. */
+    stop_reason?: string | null
+  }
   parent_tool_use_id: string | null
   /** A message of a subagent: its task id. */
   agent_id?: string
@@ -328,6 +337,8 @@ export interface UserMessage {
   tool_use_result?: unknown
   isSynthetic?: boolean
   isReplay?: boolean
+  /** Claude Code's own message that asks the same model again after safeguards cut its reply. */
+  refusal_retry?: boolean
   priority?: 'now' | 'next' | 'later'
   uuid?: string
   session_id: string
@@ -341,6 +352,8 @@ export interface ResultMessage {
   errors?: string[]
   stop_reason: string | null
   terminal_reason?: string
+  user_message_uuid?: string
+  user_message_uuids?: string[]
   total_cost_usd: number
   usage: ApiUsage
   modelUsage: Record<string, ModelUsage>
@@ -368,6 +381,36 @@ export interface SystemMessage {
   subtype: string
   session_id: string
   [key: string]: unknown
+}
+
+/**
+ * How far the thinking block being written has come, while its text is hidden. An estimate, not the
+ * billed output tokens. Older CLIs do not send it.
+ */
+export interface ThinkingTokensMessage extends SystemMessage {
+  subtype: 'thinking_tokens'
+  /** The running total of the current thinking block. */
+  estimated_tokens: number
+  estimated_tokens_delta: number
+  /** Not in the SDK's types, which name no subagent here; read in case one comes. */
+  agent_id?: string
+  parent_tool_use_id?: string | null
+}
+
+/** Safeguards refused a request, and another model answers it instead. */
+export interface ModelRefusalFallbackMessage extends SystemMessage {
+  subtype: 'model_refusal_fallback'
+  /** Only `retry` is sent today; the others stay for older CLIs. */
+  direction?: 'retry' | 'revert' | 'sticky'
+  /** `session`, also when absent: the session goes on with that model. `local`: one answer only. */
+  scope?: 'session' | 'local'
+  original_model: string
+  fallback_model: string
+  /** An open set, such as `cyber`; null or absent when the API named none. */
+  api_refusal_category?: string | null
+  api_refusal_explanation?: string | null
+  /** What Claude Code tells the user about it. */
+  content: string
 }
 
 export interface ToolUseSummaryMessage {

@@ -1,6 +1,7 @@
 // Session config options and modes: their mapping, the requests that set them one at a time, and
 // the model lists of Hermes, Gemini CLI and agents on `session/set_model`.
 
+import type { AcpCancelTrace, PendingPrompt } from './turns'
 import { clampConfigThoughtLevel } from '@shared/effort'
 import { methods } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
@@ -40,22 +41,30 @@ import {
   codebuddyModelSelection,
   type CodebuddyInitialModel,
   isCodebuddyModelDependentOption,
+  type CodebuddyModelSyncResult,
 } from '../codebuddy-tools'
-import type { CodebuddyModelSyncResult } from '../codebuddy-tools'
+import { nameDevinModels } from '../devin-models'
+import { applyOpenedProviderModel } from '../provider-model'
 
 export class AcpConfig {
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+
+  /** The effort options of Devin's models, by model id, as its sessions showed them. */
+  private readonly devinEfforts = new Map<string, ConfigOption>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
-  private readonly legacyModelSessions = new Set<string>()
+  readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
   /** Latest Hermes `config.yaml` model option read for this connection. */
-  private hermesConfigOption: ConfigOption | null = null
+  hermesConfigOption: ConfigOption | null = null
+
+  private hermesProviderKeys: ReadonlyMap<string, string> | undefined
   /** Per-session serialization tail for config mutations and agy access restarts. */
-  private readonly configQueues = new Map<string, Promise<void>>()
-  /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
-  private readonly promptConfigWaiters = new Map<string, Set<() => void>>()
+  readonly configQueues = new Map<string, Promise<void>>()
+
+  /** 正在执行 `session/prompt` 前置准备（配置等待、模型校验、指标基线预热）的待发送回合守卫集合（按 sessionId 索引）。 */
+  readonly pendingPrompts = new Map<string, Set<PendingPrompt>>()
 
   /**
    * CodeBuddy sessions whose reported initial model has not yet been sent back explicitly.
@@ -64,9 +73,9 @@ export class AcpConfig {
    * client explicitly sets the model; without an explicit sync, prompts fall back to the CLI's
    * default free model.
    */
-  private readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
+  readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
   /** CodeBuddy sessions whose runtime model has already been explicitly synced in this attachment. */
-  private readonly codebuddySyncedModels = new Set<string>()
+  readonly codebuddySyncedModels = new Set<string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -102,6 +111,7 @@ export class AcpConfig {
     }
     if (this.core.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.core.agy) return sanitizeAgyModelChoices(mapped)
+    if (this.core.devin) return nameDevinModels(mapped, this.devinEfforts)
     return mapped
   }
 
@@ -140,26 +150,35 @@ export class AcpConfig {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    return this.applyConfigOption(sessionId, optionId, value)
+  }
+
+  private applyConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+    fallbackConfig?: readonly ConfigOption[],
+  ): Promise<ConfigOption[]> {
     return this.serializeConfig(sessionId, async () => {
-      const grokAccess = this.parts.grok.grokAccessOf(sessionId)
+      const grokAccess = this.parts.grok.grokAccess.get(sessionId)
       if (grokAccess && !grokAccess.nativeMode) {
         if (optionId === GROK_MODE_OPTION && typeof value === 'string' && isGrokMode(value)) {
           return this.parts.grok.switchGrokMode(sessionId, grokAccess, value)
         }
-        const config = await this.requestConfig(sessionId, optionId, value)
+        const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
         grokAccess.config = withGrokMode(config, grokAccess.mode)
         return grokAccess.config
       }
-      const ompAccess = this.parts.omp.ompAccessOf(sessionId)
+      const ompAccess = this.parts.omp.ompAccess.get(sessionId)
       if (ompAccess && !ompAccess.nativeMode) {
         if (optionId === OMP_MODE_OPTION && typeof value === 'string' && isOmpMode(value)) {
           return this.parts.omp.switchOmpMode(sessionId, ompAccess, value)
         }
-        const config = await this.requestConfig(sessionId, optionId, value)
+        const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
         ompAccess.config = withOmpMode(config, ompAccess.mode, ompAccess.supportsPlan)
         return ompAccess.config
       }
-      const access = this.parts.access.agyAccessOf(sessionId)
+      const access = this.parts.access.agyAccess.get(sessionId)
       if (access) {
         await access.restarting
       }
@@ -167,12 +186,12 @@ export class AcpConfig {
         const mode =
           this.parts.access.agyMode(sessionId) ??
           currentMode(this.core.targets.get(sessionId)?.context().thread.session.config ?? [])
-        if (mode !== null && mode !== PLAN_MODE) this.parts.plans.rememberBuildMode(sessionId, mode)
+        if (mode !== null && mode !== PLAN_MODE) this.parts.plans.agyBuildModes.set(sessionId, mode)
       }
       if (access && optionId === MODE_OPTION && typeof value === 'string') {
         // Entering/leaving full access or cancelling a pending full-access switch goes via switchAccess.
         if (
-          (this.parts.access.offersFullAccess() && value === FULL_ACCESS) ||
+          (this.parts.access.fullAccess && value === FULL_ACCESS) ||
           access.full ||
           access.pending !== null
         ) {
@@ -209,17 +228,18 @@ export class AcpConfig {
       if (
         this.core.codebuddy &&
         this.codebuddyUnsyncedModels.has(sessionId) &&
-        !this.isModelOption(sessionId, optionId) &&
+        !this.isModelOption(sessionId, optionId, fallbackConfig) &&
         isCodebuddyModelDependentOption(
           optionId,
           this.core.targets.get(sessionId)?.context().thread.session.config ??
             this.sessionModelConfigs.get(sessionId) ??
+            fallbackConfig ??
             [],
         )
       ) {
         await this.syncCodebuddyModel(sessionId)
       }
-      const config = await this.requestConfig(sessionId, optionId, value)
+      const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
       if (!access) {
         const pendingSync = this.parts.context.syncAgyWindowModel(sessionId, config, true)
         if (pendingSync) await pendingSync
@@ -243,6 +263,7 @@ export class AcpConfig {
     sessionId: string,
     optionId: string,
     value: string | boolean,
+    fallbackConfig?: readonly ConfigOption[],
   ): Promise<ConfigOption[]> {
     if (
       this.core.agy &&
@@ -259,10 +280,16 @@ export class AcpConfig {
           fallbackString: true,
         })
       : value
-    const isModelSwitch = typeof wireValue === 'string' && this.isModelOption(sessionId, optionId)
+    const isModelSwitch =
+      typeof wireValue === 'string' && this.isModelOption(sessionId, optionId, fallbackConfig)
     if (isModelSwitch && this.legacyModelSessions.has(sessionId)) {
       try {
-        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(
+          sessionId,
+          optionId,
+          wireValue,
+          fallbackConfig,
+        )
         if (this.core.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
       } catch (error) {
@@ -289,7 +316,12 @@ export class AcpConfig {
         error.code === -32601
       ) {
         this.legacyModelSessions.add(sessionId)
-        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(
+          sessionId,
+          optionId,
+          wireValue,
+          fallbackConfig,
+        )
         if (this.core.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
       }
@@ -307,7 +339,7 @@ export class AcpConfig {
     }
     let mapped = this.config(response.configOptions, null)
     if (this.core.hermes) {
-      const reconciled = mergeHermesModelConfig(mapped, this.hermesConfigOption)
+      const reconciled = this.withHermesConfig(mapped)
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
@@ -351,12 +383,17 @@ export class AcpConfig {
     )
   }
 
-  private isModelOption(sessionId: string, optionId: string): boolean {
+  private isModelOption(
+    sessionId: string,
+    optionId: string,
+    fallbackConfig?: readonly ConfigOption[],
+  ): boolean {
     if (optionId === 'model') return true
     if (this.codebuddyUnsyncedModels.get(sessionId)?.optionId === optionId) return true
     const known =
       this.core.targets.get(sessionId)?.context().thread.session.config ??
       this.sessionModelConfigs.get(sessionId) ??
+      fallbackConfig ??
       []
     return known.some((option) => option.id === optionId && option.category === 'model')
   }
@@ -437,9 +474,15 @@ export class AcpConfig {
     )
   }
 
-  async ensureCodebuddyModelBeforePrompt(sessionId: string): Promise<boolean> {
+  async ensureCodebuddyModelBeforePrompt(
+    sessionId: string,
+    pending: PendingPrompt,
+    settled: Promise<'cancelled'>,
+  ): Promise<boolean> {
     if (!this.core.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return true
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (pending.cancelled) return false
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
       if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
       const box: { result: CodebuddyModelSyncResult | null } = { result: null }
       // Queue each attempt on the per-session config tail so prompt cancellation interrupts
@@ -466,18 +509,28 @@ export class AcpConfig {
           })
         }
       })
-      if (!(await this.waitForPendingConfig(sessionId))) return false
-      if (this.core.isClosed) return true
+      if (!(await this.waitForPendingConfig(sessionId, pending, settled))) return false
+      if (pending.cancelled) return false
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
       if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
-      const settled = box.result
-      if (!settled || settled.status === 'synced' || settled.status === 'unsupported') return true
+      const settledOutcome = box.result
+      if (
+        !settledOutcome ||
+        settledOutcome.status === 'synced' ||
+        settledOutcome.status === 'unsupported'
+      ) {
+        return true
+      }
       if (
         attempt === 0 &&
-        !(settled.error instanceof AgentRequestError && settled.error.kind === 'auth_required')
+        !(
+          settledOutcome.error instanceof AgentRequestError &&
+          settledOutcome.error.kind === 'auth_required'
+        )
       ) {
         continue
       }
-      throw this.codebuddySyncError(settled.model, settled.error)
+      throw this.codebuddySyncError(settledOutcome.model, settledOutcome.error)
     }
     return true
   }
@@ -490,6 +543,7 @@ export class AcpConfig {
     sessionId: string,
     optionId: string,
     modelId: string,
+    fallbackConfig?: readonly ConfigOption[],
   ): Promise<ConfigOption[]> {
     const rawResponse = await this.core.call(() =>
       this.core.connection.agent.request('session/set_model', { sessionId, modelId }),
@@ -503,22 +557,45 @@ export class AcpConfig {
         : null
     if (Array.isArray(responseRecord?.configOptions)) {
       const mapped = this.config(responseRecord.configOptions, null, responseRecord._meta)
-      const reconciled = this.core.hermes
-        ? mergeHermesModelConfig(mapped, this.hermesConfigOption)
-        : mapped
+      const reconciled = this.core.hermes ? this.withHermesConfig(mapped) : mapped
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
     const current =
       this.sessionModelConfigs.get(sessionId) ??
       this.core.targets.get(sessionId)?.context().thread.session.config ??
-      []
-    const base = this.core.hermes
-      ? mergeHermesModelConfig(current, this.hermesConfigOption)
-      : current
+      (fallbackConfig ? [...fallbackConfig] : [])
+    const base = this.core.hermes ? this.withHermesConfig(current) : current
+    const reportedModelState = readHermesSessionModelState(
+      responseRecord?._meta?.[SESSION_MODELS_META],
+    )
+    const reportedModel = sessionModelStateConfigOption(reportedModelState)
+    if (reportedModelState && reportedModel) {
+      let next: ConfigOption[]
+      if (reportedModelState.availableModels.length > 0) {
+        const index = base.findIndex(
+          (option) =>
+            option.type === 'select' &&
+            (option.id === optionId || option.category === 'model' || option.id === 'model'),
+        )
+        next =
+          index >= 0
+            ? base.map((option, i) => (i === index ? { ...reportedModel, id: option.id } : option))
+            : [...base, reportedModel]
+      } else {
+        next = withModelChoiceValue(base, optionId, reportedModelState.currentModelId)
+      }
+      const reconciled = this.core.hermes ? this.withHermesConfig(next) : next
+      this.sessionModelConfigs.set(sessionId, reconciled)
+      return reconciled
+    }
     const updated = withModelChoiceValue(base, optionId, modelId)
     this.sessionModelConfigs.set(sessionId, updated)
     return updated
+  }
+
+  withHermesConfig(config: readonly ConfigOption[]): ConfigOption[] {
+    return mergeHermesModelConfig(config, this.hermesConfigOption, this.hermesProviderKeys)
   }
 
   /**
@@ -530,16 +607,24 @@ export class AcpConfig {
     sessionId: string,
     config: ConfigOption[],
     hasNativeModelOption: boolean,
+    options?: SessionOptions,
   ): Promise<ConfigOption[]> {
     let next = config
     if (this.core.hermes) {
-      const read = await readHermesConfigOption({
-        env: this.deps.hooks.env,
-        home: this.deps.hooks.home,
-        platform: this.deps.hooks.platform,
-      })
-      this.hermesConfigOption = read.option
-      next = mergeHermesModelConfig(config, read.option)
+      if (options?.providerLaunch) {
+        // Temporary provider-run homes only mirror `providers.kettu`; never read them back into
+        // the session's model list as duplicate bare entries.
+        this.hermesConfigOption = null
+      } else {
+        const read = await readHermesConfigOption({
+          env: this.deps.hooks.env,
+          home: this.deps.hooks.home,
+          platform: this.deps.hooks.platform,
+        })
+        this.hermesConfigOption = read.option
+        this.hermesProviderKeys = read.providerKeys
+        next = this.withHermesConfig(config)
+      }
     }
     const hasModel = next.some((option) => option.category === 'model')
     if (!hasNativeModelOption && hasModel) {
@@ -554,94 +639,80 @@ export class AcpConfig {
   }
 
   /**
-   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
-   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   * A model API for a harness Kettu runs through a driver of its own, which this ACP process is
+   * not, such as Cline when its SDK did not start: the session fails rather than run on the
+   * user's own account.
    */
-  async openedGemini(
+  refuseDriverProvider(options: SessionOptions): void {
+    if (options.providerLaunch?.clineProvider) {
+      throw new AgentRequestError('agent_error', t('cline.provider.needsSdk'))
+    }
+  }
+
+  /**
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
+   * it: a harness that omits a model option or stays on another model fails closed instead.
+   */
+  openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (!this.core.gemini || options.hidden) return config
-    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
-    if (!wanted) return config
-    const modelOption = config.find(
-      (option) =>
-        option.type === 'select' && (option.category === 'model' || option.id === 'model'),
-    )
-    if (!modelOption || modelOption.value === wanted) return config
-    try {
-      const updated = await this.requestConfig(sessionId, modelOption.id, wanted)
-      return mergeConfig(config, updated)
-    } catch (error) {
-      this.deps.hooks.log(
-        'warn',
-        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
-      )
-      return config
-    }
+    return applyOpenedProviderModel({
+      sessionId,
+      config,
+      options,
+      gemini: this.core.gemini,
+      setModel: (optionId, model) => this.applyConfigOption(sessionId, optionId, model, config),
+      log: (level, message) => this.deps.hooks.log(level, message),
+    })
   }
 
   /** 等待当前会话挂起的配置队列与 agy 重启全部完成；若等待期间被取消则返回 false。 */
-  async waitForPendingConfig(sessionId: string): Promise<boolean> {
-    let cancelled = false
-    let notifyCancel: (() => void) | null = null
-    const cancelPromise = new Promise<'cancelled'>((resolve) => {
-      notifyCancel = () => {
-        cancelled = true
-        resolve('cancelled')
+  async waitForPendingConfig(
+    sessionId: string,
+    pending: PendingPrompt,
+    settled: Promise<'cancelled'>,
+  ): Promise<boolean> {
+    for (;;) {
+      if (pending.cancelled) return false
+      if (this.core.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      const queued = this.configQueues.get(sessionId)
+      if (queued) {
+        const outcome = await Promise.race([queued.then(() => 'done' as const), settled])
+        if (outcome === 'cancelled' || pending.cancelled) return false
+        continue
       }
-    })
-    let waiters = this.promptConfigWaiters.get(sessionId)
-    if (!waiters) {
-      waiters = new Set()
-      this.promptConfigWaiters.set(sessionId, waiters)
-    }
-    const wake = notifyCancel!
-    waiters.add(wake)
-    try {
-      for (;;) {
-        if (cancelled) return false
-        const queued = this.configQueues.get(sessionId)
-        if (queued) {
-          const outcome = await Promise.race([queued.then(() => 'done' as const), cancelPromise])
-          if (outcome === 'cancelled' || cancelled) return false
-          continue
-        }
-        const restarting = this.parts.access.agyAccessOf(sessionId)?.restarting
-        if (restarting) {
-          const outcome = await Promise.race([
-            restarting.then(() => 'done' as const),
-            cancelPromise,
-          ])
-          if (outcome === 'cancelled' || cancelled) return false
-          continue
-        }
-        return true
+      const restarting = this.parts.access.agyAccessOf(sessionId)?.restarting
+      if (restarting) {
+        const outcome = await Promise.race([restarting.then(() => 'done' as const), settled])
+        if (outcome === 'cancelled' || pending.cancelled) return false
+        continue
       }
-    } finally {
-      waiters.delete(wake)
-      if (waiters.size === 0 && this.promptConfigWaiters.get(sessionId) === waiters) {
-        this.promptConfigWaiters.delete(sessionId)
-      }
+      return true
     }
   }
 
-  /** 唤醒指定会话正在入口等待配置/重启的 prompt，使其立即按取消退出。 */
-  cancelPromptConfigWaiters(sessionId: string): boolean {
-    const waiters = this.promptConfigWaiters.get(sessionId)
-    if (!waiters || waiters.size === 0) return false
-    this.promptConfigWaiters.delete(sessionId)
-    for (const wake of waiters) wake()
+  /** 取消指定会话所有尚在 `session/prompt` 前置准备中的待发送回合。 */
+  cancelPendingPrompts(sessionId: string, trace: AcpCancelTrace | null = null): boolean {
+    const group = this.pendingPrompts.get(sessionId)
+    if (!group || group.size === 0) return false
+    this.pendingPrompts.delete(sessionId)
+    for (const pending of group) pending.cancel(trace)
     return true
   }
 
-  /** 连接关闭时唤醒全部等待中的 prompt 入口，避免永久挂起。 */
-  cancelAllPromptConfigWaiters(): void {
-    for (const waiters of this.promptConfigWaiters.values()) {
-      for (const wake of waiters) wake()
+  /** 连接关闭时拒绝全部尚在前置准备中的待发送回合，避免永久挂起。 */
+  rejectAllPendingPrompts(): void {
+    if (this.pendingPrompts.size === 0) return
+    const closedError = new AgentRequestError('closed', 'The agent connection closed')
+    const groups = [...this.pendingPrompts.values()]
+    this.pendingPrompts.clear()
+    for (const group of groups) {
+      for (const pending of group) pending.reject(closedError)
     }
-    this.promptConfigWaiters.clear()
   }
 
   /** Whether session `sessionId` reports its model only by the legacy `models`. */
@@ -668,14 +739,14 @@ export class AcpConfig {
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
     this.configQueues.delete(sessionId)
-    this.cancelPromptConfigWaiters(sessionId)
+    this.cancelPendingPrompts(sessionId)
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
   }
 
   close(): void {
     this.configQueues.clear()
-    this.cancelAllPromptConfigWaiters()
+    this.rejectAllPendingPrompts()
     this.cursorBooleanSelects.clear()
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()

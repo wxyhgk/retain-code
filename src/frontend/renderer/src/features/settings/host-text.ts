@@ -98,11 +98,12 @@ export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChai
  */
 export function routeText(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'connection' | 'ssh' | 'relay' | 'relayRoute'>,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  host: Pick<HostStatus, 'connection' | 'ssh' | 'wsl' | 'relay' | 'relayRoute'>,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   if (host.ssh) return t('hosts.via.sshAt', { target: host.ssh.target })
+  if (host.wsl) return t('hosts.via.wslAt', { distro: host.wsl.distro })
   const { connection } = host
   if (connection.state !== 'online') {
     const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
@@ -140,10 +141,11 @@ export function routeText(
 /** The route alone, as the sidebar names it beside a host online. */
 export function routeName(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
-  relayNodes?: ClientRelayNodes | null,
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   if (host.ssh) return t('hosts.via.ssh')
+  if (host.wsl) return t('hosts.via.wsl')
   const { connection } = host
   if (connection.state !== 'online') return t('hosts.via.direct')
   if ('peer' in connection) return t('hosts.via.p2p')
@@ -168,12 +170,13 @@ export interface HostRouteBadgeInfo {
  */
 export function hostRouteBadge(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
-  relayNodes?: ClientRelayNodes | null,
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): HostRouteBadgeInfo | null {
   const { connection } = host
   if (connection.state !== 'online') return null
   if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
+  if (host.wsl) return { label: t('hosts.via.wsl'), tone: 'success', rtt: null }
   if ('peer' in connection) {
     return { label: t('hosts.via.p2p'), tone: 'success', rtt: null }
   }
@@ -225,8 +228,8 @@ export function hostRouteBadge(
 /** Whether a non-SSH host has two or more relay choices configured. */
 export function hostHasDualRelay(
   host: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): boolean {
   return hostHasMultiRelay(host, relayNodes, mainRelayUrl)
 }
@@ -353,12 +356,13 @@ export function hostRowLine(
     | 'version'
     | 'connection'
     | 'ssh'
+    | 'wsl'
     | 'relay'
     | 'relayRoute'
   >,
-  selfVersion?: string | null,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  selfVersion: string | null | undefined,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   const original = hostOriginalName(host)
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
@@ -371,8 +375,8 @@ export function hostRowLine(
 export function hostLine(
   t: TFunction<'settings'>,
   host: HostStatus,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   const original = hostOriginalName(host)
   return [
@@ -401,6 +405,10 @@ export function connectionText(
     case 'connecting':
       return t('hosts.state.connecting')
     case 'offline':
+      if (connection.disconnected) return t('hosts.state.disconnected')
+      if (connection.wslPaused) {
+        return t(`hosts.state.wsl.${connection.wslPaused}`)
+      }
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.
       if (connection.relay && connection.relay !== 'host_offline' && !cloudOff()) {

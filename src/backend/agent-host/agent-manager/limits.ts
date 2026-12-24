@@ -1,125 +1,37 @@
 // Plan limits: when they are read, the backoff after a failed read, and what the windows are shown.
 
-import { mkdir } from 'node:fs/promises'
-import type { LimitsErrorAction, PlanLimit } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
-import { antigravityLimitsErrorAction } from '../antigravity/antigravity-usage'
-import { pruneStaleCodexSpendLimits } from '../codex/account'
-import { AgentRequestError } from '../connection'
-import { HostError } from '../errors'
-import { t } from '../i18n'
-import { hasContextReport, limitsReport, type LimitsReport, runReport } from '../turns/reports'
+import type { PlanLimit } from '@shared/agent-host'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import {
-  allowedLimit,
-  coverWithExtraUsage,
-  endExtraUsage,
-  mergeReadLimits,
-} from '../session-updates'
+  pruneStaleCodexSpendLimits,
+  isIncludedPlanLimit,
+  isExhaustedPlanLimit,
+} from '../codex/account'
+import { allowedLimit, coverWithExtraUsage, endExtraUsage } from '../session-updates'
 import { ANTIGRAVITY_PLAN_SIGN_INS } from '../vendor-usage/antigravity'
-import type { VendorUsage } from '../vendor-usage/common'
-import { storedSignInReader } from '../vendor-usage/readers'
-import { agentError } from './agent-error'
-import type { AgentManagerDeps, AgentRuntime, CachedAgentUsageSnapshot } from './deps'
-import type { Slot } from './slot'
+import type { AgentManagerDeps, CachedAgentUsageSnapshot } from './deps'
+import { type Slot, rememberedJson } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import { hasEmptyAgyModelTable } from '../acp/agy-model'
-import { accountModelsMayHaveChanged } from './account-changes'
-import {
-  antigravityQuotaGroupsChanged,
-  antigravityQuotaGroupsShrank,
-  antigravityQuotaSignature,
-} from '../vendor-usage/antigravity'
-import { isIncludedPlanLimit, isExhaustedPlanLimit } from '../codex/account'
-import type { ConfigOption } from '@shared/thread'
 import { limitsForModel } from '@shared/plan-limits'
-import { rememberedJson } from './remembered'
-
-/**
- * The agent's models go through a gateway, which has no plan: a sign-in it keeps, such as Codex's
- * ChatGPT one under a provider of the user's own, still answers for a plan that holds nothing back.
- */
-export function throughGateway(slot: Slot): boolean {
-  return slot.account?.kind === 'gateway'
-}
-
-/** Codex only exposes rate limits for ChatGPT subscriptions, never for API-key accounts. */
-export function codexWithoutChatGptAuth(slot: Slot): boolean {
-  return slot.def.id === 'codex' && slot.account?.kind === 'api_key'
-}
-
-/** Claude Code 仅官方订阅账号拥有套餐配额；自定义网关、API key 和第三方云服务商均无套餐配额。 */
-export function claudeWithoutSubscription(slot: Slot): boolean {
-  return (
-    slot.def.id === 'claude-code' &&
-    slot.account !== null &&
-    slot.account.kind !== 'account' &&
-    slot.account.kind !== 'none'
-  )
-}
-
-/** Whether a limits-read error reflects an auth mode that cannot read plan limits until auth changes. */
-function isPermanentLimitsError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  return /chatgpt authentication required/i.test(message)
-}
-
-/** 存在已过期窗口时的短防抖间隔（10 秒），避免重置时间已过却仍被 60 秒常规冷却拦截。 */
-export const EXPIRED_LIMITS_DEBOUNCE_MS = 10_000
-
-/** 瞬时读取失败时的指数退避起步上限（1 分钟），避免单次超时直接锁死 5 分钟。 */
-const LIMITS_BACKOFF_BASE_CAP_MS = 60_000
-
-/** 瞬时读取失败时的指数退避最大上限（15 分钟），防止偶发波动长期卡在旧缓存上。 */
-const LIMITS_BACKOFF_MAX_MS = 15 * 60_000
-
-/** 空闲 Antigravity 账号已有配额缓存时的最大陈旧阈值（15 分钟），超时后由后台定时自动补刷。 */
-const IDLE_ANTIGRAVITY_STALE_MS = 15 * 60_000
-
-/** Maps a failed request to the agent to the port error the renderer acts on. */
-function sameLimitsErrorAction(a: LimitsErrorAction | null, b: LimitsErrorAction | null): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return a.kind === b.kind && a.url === b.url && a.learnMoreUrl === b.learnMoreUrl
-}
-
-function limitsErrorActionOf(error: unknown): LimitsErrorAction | null {
-  const direct = antigravityLimitsErrorAction(error)
-  if (direct) return direct
-  if (error instanceof HostError && error.data && typeof error.data === 'object') {
-    const candidate = (error.data as { limitsErrorAction?: unknown }).limitsErrorAction
-    if (
-      candidate &&
-      typeof candidate === 'object' &&
-      (candidate as { kind?: unknown }).kind === 'verify-account'
-    ) {
-      return candidate as LimitsErrorAction
-    }
-  }
-  return null
-}
+import {
+  throughGateway,
+  claudeWithoutSubscription,
+  codexWithoutChatGptAuth,
+} from './account-values'
+import { IDLE_ANTIGRAVITY_STALE_MS } from './timings'
+import { cursorPoolOf } from '../vendor-usage/cursor'
 
 export class AgentLimits {
-  private limitsTimer: ReturnType<typeof setInterval> | null = null
+  limitsTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly deps: Pick<
       AgentManagerDeps,
-      'diagnostics' | 'hasUsableBoundProvider' | 'isOfficialDisabled' | 'reportsDir'
+      'diagnostics' | 'hasUsableBoundProvider' | 'isOfficialDisabled'
     >,
     private readonly core: AgentCore,
-    private readonly parts: Pick<
-      AgentParts,
-      | 'accounts'
-      | 'antigravity'
-      | 'detection'
-      | 'launch'
-      | 'limitReads'
-      | 'options'
-      | 'providers'
-      | 'signIn'
-      | 'status'
-    >,
+    private readonly parts: Pick<AgentParts, 'status' | 'usageLimits'>,
   ) {}
 
   /** Stops the background reads at quit. */
@@ -140,32 +52,32 @@ export class AgentLimits {
       const activeCount = this.core.hooks.activeSessions ?? this.core.hooks.liveSessions
       for (const slot of this.core.slots.values()) {
         const hasActive = !!slot.runtime && activeCount(slot.id) > 0
-        const expired = this.hasExpiredLimits(slot, now)
+        const expired = this.parts.usageLimits.hasExpiredLimits(slot, now)
         // 空闲 Antigravity 账号使用一次性子进程读取，不会拉起常驻进程；已有配额缓存一旦过期或陈旧即自动补刷。
         const idleAntigravityDue =
           !hasActive &&
           slot.def.id === 'antigravity' &&
           slot.limits.size > 0 &&
-          this.parts.antigravity.canReadAntigravityInBackground(slot) &&
+          this.parts.usageLimits.canReadAntigravityInBackground(slot) &&
           (expired || now - slot.limitsReadAt >= IDLE_ANTIGRAVITY_STALE_MS)
         if (!hasActive && !idleAntigravityDue) continue
         if (
           slot.signIn === 'required' ||
           this.deps.isOfficialDisabled?.(slot.id) === true ||
           throughGateway(slot) ||
-          this.parts.antigravity.antigravityHasNoPlan(slot) ||
+          this.parts.usageLimits.antigravityHasNoPlan(slot) ||
           claudeWithoutSubscription(slot) ||
           codexWithoutChatGptAuth(slot) ||
           slot.limitsUnsupported ||
-          this.isLimitsInBackoff(slot, now, expired)
+          this.parts.usageLimits.isLimitsInBackoff(slot, now, expired)
         ) {
           continue
         }
-        if (this.parts.antigravity.shouldDeferAntigravityUsage(slot)) {
-          this.parts.antigravity.deferAntigravityLimits(slot)
+        if (this.parts.usageLimits.shouldDeferAntigravityUsage(slot)) {
+          this.parts.usageLimits.deferAntigravityLimits(slot)
           continue
         }
-        this.refreshLimits(slot.id).catch((error: unknown) => {
+        this.parts.usageLimits.refreshLimits(slot.id).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
@@ -198,9 +110,9 @@ export class AgentLimits {
   private clearOfficialLimits(slot: Slot): void {
     slot.limits.clear()
     slot.limitsReadAt = 0
-    this.resetLimitsBackoff(slot)
-    this.clearLimitsError(slot)
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+    this.parts.usageLimits.resetLimitsBackoff(slot)
+    this.parts.usageLimits.clearLimitsError(slot)
+    this.parts.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.balances = []
     if (slot.def.id === 'deepseek') {
       slot.balance = null
@@ -293,6 +205,11 @@ export class AgentLimits {
 
   revokeCodexExtraUsage(slot: Slot, now: number): void {
     slot.codexExtraUsageConfirmedByTurnAt = 0
+    this.dropExtraUsage(slot, now)
+  }
+
+  /** The vendor refused a request: extra usage covers none of the used-up windows any more. */
+  private dropExtraUsage(slot: Slot, now: number): void {
     let changed = false
     for (const [window, limit] of slot.limits) {
       if (!limit.extraUsage) continue
@@ -331,6 +248,7 @@ export class AgentLimits {
       slot.def.id !== 'codex' ||
       throughGateway(slot) ||
       codexWithoutChatGptAuth(slot) ||
+      details.turnStartedAt < slot.accountMovedAt ||
       this.isOfficialDisabled(agentId)
     ) {
       return
@@ -370,7 +288,7 @@ export class AgentLimits {
     if (!creditsConfirmed && slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
       slot.codexTurnRefreshAt = now
       slot.resetsReadAt = 0
-      void this.refreshLimits(agentId, { force: true }).catch(() => {})
+      void this.parts.usageLimits.refreshLimits(agentId, { force: true }).catch(() => {})
     }
   }
 
@@ -393,8 +311,54 @@ export class AgentLimits {
     if (slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
       slot.codexTurnRefreshAt = now
       slot.resetsReadAt = 0
-      void this.refreshLimits(agentId, { force: true }).catch(() => {})
+      void this.parts.usageLimits.refreshLimits(agentId, { force: true }).catch(() => {})
     }
+  }
+
+  resetCursorExtraUsage(slot: Slot): void {
+    slot.cursorExtraLeft = null
+    slot.cursorRefused = null
+    slot.cursorUsedUpSince.clear()
+    slot.cursorAutoModels = null
+  }
+
+  /**
+   * Records a Cursor turn that was answered: the used-up windows its model counts in, used up
+   * before the turn started, are covered by on-demand spending.
+   */
+  noteCursorTurnSucceeded(
+    agentId: AgentId,
+    details: { model?: ConfigOption; turnStartedAt: number; now?: number },
+  ): void {
+    const slot = this.core.slots.get(agentId)
+    if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
+    if (this.isOfficialDisabled(agentId) || details.turnStartedAt < slot.accountMovedAt) return
+    const now = details.now ?? Date.now()
+    const pool = cursorPoolOf(details.model?.value, slot.cursorAutoModels)
+    const proven = [...slot.limits.values()].filter(
+      (limit) =>
+        isExhaustedPlanLimit(limit) &&
+        ((limit.window !== 'auto' && limit.window !== 'other_models') || limit.window === pool) &&
+        (slot.cursorUsedUpSince.get(limit.window) ?? limit.observedAt) <= details.turnStartedAt,
+    )
+    if (proven.length === 0) return
+    slot.cursorRefused = null
+    let changed = false
+    for (const limit of coverWithExtraUsage(proven, now)) {
+      if (limit === slot.limits.get(limit.window)) continue
+      slot.limits.set(limit.window, { ...limit, observedAt: Math.max(limit.observedAt, now) })
+      changed = true
+    }
+    if (changed) this.parts.status.emit(slot)
+  }
+
+  /** Cursor refused a turn for its limit: on-demand spending does not carry the account on. */
+  noteCursorLimitRejected(agentId: AgentId, now = Date.now()): void {
+    const slot = this.core.slots.get(agentId)
+    if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
+    if (this.isOfficialDisabled(agentId)) return
+    slot.cursorRefused = { left: slot.cursorExtraLeft }
+    this.dropExtraUsage(slot, now)
   }
 
   /** The plan accepts requests again: a window's block is over unless the window is full. */
@@ -429,396 +393,21 @@ export class AgentLimits {
    * most once a minute, starting the agent if needed; the windows arrive in its status. Rate-limit
    * events report a window only when it changes, so without this most windows would stay unknown.
    */
-  async refreshLimits(
+  refreshLimits(
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
-    if (!this.core.has(agentId) || this.core.isDisabled(agentId)) return
-    if (this.isOfficialDisabled(agentId)) return
-    const slot = this.core.slot(agentId)
-    if (slot.def.id === 'opencode')
-      return this.parts.providers.refreshProviders(slot, options?.force === true)
-    if (slot.def.id === 'deepseek')
-      return this.parts.providers.refreshBalance(slot, options?.force === true)
-    if (!this.hasLimits(agentId)) return
-    await this.parts.detection.detectAll()
-    const force = options?.force === true
-    const skipCooldown = options?.skipCooldown === true
-    const probePlan = options?.probePlan ?? force
-    if (force) this.resetLimitsBackoff(slot)
-    // A forced read is how a finished sign-in clears "required": the last failure must not stick.
-    if (!slot.runtime && slot.h.detection?.state !== 'available') return
-    if (slot.def.id === 'claude-code' && slot.signIn === 'required') {
-      // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
-      await this.parts.accounts.syncClaudeConfiguredAccount(slot)
-    }
-    if (slot.def.id === 'codex' && slot.signIn === 'required') {
-      await this.parts.accounts.syncCodexConfiguredAccount(slot)
-    }
-    if (!force && slot.signIn === 'required') {
-      this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-      return
-    }
-    if (slot.limitsRun) {
-      if (
-        (slot.def.id !== 'antigravity' && slot.def.id !== 'codex') ||
-        !probePlan ||
-        slot.limitsRunProbesPlan
-      ) {
-        return slot.limitsRun
-      }
-      // 强制刷新到达时若已有非套餐探测请求在途，先等待其结束再继续探测最新套餐。
-      await slot.limitsRun.catch(() => {})
-      if (this.core.stopped || !this.core.has(agentId) || this.core.isDisabled(agentId)) return
-      if (slot.limitsRun) return slot.limitsRun
-    }
-    let now = Date.now()
-    let expired = this.hasExpiredLimits(slot, now)
-    // 窗口重置时间已过，或调用方（如 Bot 无人值守配额保护核验）要求跳过常规冷却时，改用更短防抖间隔并仍保留忙碌避让保护。
-    const minGapOf = (isExpired: boolean): number =>
-      isExpired || skipCooldown
-        ? Math.min(this.core.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
-        : this.core.timings.limitsMs
-    const inCooldown =
-      !force &&
-      (slot.limitsUnsupported ||
-        this.isLimitsInBackoff(slot, now, expired || skipCooldown) ||
-        now - slot.limitsReadAt < minGapOf(expired))
-    if (inCooldown && slot.def.id === 'antigravity') {
-      // Check read-only local files/logs before honoring the cooldown so an external `agy` account
-      // switch invalidates cached limits immediately without spawning `agy` when unchanged.
-      await this.parts.antigravity.syncAntigravityIdentity(slot)
-      if (slot.limitsRun) return slot.limitsRun
-      if (slot.signIn === 'required') {
-        this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-        return
-      }
-      now = Date.now()
-      expired = this.hasExpiredLimits(slot, now)
-    }
-    if (
-      !force &&
-      (slot.limitsUnsupported || this.isLimitsInBackoff(slot, now, expired || skipCooldown))
-    ) {
-      return
-    }
-    if (!force && now - slot.limitsReadAt < minGapOf(expired)) {
-      this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-      return
-    }
-    if (!force && this.parts.antigravity.shouldDeferAntigravityUsage(slot)) {
-      if (!inCooldown && slot.def.id === 'antigravity' && !this.core.ownHome(slot)) {
-        await this.parts.antigravity.syncAntigravityIdentity(slot)
-        if (slot.limitsRun) return slot.limitsRun
-        if (slot.signIn === 'required' || this.parts.antigravity.antigravityHasNoPlan(slot)) {
-          this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-          return
-        }
-      }
-      if (this.parts.antigravity.shouldDeferAntigravityUsage(slot)) {
-        this.parts.antigravity.deferAntigravityLimits(slot)
-        return
-      }
-    }
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-    const probesPlan = (slot.def.id === 'antigravity' || slot.def.id === 'codex') && probePlan
-    slot.limitsRunProbesPlan = probesPlan
-    slot.limitsRun = this.parts.options
-      .afterOpenings(slot)
-      .then(() => this.limitedRead(slot, this.parts.limitReads.readLimits(slot, force, probesPlan)))
-      .then(
-        () => {
-          if (this.isOfficialDisabled(slot.id)) return
-          if (!slot.limitsDeferred && !slot.limitsUnsupported) {
-            this.resetLimitsBackoff(slot)
-            this.limitsReadEnded(slot, null)
-          }
-        },
-        (error: unknown) => {
-          if (this.isOfficialDisabled(slot.id)) return
-          this.noteLimitsFailure(slot, error)
-          this.limitsReadEnded(slot, agentError(error).message, limitsErrorActionOf(error))
-          throw error
-        },
-      )
-      .finally(() => {
-        slot.limitsRun = null
-        slot.limitsRunProbesPlan = false
-        if (slot.limitsDeferred && !this.parts.antigravity.antigravityUsageBusy(slot)) {
-          this.parts.antigravity.scheduleDeferredLimitsFlush(slot)
-        }
-      })
-    return slot.limitsRun
-  }
-
-  resetLimitsBackoff(slot: Slot): void {
-    slot.limitsFailures = 0
-    slot.limitsNextReadAt = 0
-    slot.limitsFailedAt = 0
-    slot.limitsUnsupported = false
-  }
-
-  private noteLimitsFailure(slot: Slot, error: unknown): void {
-    if (isPermanentLimitsError(error)) {
-      slot.limitsUnsupported = true
-      slot.limitsNextReadAt = 0
-      slot.limitsFailedAt = 0
-      return
-    }
-    slot.limitsFailures++
-    // 瞬时失败从不超过 1 分钟起步做指数退避，上限 15 分钟，避免单次抖动把刷新锁死 1 小时。
-    const base = Math.min(this.core.timings.limitsBackgroundMs, LIMITS_BACKOFF_BASE_CAP_MS)
-    const wait = Math.min(base * 2 ** (slot.limitsFailures - 1), LIMITS_BACKOFF_MAX_MS)
-    const failedAt = Date.now()
-    slot.limitsFailedAt = failedAt
-    slot.limitsNextReadAt = failedAt + wait
-  }
-
-  /** 检查槽位是否已有重置时刻已过但观测值仍停留在重置前的配额窗口。 */
-  hasExpiredLimits(slot: Slot, now: number): boolean {
-    for (const limit of slot.limits.values()) {
-      if (limit.resetsAt !== null && limit.resetsAt <= now && limit.observedAt < limit.resetsAt) {
-        return true
-      }
-    }
-    return false
-  }
-
-  /** 判断当前是否处于失败退避期；若窗口已过期，距上次失败满退避基准间隔后即可重试。 */
-  isLimitsInBackoff(slot: Slot, now: number, expired: boolean): boolean {
-    if (now >= slot.limitsNextReadAt) return false
-    if (!expired) return true
-    const retryGap = Math.min(this.core.timings.limitsBackgroundMs, LIMITS_BACKOFF_BASE_CAP_MS)
-    return now - slot.limitsFailedAt < retryGap
-  }
-
-  clearLimitsError(slot: Slot): void {
-    slot.limitsError = null
-    slot.limitsErrorAction = null
-  }
-
-  /**
-   * Keeps how the last limits read ended, so a page tells a failed read from an agent that reports
-   * no limits; the limits read before stay as they were.
-   */
-  limitsReadEnded(slot: Slot, error: string | null, action: LimitsErrorAction | null = null): void {
-    if (this.isOfficialDisabled(slot.id)) return
-    const nextAction = error ? action : null
-    if (slot.limitsError === error && sameLimitsErrorAction(slot.limitsErrorAction, nextAction)) {
-      return
-    }
-    slot.limitsError = error
-    slot.limitsErrorAction = nextAction
-    this.parts.status.emit(slot)
-  }
-
-  /**
-   * A limits read that fails once `limitsReadMs` pass, so a read the agent never answers holds
-   * the refreshes that share it only that long; a later refresh starts a read of its own.
-   */
-  limitedRead(slot: Slot, read: Promise<void>): Promise<void> {
-    const ms = this.core.timings.limitsReadMs
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(
-          new HostError(
-            'agent_error',
-            t('agent.noLimits', { agent: slot.name, seconds: String(ms / 1000) }),
-          ),
-        )
-      }, ms)
-    })
-    return Promise.race([read, late]).finally(() => {
-      if (timer) clearTimeout(timer)
-    })
+    return this.parts.usageLimits.refreshLimits(agentId, options)
   }
 
   /** Whether the agent tells its plan limits: from its connection, or from its report. */
   hasLimits(agentId: AgentId): boolean {
-    const slot = this.core.slots.get(agentId)
-    return (
-      !!slot &&
-      (slot.def.id === 'opencode' ||
-        limitsReport(slot.def.id) !== null ||
-        [
-          'grok',
-          'mistral-vibe',
-          'copilot',
-          'qoder',
-          'qoder-cn',
-          'kilo',
-          'auggie',
-          'antigravity',
-        ].includes(slot.def.id) ||
-        storedSignInReader(slot.def.id) !== null ||
-        this.parts.launch.driver(slot).reads?.limits === true)
-    )
+    return this.parts.usageLimits.hasLimits(agentId)
   }
 
   /** Whether the agent tells what fills a session's context: from its connection, or its report. */
   hasContext(agentId: AgentId): boolean {
-    const slot = this.core.slots.get(agentId)
-    return (
-      !!slot &&
-      (hasContextReport(slot.def.id) ||
-        this.parts.launch.driver(slot).reads?.context === true ||
-        slot.def.readsContext === true)
-    )
-  }
-
-  applyVendorUsage(
-    slot: Slot,
-    usage: VendorUsage,
-    now: number,
-    options?: { skipOptionsRefresh?: boolean },
-  ): void {
-    if (this.isOfficialDisabled(slot.id)) return
-    const wasRequired = slot.signIn === 'required'
-    const beforeAccount = slot.account
-    const beforeLimits = [...slot.limits.values()]
-    // Keep previously valid balances when a read returns empty limits and empty balances.
-    if (usage.balances.length > 0 || usage.limits.length > 0) {
-      slot.balances = usage.balances
-    }
-    const gateway = throughGateway(slot)
-    if (usage.account && !gateway) {
-      slot.account = {
-        ...usage.account,
-        email: usage.account.email ?? (slot.def.id === 'antigravity' ? slot.agyEmail : null),
-      }
-    } else if (usage.tier && !gateway) {
-      slot.account =
-        slot.account && slot.account.kind !== 'none'
-          ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
-          : { kind: 'account', label: usage.tier, email: slot.agyEmail }
-    } else if (slot.account?.kind === 'none') {
-      slot.account = null
-    }
-    if (slot.def.id === 'antigravity' && !gateway && !slot.account && slot.agyEmail) {
-      slot.account = { kind: 'account', label: '', email: slot.agyEmail }
-    }
-    // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
-    slot.signIn = 'signed-in'
-    slot.credentialExpired = false
-    slot.accountRefused = false
-    slot.limitsReadAt = now
-    this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-    this.clearLimitsError(slot)
-    const dropLimits = gateway || (usage.account?.kind === 'api_key' && usage.limits.length === 0)
-    slot.limits = new Map(
-      (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
-        (item) => [item.window, item],
-      ),
-    )
-    this.parts.status.emit(slot)
-    if (wasRequired) this.core.hooks.signedIn(slot.id)
-    if (!options?.skipOptionsRefresh) {
-      const modelsChangedByAccount = accountModelsMayHaveChanged(slot, beforeAccount, slot.account)
-      if (slot.def.id === 'antigravity') {
-        const afterLimits = [...slot.limits.values()]
-        const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
-        const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
-        const catalogStale = this.parts.antigravity.shouldAutoReprobeStaleAntigravityCatalog(slot)
-        if (modelsChangedByAccount || quotaChanged || catalogStale) {
-          if (catalogStale) {
-            slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
-          }
-          if (quotaShrank) slot.agyOptionsAllowShrink = true
-          if (slot.runtime || slot.starting) {
-            this.parts.options.scheduleOptionsRefresh(slot)
-          } else if (quotaChanged || catalogStale) {
-            void this.parts.antigravity.probeAntigravityPlan(slot, {
-              allowShrink: quotaShrank,
-              limitsSnapshot: afterLimits,
-              limitsAuthoritative: true,
-            })
-          }
-        }
-      } else if (slot.def.id === 'devin') {
-        const missingModels =
-          !this.core.hooks.optionsKnown(slot.id) ||
-          this.core.hooks.optionsMeta?.(slot.id)?.hasModelOption === false
-        if (wasRequired || modelsChangedByAccount || missingModels) {
-          slot.genericOptionsProbedAt = 0
-          slot.genericOptionsProbedFingerprint = null
-          if (slot.runtime || slot.starting) {
-            this.parts.options.scheduleOptionsRefresh(slot)
-          } else if (
-            !this.core.stopped &&
-            !this.core.isDisabled(slot.id) &&
-            !slot.optionsRun &&
-            !slot.firstOptionsRun
-          ) {
-            void this.parts.options.readOptions(slot.id)
-          }
-        }
-      } else if (modelsChangedByAccount) {
-        this.parts.options.scheduleOptionsRefresh(slot)
-      }
-    }
-  }
-
-  /**
-   * Runs the agent's report in a hidden session; null when the agent cannot run one. A report
-   * Kettu cannot read is a failed read, whose error never quotes the agent's reply.
-   */
-  async reportLimits(
-    slot: Slot,
-    runtime: AgentRuntime,
-    report: LimitsReport,
-  ): Promise<{ usage: VendorUsage; now: number } | null> {
-    const dir = this.deps.reportsDir
-    await mkdir(dir, { recursive: true })
-    const log = (message: string): void => this.deps.diagnostics.log('warn', message)
-    let messages: string[]
-    try {
-      messages = await runReport(
-        runtime,
-        async () => {
-          const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
-          const degradedAgy =
-            slot.def.id === 'antigravity' &&
-            (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
-              runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
-          // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.core.hooks.optionsKnown(slot.id) && !degradedAgy) {
-            this.core.hooks.optionsSeen(
-              slot.id,
-              setup.config,
-              dir,
-              setup.modelLevels,
-              setup.modelSpeeds,
-            )
-          }
-          return setup.sessionId
-        },
-        report,
-        log,
-      )
-    } catch (error) {
-      throw this.limitsError(slot, error)
-    }
-    const now = Date.now()
-    slot.limitsReadAt = now
-    const usage = messages
-      .map((text) => report.parse(text, now))
-      .findLast((parsed) => parsed !== null)
-    if (usage) return { usage, now }
-    // No hidden session ran the report, which `runReport` logged.
-    if (!runtime.connection.hiddenSessions) return null
-    log(`${slot.name}: ${report.command} gave no report Kettu can read`)
-    throw new HostError(
-      'agent_error',
-      t('agent.unreadableLimits', { agent: slot.name, command: report.command }),
-    )
-  }
-
-  limitsError(slot: Slot, error: unknown): HostError {
-    if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-      this.parts.signIn.authRequired(slot.id)
-    }
-    return agentError(error)
+    return this.parts.usageLimits.hasContext(agentId)
   }
 
   /**
@@ -832,7 +421,14 @@ export class AgentLimits {
         slot.def.id === 'antigravity' &&
         slot.signInMethod !== null &&
         !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-      const limitsReason = consoleSignIn ? 'console-managed' : (slot.def.limitsReason ?? null)
+      const agyLimitsReason =
+        slot.def.id === 'antigravity' && slot.limits.size === 0 && slot.balances.length === 0
+          ? slot.agyLimitsReason
+          : null
+      const adminManagedLimits = agyLimitsReason === 'administrator-managed'
+      const limitsReason = consoleSignIn
+        ? 'console-managed'
+        : (agyLimitsReason ?? slot.def.limitsReason ?? null)
       return {
         agentId: slot.id,
         harnessId: slot.def.id,
@@ -840,7 +436,8 @@ export class AgentLimits {
         harnessName: slot.def.name,
         registered: this.core.has(slot.id),
         disabled: this.core.isDisabled(slot.id),
-        hasLimits: this.hasLimits(slot.id) && !consoleSignIn,
+        hasLimits:
+          this.parts.usageLimits.hasLimits(slot.id) && !consoleSignIn && !adminManagedLimits,
         limitsUnsupported: slot.limitsUnsupported,
         limitsReason,
         signIn: slot.signIn,
@@ -873,7 +470,7 @@ export class AgentLimits {
         hasCached ||
         (registered &&
           !this.core.isDisabled(slot.id) &&
-          this.hasLimits(slot.id) &&
+          this.parts.usageLimits.hasLimits(slot.id) &&
           hasSignedInAccount)
       ) {
         snapshots.push(build(slot))

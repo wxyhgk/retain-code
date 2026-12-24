@@ -24,7 +24,12 @@ import {
   type RankedHarness,
 } from '@shared/permission-modes'
 import { availableModes, modeDescription, modeName } from '../claude/config'
-import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES, type ModeId } from '../codex/config'
+import {
+  DEFAULT_MODE as CODEX_DEFAULT,
+  MODES as CODEX_MODES,
+  type ModeId,
+  modeOf as codexModeOf,
+} from '../codex/config'
 import {
   DEFAULT_PRESET as DSH_DEFAULT,
   MODE_KEYS as DSH_KEYS,
@@ -219,6 +224,19 @@ export function startedCeiling(
 }
 
 /**
+ * The ceiling of a session's start: a plugin's is the mode the user allowed it, or else the one
+ * the user's own new session of the agent starts in; any other starter's is `startedCeiling`.
+ */
+export function heldCeiling(
+  hold: { starter: ModeRank | null; scope: StartedScope; byPlugin?: true },
+  harness: RankedHarness,
+  agentMode: string,
+): ModeRank {
+  if (hold.byPlugin) return hold.starter ?? modeRank(harness, agentMode) ?? 1
+  return startedCeiling(hold.starter, harness, agentMode, hold.scope)
+}
+
+/**
  * The modes a started session may be given under `ceiling`, narrow to wide; never a plan mode.
  * Set `allowFullAccess: false` when the host environment cannot offer Full access for `harness`.
  */
@@ -303,7 +321,7 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
         description: modeDescription(mode, tEnglish) ?? '',
       }
     case 'codex':
-      return CODEX_MODES.some((known) => known.id === mode)
+      return codexModeOf(mode) !== null
         ? {
             name: tEnglish(`codex.mode.${mode as ModeId}.name`),
             description: tEnglish(`codex.mode.${mode as ModeId}.description`),

@@ -393,11 +393,13 @@ export function installRun(
   env: NodeJS.ProcessEnv = process.env,
   /** The one folder to download the package from, instead of Kettu's releases. */
   packageUrl: string | null = null,
+  options?: { noService?: boolean },
 ): string {
   const releases = env[RELEASES_ENV]?.trim()
+  const extra = options?.noService ? ' --no-service' : ''
   return [
     'exec 2>&1',
-    `set -- --version ${quotePosix(version)}`,
+    `set -- --version ${quotePosix(version)}${extra}`,
     `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
     `export ${CHECKSUMS_ENV}`,
     ...(releases ? [`${RELEASES_ENV}=${quotePosix(releases)}`, `export ${RELEASES_ENV}`] : []),
@@ -422,9 +424,10 @@ export async function verifiedInstallPlan(
   version: string,
   requests: SignedRequests,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { noService?: boolean },
 ): Promise<VerifiedInstallPlan> {
   const checksums = await signedChecksums(requests, releaseSources(env[RELEASES_ENV]), version)
-  return { script: installRun(version, checksums, env), checksums }
+  return { script: installRun(version, checksums, env, null, options), checksums }
 }
 
 /**
@@ -435,13 +438,14 @@ export async function verifiedInstallPlan(
 export async function ownInstallPlan(
   version: string,
   requests: Pick<SignedRequests, 'fetch' | 'userAgent' | 'signal'>,
+  options?: { noService?: boolean },
 ): Promise<VerifiedInstallPlan> {
   const checksums = await ownChecksums(requests)
   const place = `${RELEASES_URL}/download/${PRODUCT_RELEASE}`
-  return { script: installRun(version, checksums, {}, place), checksums }
+  return { script: installRun(version, checksums, {}, place, options), checksums }
 }
 
-async function ownChecksums(
+export async function ownChecksums(
   requests: Pick<SignedRequests, 'fetch' | 'userAgent' | 'signal'>,
 ): Promise<string> {
   const release = await releaseNamed(
@@ -471,7 +475,7 @@ export async function verifiedInstallRun(
 const REMOTE_DOWNLOAD_FAILURE_PATTERNS = [
   /kettu install:\s*Could not download\b/i,
   /kettu install:\s*Downloading needs curl or wget\b/i,
-  /\bCould not download\s+https?:\/\//i,
+  /\bCould not download\s+(?:https?:\/\/|from\s)/i,
   /\bcurl:\s*\((?:6|7|28|35|52|56|60)\)/i,
   /\b(?:SSL_ERROR_SYSCALL|Could not resolve host|Failed to connect to|Connection timed out|Operation timed out|Connection reset by peer|Network is unreachable|No route to host|Temporary failure in name resolution)\b/i,
 ]
@@ -635,9 +639,11 @@ export function localArchiveInstallRun(
   checksums: string,
   archivePath: string,
   cleanupDir?: string,
+  options?: { noService?: boolean },
 ): string {
   const quotedArchive = quotePosix(archivePath)
   const quotedCleanup = cleanupDir ? quotePosix(cleanupDir) : null
+  const extra = options?.noService ? ' --no-service' : ''
   return [
     'exec 2>&1',
     ...(quotedCleanup
@@ -647,7 +653,7 @@ export function localArchiveInstallRun(
         ]
       : []),
     '(',
-    `set -- --version ${quotePosix(version)} --local-archive ${quotedArchive}`,
+    `set -- --version ${quotePosix(version)} --local-archive ${quotedArchive}${extra}`,
     `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
     `export ${CHECKSUMS_ENV}`,
     installScript,

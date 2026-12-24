@@ -4,16 +4,8 @@
 // time.
 
 import type { BusySession } from '@shared/host-control'
-import { PRODUCT_NAME } from '@shared/product'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import type {
-  FromDevice,
-  FromKettuEvent,
-  FromSession,
-  InterruptedResumeWaiting,
-  SessionInterrupted,
-  SessionInterruptedReason,
-} from '@shared/thread'
+import type { FromDevice, SessionInterrupted, SessionInterruptedReason } from '@shared/thread'
 import {
   normalizeUpdateResumeSessions,
   type UpdateResumeFile,
@@ -26,74 +18,25 @@ import {
   nextAutoResumes,
   restartResumePrompt,
 } from '../lifecycle/restart-resume'
-import type { RunningSessionsFile } from '../storage'
+import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { canSend, isFolder, isRecoverableInterruptedOrigin, UNUSABLE_STATES } from './records'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { SessionRecord, RunningSessionSnapshot } from '../storage'
-
-/** Default maximum concurrent sessions auto-resumed at once after an app update restart. */
-const DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY = 2
-
-/** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */
-function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: string): FromSession {
-  const waiting: InterruptedResumeWaiting | undefined = interrupted.waitingForUser
-    ? 'user'
-    : interrupted.waitingBackground
-      ? 'background'
-      : undefined
-  const version = appVersion?.trim() || undefined
-  const event: FromKettuEvent = {
-    kind: 'resumed',
-    reason: interrupted.reason,
-    ...(waiting !== undefined ? { waiting } : {}),
-    ...(version !== undefined ? { version } : {}),
-  }
-  return { sessionId: '', title: '', report: false, event }
-}
-
-/** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
-function interruptedResumePrompt(interrupted: SessionInterrupted): string {
-  if (interrupted.waitingForUser) {
-    return `${PRODUCT_NAME} restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.`
-  }
-  if (interrupted.waitingBackground) {
-    if (interrupted.reason === 'update') {
-      return `${PRODUCT_NAME} restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-    }
-    if (interrupted.reason === 'crash') {
-      return `${PRODUCT_NAME} exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-    }
-    return `${PRODUCT_NAME} restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-  }
-  if (interrupted.reason === 'update') {
-    return `${PRODUCT_NAME} restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
-  }
-  if (interrupted.reason === 'crash') {
-    return `${PRODUCT_NAME} exited unexpectedly while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
-  }
-  return `${PRODUCT_NAME} restarted while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
-}
+import type { RunningSessionsFile, RunningSessionSnapshot } from './running-file'
+import { canSend } from './agent-tasks'
+import { isFolder } from './worktree-records'
+import {
+  isRecoverableInterruptedOrigin,
+  interruptedResumePrompt,
+  interruptedResumeFrom,
+} from './resume'
+import { UNUSABLE_STATES, DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY } from './constants'
+import { busyError } from './notices'
 
 export class SessionRecovery {
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
-  private previousRunning: RunningSessionsFile | null = null
-  /** Last running-session snapshot state to avoid redundant disk writes without JSON stringify. */
-  private lastRunningSnapshot: {
-    gracefulShutdown: boolean
-    entries: readonly {
-      sessionId: string
-      waitingForUser: boolean
-      waitingBackground: boolean
-      origin: SessionRecord['origin'] | undefined
-      parentId: string | undefined
-    }[]
-  } | null = null
-  /** Heartbeat timer refreshing `running-sessions.json` while any session is actively running. */
-  private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+  previousRunning: RunningSessionsFile | null = null
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
   /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
@@ -127,8 +70,10 @@ export class SessionRecovery {
       | 'compact'
       | 'connection'
       | 'prompts'
+      | 'pullRequests'
       | 'release'
       | 'reports'
+      | 'runningTurns'
       | 'summaries'
       | 'switching'
       | 'worktrees'
@@ -137,10 +82,10 @@ export class SessionRecovery {
 
   /**
    * Single source of truth for whether a live session is actively executing work, awaiting user
-   * approval/input, or waiting on background tasks/subagents. Covers all session origins (`user`,
-   * `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while excluding unsaved sessions,
-   * prepared drafts, archived/closing/removing sessions, and idle ready sessions only holding
-   * finished-turn background shell commands.
+   * approval/input, or waiting on background tasks/subagents or its next scheduled run. Covers all
+   * session origins (`user`, `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while
+   * excluding unsaved sessions, prepared drafts, archived/closing/removing sessions, and idle ready
+   * sessions only holding finished-turn background shell commands.
    */
   activeRunningState(
     live: Live,
@@ -175,13 +120,26 @@ export class SessionRecovery {
     const subagentWaiting = subagents.some((item) => item.waiting)
     const subagentRunning = subagents.some((item) => !item.waiting)
     const hasActiveTurn = live.turn !== null || live.agentTurn
+    const startingWithPendingWork =
+      status === 'starting' && (live.first !== null || live.heldFirst !== null)
+    const pendingInterSession = live.pendingInterSession.length > 0 || live.deliveringInterSession
+    const botWorkPending =
+      live.record.origin === 'bot_work' && this.parts.activity.workPending(live.record, status)
     const waitingForUser =
-      (hasActiveTurn &&
-        (status === 'awaiting_permission' || this.parts.compact.blockingWaitingCount(live) > 0)) ||
+      status === 'awaiting_permission' ||
+      ((hasActiveTurn || live.record.origin === 'bot_work') &&
+        this.parts.compact.blockingWaitingCount(live) > 0) ||
       subagentWaiting
-    const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
+    const activeForeground =
+      (status === 'running' &&
+        waitingBackground !== true &&
+        (hasActiveTurn || live.record.origin === 'bot_work')) ||
+      startingWithPendingWork ||
+      (pendingInterSession && !waitingForUser)
+    const scheduled = this.parts.pullRequests.wakesLater(live)
     const activeBackground =
-      (status === 'running' && waitingBackground === true) || (!activeForeground && subagentRunning)
+      (status === 'running' && waitingBackground === true) ||
+      (!activeForeground && (subagentRunning || botWorkPending || scheduled))
     if (!waitingForUser && !activeForeground && !activeBackground) return null
     const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
     const subagentStartedAt = subagents.reduce<number | null>(
@@ -193,9 +151,15 @@ export class SessionRecovery {
     )
     return {
       sessionId: live.id,
-      startedAt: turnStartedAt ?? live.turn?.startedAt ?? subagentStartedAt ?? this.core.now(),
+      startedAt:
+        turnStartedAt ??
+        live.turn?.startedAt ??
+        subagentStartedAt ??
+        live.record.updatedAt ??
+        this.core.now(),
       waitingForUser,
       ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
+      ...(scheduled ? { scheduled: true } : {}),
       origin: live.record.origin,
       ...(live.record.parentId ? { parentId: live.record.parentId } : {}),
     }
@@ -205,53 +169,60 @@ export class SessionRecovery {
   busy(): BusySession[] {
     const out: BusySession[] = []
     for (const live of this.core.live.values()) {
-      if (
-        live.prepared !== null ||
-        live.closing ||
-        live.removing ||
-        this.core.isArchived(live.record) ||
-        this.parts.worktrees.isProjectArchived(live.record)
-      ) {
-        continue
-      }
-      // A subagent's work counts with the session that started it; only orphaned live subagents
-      // report on their own.
-      if (live.record.origin === 'subagent') {
-        if (this.core.rootOf(live) !== null) continue
-        if (this.parts.release.subagentActivity(live, null) === null) continue
-        out.push({
-          sessionId: live.id,
-          agentId: live.record.agentId,
-          title:
-            live.record.customTitle ??
-            live.thread.session.subagent?.description ??
-            live.thread.session.title,
-          turnStartedAt:
-            live.childStartedAt ?? live.thread.session.turnStartedAt ?? this.core.now(),
-          background: null,
-        })
-        continue
-      }
-      const status = live.thread.session.status
-      const active = this.activeRunningState(live, { includeCancelling: true })
-      const turn =
-        status === 'running' ||
-        status === 'awaiting_permission' ||
-        (active !== null && !active.waitingBackground)
-      const background = this.parts.activity.backgroundWork(live)
-      if (turn || background) {
-        out.push({
-          sessionId: live.id,
-          agentId: live.record.agentId,
-          title: live.record.customTitle ?? live.thread.session.title,
-          turnStartedAt: turn
-            ? (live.thread.session.turnStartedAt ??
-              (live.thread.session.waitingBackground === true
-                ? null
-                : (live.turn?.startedAt ?? null)))
-            : null,
-          background,
-        })
+      try {
+        if (
+          live.prepared !== null ||
+          live.closing ||
+          live.removing ||
+          this.core.isArchived(live.record) ||
+          this.parts.worktrees.isProjectArchived(live.record)
+        ) {
+          continue
+        }
+        // A subagent's work counts with the session that started it; only orphaned live subagents
+        // report on their own.
+        if (live.record.origin === 'subagent') {
+          if (this.core.rootOf(live) !== null) continue
+          if (this.parts.release.subagentActivity(live, null) === null) continue
+          out.push({
+            sessionId: live.id,
+            agentId: live.record.agentId,
+            title:
+              live.record.customTitle ??
+              live.thread.session.subagent?.description ??
+              live.thread.session.title,
+            turnStartedAt:
+              live.childStartedAt ?? live.thread.session.turnStartedAt ?? this.core.now(),
+            background: null,
+          })
+          continue
+        }
+        const status = live.thread.session.status
+        const active = this.activeRunningState(live, { includeCancelling: true })
+        const turn =
+          status === 'running' ||
+          status === 'awaiting_permission' ||
+          (active !== null && !active.waitingBackground)
+        const background = this.parts.activity.backgroundWork(live)
+        if (turn || background) {
+          out.push({
+            sessionId: live.id,
+            agentId: live.record.agentId,
+            title: live.record.customTitle ?? live.thread.session.title,
+            turnStartedAt: turn
+              ? (live.thread.session.turnStartedAt ??
+                (live.thread.session.waitingBackground === true
+                  ? null
+                  : (live.turn?.startedAt ?? active?.startedAt ?? null)))
+              : null,
+            background,
+          })
+        }
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not inspect busy state for session ${live.id}: ${String(error)}`,
+        )
       }
     }
     return out
@@ -272,6 +243,7 @@ export class SessionRecovery {
         sessionId: snapshot.sessionId,
         waitingForUser: snapshot.waitingForUser,
         ...(snapshot.waitingBackground ? { waitingBackground: true } : {}),
+        ...(snapshot.scheduled ? { scheduled: true } : {}),
       })
     }
     return out
@@ -285,95 +257,26 @@ export class SessionRecovery {
   /** Comes first in a clean exit, before `core.stopped` is set and the threads are stored. */
   shutdown(): void {
     this.syncRunningSnapshot({ gracefulShutdown: true })
-    this.stopRunningHeartbeat()
+    this.parts.runningTurns.stopHeartbeat()
     this.updateAutoResumeQueue.length = 0
     this.updateAutoResuming.clear()
     this.updateAutoResumeLaunching.clear()
   }
 
-  private stopRunningHeartbeat(): void {
-    if (this.runningHeartbeatTimer !== null) {
-      clearInterval(this.runningHeartbeatTimer)
-      this.runningHeartbeatTimer = null
-    }
-  }
-
-  /**
-   * Persists the current set of all actively running sessions to `running-sessions.json` so a
-   * graceful restart or unexpected crash can be detected on the next launch.
-   */
-  syncRunningSnapshot(options: { gracefulShutdown?: boolean; force?: boolean } = {}): void {
-    const store = this.deps.runningSessions
-    if (!store) return
-    const gracefulShutdown = options.gracefulShutdown === true
-    if (this.core.stopped && !gracefulShutdown) return
-    // Never overwrite an unconsumed crash/restart snapshot before startup reconciliation reads it.
-    if (
-      !gracefulShutdown &&
-      this.previousRunning !== null &&
-      this.previousRunning.sessions.length > 0
-    ) {
-      return
-    }
-
-    const sessions = this.parts.summaries.activeRunningSnapshots()
-    if (gracefulShutdown || sessions.length === 0) {
-      this.stopRunningHeartbeat()
-    } else if (this.runningHeartbeatTimer === null && this.core.timings.runningHeartbeatMs > 0) {
-      this.runningHeartbeatTimer = setInterval(() => {
-        this.syncRunningSnapshot({ force: true })
-      }, this.core.timings.runningHeartbeatMs)
-      this.runningHeartbeatTimer.unref?.()
-    }
-
-    const sameSnapshot =
-      this.lastRunningSnapshot !== null &&
-      this.lastRunningSnapshot.gracefulShutdown === gracefulShutdown &&
-      this.lastRunningSnapshot.entries.length === sessions.length &&
-      this.lastRunningSnapshot.entries.every((prev, i) => {
-        const cur = sessions[i]!
-        return (
-          prev.sessionId === cur.sessionId &&
-          prev.waitingForUser === cur.waitingForUser &&
-          prev.waitingBackground === Boolean(cur.waitingBackground) &&
-          prev.origin === cur.origin &&
-          prev.parentId === cur.parentId
-        )
-      })
-    if (!options.force && !gracefulShutdown) {
-      if (sameSnapshot) return
-      if (this.lastRunningSnapshot === null && sessions.length === 0) {
-        this.lastRunningSnapshot = { gracefulShutdown, entries: [] }
-        return
-      }
-    }
-    this.lastRunningSnapshot = {
-      gracefulShutdown,
-      entries: sessions.map((item) => ({
-        sessionId: item.sessionId,
-        waitingForUser: item.waitingForUser,
-        waitingBackground: Boolean(item.waitingBackground),
-        origin: item.origin,
-        parentId: item.parentId,
-      })),
-    }
-    store.save({
-      version: 1,
-      updatedAt: this.core.now(),
-      gracefulShutdown,
-      sessions,
-    })
+  syncRunningSnapshot(options?: { gracefulShutdown?: boolean; force?: boolean }): void {
+    this.parts.runningTurns.sync(options)
   }
 
   /**
    * Reconciles running-session snapshots from the previous launch (update restart, graceful
    * quit/restart, or unexpected crash) and flags affected user sessions with a persisted
-   * `interrupted` marker. Sends nothing itself: `autoResumeInterrupted` does, where settings allow.
+   * `interrupted` marker. Never auto-sends prompts or silently re-runs interrupted turns.
    */
   async reconcileInterruptedOnStartup(pendingUpdate?: UpdateResumeFile | null): Promise<string[]> {
     if (this.core.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
+    const restored = this.parts.runningTurns.restore(previous)
     const now = this.core.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -387,11 +290,12 @@ export class SessionRecovery {
           reason,
           ...(item.waitingForUser ? { waitingForUser: true } : {}),
           ...(waitingBackground ? { waitingBackground: true } : {}),
+          ...(item.scheduled ? { scheduled: true } : {}),
         })
       }
     }
 
-    if (pendingUpdate && pendingUpdate.sessions.length > 0) {
+    if (pendingUpdate) {
       const updateAt = pendingUpdate.createdAt > 0 ? pendingUpdate.createdAt : now
       const fromVersion = pendingUpdate.fromVersion || undefined
       if (previous?.gracefulShutdown) {
@@ -415,6 +319,7 @@ export class SessionRecovery {
           reason: 'update',
           ...(waitingForUser ? { waitingForUser: true } : {}),
           ...(waitingBackground ? { waitingBackground: true } : {}),
+          ...(item.scheduled || existing?.scheduled ? { scheduled: true } : {}),
           ...(fromVersion ? { fromVersion } : {}),
         })
       }
@@ -439,6 +344,15 @@ export class SessionRecovery {
       marked.push(sessionId)
     }
 
+    // Before the snapshot goes: what it held is only in the index from here on.
+    if (marked.length > 0 || restored) {
+      this.core.saveIndex()
+      await this.parts.runningTurns.indexed()
+      for (const sessionId of marked) {
+        this.core.touch(sessionId)
+      }
+    }
+
     if (this.deps.runningSessions) {
       const active = this.parts.summaries.activeRunningSnapshots()
       const hadPrevious = Boolean(
@@ -449,15 +363,7 @@ export class SessionRecovery {
         this.syncRunningSnapshot({ force: true })
         await this.deps.runningSessions.flush()
       } else {
-        this.lastRunningSnapshot = { gracefulShutdown: false, entries: [] }
-      }
-    }
-
-    if (marked.length > 0) {
-      this.core.saveIndex()
-      await this.deps.file.flush()
-      for (const sessionId of marked) {
-        this.core.touch(sessionId)
+        this.parts.runningTurns.noneYet()
       }
     }
 
@@ -469,6 +375,7 @@ export class SessionRecovery {
     this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.core.live.get(sessionId)
     const record = live?.record ?? this.core.records.get(sessionId)
+    delete record?.unsureMessage
     if (!record || record.interrupted === undefined) return false
     delete record.interrupted
     this.core.markDirty(sessionId)

@@ -22,7 +22,7 @@ type HomeName =
 /** The sections the home page leads to, under the plain names it gives them. */
 export const HOME_NAMES: Partial<Record<SettingsPart, HomeName>> = {
   account: 'account',
-  remote: 'computers',
+  hosts: 'computers',
   updates: 'updates',
   agents: 'agents',
   providers: 'keys',

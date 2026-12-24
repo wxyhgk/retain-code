@@ -2,30 +2,32 @@
 // watched.
 
 import { BOT_TERMINAL_STATUSES, type BotRequest, type BotWorkSessionState } from '@shared/bots'
-import { isReleased } from './approvals'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-import { isQueuedResume } from './resumes'
-import { updateTurnFailureError } from './approvals'
+import { isReleased, isQueuedResume, updateTurnFailureError, isLeftToUser } from '../resume-order'
+import type { BotManagerDeps } from '../manager-deps'
 
 export class BotReconcile {
   /** Local request IDs currently being reconciled against live session state to prevent overlap. */
   private readonly reconcilingRequestIds = new Set<string>()
 
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'sessions'>,
+    private readonly deps: Pick<BotManagerDeps, 'log' | 'remote' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      | 'folderReports'
+      | 'deliveries'
       | 'handoffState'
       | 'handoffs'
       | 'queue'
+      | 'records'
       | 'reports'
+      | 'restarts'
       | 'resumes'
       | 'stops'
       | 'targets'
+      | 'views'
+      | 'waits'
       | 'workPermissions'
       | 'workState'
     >,
@@ -38,12 +40,53 @@ export class BotReconcile {
       (r) =>
         r.archivedAt === null &&
         (r.status === 'received' || (r.status === 'running' && r.sessionId === null)) &&
-        !this.parts.folderReports.hasOpenFolderWork(r.id),
+        !this.parts.handoffState.hasOpenChildWork(r),
     )
     for (const request of stale) {
       if (this.core.disposed) return
       const bot = this.core.bots.get(request.botId)
       if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) continue
+      if (request.targetHostId !== null && request.sessionId === null && this.deps.remote) {
+        const probe = await this.parts.restarts.findExistingRemoteSession(request)
+        if (this.core.disposed) return
+        if (
+          this.core.requests.get(request.id) !== request ||
+          BOT_TERMINAL_STATUSES.has(request.status) ||
+          request.archivedAt !== null ||
+          request.sessionId !== null
+        ) {
+          continue
+        }
+        if (probe.kind === 'found') {
+          const adopted = await this.parts.restarts.adoptRemoteSession(bot, request, probe.match)
+          if (adopted) continue
+        }
+        if (probe.kind === 'offline' || probe.kind === 'failed') {
+          if (probe.kind === 'failed') {
+            this.deps.log(
+              'warn',
+              `Could not probe existing remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+            )
+          }
+          delete request.cutAt
+          delete request.reconnectedAt
+          if (request.waitingSince === undefined) {
+            request.waitingSince =
+              Number.isFinite(request.updatedAt) && request.updatedAt > 0
+                ? request.updatedAt
+                : this.core.now()
+          }
+          this.parts.waits.holdForHost(request)
+          await this.parts.records.persistRequests()
+          if (this.core.disposed) return
+          const latestBot = this.core.bots.get(bot.id) ?? bot
+          this.parts.deliveries.syncMainDispatchCard(latestBot, request)
+          this.parts.views.emitRequest(request)
+          await this.parts.views.emitBotChanged(latestBot)
+          await this.parts.handoffState.reconcileHandoffsForRequest(request, { allowSettle: false })
+          continue
+        }
+      }
       const prevStatus = request.status
       const now = this.core.now()
       delete request.cutAt
@@ -90,7 +133,7 @@ export class BotReconcile {
       this.parts.queue.isLaunching(request.id) ||
       this.reconcilingRequestIds.has(request.id) ||
       this.parts.stops.isStoppingSession(null, request.sessionId) ||
-      this.parts.folderReports.hasOpenFolderWork(request.id)
+      this.parts.handoffState.hasOpenChildWork(request)
     ) {
       return
     }
@@ -144,7 +187,7 @@ export class BotReconcile {
           state.interrupted == null &&
           (state.lastTurnReason === 'cancelled' ||
             (state.lastTurnEndedAt !== null &&
-              ((request.interruptions ?? 0) <= 1 || state.lastTurnEndedAt > request.updatedAt)))
+              (!isLeftToUser(request) || state.lastTurnEndedAt > request.updatedAt)))
         if (
           state.status === 'running' ||
           state.status === 'starting' ||
@@ -229,7 +272,8 @@ export class BotReconcile {
           !this.parts.handoffs.startingHandoffs.has(h.id) &&
           h.phase === 'waiting_requests' &&
           !this.parts.handoffState.hasActiveHandoffRequests(h) &&
-          !this.parts.reports.hasPendingMainReportForHandoff(h.botId, h),
+          !this.parts.reports.hasPendingMainReportForHandoff(h.botId, h) &&
+          !this.parts.handoffState.hasActiveChildHandoffs(h),
       )
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
@@ -239,7 +283,8 @@ export class BotReconcile {
         !this.parts.handoffState.handoffs.has(handoff.id) ||
         handoff.phase !== 'waiting_requests' ||
         this.parts.handoffState.hasActiveHandoffRequests(handoff) ||
-        this.parts.reports.hasPendingMainReportForHandoff(handoff.botId, handoff)
+        this.parts.reports.hasPendingMainReportForHandoff(handoff.botId, handoff) ||
+        this.parts.handoffState.hasActiveChildHandoffs(handoff)
       ) {
         continue
       }
@@ -268,6 +313,7 @@ export class BotReconcile {
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
+    this.parts.queue.rememberIgnoredRemoteSession(request)
     request.sessionId = null
     request.status = 'failed'
     request.error = 'Work session no longer exists.'
@@ -310,7 +356,7 @@ export class BotReconcile {
     if (res.code === 'not_found' || /session not found/i.test(res.message)) {
       return { kind: 'missing' }
     }
-    if (res.code === 'offline') {
+    if (res.code === 'offline' || res.code === 'timeout') {
       return { kind: 'offline', message: res.message }
     }
     return { kind: 'failed', message: res.message }

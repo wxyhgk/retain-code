@@ -37,25 +37,31 @@ import { PublishDrafts } from '../marketplace/publish-drafts'
 import { MarketCallError, MarketTools } from '../marketplace/publish-tools'
 import { skillTerminalLedgerFile, SkillTerminalService } from '../marketplace/skill-terminal'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from '../marketplace/skills'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 import {
-  inspectGithubRepo,
   inspectLocalPath,
   extractGithubThemeFiles,
+  inspectGithubToAdd,
 } from '../marketplace/inspect'
-import type { LocalThemePublishCandidate, PublishPlan, PublishCandidate } from '@shared/agent-host'
+import type { LocalThemePublishCandidate } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
 import { PublishStaging } from '../marketplace/publish-staging'
+import { fromDevice } from './helpers'
+import { SkillUsageStore, skillUsageFile } from '../marketplace/skill-usage'
+import { GithubPublish } from '../marketplace/github-publish'
+import { isExternalStarter } from '@shared/external-mcp'
 
 export class HostMarket {
-  private marketIcons!: MarketIcons
+  marketIcons!: MarketIcons
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private _marketCatalog!: MarketCatalogService
   /** The plugins Claude Code and Codex agents have of their own, which Kettu only lists. */
-  private ownPlugins!: OwnPluginsService
+  ownPlugins!: OwnPluginsService
+
+  /** Per-skill last-used timestamps kept for the Installed › Skills view. */
+  skillUsage!: SkillUsageStore
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
   private _marketSkills!: MarketSkillsService
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
@@ -64,7 +70,7 @@ export class HostMarket {
   private _marketCommunity!: MarketCommunityService
   private _marketBundles!: MarketBundlesService
   /** The host's Kettu account from main, while signed in with Kettu's services on. */
-  private marketAccount: MarketAccount | null = null
+  marketAccount: MarketAccount | null = null
   /** Marketplace API calls awaiting main's answer. */
   private readonly marketCalls = new Map<number, (answer: MarketCallAnswer) => void>()
   private nextMarketCall = 1
@@ -72,16 +78,18 @@ export class HostMarket {
   private _publishDrafts!: PublishDrafts
   /** Managed temp staging directories for GitHub snapshots and `.zip` publish flows. */
   publishStaging!: PublishStaging
+
+  githubPublish!: GithubPublish
   /** The Marketplace tools of Kettu's MCP service. */
   private _marketTools!: MarketTools
-  private pluginConverter!: PluginConverter
+  pluginConverter!: PluginConverter
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'agents' | 'bots' | 'plugins' | 'service' | 'settings' | 'workflows'
+      'agents' | 'bots' | 'lightTasks' | 'plugins' | 'service' | 'settings' | 'workflows'
     >,
   ) {}
 
@@ -119,11 +127,18 @@ export class HostMarket {
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     this._publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
+    this.githubPublish = new GithubPublish({
+      staging: this.publishStaging,
+      appVersion: options.appVersion,
+      check: (folder, github) => this.marketTools.checkFolder(folder, null, github),
+      access: (repository) => this.marketTools.githubAccess(repository),
+    })
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
       platform: options.platform,
+      staging: this.publishStaging,
     })
     this.marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),
@@ -134,6 +149,10 @@ export class HostMarket {
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
       ask: (sessionId, ask) => this.core.sessions.marketAsked(sessionId, ask, MARKET_WAIT_MS),
+      // An external MCP client never counts as Full access or Auto.
+      gate: (sessionId, action) =>
+        isExternalStarter(sessionId) ? 'default' : this.core.sessions.gate(sessionId, action),
+      record: (sessionId, ask) => this.core.sessions.marketRecorded(sessionId, ask),
       settle: (sessionId, entryId, outcome) =>
         this.core.sessions.marketSettled(sessionId, entryId, outcome),
       tell: (sessionId, text) => {
@@ -170,6 +189,7 @@ export class HostMarket {
 
   /** Builds `marketCatalog`, `ownPlugins`, `marketCommunity`, `marketBundles`, `marketSkills` and `skillTerminal`. */
   buildCatalog(): void {
+    const settingsUnread = (): boolean => this.core.settings.unread === true
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
@@ -188,8 +208,10 @@ export class HostMarket {
     })
     this._marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
+      appVersion: options.appVersion,
       log,
       account: () => this.marketAccount,
+      catalogEnabled: () => this.core.settings.marketplaceCatalog !== false,
       call: (call) => this.marketCall(call),
       kept: () => [
         ...[
@@ -203,6 +225,7 @@ export class HostMarket {
       approveWorkflow: (id, hash) => this.parts.workflows.workflowLibrary.approve(id, hash),
       icon: (icon) => this.marketIcons.waited(icon),
       themeImage: (image) => this.marketIcons.waitedPreview(image),
+      avatarAsset: (asset) => this.marketIcons.waitedAvatarAsset(asset),
     })
     this._marketBundles = new MarketBundlesService({
       userDataPath: options.userDataPath,
@@ -219,11 +242,13 @@ export class HostMarket {
           env: this.core.env.agentEnv() as Env,
           isExecutable: (file) => isExecutableFile(file, platform),
         }),
+      settingsUnread,
       servers: () => this.core.settings.marketplace.mcp,
       fetch: net,
     })
     void this._marketBundles.sweep()
     this._marketSkills = new MarketSkillsService({
+      settingsUnread,
       userDataPath: options.userDataPath,
       file: skillsCatalogFile(options.userDataPath, log),
       log,
@@ -246,10 +271,19 @@ export class HostMarket {
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.parts.service.artifactService.guideFlags,
+      inspect: (target, keep) => inspectLocalPath(target, options.appVersion, keep),
       kettuOn: (agentId) => !this.core.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
+      progress: (id, done, total) =>
+        this.core.hub.broadcast({ type: 'market.skillProgress', id, done, total }),
     })
+    this.skillUsage = new SkillUsageStore(
+      skillUsageFile(options.userDataPath, log),
+      undefined,
+      settingsUnread,
+    )
     this._skillTerminal = new SkillTerminalService({
+      settingsUnread,
       log,
       ledger: skillTerminalLedgerFile(options.userDataPath, log),
       platform,
@@ -401,7 +435,7 @@ export class HostMarket {
   }
 
   /** Makes a Marketplace API call through main or the daemon, which hold the access token. */
-  private marketCall<K extends MarketCall['kind']>(
+  marketCall<K extends MarketCall['kind']>(
     call: Extract<MarketCall, { kind: K }>,
   ): Promise<MarketResults[K]> {
     const callId = this.nextMarketCall++
@@ -415,7 +449,7 @@ export class HostMarket {
   }
 
   /** A first publish's publisher name; a name the service refuses keeps the card waiting. */
-  private async setPublisher(handle: string): Promise<void> {
+  async setPublisher(handle: string): Promise<void> {
     if (!HANDLE.test(handle))
       throw new HostError('invalid_params', t('marketPublish.handleInvalid'))
     try {
@@ -446,12 +480,15 @@ export class HostMarket {
    * of each agent whose skills differ are replaced.
    */
   async skillsChanged(before: HostSettings['marketplace']['skills']): Promise<void> {
-    await this._marketSkills.sync()
-    await this._skillTerminal.sync()
+    await this.marketSkills.sync()
+    await this.skillUsage.syncInstalled(this.core.settings.marketplace.skills)
+    await this.skillTerminal.sync()
     this.core.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.core.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
-      JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
+      JSON.stringify(
+        skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name, s.copy]),
+      )
     this.core.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
     await this.core.agents.openCodeSkillsChanged()
   }
@@ -478,53 +515,75 @@ export class HostMarket {
   }
 
   handlers(): HandlersOf<
-    | 'market.catalog'
-    | 'market.search'
-    | 'market.ownPlugins'
-    | 'market.skills'
-    | 'market.skillRepository'
-    | 'market.addSkill'
-    | 'market.skillFiles'
-    | 'market.reloadSkill'
-    | 'market.previewLocalSkill'
-    | 'market.importExternalSkill'
-    | 'market.checkSkillUpdates'
-    | 'market.builtinSkills'
-    | 'market.skillTerminal'
-    | 'market.setSkillTerminal'
-    | 'market.commandsAndRoles'
-    | 'market.answerPublish'
-    | 'market.publishDrafts'
-    | 'market.discardPublishDraft'
     | 'market.account'
-    | 'market.published'
-    | 'market.setPublisher'
-    | 'market.updateListing'
-    | 'market.withdrawVersion'
-    | 'market.deleteListing'
-    | 'market.versionFiles'
+    | 'market.addCommunityWorkflow'
+    | 'market.addSkill'
+    | 'market.answerPublish'
+    | 'market.builtinSkills'
+    | 'market.bundleCancel'
+    | 'market.bundleCommit'
+    | 'market.bundlePrepare'
+    | 'market.bundlePrepareLocal'
+    | 'market.cancelAddSkill'
+    | 'market.catalog'
     | 'market.checkFolder'
+    | 'market.checkGithubPublish'
+    | 'market.checkSkillUpdates'
+    | 'market.checkSourceDraft'
+    | 'market.checkZipPublish'
+    | 'market.claimListing'
+    | 'market.commandsAndRoles'
+    | 'market.community'
+    | 'market.communityFeatured'
+    | 'market.communityInstalled'
+    | 'market.communityListing'
+    | 'market.communityNeeds'
+    | 'market.communityWorkflow'
+    | 'market.convertFolder'
+    | 'market.convertListing'
+    | 'market.createSourceDraft'
+    | 'market.deleteListing'
+    | 'market.discardPublishDraft'
+    | 'market.discardPublishStaging'
+    | 'market.dismissSourceDraft'
+    | 'market.githubAccess'
+    | 'market.importExternalSkill'
     | 'market.inspectGithub'
     | 'market.inspectLocal'
     | 'market.installGithubTheme'
     | 'market.installLocalTheme'
+    | 'market.localSkillSources'
     | 'market.localThemes'
-    | 'market.checkGithubPublish'
-    | 'market.checkZipPublish'
-    | 'market.discardPublishStaging'
-    | 'market.convertFolder'
-    | 'market.convertListing'
+    | 'market.ownPlugins'
+    | 'market.previewLocalSkill'
+    | 'market.publishDrafts'
     | 'market.publishFolder'
-    | 'market.community'
-    | 'market.communityListing'
-    | 'market.communityWorkflow'
-    | 'market.communityInstalled'
-    | 'market.addCommunityWorkflow'
+    | 'market.published'
+    | 'market.releaseLocal'
+    | 'market.reloadSkill'
     | 'market.reportCommunity'
-    | 'market.bundlePrepare'
-    | 'market.bundlePrepareLocal'
-    | 'market.bundleCommit'
-    | 'market.bundleCancel'
+    | 'market.restoreSkill'
+    | 'market.rollBackSkill'
+    | 'market.saveDraftEdits'
+    | 'market.screenshot'
+    | 'market.search'
+    | 'market.setPublisher'
+    | 'market.setSkillTerminal'
+    | 'market.sharedListing'
+    | 'market.skillFiles'
+    | 'market.skillRepository'
+    | 'market.skillTerminal'
+    | 'market.skillUsage'
+    | 'market.skills'
+    | 'market.syncLocalSkills'
+    | 'market.translateListing'
+    | 'market.unpinField'
+    | 'market.updateListing'
+    | 'market.uploadScreenshot'
+    | 'market.versionFiles'
+    | 'market.withdrawVersion'
+    | 'market.writeListing'
+    | 'market.writeListingText'
   > {
     return {
       'market.catalog': ({ refresh, cached }) =>
@@ -535,28 +594,15 @@ export class HostMarket {
         this._marketSkills.skills(refresh === true, cached === true),
       'market.skillRepository': ({ id, refresh }) =>
         this._marketSkills.repository(id, refresh === true),
-      'market.addSkill': ({ source }) => this._marketSkills.add(source),
+      'market.addSkill': ({ source }) =>
+        this.marketSkills.add(source, this.parts.settings.saveSkill),
       'market.skillFiles': (params) => this._marketSkills.skillFiles(params),
-      'market.reloadSkill': async ({ id }) => {
-        const updated = await this._marketSkills.reloadSkill(id)
-        await this.parts.settings.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [updated] } } },
-        })
-        return updated
-      },
+      'market.reloadSkill': ({ id }) =>
+        this.marketSkills.reloadSkill(id, this.parts.settings.saveSkill),
       'market.previewLocalSkill': ({ path: folder }) =>
         this._marketSkills.previewLocalSkill(folder),
-      'market.importExternalSkill': async (params) => {
-        const result = await this._marketSkills.importExternalSkill(params)
-        if (result.status === 'imported') {
-          await this.parts.settings.settingsCall({
-            kind: 'change',
-            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
-          })
-        }
-        return result
-      },
+      'market.importExternalSkill': (params) =>
+        this.marketSkills.importExternalSkill(params, this.parts.settings.saveSkill),
       'market.checkSkillUpdates': ({ ids }) => this._marketSkills.checkSkillUpdates(ids),
       // Shown to people; what agents get keeps its own words.
       'market.builtinSkills': () => ({
@@ -609,11 +655,11 @@ export class HostMarket {
       'market.deleteListing': ({ id }) => this._marketTools.deleteListing(id),
       'market.versionFiles': ({ id, version }) => this._marketTools.versionFiles(id, version),
       'market.checkFolder': async ({ path: folder, draftId }) => {
-        await this._publishDrafts.ready
+        await this.publishDrafts.ready
         if (folder.toLowerCase().endsWith('.zip')) {
           const stagedDir = await this.publishStaging.stageLocalZipFile(folder)
           try {
-            const plan = await this._marketTools.checkFolder(stagedDir, draftId ?? null)
+            const plan = await this.marketTools.checkFolder(stagedDir, draftId ?? null)
             const keep =
               Boolean(plan.ask) ||
               Boolean(plan.convertible) ||
@@ -628,14 +674,11 @@ export class HostMarket {
             throw error
           }
         }
-        return this._marketTools.checkFolder(folder, draftId ?? null)
+        const github = this.publishStaging.githubOf(folder)
+        return this.marketTools.checkFolder(folder, draftId ?? null, github)
       },
-      'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, this.options.appVersion)
-        return result
-      },
-      'market.inspectLocal': ({ path: targetPath }) =>
-        inspectLocalPath(targetPath, this.options.appVersion),
+      'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
+      'market.inspectLocal': ({ path: target }) => this.marketSkills.inspectLocal(target),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.parts.settings.themeCall({
@@ -685,88 +728,9 @@ export class HostMarket {
           }))
         return { themes }
       },
-      'market.checkGithubPublish': async ({ url, subpath }) => {
+      'market.checkGithubPublish': async (request) => {
         await this.publishDrafts.ready
-        const { result, tarball } = await inspectGithubRepo(url, this.options.appVersion)
-        const refTag = result.commit ? result.commit.slice(0, 7) : result.ref
-        const sourceLabel = refTag
-          ? `github.com/${result.owner}/${result.repo}@${refTag}`
-          : `github.com/${result.owner}/${result.repo}`
-        const githubBase = {
-          owner: result.owner,
-          repo: result.repo,
-          ref: result.ref,
-          commit: result.commit,
-          canonicalUrl: result.canonicalUrl,
-        }
-
-        const stageAndCheck = async (targetSubpath: string): Promise<PublishPlan> => {
-          const clean = targetSubpath.replace(/^\/+|\/+$/g, '')
-          const directFile =
-            clean !== '' ? tarball.files.find((file) => file.path === clean) : undefined
-          let stagedDir: string
-          if (directFile) {
-            const lower = directFile.path.toLowerCase()
-            if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
-              stagedDir = await this.publishStaging.stageSingleFile(
-                'workflow.yaml',
-                directFile.data,
-              )
-            } else if (lower.endsWith('.json')) {
-              stagedDir = await this.publishStaging.stageSingleFile('theme.json', directFile.data)
-            } else {
-              throw new HostError('invalid_params', `Unsupported file in repository: ${clean}`)
-            }
-          } else {
-            const prefix = clean === '' ? '' : `${clean}/`
-            const isThemeFolder = tarball.files.some((file) => file.path === `${prefix}theme.json`)
-            stagedDir = await this.publishStaging.stageTarballFolder(tarball, clean, undefined, {
-              themeOnly: isThemeFolder,
-            })
-          }
-          try {
-            const plan = await this.marketTools.checkFolder(stagedDir, null)
-            const keep = Boolean(plan.ask) || Boolean(plan.convertible)
-            if (!keep) {
-              await this.publishStaging.discard(stagedDir)
-              return { ...plan, sourceLabel, github: { ...githubBase, subpath: clean } }
-            }
-            return {
-              ...plan,
-              stagedPath: stagedDir,
-              sourceLabel,
-              github: { ...githubBase, subpath: clean },
-            }
-          } catch (error) {
-            await this.publishStaging.discard(stagedDir)
-            throw error
-          }
-        }
-
-        if (subpath !== undefined) {
-          return stageAndCheck(subpath)
-        }
-        if (result.items.length > 1) {
-          const candidates: PublishCandidate[] = result.items.map((item) => ({
-            kind: item.kind,
-            name: item.name,
-            slug: item.slug ?? null,
-            version: item.version,
-            description: item.description,
-            subpath: item.subpath,
-          }))
-          return {
-            ask: null,
-            problems: [],
-            candidates,
-            sourceLabel,
-            github: { ...githubBase, subpath: result.rootPath },
-          }
-        }
-        if (result.items.length === 1) {
-          return stageAndCheck(result.items[0]!.subpath)
-        }
-        return stageAndCheck(result.rootPath)
+        return this.githubPublish.plan(request)
       },
       'market.checkZipPublish': async ({ fileName, dataBase64 }) => {
         await this.publishDrafts.ready
@@ -794,16 +758,24 @@ export class HostMarket {
       },
       'market.convertFolder': ({ path: folder }) => this.pluginConverter.folder(folder),
       'market.convertListing': ({ id }) => this.pluginConverter.listing(id),
-      'market.publishFolder': async ({ path: folder, draftId, visibility, notes, handle }) => {
-        await this._publishDrafts.ready
+      'market.publishFolder': async ({
+        path: folder,
+        draftId,
+        visibility,
+        notes,
+        handle,
+        listing,
+      }) => {
+        await this.publishDrafts.ready
         // A first publish sets the publisher name before anything is uploaded, as the card does.
         if (handle !== undefined) await this.setPublisher(handle)
         const staged = this.publishStaging.isStagedPath(folder)
-        const result = await this._marketTools.publishFolder(folder, {
+        const result = await this.marketTools.publishFolder(folder, {
           draftId: draftId ?? null,
           visibility: visibility ?? null,
           notes: notes ?? null,
-          ...(staged ? { ephemeral: true } : {}),
+          listing: listing ?? null,
+          ...(staged ? { ephemeral: true, github: this.publishStaging.githubOf(folder) } : {}),
         })
         if (staged) await this.publishStaging.discard(folder)
         return result
@@ -816,12 +788,70 @@ export class HostMarket {
         this._marketCommunity.installed(refresh === true),
       'market.addCommunityWorkflow': ({ id, approve }) =>
         this._marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
-      'market.reportCommunity': ({ id, message }) => this._marketCommunity.report(id, message),
+      'market.reportCommunity': (report) =>
+        this.marketCommunity.report({ kind: 'report', ...report }),
       'market.bundlePrepare': ({ id }) => this._marketBundles.prepare(id),
       'market.bundlePrepareLocal': ({ path: filePath }) =>
         this._marketBundles.prepareLocal(filePath),
       'market.bundleCommit': ({ token, values }) => this._marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this._marketBundles.cancel(token),
+      'market.cancelAddSkill': ({ id }) => this.marketSkills.cancelAdd(id),
+      'market.localSkillSources': ({ ids }) => this.marketSkills.localSources(ids),
+      'market.syncLocalSkills': async ({ items }) => ({
+        results: await this.marketSkills.syncLocalSkills(items, this.parts.settings.saveSkill),
+      }),
+      'market.skillUsage': async () => {
+        const [usage, recentUpdates] = await Promise.all([
+          this.skillUsage.snapshot(this.core.settings.marketplace.skills),
+          this.marketSkills.recentUpdates(),
+        ])
+        return { ...usage, recentUpdates }
+      },
+      'market.restoreSkill': async ({ id }) => {
+        const restored = await this.marketSkills.restoreRemoved(id)
+        await this.parts.settings.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: [restored] } } },
+        })
+        return restored
+      },
+      'market.rollBackSkill': ({ id }) =>
+        this.marketSkills.rollBackSkill(id, this.parts.settings.saveSkill),
+      // Saved as the publisher types, so Published is not told: its list reads drafts on its own.
+      'market.saveDraftEdits': ({ path: folder, listingId, manifest, edits }) =>
+        this.publishDrafts.saveEdits(folder, listingId, manifest, edits),
+      'market.writeListingText': ({ id, locale, text }) =>
+        this.marketTools.writeListingText(id, locale, text),
+      'market.uploadScreenshot': ({ id, type, data }) =>
+        this.marketTools.uploadScreenshot(id, type, data),
+      'market.screenshot': ({ shot }) => this.marketIcons.waited(shot, 'preview'),
+      'market.releaseLocal': ({ path: folder }) => this.marketSkills.releaseLocal(folder),
+      'market.githubAccess': ({ repository }) => this.marketTools.githubAccess(repository, true),
+      'market.claimListing': ({ id }) => this.marketTools.claimListing(id),
+      'market.createSourceDraft': ({ id }) => this.marketTools.createSourceDraft(id),
+      'market.checkSourceDraft': async ({ id, draft: draftId }) => {
+        await this.publishDrafts.ready
+        const found = await this.marketTools.sourceDraft(id, draftId)
+        const { repository, folder, follow, draft } = found
+        const release = draft.tag ? `/releases/tag/${encodeURIComponent(draft.tag)}` : ''
+        return this.githubPublish.plan(
+          {
+            url: `https://github.com/${repository}${release}`,
+            subpath: folder,
+            follow: draft.tag ? 'release' : follow,
+            ...(draft.commit ? { commit: draft.commit } : {}),
+          },
+          { listing: id, id: draftId },
+        )
+      },
+      'market.dismissSourceDraft': ({ id, draft }) =>
+        this.marketTools.dismissSourceDraft(id, draft),
+      'market.unpinField': ({ id, path: field }) => this.marketTools.unpinField(id, field),
+      'market.writeListing': (params) => this.parts.lightTasks.writeListingText(params),
+      'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
+      'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
+      'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
+      'market.translateListing': (params) => this.parts.lightTasks.translateListing(params),
     }
   }
 

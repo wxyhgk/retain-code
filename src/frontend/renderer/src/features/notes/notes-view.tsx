@@ -2,6 +2,7 @@
 // is, and shows a still of the page while a menu or dialog of the app has to lie over it.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { nextLoopFrame } from '@renderer/lib/beat'
 import { covers, observeOverlayGeometry } from '@renderer/features/browser'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell'
 import { useOpenOverlays } from '@renderer/stores/overlays'
@@ -100,18 +101,18 @@ export function NotesView({ url, loads }: { url: string; loads: number }) {
     const main = element.closest('.ui-as-main')
     if (main) observer.observe(main)
     window.addEventListener('resize', moved)
-    let drag = 0
+    let endFollow = (): void => {}
     const follow = (): void => {
       place()
-      drag = requestAnimationFrame(follow)
+      endFollow = nextLoopFrame(follow)
     }
     const stopResize = observeShellResize(element, (resizing) => {
-      cancelAnimationFrame(drag)
+      endFollow()
       if (resizing) follow()
       else moved()
     })
     return () => {
-      cancelAnimationFrame(drag)
+      endFollow()
       stopResize()
       observer.disconnect()
       window.removeEventListener('resize', moved)

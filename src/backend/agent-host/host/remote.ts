@@ -9,16 +9,26 @@ import { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
-
-/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
-const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
-
-/** Timeout for remote bridge RPC calls forwarded to another host. */
-const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
+import type { SyncedChanges } from '../sync-changes'
+import {
+  HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
+  HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
+  HOST_BRIDGE_CALL_TIMEOUT_MS,
+  LATE_REMOTE_DISPATCH_TTL_MS,
+} from './timings'
 
 export class HostRemote {
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
+
+  /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
+  private readonly lateRemoteDispatches = new Map<
+    number,
+    { hostId: string; botId: string; requestId: string; expiresAt: number }
+  >()
   private nextBotRemoteCall = 1
+
+  /** What cloud sync covers and changed here; a quit has it told at once. */
+  syncedChanges!: SyncedChanges
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
   private dispatcherNeedsBridgeEvents = false
@@ -32,7 +42,7 @@ export class HostRemote {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'agents' | 'lightTasks' | 'plugins' | 'settings' | 'workflows'
+      'bots' | 'lightTasks' | 'plugins' | 'settings' | 'workflows'
     >,
   ) {}
 
@@ -51,6 +61,7 @@ export class HostRemote {
       hostId: () => os.hostname(),
       hostName: () => this.parts.settings.localHostName(),
       projects: () => this.core.projects.list(),
+      projectsScanned: () => this.core.projects.listScanned(),
       agents: () => this.core.agents.statuses(),
       localWorkingSessions: () => this.core.sessions.countWorkingSessions(),
       agentOptions: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
@@ -61,6 +72,7 @@ export class HostRemote {
         this.syncBridgeEventsNeeded()
       },
       sessionTitle: (sessionId) => this.core.sessions.title(sessionId) ?? 'Session',
+      turnFromOutside: (sessionId) => this.core.sessions.turnOrigin(sessionId) === 'outside',
       recordDelegation: (params) => this.core.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.core.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.core.sessions.create(params),
@@ -74,13 +86,27 @@ export class HostRemote {
     const timeoutMs =
       call.kind === 'list_targets' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : HOST_BRIDGE_CALL_TIMEOUT_MS
+        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
+          ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
+          : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botRemoteCalls.delete(callId)) return
+        if (call.kind === 'dispatch_session' && call.bot.requestId) {
+          const now = Date.now()
+          for (const [id, entry] of this.lateRemoteDispatches) {
+            if (entry.expiresAt <= now) this.lateRemoteDispatches.delete(id)
+          }
+          this.lateRemoteDispatches.set(callId, {
+            hostId: call.hostId,
+            botId: call.bot.botId,
+            requestId: call.bot.requestId,
+            expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
+          })
+        }
         resolve({
           ok: false,
-          code: 'offline',
+          code: 'timeout',
           message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
         })
       }, timeoutMs)
@@ -96,7 +122,32 @@ export class HostRemote {
   /** `bot-remote-result`: delivers main's answer to a pending Bot bridge call. */
   botRemoteResult(callId: number, answer: BotRemoteAnswer): void {
     const resolve = this.botRemoteCalls.get(callId)
-    if (!resolve) return
+    if (!resolve) {
+      const late = this.lateRemoteDispatches.get(callId)
+      if (!late) return
+      this.lateRemoteDispatches.delete(callId)
+      if (answer.ok && answer.data && typeof answer.data === 'object') {
+        void this.parts.bots.bots
+          .onLateRemoteDispatchResult({
+            hostId: late.hostId,
+            botId: late.botId,
+            requestId: late.requestId,
+            data: answer.data as {
+              sessionId?: unknown
+              branch?: unknown
+              worktree?: unknown
+              baseBranch?: unknown
+            },
+          })
+          .catch((error: unknown) => {
+            this.core.diagnostics.log(
+              'warn',
+              `Could not adopt late remote Bot dispatch ${late.requestId}: ${String(error)}`,
+            )
+          })
+      }
+      return
+    }
     this.botRemoteCalls.delete(callId)
     resolve(answer)
   }
@@ -122,6 +173,7 @@ export class HostRemote {
           ok: false,
           code: 'offline',
           message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          remoteCode: 'timeout',
         })
       }, timeoutMs)
       timer.unref?.()

@@ -3,6 +3,7 @@
 // could not: after a crash of the host or of the whole app, or a quit that did not wait.
 
 import {
+  isProcess,
   killSurvivors,
   terminateTrees,
   treeOf,
@@ -13,6 +14,7 @@ import {
   type TreeRoot,
 } from './process-tree'
 import type { AgentProcessesFile, JsonFile, LogFn } from '../storage'
+import { QUIT_TREES_WAIT_MS } from '../quit'
 
 export interface AgentTreesOptions {
   file: JsonFile<AgentProcessesFile>
@@ -26,9 +28,6 @@ export interface AgentTreesOptions {
   log: LogFn
 }
 
-// Main kills the host 6 s after `host:shutdown`, and the stops before `close` can take a listing,
-// the 2 s EOF wait and a taskkill: the longest quit adds up to 5.25 s.
-const CLOSE_WAIT_MS = 1_250
 const POSIX_NOTE_MS = 10_000
 const WIN32_NOTE_BASE_MS = 30_000
 const WIN32_NOTE_MAX_MS = 240_000
@@ -60,6 +59,11 @@ export class AgentTrees {
 
   constructor(private readonly options: AgentTreesOptions) {}
 
+  /** Lists and ends processes. */
+  get control(): ProcessControl {
+    return this.options.control
+  }
+
   /** Reads what the last host left; `stopLeftovers` stops it. */
   async load(): Promise<void> {
     this.leftovers = (await this.options.file.load()).processes
@@ -73,11 +77,12 @@ export class AgentTrees {
   }
 
   /**
-   * The agent talked: whatever it started meanwhile is listed a while later. Only a listing taken
-   * while it runs finds, after a crash, a process it started in a group of its own on macOS and
-   * Linux, which is reparented once it exits, or on Windows a process that a child of it started
-   * detached: Node puts a child it starts without `detached` in a job object that ends with it, so
-   * that child ends with the agent and nothing links the agent to what the child started.
+   * The agent talked: whatever it started meanwhile is listed a while later. On macOS and Linux,
+   * descendants that explicitly detached into their own process group or session (such as shared
+   * extension daemons) are exempted, while non-detached descendants in the agent's process group
+   * are noted in case the root's pid is reused or it did not lead its own group. On Windows, Node
+   * puts non-detached children in a job object that ends with the agent, so listing while it runs
+   * finds grandchildren whose intermediate parent exits with it.
    */
   private notingBatch: Promise<void> | null = null
 
@@ -183,16 +188,36 @@ export class AgentTrees {
     const running = this.running.get(keyOf(root))
     if (!running) return 'changed'
     const seenAt = Date.now()
-    const members = treeOf(rows, root, control.platform)
+    const posix = control.platform !== 'win32'
+    const holder = posix ? rows.find((row) => isProcess(row, running.root)) : undefined
+    const rootPgid = posix
+      ? holder && holder.pgid > 0
+        ? holder.pgid
+        : running.root.pgid
+      : undefined
+    const members: TreeRoot[] = treeOf(rows, running.root, control.platform, {
+      excludeDetached: true,
+    })
       .filter((row) => row.pid !== root.pid)
-      .map(({ pid, startedAt }) => ({ pid, startedAt, seenAt }))
+      .map(({ pid, startedAt, pgid }) => ({
+        pid,
+        startedAt,
+        seenAt,
+        ...(posix && pgid > 0 ? { pgid } : {}),
+      }))
     const known = new Set(running.members.map(keyOf))
     const changed =
       members.length !== known.size || members.some((member) => !known.has(keyOf(member)))
+    const rootPgidChanged =
+      rootPgid !== undefined && rootPgid !== root.pid && running.root.pgid !== rootPgid
     // Written only when the tree changed: an older `seenAt` only follows less of a dead root.
-    running.root = { ...running.root, seenAt }
+    running.root = {
+      ...running.root,
+      seenAt,
+      ...(rootPgid !== undefined ? { pgid: rootPgid } : {}),
+    }
     running.members = members
-    if (changed) this.save()
+    if (changed || rootPgidChanged) this.save()
     return changed ? 'changed' : 'unchanged'
   }
 
@@ -213,7 +238,8 @@ export class AgentTrees {
       this.resetWin32Backoff()
       // It has just exited, and what is noted ran until a moment ago at the latest.
       const seenAt = Date.now()
-      const noted = [root, ...(running?.members ?? [])].map((id) => ({ ...id, seenAt }))
+      const rootEntry = running?.root ?? root
+      const noted = [rootEntry, ...(running?.members ?? [])].map((id) => ({ ...id, seenAt }))
       // On Windows only `close` waits for it, and only up to its deadline: no quit limit.
       const windows = this.options.control.platform === 'win32'
       run = this.stopNoted(noted, `${name} left behind`, windows ? {} : tools)
@@ -248,7 +274,7 @@ export class AgentTrees {
     this.resetWin32Backoff()
     this.stopping.add(noted)
     this.save()
-    const terminated = await terminateTrees(control, noted, tools)
+    const terminated = await terminateTrees(control, noted, tools, { excludeDetached: true })
     this.logFailures(what, terminated.failures)
     const { members } = terminated
     this.stopping.delete(noted)
@@ -259,7 +285,15 @@ export class AgentTrees {
     }
     log('info', `Stopping ${members.length} process(es) ${what}`)
     const seenAt = Date.now()
-    const held = [...noted, ...members.map(({ pid, startedAt }) => ({ pid, startedAt, seenAt }))]
+    const held: TreeRoot[] = [
+      ...noted,
+      ...members.map(({ pid, startedAt, pgid }) => ({
+        pid,
+        startedAt,
+        seenAt,
+        ...(pgid > 0 ? { pgid } : {}),
+      })),
+    ]
     this.stopping.add(held)
     this.save()
     void control.delay(graceMs).then(() => {
@@ -279,7 +313,7 @@ export class AgentTrees {
    * grace, or was still being listed, stays recorded for the next host.
    */
   async close(): Promise<void> {
-    const waitMs = this.options.closeWaitMs ?? CLOSE_WAIT_MS
+    const waitMs = this.options.closeWaitMs ?? QUIT_TREES_WAIT_MS
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<boolean>(
       (resolve) => (timer = setTimeout(() => resolve(true), waitMs)),

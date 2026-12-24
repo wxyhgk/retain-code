@@ -1,12 +1,13 @@
 // Built-in local Markdown driver for Kettu's memory: stores one Markdown file per entry under
 // `<memoryRoot>/{global,projects/<dir>,bots/<botId>}` with a generated `MEMORY.md` index per layer.
 
-import { createHash } from 'node:crypto'
+import { contentKey, sha256 } from '../../../common/node/memory-content'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { SYNC_TOMBSTONE_TTL_MS } from '@shared/config-sync'
 import {
   MEMORY_ENTRIES_PER_LAYER,
-  MEMORY_ID,
   type MemoryDraft,
   type MemoryEntry,
   type MemorySource,
@@ -17,9 +18,8 @@ import {
   BUILTIN_MEMORY_CAPABILITIES,
   type PluginMemoryStatusResult,
 } from '@shared/plugin-memory'
-import { PRODUCT_NAME } from '@shared/product'
 import { pathKey } from '../../../common/node/paths'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { writeFileAtomic, type LogFn, writeFileAtomicExclusive } from '../storage'
 import {
   matchesMemoryWords,
   splitMemoryQueryWords,
@@ -29,10 +29,21 @@ import {
   type MemoryListPage,
   type MemorySessionContext,
 } from './driver'
-import { formatEntry, newId, oneLine, parseEntry } from './entry-file'
+import {
+  formatEntry,
+  isMemoryIndexFile,
+  isValidBuiltinMemoryId,
+  MEMORY_INDEX_FILE,
+  MEMORY_INDEX_NOTE,
+  newId,
+  oneLine,
+  parseEntry,
+  RESERVED_MEMORY_IDS,
+} from './entry-file'
 import { MemoryError } from './errors'
 
-const INDEX_FILE = 'MEMORY.md'
+const MAX_CREATE_ATTEMPTS = 64
+const PARALLEL_READS = 16
 const PLATFORM = process.platform as Platform
 
 /** A local Markdown layer's folder and index heading. */
@@ -45,12 +56,24 @@ export interface BuiltinLayer {
   botId?: string | null
 }
 
-export function sha256(text: string): string {
-  return createHash('sha256').update(text).digest('hex')
+export function titleKey(title: string): string {
+  return oneLine(title).toLowerCase()
 }
 
-export function contentKey(entry: { title: string; body: string }): string {
-  return `${entry.title}\u0000${entry.body}`
+/**
+ * Finds a sibling entry holding `nextTitle` when adding an entry or renaming an existing entry.
+ * Keeps pre-existing duplicate titles (e.g. from moveToGlobal, import, or hand edits) editable
+ * by id as long as the entry's normalized title does not change.
+ */
+export function findTitleConflict(
+  entries: readonly MemoryEntry[],
+  id: string | null,
+  currentTitle: string | null,
+  nextTitle: string,
+): MemoryEntry | null {
+  const nextKey = titleKey(nextTitle)
+  if (currentTitle !== null && titleKey(currentTitle) === nextKey) return null
+  return entries.find((entry) => entry.id !== id && titleKey(entry.title) === nextKey) ?? null
 }
 
 export async function readText(file: string): Promise<string | null> {
@@ -64,6 +87,11 @@ export async function readText(file: string): Promise<string | null> {
 
 export function newestFirst(a: MemoryEntry, b: MemoryEntry): number {
   return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+}
+
+/** Whether `botId` is a safe single-segment directory name for Layer 3 Bot memory. */
+export function isValidBotMemoryId(botId: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)
 }
 
 /** `<basename>-<12 hex of the path's SHA-256>`, readable and unique per project. */
@@ -82,6 +110,41 @@ export interface BuiltinMarkdownDriverDeps {
   log: LogFn
   projects(): { path: string; name: string }[]
   now(): number
+  /** Overrides `rm(file, { force: true })` for tests that inject entry unlink failures. */
+  removeFile?(file: string): Promise<void>
+  /** Overrides `writeFileAtomicExclusive` for tests that inject concurrent create collisions. */
+  writeNewFile?(file: string, contents: string): Promise<void>
+}
+
+/** In each layer's folder, so it goes wherever the folder goes. */
+export const DELETIONS_FILE = 'deleted.json'
+
+export type Deletions = Record<string, { at: number; content: string }>
+
+/** The deleted entries a layer's file lists; none when it is damaged. */
+export function parseDeletions(text: string): Deletions {
+  try {
+    const { deleted } = JSON.parse(text) as { deleted?: Record<string, unknown> }
+    return Object.fromEntries(
+      Object.entries(deleted ?? {}).filter((item): item is [string, Deletions[string]] => {
+        const { at, content } = (item[1] ?? {}) as Partial<Deletions[string]>
+        return (
+          isValidBuiltinMemoryId(item[0]) && typeof at === 'number' && typeof content === 'string'
+        )
+      }),
+    )
+  } catch {
+    return {}
+  }
+}
+
+export const deletionsText = (deleted: Deletions): string =>
+  `${JSON.stringify({ version: 1, deleted }, null, 2)}\n`
+
+/** An entry deleted here, with a checksum of its title and text. */
+export interface DeletedEntry {
+  id: string
+  content: string
 }
 
 export class BuiltinMarkdownDriver implements MemoryBackendDriver {
@@ -106,7 +169,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
   }
 
   botLayer(botId: string): BuiltinLayer {
-    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) {
+    if (!isValidBotMemoryId(botId)) {
       throw new MemoryError('invalid', `Invalid botId ${botId}.`)
     }
     return {
@@ -138,12 +201,36 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     }
     const ids: string[] = []
     for (const name of names) {
-      if (name === INDEX_FILE || !name.endsWith('.md')) continue
+      if (isMemoryIndexFile(name) || !name.endsWith('.md')) continue
       const id = name.slice(0, -3)
-      if (MEMORY_ID.test(id)) ids.push(id)
+      if (isValidBuiltinMemoryId(id)) ids.push(id)
       else this.warnOnce(path.join(layer.dir, name), 'its name is no memory id')
     }
     return ids
+  }
+
+  /**
+   * Every entry id that cannot be allocated for a new file in `layer`: the index basename plus
+   * every existing `.md` file, directory, or symlink on disk (case-folded so case-insensitive
+   * filesystems never collide with `Ideas.md`, `ideas.MD`, or `MEMORY.md`), regardless of whether
+   * its contents are currently readable.
+   */
+  async occupiedIds(layer: BuiltinLayer): Promise<Set<string>> {
+    const taken = new Set<string>(RESERVED_MEMORY_IDS)
+    let names: string[]
+    try {
+      names = await readdir(layer.dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return taken
+      throw error
+    }
+    for (const name of names) {
+      if (!name.toLowerCase().endsWith('.md')) continue
+      const stem = name.slice(0, -3)
+      taken.add(stem)
+      taken.add(stem.toLowerCase())
+    }
+    return taken
   }
 
   private warnOnce(file: string, reason: string): void {
@@ -152,8 +239,11 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     this.deps.log('warn', `Memory passes over ${file}: ${reason}`)
   }
 
-  async readEntry(layer: BuiltinLayer, id: string): Promise<MemoryEntry | null> {
-    if (!MEMORY_ID.test(id)) return null
+  private async readEntryWithRaw(
+    layer: BuiltinLayer,
+    id: string,
+  ): Promise<{ entry: MemoryEntry; raw: string } | null> {
+    if (!isValidBuiltinMemoryId(id)) return null
     const file = path.join(layer.dir, `${id}.md`)
     const text = await readText(file)
     if (text === null) return null
@@ -164,20 +254,29 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       created ??= modified
       updated ??= modified
     }
-    return { ...parsed.entry, createdAt: created, updatedAt: updated }
+    return { entry: { ...parsed.entry, createdAt: created, updatedAt: updated }, raw: text }
+  }
+
+  async readEntry(layer: BuiltinLayer, id: string): Promise<MemoryEntry | null> {
+    return (await this.readEntryWithRaw(layer, id))?.entry ?? null
   }
 
   /** The layer's entries, newest updated first; a file that cannot be read is logged and left out. */
   async readLayer(layer: BuiltinLayer): Promise<MemoryEntry[]> {
     const entries: MemoryEntry[] = []
-    for (const id of await this.ids(layer)) {
-      try {
-        const entry = await this.readEntry(layer, id)
-        if (entry) entries.push(entry)
-      } catch (error) {
-        this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+    const ids = (await this.ids(layer)).values()
+    // One file after the other takes seconds for many projects where opening a file is slow.
+    const readNext = async (): Promise<void> => {
+      for (const id of ids) {
+        try {
+          const entry = await this.readEntry(layer, id)
+          if (entry) entries.push(entry)
+        } catch (error) {
+          this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+        }
       }
     }
+    await Promise.all(Array.from({ length: PARALLEL_READS }, readNext))
     return entries.sort(newestFirst)
   }
 
@@ -185,14 +284,50 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const lines = [
       `# ${layer.heading}`,
       '',
-      `${PRODUCT_NAME} writes this list from the entry files beside it; change those, not this file.`,
+      MEMORY_INDEX_NOTE,
       '',
       ...[...entries].sort(newestFirst).map((entry) => {
         const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
         return `- [${oneLine(text)}](${entry.id}.md)`
       }),
     ]
-    await writeFileAtomic(path.join(layer.dir, INDEX_FILE), `${lines.join('\n')}\n`)
+    await writeFileAtomic(path.join(layer.dir, MEMORY_INDEX_FILE), `${lines.join('\n')}\n`)
+    await this.noteDeletions(layer, (noted) => {
+      for (const { id } of entries) delete noted[id]
+    })
+  }
+
+  /**
+   * The entries that were deleted here through Kettu. One that is missing for any other reason,
+   * such as a folder that is gone or a file that was moved, is not among them.
+   */
+  async deletions(layer: BuiltinLayer): Promise<DeletedEntry[]> {
+    const present = new Set(await this.ids(layer))
+    return Object.entries(await this.readDeletions(layer)).flatMap(([id, { content }]) =>
+      present.has(id) ? [] : [{ id, content }],
+    )
+  }
+
+  private async readDeletions(layer: BuiltinLayer): Promise<Deletions> {
+    const text = await readText(path.join(layer.dir, DELETIONS_FILE))
+    return text === null ? {} : parseDeletions(text)
+  }
+
+  /** Changes the list of deleted entries. Failing only means that other computers keep them. */
+  private async noteDeletions(
+    layer: BuiltinLayer,
+    change: (noted: Deletions) => void,
+  ): Promise<void> {
+    try {
+      const before = await this.readDeletions(layer)
+      const since = this.deps.now() - SYNC_TOMBSTONE_TTL_MS
+      const noted = Object.fromEntries(Object.entries(before).filter(([, { at }]) => at > since))
+      change(noted)
+      if (isDeepStrictEqual(noted, before)) return
+      await writeFileAtomic(path.join(layer.dir, DELETIONS_FILE), deletionsText(noted))
+    } catch (error) {
+      this.deps.log('warn', `Could not note deleted memories: ${(error as Error).message}`)
+    }
   }
 
   async prepare(layer: BuiltinLayer): Promise<void> {
@@ -201,7 +336,80 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const file = path.join(layer.dir, 'project.json')
     if ((await readText(file)) !== null) return
     const record = { version: 1, path: layer.project.path }
-    await writeFileAtomic(file, `${JSON.stringify(record, null, 2)}\n`)
+    try {
+      await writeFileAtomicExclusive(file, `${JSON.stringify(record, null, 2)}\n`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
+      throw error
+    }
+  }
+
+  private writeNewEntry(file: string, contents: string): Promise<void> {
+    return this.deps.writeNewFile
+      ? this.deps.writeNewFile(file, contents)
+      : writeFileAtomicExclusive(file, contents)
+  }
+
+  /**
+   * Allocates a non-colliding entry id and writes `<id>.md` exclusively so creating a new entry
+   * never replaces an existing file, directory, or symlink on disk (even if unreadable or created
+   * concurrently after `readdir`).
+   */
+  async createEntryFile(
+    layer: BuiltinLayer,
+    draft: MemoryDraft,
+    source: MemorySource,
+    taken: Set<string>,
+    options?: {
+      preferredId?: string
+      createdAt?: number
+      updatedAt?: number
+      prepared?: boolean
+    },
+  ): Promise<{ entry: MemoryEntry; text: string }> {
+    const occupied = new Set<string>(RESERVED_MEMORY_IDS)
+    for (const id of taken) occupied.add(id.toLowerCase())
+    const now = this.deps.now()
+    const createdAt = options?.createdAt ?? now
+    const updatedAt = options?.updatedAt ?? now
+    if (!options?.prepared) {
+      await this.prepare(layer)
+    }
+    const preferred = options?.preferredId
+    let tryPreferred = Boolean(
+      preferred && isValidBuiltinMemoryId(preferred) && !occupied.has(preferred.toLowerCase()),
+    )
+    for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
+      const id = tryPreferred ? preferred! : newId(draft.title, occupied)
+      tryPreferred = false
+      const entry: MemoryEntry = {
+        id,
+        ...draft,
+        createdAt,
+        updatedAt,
+        source: { agentId: source.agentId, sessionId: source.sessionId },
+      }
+      const text = formatEntry(entry)
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      try {
+        await this.writeNewEntry(file, text)
+        taken.add(entry.id)
+        occupied.add(entry.id.toLowerCase())
+        return { entry, text }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EEXIST' || code === 'EISDIR') {
+          taken.add(entry.id)
+          occupied.add(entry.id.toLowerCase())
+          continue
+        }
+        throw error
+      }
+    }
+    throw new MemoryError(
+      'conflict',
+      `Could not allocate a free memory filename for "${draft.title}".`,
+    )
   }
 
   /** Checks layer capacity, target existence, and duplicate title constraint. */
@@ -209,9 +417,10 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     layer: BuiltinLayer,
     id: string | null,
     draft: MemoryDraft,
-  ): Promise<{ entries: MemoryEntry[]; existing: MemoryEntry | null }> {
+  ): Promise<{ entries: MemoryEntry[]; existing: MemoryEntry | null; before: string | null }> {
     const entries = await this.readLayer(layer)
     let existing: MemoryEntry | null = null
+    let before: string | null = null
     if (id === null) {
       if (entries.length >= MEMORY_ENTRIES_PER_LAYER) {
         throw new MemoryError(
@@ -220,19 +429,19 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         )
       }
     } else {
-      existing = await this.readEntry(layer, id)
-      if (!existing) throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+      const found = await this.readEntryWithRaw(layer, id)
+      if (!found) throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+      existing = found.entry
+      before = found.raw
     }
-    const twin = entries.find(
-      (entry) => entry.id !== id && entry.title.toLowerCase() === draft.title.toLowerCase(),
-    )
+    const twin = findTitleConflict(entries, id, existing?.title ?? null, draft.title)
     if (twin) {
       throw new MemoryError('conflict', {
         key: 'memory.sameTitle',
         params: { id: twin.id },
       })
     }
-    return { entries, existing }
+    return { entries, existing, before }
   }
 
   /** Saves a new or existing entry and returns the raw before/after Markdown text for v1 undo. */
@@ -242,36 +451,72 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     draft: MemoryDraft,
     source: MemorySource,
   ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
-    const { entries, existing } = await this.checkWrite(layer, id, draft)
-    const now = this.deps.now()
-    const entry: MemoryEntry = {
-      id: existing?.id ?? newId(draft.title, new Set(entries.map((other) => other.id))),
-      ...draft,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      source: { agentId: source.agentId, sessionId: source.sessionId },
+    const { entries, existing, before } = await this.checkWrite(layer, id, draft)
+    if (existing !== null) {
+      const now = this.deps.now()
+      const entry: MemoryEntry = {
+        id: existing.id,
+        ...draft,
+        createdAt: existing.createdAt,
+        updatedAt: now,
+        source: { agentId: source.agentId, sessionId: source.sessionId },
+      }
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      const text = formatEntry(entry)
+      await this.prepare(layer)
+      await writeFileAtomic(file, text)
+      await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
+      return { entry, existing: true, before, after: text }
     }
-    const file = path.join(layer.dir, `${entry.id}.md`)
-    const before = existing ? await readText(file) : null
-    const text = formatEntry(entry)
-    await this.prepare(layer)
-    await writeFileAtomic(file, text)
-    await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
-    return { entry, existing: existing !== null, before, after: text }
+    const taken = await this.occupiedIds(layer)
+    for (const other of entries) taken.add(other.id)
+    const { entry, text } = await this.createEntryFile(layer, draft, source, taken)
+    await this.writeIndex(layer, [...entries, entry])
+    return { entry, existing: false, before: null, after: text }
+  }
+
+  private unlinkEntry(file: string): Promise<void> {
+    return this.deps.removeFile ? this.deps.removeFile(file) : rm(file, { force: true })
+  }
+
+  /**
+   * Removes an entry file after updating `MEMORY.md` so an index write failure leaves the entry
+   * file intact. If unlinking fails afterwards, restores `MEMORY.md` to include the entry again.
+   */
+  async removeEntry(layer: BuiltinLayer, id: string): Promise<void> {
+    if (!isValidBuiltinMemoryId(id)) {
+      throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+    }
+    const file = path.join(layer.dir, `${id}.md`)
+    const entries = await this.readLayer(layer)
+    const remaining = entries.filter((other) => other.id !== id)
+    await this.writeIndex(layer, remaining)
+    try {
+      await this.unlinkEntry(file)
+    } catch (error) {
+      await this.writeIndex(layer, entries).catch((rollbackErr: unknown) => {
+        this.deps.log(
+          'warn',
+          `Failed to roll back memory index after delete error for ${id}: ${(rollbackErr as Error).message}`,
+        )
+      })
+      throw error
+    }
+    const gone = entries.find((entry) => entry.id === id)
+    if (!gone) return
+    await this.noteDeletions(layer, (noted) => {
+      noted[id] = { at: this.deps.now(), content: sha256(contentKey(gone)) }
+    })
   }
 
   /** Removes an entry and returns its raw pre-delete Markdown text for v1 undo. */
   async removeWithRaw(layer: BuiltinLayer, id: string): Promise<{ title: string; before: string }> {
-    const file = path.join(layer.dir, `${id}.md`)
-    const entry = await this.readEntry(layer, id)
-    const before = entry ? await readText(file) : null
-    if (!entry || before === null) {
+    const found = await this.readEntryWithRaw(layer, id)
+    if (!found) {
       throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
     }
-    await rm(file, { force: true })
-    const entries = await this.readLayer(layer)
-    await this.writeIndex(layer, entries)
-    return { title: entry.title, before }
+    await this.removeEntry(layer, id)
+    return { title: found.entry.title, before: found.raw }
   }
 
   async createPreservingId(
@@ -288,21 +533,13 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         `${layer.heading} holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
       )
     }
-    const taken = new Set(entries.map((other) => other.id))
-    const id =
-      preferredId && MEMORY_ID.test(preferredId) && !taken.has(preferredId)
-        ? preferredId
-        : newId(draft.title, taken)
-    const now = this.deps.now()
-    const entry: MemoryEntry = {
-      id,
-      ...draft,
-      createdAt: timestamps?.createdAt ?? now,
-      updatedAt: timestamps?.updatedAt ?? now,
-      source: { agentId: source.agentId, sessionId: source.sessionId },
-    }
-    await this.prepare(layer)
-    await writeFileAtomic(path.join(layer.dir, `${entry.id}.md`), formatEntry(entry))
+    const taken = await this.occupiedIds(layer)
+    for (const other of entries) taken.add(other.id)
+    const { entry } = await this.createEntryFile(layer, draft, source, taken, {
+      preferredId,
+      createdAt: timestamps?.createdAt,
+      updatedAt: timestamps?.updatedAt,
+    })
     await this.writeIndex(layer, [...entries, entry])
     return entry
   }
@@ -353,8 +590,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const layer = this.layerFor(scope)
     const entry = await this.readEntry(layer, id)
     if (!entry) return false
-    await rm(path.join(layer.dir, `${id}.md`), { force: true })
-    await this.writeIndex(layer, await this.readLayer(layer))
+    await this.removeEntry(layer, id)
     return true
   }
 
@@ -382,7 +618,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     let botTotal = 0
     const botNames = await readdir(botsDir).catch(() => [] as string[])
     for (const botId of botNames) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) continue
+      if (!isValidBotMemoryId(botId)) continue
       botTotal += (await this.ids(this.botLayer(botId))).length
     }
     return {

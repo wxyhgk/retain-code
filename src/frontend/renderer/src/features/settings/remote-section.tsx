@@ -1,9 +1,10 @@
-import { createContext, useContext, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Add01Icon, AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
+import { pathKindOf } from '@shared/remote/topology'
 import type { RemotePreventSleep } from '@shared/settings'
 import {
   AlertDialog,
@@ -25,7 +26,6 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { nextLocalHostName } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   LoadingDots,
@@ -44,6 +44,8 @@ import { useRelayLine } from './relay-text'
 import { daysToRemoval, daysUnseen, focusDirectPort, kindLabel, lastSeen } from './remote-text'
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
+import { pathColor, sessionLine } from '@renderer/features/topology'
 
 export { ThisBrowserBadge }
 
@@ -188,6 +190,22 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
     )
   }
   const { direct } = status
+  if (direct.state === 'failed' && direct.reason === 'address_missing') {
+    const targets = (direct.unavailable ?? []).map((entry) => entry.target)
+    return (
+      <StatusLine
+        hint={
+          targets.length > 0
+            ? t('remote.status.cannotListenHint.address_missing', { targets: targets.join(', ') })
+            : t('remote.status.cannotListenHint.nothing_picked')
+        }
+        failed
+      >
+        <Icon icon={AlertCircleIcon} size={14} />
+        {t('remote.status.notListening')}
+      </StatusLine>
+    )
+  }
   if (direct.state === 'failed') {
     return (
       <StatusLine
@@ -299,38 +317,26 @@ export function HostNameField({ label }: { label: string }) {
   const name = useSettingsStore((s) => s.settings.remote.name)
   const systemName = status?.systemName ?? ''
   const shown = name ?? systemName
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
-  const commit = (): void => {
-    if (draft === null) return
-    const next = nextLocalHostName(name, systemName, draft)
-    setDraft(null)
-    if (next.changed) apply({ remote: { name: next.value } })
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const next = nextLocalHostName(name, systemName, currentDraft)
+      if (next.changed) apply({ remote: { name: next.value } })
+      return 'clear'
+    },
+  })
   return (
     <>
       <ControlError error={error} />
       <SetInput
         aria-label={label}
-        value={draft ?? shown}
         placeholder={systemName}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
         className="k-input--wide"
-        onFocus={() => setDraft(shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -369,10 +375,12 @@ export function PreventSleepChoice({ label }: { label: string }) {
 
 /** A paired device in the list, which opens its page. */
 export function DeviceRow({ device, online }: { device: PairedDevice; online: boolean }) {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const now = useNow()
   const { useRemoteStore } = useHostScope()
   const away = useRemoteStore((s) => otherAccount(device, s.status?.account ?? null))
+  const status = useRemoteStore((s) => s.status)
+  const session = online ? status?.sessions?.find((entry) => entry.device === device.id) : null
   const removal = online ? null : daysToRemoval(device, now)
   return (
     <ItemRow
@@ -398,7 +406,20 @@ export function DeviceRow({ device, online }: { device: PairedDevice; online: bo
         )
       }
     >
-      <ItemLine>{kindLabel(t, device.kind)}</ItemLine>
+      <ItemLine>
+        {kindLabel(t, device.kind)}
+        {session && (
+          <>
+            {' · '}
+            <span
+              className="topo-tag"
+              style={{ ['--c' as string]: pathColor(pathKindOf(session.via)) }}
+            >
+              {sessionLine(t, session, status, i18n.language)}
+            </span>
+          </>
+        )}
+      </ItemLine>
     </ItemRow>
   )
 }
@@ -422,7 +443,7 @@ export function AddDeviceButton({ disabled = false }: { disabled?: boolean }) {
   )
 }
 
-/** The list before any device is added: what to do, and Add device when pairing is supported. */
+/** The list before any device is added: Add device stays once in the Devices group header. */
 export function NoDevices() {
   const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
@@ -432,7 +453,6 @@ export function NoDevices() {
   const canPair = (!isWeb && (hostId === null || remotePair)) || (webRemoteAdmin && remotePair)
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
-  const [open, setOpen] = useState(false)
   if (!canPair) {
     const hintKey = isDaemon
       ? hostName
@@ -448,24 +468,7 @@ export function NoDevices() {
       </>
     )
   }
-  return (
-    <>
-      <EmptyRow
-        title={t('remote.devices.emptyTitle')}
-        hint={t('remote.devices.emptyHint')}
-        action={
-          <SetButton
-            variant="primary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setOpen(true)}
-          >
-            {t('remote.devices.add')}
-          </SetButton>
-        }
-      />
-      <PairDialog open={open} onOpenChange={setOpen} />
-    </>
-  )
+  return <EmptyRow title={t('remote.devices.emptyTitle')} hint={t('remote.devices.emptyHint')} />
 }
 
 /** Under the status, when the key is in a file, and why. */
@@ -521,11 +524,11 @@ export function ResetRemote() {
   const [error, setError] = useState<string | null>(null)
   if (isWeb || hostId !== null) return null
   const reset = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
       await api.remote.reset()
-      setOpen(false)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -538,8 +541,8 @@ export function ResetRemote() {
       <DangerButton busy={busy} disabled={!on} onClick={() => setOpen(true)}>
         {t('remote.reset.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('remote.reset.title')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -551,10 +554,9 @@ export function ResetRemote() {
               {hostId !== null && ` ${t('remote.other.resetBody', onHost)}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-hint text-danger">{error}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void reset()}>
+            <AlertDialogAction variant="destructive" onClick={() => void reset()}>
               {t('remote.reset.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

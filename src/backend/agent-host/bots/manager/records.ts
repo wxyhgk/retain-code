@@ -1,37 +1,35 @@
 // Writing Bots and the request ledger to disk, one write at a time, and reading a Bot's role back
 // when its ROLE.md changed.
 
-import { CoalescedWriter } from './coalesced-writer'
-import type { BotRoleSnapshot, BotRoleStat } from '../storage'
+import { CoalescedWriter } from '../manager-state'
+import type { BotRoleSnapshot } from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-
-/** 磁盘 ROLE.md 刚写入后的粗粒度时钟保护窗口（ms），规避 Linux 等系统同时间片同长度原地修改漏检。 */
-const ROLE_STAT_GUARD_MS = 50
-
-function sameRoleStat(a: BotRoleStat, b: BotRoleStat): boolean {
-  return (
-    a.exists === b.exists &&
-    a.mtimeNs === b.mtimeNs &&
-    a.ctimeNs === b.ctimeNs &&
-    a.size === b.size &&
-    a.ino === b.ino
-  )
-}
+import type { BotManagerDeps } from '../manager-deps'
+import { ROLE_STAT_GUARD_MS, sameRoleStat } from '../role-files'
+import type { BotRequest } from '@shared/bots'
 
 export class BotRecords {
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
   /** Coalesces and serializes atomic writes to bots-requests.json. */
-  private readonly requestsWriter = new CoalescedWriter(() => this.writeRequests())
+  private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'approvals' | 'chats' | 'clocks' | 'handoffState' | 'targets' | 'waits'
+      | 'approvals'
+      | 'chats'
+      | 'clocks'
+      | 'failures'
+      | 'inbound'
+      | 'runtime'
+      | 'targets'
+      | 'waits'
+      | 'webhookSessions'
+      | 'workStall'
     >,
   ) {}
 
@@ -43,6 +41,8 @@ export class BotRecords {
     void next
       .finally(() => {
         if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+        // A lower level, a lost grant or a switched agent holds for webhook sessions at once.
+        return this.parts.webhookSessions.settingsChanged(botId)
       })
       .catch(() => {})
     return next
@@ -79,6 +79,7 @@ export class BotRecords {
       for (const sessionId of this.parts.chats.openChatSessions(bot)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
+      void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
     return true
   }
@@ -114,26 +115,41 @@ export class BotRecords {
   persistRequests(): Promise<void> {
     if (this.core.disposed) return this.requestsWriter.settled.catch(() => {})
     this.parts.targets.syncRemoteEventsNeeded()
+    this.parts.runtime.sshAccessChanged()
     for (const request of this.core.requests.values()) {
+      this.parts.failures.sync(request)
       this.parts.clocks.syncClock(request)
+      this.parts.workStall.syncWorkStallMonitor(request)
       this.parts.approvals.syncApprovalWait(request)
     }
     this.parts.waits.armWaitExpiry()
+    this.parts.waits.armWaitingHostReconcile()
     this.parts.approvals.armApprovalTimer()
     return this.requestsWriter.request()
   }
 
-  private async writeRequests(): Promise<void> {
-    const pinnedIds = new Set<string>()
-    for (const handoff of this.parts.handoffState.inFlight()) {
-      for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
-    }
-    await this.core.storage.saveRequests([...this.core.requests.values()], pinnedIds)
+  private async writeRequestsToStorage(): Promise<void> {
+    const { removed } = this.core.requests
+    if (!(await this.core.storage.saveRequests([...this.core.requests.values()], removed))) return
+    this.core.requests.removalsSaved(removed)
+    const canGo = (request: BotRequest) =>
+      this.core.storage.records.isRequestSaved(request) && !this.parts.inbound.goesOn(request)
+    this.core.requests.evict(this.core.now(), this.parts.targets.pinnedRequests(), canGo)
   }
 
-  /** The writes in flight, for shutdown to wait for. */
+  /** Whether a write of the requests waits or runs. */
+  get pendingWrites(): boolean {
+    return this.requestsWriter.hasPending
+  }
+
+  /** Waits until the requests queued for writing are on disk. */
+  drain(): Promise<void> {
+    return this.requestsWriter.drain()
+  }
+
+  /** The Bots' writes in flight, for shutdown to wait for. */
   writes(): Promise<void>[] {
-    return [...this.botWrites.values(), this.requestsWriter.settled]
+    return [...this.botWrites.values()]
   }
 
   /** The Bot's write in flight, settled either way, for a removal to wait for. */

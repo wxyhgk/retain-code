@@ -3,7 +3,7 @@
 
 import { eachStartTag, type SourceAttribute } from '@shared/artifact-source'
 import { withAppShim } from './app-shim-html'
-import { resolveArtifactPath, rewriteCss, toDataUrl } from './sandbox-html'
+import { inlineCss, resolveArtifactPath, toDataUrl } from '@shared/inline-html'
 
 /** A file of the app by its path from the app's origin, without the first slash. */
 export type ReadAppFile = (path: string) => Promise<{ bytes: Uint8Array; type: string } | null>
@@ -27,12 +27,13 @@ const SPECIFIER =
 export async function appStyle(path: string, read: ReadAppFile): Promise<string | null> {
   const files = reader(read)
   const css = await files.text(path)
-  return css === null ? null : rewriteCss(css, path, ANY, files.text, files.url, new Set([path]))
+  return css === null ? null : inlineCss(css, path, files.sources, new Set([path]))
 }
 
 function reader(read: ReadAppFile): {
   text(path: string): Promise<string | null>
   url(path: string): Promise<string | null>
+  sources: Parameters<typeof inlineCss>[2]
 } {
   const held = new Map<string, ReturnType<ReadAppFile>>()
   const file = (path: string): ReturnType<ReadAppFile> => {
@@ -40,17 +41,16 @@ function reader(read: ReadAppFile): {
     if (!found) held.set(path, (found = read(path)))
     return found
   }
-  return {
-    text: async (path) => {
-      const found = await file(path)
-      return found && new TextDecoder().decode(found.bytes)
-    },
-    url: async (path) => {
-      const found = await file(path)
-      if (!found || found.bytes.byteLength > INLINE_BYTES) return null
-      return toDataUrl(found.bytes, found.type)
-    },
+  const text = async (path: string): Promise<string | null> => {
+    const found = await file(path)
+    return found && new TextDecoder().decode(found.bytes)
   }
+  const url = async (path: string): Promise<string | null> => {
+    const found = await file(path)
+    if (!found || found.bytes.byteLength > INLINE_BYTES) return null
+    return toDataUrl(found.bytes, found.type)
+  }
+  return { text, url, sources: { files: ANY, readText: text, readDataUrl: url } }
 }
 
 const dirOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1)
@@ -139,14 +139,14 @@ export async function assembleAppPage(
           css === null
             ? null
             : `<style${kept('rel', 'href', 'as', 'crossorigin', 'integrity')}>${(
-                await rewriteCss(css, target, ANY, files.text, files.url, new Set([target]))
+                await inlineCss(css, target, files.sources, new Set([target]))
               ).replace(/<\/style/gi, '<\\/style')}</style>`
       }
       // Preloads and icons do nothing in this frame.
       if (text !== null) edits.push({ start: tag.start, end: tag.end, text })
     } else if (tag.name === 'style') {
       const { from, to } = closed()
-      const css = await rewriteCss(html.slice(tag.end, from), path, ANY, files.text, files.url)
+      const css = await inlineCss(html.slice(tag.end, from), path, files.sources)
       edits.push({ start: tag.end, end: from, text: css.replace(/<\/style/gi, '<\\/style') })
       skipTo = to
     } else if (tag.name === 'script') {
@@ -188,7 +188,7 @@ export async function assembleAppPage(
       for (const { name, value, start, end } of tag.attributes) {
         if (value === null) continue
         if (name === 'style' && value.includes('url(')) {
-          const css = await rewriteCss(value, path, ANY, files.text, files.url)
+          const css = await inlineCss(value, path, files.sources)
           edits.push({ start, end, text: `style="${escapeValue(css)}"` })
         } else if (
           (name === 'src' && /^(?:img|source|video|audio|track|input)$/.test(tag.name)) ||

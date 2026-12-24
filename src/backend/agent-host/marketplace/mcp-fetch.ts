@@ -1,14 +1,16 @@
 // Shared SSRF, DNS-rebinding, and redirect guards for remote MCP and OAuth HTTP requests.
 // Non-local servers are pinned to public HTTPS addresses resolved through `publicLookup()`, while
-// manual and curated local MCP servers may still reach user-intended localhost or LAN endpoints.
+// manual and curated local MCP servers may still reach user-intended localhost or LAN endpoints,
+// and a plugin's server the address on this computer that the plugin declares.
 
 import type { LookupFunction } from 'node:net'
 import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import type { Env } from '../../../common/node/find-command'
 import { isPublicHost, publicLookup } from '../plugin-runtime/network'
-import { proxyFetch, stripCrossOriginHeaders, type Fetch } from '../system/proxy-fetch'
+import { stripCrossOriginHeaders, type Fetch } from '../../../common/node/proxy-fetch'
 import type { SystemProxyResolver } from '../../../common/node/proxy-resolve'
+import { fetchThrough } from '../network'
 import { isCuratedLocalServer } from './catalog'
 
 export const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
@@ -32,9 +34,20 @@ export class McpEndpointError extends Error {
   }
 }
 
-/** Whether `server` is allowed to connect to local/LAN or plain HTTP MCP addresses. */
-export function allowsLocalMcpFetch(server: Pick<MarketServer, 'id' | 'source' | 'spec'>): boolean {
-  return server.source === 'manual' || isCuratedLocalServer(server)
+/**
+ * Whether `server` is allowed to connect to local/LAN or plain HTTP MCP addresses. `declared` says
+ * that its plugin declares its address on this computer: only for a caller that keeps every request
+ * to the server's origin and follows no redirect, so signing in, which goes elsewhere, passes none.
+ */
+export function allowsLocalMcpFetch(
+  server: Pick<MarketServer, 'id' | 'source' | 'spec'>,
+  declared = false,
+): boolean {
+  return (
+    server.source === 'manual' ||
+    isCuratedLocalServer(server) ||
+    (server.source === 'plugin' && declared)
+  )
 }
 
 /** Whether `url` is a public HTTPS address without embedded userinfo. */
@@ -79,7 +92,7 @@ export interface PublicFetchOptions {
  * rebinding via `publicLookup()` on direct connections.
  */
 export function createPublicFetch(options: PublicFetchOptions = {}): Fetch {
-  const transport = proxyFetch(
+  const transport = fetchThrough(
     options.env ?? (() => undefined),
     options.platform ?? (process.platform as Platform),
     {

@@ -1,98 +1,46 @@
 // Detection: whether each harness is installed, where and at which version, and what a change of
 // the settings or the environment means for it.
 
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { realpath, lstat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { AgentStatus, ProgramMethod } from '@shared/agent-host'
-import type { Platform } from '@shared/platform'
-import {
-  type EffectiveAgentProxy,
-  type HostSettings,
-  resolveEffectiveAgentProxy,
-} from '@shared/settings'
+import type { AgentStatus } from '@shared/agent-host'
+import { type HostSettings, resolveEffectiveAgentProxy } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { type Env, getEnv, isExecutableFile } from '../../../common/node/find-command'
 import { readCliVersion } from '../agent-config/agent-details'
 import {
-  type GlobalInstall,
   installMethodOf,
   type InstallPlan,
   installPlans,
-  shellShimTarget,
+  isAppManagedBinaryPath,
+  packageGlobalInstallOf,
+  brewCaskOf,
+  otherManagerOf,
 } from '../install/binary-install'
-import { binaryProgramOf, detectAgent, type Detection } from '../catalog'
+import { binaryProgramOf, detectAgent, type Detection, hasBuild, noVersion } from '../catalog'
 import { t } from '../i18n'
-import { type CliVersion, CliVersions, shimTarget as cmdShimTarget } from '../install/installed-cli'
-import { registeredByDefault } from './core'
-import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
+import { type CliVersion, CliVersions, type CliProbeOptions } from '../install/installed-cli'
 import type { AgentCore } from './core'
+import type { AgentManagerDeps } from './deps'
+import type { Harness } from './slot'
 import type { AgentParts } from './parts'
-import type { CliProbeOptions } from '../install/installed-cli'
-import { isAppManagedBinaryPath, packageGlobalInstallOf } from '../install/binary-install'
-import { brewCaskOf } from '../install/binary-install'
-
-/** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
-function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
-  if (a.kind !== b.kind) return false
-  if (a.kind === 'custom' && b.kind === 'custom') {
-    return a.url.trim() === b.url.trim() && a.noProxy.trim() === b.noProxy.trim()
-  }
-  return true
-}
-
-// npm's and pnpm's shims are under 1 KB; a larger file is not one of them.
-const SHIM_LIMIT = 64 * 1024
-
-/**
- * The package file a shim at `file` starts: a shell script off Windows, a `.cmd` on it. Null for
- * any other file.
- */
-async function shimTarget(file: string, platform: Platform): Promise<string | null> {
-  if (platform === 'win32' && !/\.(?:cmd|bat)$/i.test(file)) return null
-  const info = await stat(file).catch(() => null)
-  if (!info?.isFile() || info.size > SHIM_LIMIT) return null
-  const text = await readFile(file, 'utf8').catch(() => null)
-  if (text === null) return null
-  return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
-}
-
-/**
- * Whether `file` sits directly inside a legacy local npm wrapper folder (such as Claude Code's
- * `~/.claude/local/claude` alongside `package.json` or `node_modules/@anthropic-ai/claude-code`),
- * so version checks follow the npm channel instead of the standalone native binary channel.
- */
-async function isLocalNpmWrapper(
-  file: string,
-  npmPackage: string,
-  platform: Platform,
-): Promise<boolean> {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const dir = p.dirname(file)
-  const pkgJsonPath = p.join(dir, 'node_modules', ...npmPackage.split('/'), 'package.json')
-  const pkgStat = await stat(pkgJsonPath).catch(() => null)
-  if (pkgStat?.isFile()) return true
-  const parentPkg = await readFile(p.join(dir, 'package.json'), 'utf8').catch(() => null)
-  if (!parentPkg) return false
-  try {
-    const parsed = JSON.parse(parentPkg) as {
-      dependencies?: Record<string, unknown>
-      optionalDependencies?: Record<string, unknown>
-      devDependencies?: Record<string, unknown>
-    }
-    return Boolean(
-      parsed.dependencies?.[npmPackage] ??
-      parsed.optionalDependencies?.[npmPackage] ??
-      parsed.devDependencies?.[npmPackage],
-    )
-  } catch {
-    return false
-  }
-}
+import {
+  registeredByDefault,
+  type ProgramRoute,
+  withProject,
+  outsideProject,
+  shimTarget,
+  symlinkGlobalRoute,
+  isLocalNpmWrapper,
+} from './program'
+import type { NodeProbe } from '../system/shell-env'
+import { movedScriptFolders } from './script-install'
+import { resolveWindowsNvmProxyTarget } from '../windows-nvm-proxy'
+import { sameEffectiveAgentProxy } from './account-values'
 
 export class AgentDetection {
-  private detected: Promise<void> | null = null
+  detected: Promise<void> | null = null
   private readonly cliVersions: CliVersions
 
   constructor(
@@ -110,6 +58,7 @@ export class AgentDetection {
       | 'removed'
       | 'sessionRouterPath'
       | 'settings'
+      | 'windowsNvmProxy'
     >,
     private readonly core: AgentCore,
     private readonly parts: Pick<
@@ -118,14 +67,14 @@ export class AgentDetection {
       | 'antigravity'
       | 'apiKeys'
       | 'autoUpdates'
+      | 'configWatch'
       | 'externalConfig'
-      | 'idle'
       | 'installs'
-      | 'options'
       | 'processes'
       | 'roster'
       | 'status'
       | 'updateChecks'
+      | 'usageLimits'
       | 'versions'
     >,
   ) {
@@ -166,28 +115,26 @@ export class AgentDetection {
     let effective: Detection
     let installedCli: string | null = null
     let plans: InstallPlan[]
-    let route: {
-      method: ProgramMethod | null
-      global: GlobalInstall | null
-      brewCask: string | null
-      externallyManaged: boolean
-    } = {
+    let route: ProgramRoute = {
       method: null,
       global: null,
       brewCask: null,
       externallyManaged: false,
     }
+    const installable = hasBuild(h.def, platform) ? h.def.installs : undefined
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
       // remains in settings.json; only compute filesystem-only install plans.
       // 展示层与状态详情统一按普通“未安装”表述，不区分曾经是否卸载过。
-      effective = {
-        state: 'not-installed',
-        detail: t('agent.notInstalled', { agent: h.def.name }),
-        reason: { kind: 'not-installed' },
-      }
-      plans = h.def.installs
-        ? await installPlans(h.def.installs, {
+      effective = installable
+        ? {
+            state: 'not-installed',
+            detail: t('agent.notInstalled', { agent: h.def.name }),
+            reason: { kind: 'not-installed' },
+          }
+        : noVersion(h.def)
+      plans = installable
+        ? await installPlans(installable, {
             platform,
             archive: this.parts.versions.archiveToInstall(h),
             env,
@@ -219,8 +166,8 @@ export class AgentDetection {
         this.deps.diagnostics.log(level, message)
       ;[installedCli, plans, route] = await Promise.all([
         running ? readCliVersion(h.def.id, running.dir, log) : null,
-        h.def.installs
-          ? installPlans(h.def.installs, {
+        installable
+          ? installPlans(installable, {
               platform,
               archive: this.parts.versions.archiveToInstall(h),
               env,
@@ -230,7 +177,7 @@ export class AgentDetection {
               isExecutable,
             })
           : [],
-        this.cliMethod(h, detection, env),
+        this.cliMethod(h, detection, env, node),
       ])
       effective = detection
     }
@@ -242,6 +189,7 @@ export class AgentDetection {
     h.cliGlobal = route.global
     h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
+    h.cliOtherManager = route.otherManager ?? null
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
     const program =
@@ -281,7 +229,7 @@ export class AgentDetection {
     }
     if (!uninstalled && h.def.id === 'antigravity') {
       for (const slot of this.core.agentsOf(h)) {
-        if (this.core.has(slot.id)) await this.parts.antigravity.readSignInMethod(slot)
+        if (this.core.has(slot.id)) await this.parts.usageLimits.readSignInMethod(slot)
       }
     }
     if (!uninstalled && h.def.id === 'claude-code' && effective.state === 'available') {
@@ -295,8 +243,22 @@ export class AgentDetection {
       }
     }
     this.parts.status.emit(this.core.home(h))
-    if (program && !alreadyProbedVersion) {
-      h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
+    // A plugin's agent may be started by a program that is not itself, such as Node.js.
+    if (program && !alreadyProbedVersion && !h.def.plugin) {
+      const spec = effective.state === 'available' ? effective.spec : null
+      const launchArgs = h.def.launch.kind === 'binary' ? h.def.launch.args : []
+      const displayArgs = spec?.display.args ?? []
+      const trimAt = displayArgs.length - launchArgs.length
+      const runnerWords =
+        spec &&
+        spec.display.command !== program &&
+        trimAt > 0 &&
+        launchArgs.every((word, index) => displayArgs[trimAt + index] === word)
+          ? displayArgs.slice(0, trimAt)
+          : undefined
+      const probeCommand = runnerWords && spec ? spec.display.command : program
+      const probeEnv = runnerWords && spec ? { ...env, ...spec.display.env } : env
+      h.binaryVersionAsked = this.askBinaryVersion(h, program, probeCommand, probeEnv, runnerWords)
     }
   }
 
@@ -308,12 +270,8 @@ export class AgentDetection {
     h: Harness,
     detection: Detection,
     env: Env,
-  ): Promise<{
-    method: ProgramMethod | null
-    global: GlobalInstall | null
-    brewCask: string | null
-    externallyManaged: boolean
-  }> {
+    node: Pick<NodeProbe, 'nodePath' | 'nodeVersion'> | null = null,
+  ): Promise<ProgramRoute> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
@@ -331,27 +289,71 @@ export class AgentDetection {
         platform,
         home: os.homedir(),
         ...(xdgDataHome ? { xdgDataHome } : {}),
+        scriptFolders: movedScriptFolders(installs, { platform, env }),
       })
       if (!method) return null
       const global = packageGlobalInstallOf(installs, file, platform)
       const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
-        global: global?.manager === method ? global : null,
+        global: global?.manager === method ? withProject(global, file) : null,
         brewCask,
         externallyManaged: false,
       }
     }
-    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
-    // package-manager method instead of falling into a script fallback folder.
-    const target = await shimTarget(found, platform)
-    if (target) {
-      const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
-      if (fromShim) return fromShim
+    const placed = (route: NonNullable<ReturnType<typeof routeOf>>) =>
+      outsideProject(route, installs.npm, platform, () =>
+        this.parts.installs.npmPrefix(this.deps.env.nodeProbe().npmPath),
+      )
+    const resolveReal =
+      platform === 'win32' && this.deps.windowsNvmProxy?.fs
+        ? this.deps.windowsNvmProxy.fs.realpath
+        : realpath
+    const real = await resolveReal(found).catch(() => found)
+    for (const file of [found, real]) {
+      const otherManager = otherManagerOf(installs, file, platform)
+      if (otherManager) return { ...none, otherManager }
     }
-    const real = await realpath(found).catch(() => found)
+    const foundIsSymlink = (await lstat(found).catch(() => null))?.isSymbolicLink() ?? false
+    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+    // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
+    // resolves `$0` through symlinks before anchoring relative targets, so inspect `real` first
+    // when `found` itself is a symlink; on Windows `%~dp0` follows the invoked path first.
+    const shimCandidates =
+      !foundIsSymlink || real === found
+        ? [found]
+        : platform === 'win32'
+          ? [found, real]
+          : [real, found]
+    for (const candidate of shimCandidates) {
+      const target = await shimTarget(candidate, platform)
+      if (!target) continue
+      const realTarget = await resolveReal(target).catch(() => target)
+      const otherManager = otherManagerOf(installs, realTarget, platform)
+      if (otherManager) return { ...none, otherManager }
+      const fromShim = routeOf(target) ?? routeOf(realTarget)
+      if (fromShim) return placed(fromShim)
+    }
+    if (platform !== 'win32' && foundIsSymlink) {
+      const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
+      if (fromSymlinkGlobal) return fromSymlinkGlobal
+    }
     const direct = routeOf(real)
-    if (direct) return direct
+    if (direct) return placed(direct)
+    if (platform === 'win32') {
+      const nvmProxyTarget = await resolveWindowsNvmProxyTarget(real, {
+        found,
+        env,
+        node: node ?? this.deps.env.nodeProbe(),
+        ...this.deps.windowsNvmProxy,
+      })
+      if (nvmProxyTarget) {
+        const fromNvmProxy =
+          routeOf(nvmProxyTarget) ??
+          routeOf(await resolveReal(nvmProxyTarget).catch(() => nvmProxyTarget))
+        if (fromNvmProxy) return fromNvmProxy
+      }
+    }
     const managedRoot =
       detection.state === 'available'
         ? detection.spec?.env?.CODEX_MANAGED_PACKAGE_ROOT?.trim() || null
@@ -359,7 +361,7 @@ export class AgentDetection {
     if (managedRoot) {
       const p = platform === 'win32' ? path.win32 : path.posix
       const fromRoot = routeOf(p.join(managedRoot, 'package.json'))
-      if (fromRoot) return fromRoot
+      if (fromRoot) return placed(fromRoot)
     }
     if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
       return { method: 'npm', global: null, brewCask: null, externallyManaged: false }
@@ -399,10 +401,16 @@ export class AgentDetection {
    * A binary agent's version from `--version`, asked in the background as detection finds the
    * program: Settings shows it before the agent starts, and `initialize` reports its own after.
    */
-  private async askBinaryVersion(h: Harness, program: string, env: Env): Promise<void> {
+  private async askBinaryVersion(
+    h: Harness,
+    program: string,
+    probeCommand: string,
+    env: Env,
+    words?: readonly string[],
+  ): Promise<void> {
     let answer: CliVersion
     try {
-      answer = await this.askVersion(program, env)
+      answer = await this.askVersion(probeCommand, env, words)
     } catch (error) {
       answer = { error: (error as Error).message }
     }
@@ -426,7 +434,7 @@ export class AgentDetection {
         const hasCached = this.core
           .agentsOf(h)
           .some((slot) => this.core.has(slot.id) && this.core.hooks.optionsKnown(slot.id))
-        if (hasCached) void this.parts.options.refreshStaleConfigOptions()
+        if (hasCached) void this.parts.configWatch.refreshStaleConfigOptions()
       }
     }
     this.parts.status.emit(this.core.home(h))
@@ -491,7 +499,11 @@ export class AgentDetection {
       removed.map(async (agentId) => {
         this.parts.antigravity.cancelAntigravityLogin(agentId)
         const slot = previousSlots.get(agentId)
-        if (slot) await this.parts.processes.stopProcess(slot)
+        if (slot)
+          await Promise.all([
+            this.parts.processes.stopProcess(slot),
+            this.parts.usageLimits.cancelAntigravityUsage(slot),
+          ])
       }),
     )
     for (const agentId of removed) this.deps.removed?.(agentId)
@@ -504,7 +516,7 @@ export class AgentDetection {
         slot.def.id === 'antigravity' &&
         (!prev || prev.configDir !== added.configDir || prev.sharedConfig !== added.sharedConfig)
       ) {
-        void this.parts.antigravity.readSignInMethod(slot)
+        void this.parts.usageLimits.readSignInMethod(slot)
         this.parts.status.emit(slot)
       } else if (
         (slot.def.id === 'claude-code' || slot.def.id === 'codex') &&
@@ -526,7 +538,11 @@ export class AgentDetection {
     await Promise.all(
       turnedOff.map(async (agentId) => {
         const slot = this.core.slots.get(agentId)
-        if (slot) await this.parts.processes.stopProcess(slot)
+        if (slot)
+          await Promise.all([
+            this.parts.processes.stopProcess(slot),
+            this.parts.usageLimits.cancelAntigravityUsage(slot),
+          ])
       }),
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy, or whether they may push,
@@ -542,7 +558,9 @@ export class AgentDetection {
       const afterProxy = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
       return !sameEffectiveAgentProxy(beforeProxy, afterProxy)
     })
-    await Promise.all(envChangedSlots.map((slot) => this.parts.idle.reconcileProxyRuntime(slot)))
+    await Promise.all(
+      envChangedSlots.map((slot) => this.parts.configWatch.reconcileProxyRuntime(slot)),
+    )
     // A default agent's folder from before agents could be added can only be cleared, which
     // gives its account, limits and prepared session back to the harness's default folder.
     for (const h of this.core.harnesses.values()) {
@@ -573,8 +591,11 @@ export class AgentDetection {
     for (const h of automatic) void this.parts.autoUpdates.autoUpdate(h)
     // The manifest in force changes with whether the download service may be asked.
     if (previous.downloadService !== next.downloadService) {
-      if (next.downloadService) void this.parts.versions.readListing()
-      else void this.parts.autoUpdates.followTargets()
+      if (!next.downloadService) void this.parts.autoUpdates.followTargets()
+      else if (this.parts.versions.updateChecksOn()) void this.parts.versions.readListing()
+    }
+    if ((previous.checkAgentUpdates !== false) !== (next.checkAgentUpdates !== false)) {
+      this.parts.versions.updateChecksSwitched()
     }
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.

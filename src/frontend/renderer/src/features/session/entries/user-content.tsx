@@ -1,13 +1,26 @@
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { BubbleChatIcon, File01Icon, Link01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { readTextThumb } from '@shared/attachments'
-import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
+import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
+import {
+  restoreSessionMentionTokens,
+  splitSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
+import {
+  formatModelMentionInlineMarker,
+  splitModelMentionsPrompt,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
+  isStackableCommand,
   stripLegacyBotContext,
   type Attachment,
   type ContentRef,
@@ -23,12 +36,13 @@ import { relativeToRoot } from '@renderer/features/files/file-location'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import { ProjectPathContext, useAgentFileRef, useFileRef } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
-import { host } from '@renderer/lib/host'
-import { onHost } from '@renderer/lib/host-paths'
+import { host, sessionHost } from '@renderer/lib/host'
+import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import { useHostsStore } from '@renderer/stores/hosts'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -51,6 +65,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { hasSessionSidePanel, openBot, openSession } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
@@ -75,12 +90,13 @@ import { useLinkOpener } from '../composer/link-opener'
 import { projectOf } from '../composer/prompt-chips'
 import { ArtifactLink } from '../markdown/artifact-link'
 import { CarriedImage } from '../media/carried-image'
+import { MessagePicture } from '../media/message-picture'
 import { CarriedMedia } from '../media/carried-media'
 import { SessionIdContext } from '../media/grants'
 import { attachmentKey } from '../media/viewer-items'
 import { SentText } from './sent-text'
 
-const SentMarkdown = lazy(() => import('./sent-markdown'))
+const SentMarkdown = lazyPart(() => import('./sent-markdown'))
 
 const EMPTY_PLUGINS: readonly PluginMentionRef[] = []
 const NOOP_RESOLVER = (): MentionTarget | null => null
@@ -141,16 +157,32 @@ export function UserContentView({
   markdown?: boolean
 }) {
   const { t } = useTranslation('composer')
+  const projectPath = useContext(ProjectPathContext)
+  const sessionPath = useSessionsStore((s) =>
+    sessionId ? s.byId[sessionId]?.projectPath : undefined,
+  )
+  const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
+  const contentPath = sessionPath ?? projectPath
+  const composerHostId =
+    contentPath !== null ? hostOfPath(contentPath) : sessionId ? sessionHost(sessionId) : null
   const rawText = textOf(content)
   const parsedArtifacts = splitAttachedArtifactsPrompt(rawText)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawText
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
-  const text = parsedSessions ? parsedSessions.text : afterBrowser
+  const afterSessions = parsedSessions ? parsedSessions.text : afterBrowser
+  const parsedModels = splitModelMentionsPrompt(afterSessions)
+  const rawBody = parsedModels ? parsedModels.text : afterSessions
+  const restoredSessions = parsedSessions
+    ? restoreSessionMentionTokens(rawBody, parsedSessions.sessions, { composerHostId, selfHostId })
+    : null
+  const text = restoredSessions ? restoredSessions.text : rawBody
   const attachedArtifacts = parsedArtifacts?.artifacts ?? []
   const browserAnnotations = parsedBrowser?.annotations ?? []
-  const mentionedSessions: ParsedSessionMention[] = parsedSessions?.sessions ?? []
+  const inlineSessionRefs: SessionMentionRef[] = restoredSessions?.refs ?? []
+  const unplacedSessions: SessionMentionRef[] = restoredSessions?.unplaced ?? []
+  const mentionedModels: ModelMentionRef[] = parsedModels?.models ?? []
   const hasAttachedArtifacts = attachedArtifacts.length > 0
   const hiddenArtifacts = useArtifactsStore((s) => (hasAttachedArtifacts ? s.hidden : undefined))
   useEffect(() => {
@@ -182,6 +214,8 @@ export function UserContentView({
               sessionId={sessionId}
               entryId={entryId}
               markdown={markdown}
+              models={mentionedModels}
+              sessions={inlineSessionRefs}
             />
           </Clamp>
         </div>
@@ -210,21 +244,22 @@ export function UserContentView({
       {browserAnnotations.length > 0 && (
         <SentBrowserAnnotationChips annotations={browserAnnotations} />
       )}
-      {mentionedSessions.length > 0 && (
+      {unplacedSessions.length > 0 && (
         <div
           role="list"
           aria-label={t('chips.sessionLabel')}
           className="flex flex-wrap items-center gap-1.5"
         >
-          {mentionedSessions.map((item) => (
+          {unplacedSessions.map((item) => (
             <button
               key={item.sessionId}
               type="button"
               role="listitem"
-              title={`${item.title}\n${item.projectPath}${item.hostName ? ` · ${item.hostName}` : ''}\n${item.sessionId}`}
+              title={`${item.title}${item.projectPath ? `\n${item.projectPath}` : ''}${item.hostName ? ` · ${item.hostName}` : ''}`}
               onClick={() => {
                 const summary = useSessionsStore.getState().byId[item.sessionId]
-                const targetPath = summary?.projectPath ?? onHost(item.hostId, item.projectPath)
+                const targetPath =
+                  summary?.projectPath ?? onHost(item.clientHostId ?? null, item.projectPath)
                 openSession(item.sessionId, targetPath)
               }}
               className="inline-flex h-6 max-w-72 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 text-xs text-secondary shadow-card outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring"
@@ -236,9 +271,11 @@ export function UserContentView({
                 className="size-3 shrink-0 text-control-on"
               />
               <span className="min-w-0 truncate font-medium text-primary">{item.title}</span>
-              <span className="max-w-24 shrink-0 truncate text-caption text-tertiary">
-                {item.projectName}
-              </span>
+              {item.projectName && (
+                <span className="max-w-24 shrink-0 truncate text-caption text-tertiary">
+                  {item.projectName}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -476,6 +513,8 @@ function ChipText({
   sessionId,
   entryId,
   markdown,
+  models,
+  sessions,
 }: {
   text: string
   /** The name of a command of Kettu's the text starts with. */
@@ -483,7 +522,10 @@ function ChipText({
   sessionId?: string
   entryId?: string
   markdown: boolean
+  models: readonly ModelMentionRef[]
+  sessions: readonly SessionMentionRef[]
 }) {
+  const levelName = useLevelName()
   const projectPath = useContext(ProjectPathContext)
   const ownerProject = useProjectsStore((s) =>
     projectPath ? findProjectForRepoPath(s.projects, projectPath) : undefined,
@@ -593,22 +635,46 @@ function ChipText({
   const commands = useThreadsStore((s) =>
     sessionId && hasSlash ? s.replicas[sessionId]?.state?.session.commands : undefined,
   )
+  const resolveModel = useMemo(
+    () =>
+      models.length > 0 ? (id: string) => models.find((item) => item.id === id) ?? null : undefined,
+    [models],
+  )
+  const resolveSession = useMemo(
+    () =>
+      sessions.length > 0
+        ? (id: string) => sessions.find((item) => item.id === id) ?? null
+        : undefined,
+    [sessions],
+  )
   const context = useMemo(
     () => ({
       commands: [
         ...(commands?.filter((c) => !isSkillCommand(c)).map((c) => c.name) ?? []),
         ...(command === null ? [] : [command]),
       ],
+      stackable: commands?.filter(isStackableCommand).map((c) => c.name) ?? [],
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
+      ...(resolveModel ? { resolveModel } : {}),
+      ...(resolveSession ? { resolveSession } : {}),
       githubRepo,
       githubRepos,
     }),
-    [commands, command, resolve, githubRepo, githubRepos],
+    [commands, command, resolve, resolveModel, resolveSession, githubRepo, githubRepos],
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
-    if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'session') return null
+    if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'model') return null
+    if (chip.kind === 'session') {
+      return () => {
+        const summary = useSessionsStore.getState().byId[chip.session.sessionId]
+        const targetPath =
+          summary?.projectPath ??
+          onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
+        openSession(chip.session.sessionId, targetPath)
+      }
+    }
     if (chip.kind === 'skill') {
       return sessionId
         ? () =>
@@ -721,6 +787,49 @@ function ChipText({
         </>
       )
     }
+    if (chip.kind === 'model') {
+      const m = chip.model
+      const tooltipLines = [
+        `${m.agentName} · ${m.modelName}`,
+        `${m.agentId} / ${m.modelId}`,
+        m.providerName ? `${m.providerName}` : null,
+        m.effortLabel || m.effort
+          ? levelName(m.effort ?? m.effortLabel ?? '', m.effortLabel)
+          : null,
+        m.modeLabel || m.mode ? `${m.modeLabel ?? m.mode}` : null,
+      ].filter(Boolean)
+      return (
+        <>
+          <span title={tooltipLines.join('\n')} className="select-none">
+            <ChipView chip={chip} surface />
+          </span>
+          <span className="sr-only">{formatModelMentionInlineMarker(m)}</span>
+        </>
+      )
+    }
+    if (chip.kind === 'session' && open) {
+      const tooltipLines = [
+        chip.session.title,
+        chip.session.projectPath || null,
+        chip.session.hostName || null,
+      ].filter(Boolean)
+      return (
+        <>
+          <button
+            type="button"
+            aria-label={chip.session.title}
+            title={tooltipLines.join('\n')}
+            onClick={(event) => open(event.currentTarget)}
+            className={SENT_CHIP_BUTTON}
+          >
+            <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
+          </button>
+          <span aria-hidden className="sr-only">
+            {chip.session.title}
+          </span>
+        </>
+      )
+    }
     return (
       <>
         {open ? (
@@ -748,9 +857,9 @@ function ChipText({
     <div className="min-w-0" data-selectable="">
       <SessionIdContext value={sessionId ?? null}>
         {markdown ? (
-          <Suspense fallback={<div className="whitespace-pre-wrap">{text}</div>}>
+          <PartBoundary fallback={<div className="whitespace-pre-wrap">{text}</div>}>
             <SentMarkdown text={text} context={context} renderChip={renderChip} />
-          </Suspense>
+          </PartBoundary>
         ) : (
           <SentText text={text} context={context} renderChip={renderChip} />
         )}
@@ -760,7 +869,10 @@ function ChipText({
   )
 }
 
-type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' }>
+type SentMentionChip = Exclude<
+  Chip,
+  { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' | 'model' }
+>
 
 /**
  * A sent user message's file, folder, or image mention chip with desktop hover preview.
@@ -944,16 +1056,37 @@ export function SentAttachments({
       role="list"
       className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
     >
-      {shown.map((attachment) => (
-        <div key={attachment.id} role="listitem">
+      {shown.map((attachment) => {
+        const tile = (
           <SentAttachment
             sessionId={sessionId}
             attachment={attachment}
             viewerKey={attachment.type === 'image' ? viewerKey(attachment) : undefined}
             onOpen={open}
           />
-        </div>
-      ))}
+        )
+        const wrapper = ATTACHMENT_IMAGE_TILE_LAYOUT.large.wrapperClass
+        return attachment.type === 'image' && sessionId ? (
+          <MessagePicture
+            key={attachment.id}
+            role="listitem"
+            picture={{
+              source: { kind: 'attachment', attachment },
+              sessionId,
+              projectPath,
+              name: attachment.name,
+              thumb: attachment.thumb,
+            }}
+            className={wrapper}
+          >
+            {tile}
+          </MessagePicture>
+        ) : (
+          <div key={attachment.id} role="listitem" className={wrapper}>
+            {tile}
+          </div>
+        )
+      })}
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
     </div>
   )
@@ -1054,6 +1187,6 @@ function sentView(
     status: failed ? 'failed' : pendingThumb ? 'adding' : 'ready',
     detail: failed ? t('attachments.cannotRead') : (lines ?? size),
     tooltip: note ? `${facts}\n${note}` : facts,
-    warn: attachment.type === 'image' && attachment.sent === 'linked',
+    warn: attachment.type === 'image' && attachment.sent === 'linked' && !attachment.animated,
   }
 }

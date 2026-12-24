@@ -15,10 +15,12 @@ import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from '../de
 import { GENUI_WAIT_MS, GenUiTools } from '../genui/tools'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from '../inbox/tools'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
+import { ReminderService } from '../reminders/service'
+import { remindersFile } from '../reminders/store'
 
 export class HostCards {
   /** Pending offscreen PNG renders for decision card previews awaiting main's answer. */
@@ -36,10 +38,12 @@ export class HostCards {
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   private _inboxTools!: InboxTools
 
+  reminders!: ReminderService
+
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'artifacts'>,
+    private readonly parts: Pick<HostParts, 'artifacts' | 'clients' | 'notices'>,
   ) {}
 
   get genuiTools(): GenUiTools {
@@ -84,6 +88,22 @@ export class HostCards {
     this._agentInbox = new AgentInboxStore({
       file: agentInboxFile(options.userDataPath, log),
       onChanged: (event) => this.core.hub.broadcast(event),
+    })
+    this.reminders = new ReminderService({
+      file: remindersFile(options.userDataPath, log),
+      sessions: {
+        has: (id) => this.core.sessions.has(id),
+        isUnreadable: (id) => this.core.sessions.isUnreadable(id),
+        isSessionArchived: (id) => this.core.sessions.isSessionArchived(id),
+        markUnread: (id, unread) => this.core.sessions.markUnread(id, unread),
+        lastReply: (id) => this.core.sessions.lastReply(id),
+        summary: (id) => this.core.sessions.summary(id),
+      },
+      changed: (event) => this.core.hub.broadcast(event),
+      front: (sessionId) => this.parts.clients.front(sessionId),
+      attend: (message) => this.parts.notices.attend(message),
+      seen: (sessionId) => options.send({ type: 'host:seen', sessionId }),
+      locale: () => this.core.settings.locale,
     })
     this._inboxTools = new InboxTools({
       platform: options.platform,
@@ -183,7 +203,7 @@ export class HostCards {
     return { id: created.id, title: created.title, status: 'open' }
   }
 
-  private async answerAgentInbox(
+  async answerAgentInbox(
     params: { id: string; answer: AgentInboxAnswer; label?: string },
     portId?: string,
     device?: FromDevice,
@@ -266,7 +286,7 @@ export class HostCards {
   }
 
   /** Promotes an inline GenUI card into a standalone versioned project Artifact (idempotent). */
-  private async promoteGenUi(
+  async promoteGenUi(
     sessionId: string,
     entryId: string,
     state?: GenUiState,
@@ -304,7 +324,9 @@ export class HostCards {
     return { artifactId: id, version }
   }
 
-  handlers(): HandlersOf<`genui.${string}` | `decisions.${string}` | `agentInbox.${string}`> {
+  handlers(): HandlersOf<
+    `agentInbox.${string}` | `decisions.${string}` | `genui.${string}` | `reminders.${string}`
+  > {
     return {
       'genui.saveState': ({ sessionId, entryId, state }) =>
         this.core.sessions.saveGenUiState(sessionId, entryId, state),
@@ -318,7 +340,7 @@ export class HostCards {
         this.core.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.core.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
-      'agentInbox.list': (params) => ({ items: this._agentInbox.list(params) }),
+      'agentInbox.list': (params) => this.agentInbox.read(params),
       'agentInbox.answer': (params, { portId, device }) =>
         this.answerAgentInbox(params, portId, fromDevice(device)),
       'agentInbox.markRead': ({ id, unread }) => ({
@@ -331,6 +353,12 @@ export class HostCards {
       'agentInbox.archiveReports': (params) => ({
         count: this._agentInbox.archiveReports(params),
       }),
+      'reminders.list': (_, { device }) => this.reminders.list(device?.id ?? null),
+      'reminders.set': (params) => this.reminders.set(params),
+      'reminders.cancel': (params) => this.reminders.cancel(params),
+      'reminders.complete': (params) => this.reminders.complete(params),
+      'reminders.lastReply': (params) => this.reminders.lastReply(params),
+      'reminders.undo': (params) => this.reminders.undo(params),
     }
   }
 

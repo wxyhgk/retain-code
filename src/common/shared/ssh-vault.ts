@@ -43,6 +43,10 @@ export type SshProbeErrorCode =
   | 'connection_closed'
   | 'ssh_config_missing'
   | 'ssh_client_missing'
+  /** The server asked the user to sign in, which was not completed. */
+  | 'sign_in_needed'
+  /** The server did not accept what the user filled in. */
+  | 'sign_in_rejected'
   | 'unknown'
 export type SshKeyFileValidationStatus =
   | 'valid'
@@ -79,6 +83,10 @@ export type SshAuditAction =
 export const MAX_MANAGED_SSH_SERVERS = 500
 export const MAX_SSH_CREDENTIALS = 100
 export const MAX_SSH_ALIAS_CHARS = 64
+/** Display names are free text in any language, shown in the list, approvals and the audit log. */
+export const MAX_SSH_SERVER_NAME_CHARS = 40
+/** How long the Add dialog waits for a server to answer before calling it unreachable. */
+export const SSH_DRAFT_PROBE_TIMEOUT_MS = 10_000
 export const MAX_SSH_JUMP_HOPS = 3
 export const MAX_SSH_COMMAND_BYTES = 16 * 1024
 export const MAX_SSH_READ_LINES = 2000
@@ -184,7 +192,13 @@ export interface SshSecretsPush {
 /** One managed remote SSH target stored on this host. */
 export interface ManagedSshServer {
   id: string
+  /**
+   * Internal ASCII id agents and `ssh` use: generated for servers added by hand, the Host alias
+   * for servers from `~/.ssh/config`. The list shows `name` when there is one.
+   */
   alias: string
+  /** Optional display name, any text (see `sshServerDisplayName`). */
+  name?: string
   host: string
   port: number
   username: string
@@ -246,6 +260,17 @@ export interface SshAccessLease {
   /** Unix ms expiration, or null for the lifetime of the session. */
   expiresAt: number | null
   approvedByDevice: string
+}
+
+/** Parameters for `ssh.revokeLease`: revoke one lease by id, or revoke all active leases. */
+export type SshRevokeLeaseParams =
+  { leaseId: string; all?: false } | { all: true; leaseId?: undefined }
+
+/** Builds the `ssh.revokeLease` RPC payload for revoking one lease or all active leases. */
+export function buildSshRevokeLeaseParams(
+  lease?: Pick<SshAccessLease, 'id'> | null,
+): SshRevokeLeaseParams {
+  return lease ? { leaseId: lease.id } : { all: true }
 }
 
 /** 远端 SSH 主机上探测到的活跃 TCP LISTEN 监听端口。 */
@@ -361,9 +386,22 @@ export interface SshImportCandidate {
   alreadyAdded?: boolean
 }
 
+/** What the import list finds in `~/.ssh/config`. */
+export type SshConfigDiscoveryResult =
+  | {
+      state: 'ok'
+      candidates: SshImportCandidate[]
+      /** Hosts it cannot offer, as their `Host` name is not ASCII; older hosts leave it out. */
+      nonAsciiHosts?: string[]
+    }
+  | { state: 'failed'; reason: string }
+
 export interface SshServerUpsertInput {
   id?: string
-  alias: string
+  /** Omitted for a new server added by hand: the vault generates one from the address. */
+  alias?: string
+  /** Display name; null or empty clears it. Omitted keeps the current one on edits. */
+  name?: string | null
   host: string
   port?: number
   username: string
@@ -384,6 +422,8 @@ export interface SshCredentialUpsertInput {
   authType: SshAuthType
   privateKey?: string
   passphrase?: string
+  /** Explicitly removes a saved passphrase when editing an existing `key_file` credential. */
+  clearPassphrase?: boolean
   password?: string
   keyFilePath?: string
   agentProvider?: SshAgentProvider
@@ -424,7 +464,8 @@ const HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
 // and shell or user@host delimiters.
 const USER_RE = /^[\p{L}\p{N}._][\p{L}\p{N}\p{M}._-]{0,63}$/u
 const USER_IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}/u
-const GROUP_RE = /^[A-Za-z0-9._-]{1,48}$/
+// Group names are shown as headings, so any language works; no spaces or punctuation beyond ._-.
+const GROUP_RE = /^[\p{L}\p{N}._-][\p{L}\p{N}\p{M}._-]{0,47}$/u
 
 /** Characters that can disguise what a shell command actually executes. */
 const DISGUISE_CONTROL_RE =
@@ -1097,13 +1138,54 @@ export function parseSshCsvBatch(
   return { candidates, errors }
 }
 
-/** Resolves a list of server aliases or `group:<name>` selectors into unique active servers. */
+/**
+ * Finds one active server by what an agent or a person calls it: its alias (the internal id), its
+ * display name, its record id, or its address as `host`, `host:port`, `user@host` or
+ * `user@host:port`. A name or address that several servers have matches none of them.
+ */
+export function findSshServerBySelector(
+  servers: readonly ManagedSshServer[],
+  selector: string,
+): ManagedSshServer | undefined {
+  const sel = selector.trim()
+  if (!sel) return undefined
+  const active = servers.filter((s) => !s.deletedAt)
+  const called = sshServersCalled(active, sel)
+  if (called.length > 0) return called.length === 1 ? called[0] : undefined
+  const byId = active.find((s) => s.id === sel)
+  if (byId) return byId
+  const parts = parseSshAddressInput(sel)
+  if (!parts) return undefined
+  const hits = active.filter(
+    (s) =>
+      s.host.toLowerCase() === parts.host.toLowerCase() &&
+      (parts.port === undefined || s.port === parts.port) &&
+      (parts.username === undefined || s.username === parts.username),
+  )
+  return hits.length === 1 ? hits[0] : undefined
+}
+
+/** The active servers with `called` as their alias or display name, more than one if it is ambiguous. */
+export function sshServersCalled(
+  servers: readonly ManagedSshServer[],
+  called: string,
+): ManagedSshServer[] {
+  const alias = called.trim().toLowerCase()
+  const name = sshServerNameKey(called)
+  return servers.filter(
+    (s) =>
+      !s.deletedAt &&
+      // Invisible characters alone clean to nothing, which must not match a server without a name.
+      (s.alias.toLowerCase() === alias || (name !== '' && sshServerNameKey(s.name) === name)),
+  )
+}
+
+/** Resolves server names, aliases, addresses or `group:<name>` selectors into unique active servers. */
 export function resolveSshTargets(
   servers: readonly ManagedSshServer[],
   selectors: readonly string[],
 ): { matched: ManagedSshServer[]; missing: string[]; groupLabels: string[] } {
   const active = servers.filter((s) => !s.deletedAt)
-  const byAlias = new Map(active.map((s) => [s.alias.toLowerCase(), s]))
   const matched: ManagedSshServer[] = []
   const seen = new Set<string>()
   const missing: string[] = []
@@ -1129,7 +1211,7 @@ export function resolveSshTargets(
       }
       continue
     }
-    const found = byAlias.get(sel.toLowerCase())
+    const found = findSshServerBySelector(active, sel)
     if (!found) {
       missing.push(sel)
     } else if (!seen.has(found.id)) {
@@ -1140,3 +1222,416 @@ export function resolveSshTargets(
 
   return { matched, missing, groupLabels }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Display names, addresses, duplicates and login sharing.
+
+/** What draws nothing: controls, lone surrogates, joiners, variation selectors, blank letters. */
+const INVISIBLE_RE = /[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu
+
+/** The name a server shows in the list, approvals and the audit log. */
+export function sshServerDisplayName(server: Pick<ManagedSshServer, 'name' | 'alias'>): string {
+  return normalizeSshServerName(server.name) || server.alias
+}
+
+/** Text in one form, so what looks the same is the same: NFC, nothing invisible, single spaces. */
+export function normalizeSshText(raw: string): string {
+  return raw.replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim()
+}
+
+/** A display name as it is stored, compared and shown: in one form, 40 characters at most. */
+export function normalizeSshServerName(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return Array.from(normalizeSshText(raw)).slice(0, MAX_SSH_SERVER_NAME_CHARS).join('').trimEnd()
+}
+
+function sshServerNameKey(name: string | null | undefined): string {
+  return normalizeSshServerName(name).toLowerCase()
+}
+
+/**
+ * The other server a display name would be confused with, comparing case-insensitively with
+ * every other server's name and alias, since agents find servers by either.
+ */
+export function findSshServerNameConflict(
+  servers: readonly ManagedSshServer[],
+  name: string,
+  exceptId?: string,
+): ManagedSshServer | undefined {
+  const key = sshServerNameKey(name)
+  if (!key) return undefined
+  return servers.find(
+    (s) =>
+      !s.deletedAt &&
+      s.id !== exceptId &&
+      (s.alias.toLowerCase() === key || sshServerNameKey(s.name) === key),
+  )
+}
+
+/**
+ * An internal alias for a server added by hand, made from its address so agents and logs still
+ * read it, and unique among `taken` (lower-cased).
+ */
+export function generateSshServerAlias(
+  host: string,
+  taken: ReadonlySet<string>,
+  port = 22,
+): string {
+  const address = port === 22 ? host.trim() : `${host.trim()}-${port}`
+  let base = address
+    .replace(/^\[|\]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .slice(0, MAX_SSH_ALIAS_CHARS - 4)
+  if (!base) base = 'server'
+  if (!taken.has(base.toLowerCase())) return base
+  for (let n = 2; n < 10_000; n++) {
+    const candidate = `${base}-${n}`
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
+  return `${base}-${Date.now().toString(36)}`
+}
+
+/** What a pasted or typed address holds: always a host, and the user and port when it names them. */
+export interface SshAddressParts {
+  host: string
+  username?: string
+  port?: number
+}
+
+/**
+ * Splits `user@host:port`, `ssh://user@host:port`, `host:port`, `[v6]:port` and bare hosts
+ * (IPv6 included). Returns null when what is left is no valid host or the port is out of range.
+ */
+export function parseSshAddressInput(raw: string): SshAddressParts | null {
+  let text = raw.trim()
+  if (!text) return null
+  text = text.replace(/^ssh:\/\//i, '').replace(/\/+$/, '')
+  // `ssh root@host -p 2222` as copied from a provider's console.
+  let flagPort: number | undefined
+  const sshCmd = /^ssh\s+(.+)$/i.exec(text)
+  if (sshCmd) {
+    const parts = sshCmd[1]!.split(/\s+/)
+    const rest: string[] = []
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === '-p' && parts[i + 1]) {
+        flagPort = Number(parts[++i])
+      } else if (!parts[i]!.startsWith('-')) {
+        rest.push(parts[i]!)
+      }
+    }
+    if (rest.length !== 1) return null
+    text = rest[0]!
+  }
+  if (/\s/.test(text)) return null
+
+  let username: string | undefined
+  const at = text.lastIndexOf('@')
+  if (at >= 0) {
+    username = text.slice(0, at)
+    text = text.slice(at + 1)
+    if (!username || !isValidSshUsername(username)) return null
+  }
+
+  let host = text
+  let port: number | undefined
+  const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(text)
+  if (bracket) {
+    host = bracket[1]!
+    if (bracket[2] !== undefined) port = Number(bracket[2])
+  } else {
+    const colons = text.split(':').length - 1
+    if (colons === 1) {
+      const idx = text.indexOf(':')
+      const portText = text.slice(idx + 1)
+      if (!DIGITS_ONLY_RE.test(portText)) return null
+      host = text.slice(0, idx)
+      port = Number(portText)
+    }
+  }
+  if (flagPort !== undefined) {
+    if (port !== undefined && port !== flagPort) return null
+    port = flagPort
+  }
+  if (!host || !isValidSshHost(host)) return null
+  if (port !== undefined && !isValidSshPort(port)) return null
+  return {
+    host,
+    ...(username !== undefined ? { username } : {}),
+    ...(port !== undefined ? { port } : {}),
+  }
+}
+
+/** The server already added at the same host, port and user, compared case-insensitively. */
+export function findDuplicateSshServer(
+  servers: readonly ManagedSshServer[],
+  endpoint: { host: string; port: number; username: string },
+  exceptId?: string,
+): ManagedSshServer | undefined {
+  const host = endpoint.host.trim().toLowerCase()
+  const user = endpoint.username.trim()
+  return servers.find(
+    (s) =>
+      !s.deletedAt &&
+      s.id !== exceptId &&
+      s.host.toLowerCase() === host &&
+      s.port === endpoint.port &&
+      s.username === user,
+  )
+}
+
+export type SshPasteLineStatus =
+  'ready' | 'missing_address' | 'invalid' | 'duplicate' | 'name_taken'
+
+/** One line of the Add several list, as it was understood. */
+export interface SshPasteLine {
+  line: number
+  status: SshPasteLineStatus
+  name?: string
+  host?: string
+  port?: number
+  username?: string
+  /** For `duplicate`: the display name of the server already added, or the earlier line's. */
+  duplicateOf?: string
+}
+
+/**
+ * Reads the Add several list, one server per line: `name (optional), user@host:port`. The user
+ * defaults to `defaultUser` and the port to 22. Blank lines and `#` comments are skipped. Names are
+ * checked as the vault will when the ready lines are saved in order, internal aliases included.
+ */
+export function parseSshPasteList(
+  text: string,
+  servers: readonly ManagedSshServer[],
+  defaultUser = 'root',
+): SshPasteLine[] {
+  const out: SshPasteLine[] = []
+  const seen = new Map<string, string>()
+  const taken = new Set(
+    servers
+      .filter((s) => !s.deletedAt)
+      .flatMap((s) => [s.alias.toLowerCase(), sshServerNameKey(s.name)])
+      .filter(Boolean),
+  )
+  const lines = text.replace(/\r/g, '').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!.trim()
+    if (!raw || raw.startsWith('#')) continue
+    const line = i + 1
+    const comma = Math.max(raw.lastIndexOf(','), raw.lastIndexOf('，'))
+    const nameText = comma >= 0 ? raw.slice(0, comma) : ''
+    const addressText = comma >= 0 ? raw.slice(comma + 1).trim() : raw
+    const name = normalizeSshServerName(nameText)
+    if (!addressText) {
+      out.push({ line, status: 'missing_address', ...(name ? { name } : {}) })
+      continue
+    }
+    const parts = parseSshAddressInput(addressText)
+    if (!parts) {
+      out.push({ line, status: 'invalid', ...(name ? { name } : {}) })
+      continue
+    }
+    const endpoint = {
+      host: parts.host,
+      port: parts.port ?? 22,
+      username: parts.username ?? defaultUser,
+    }
+    const base = { line, ...(name ? { name } : {}), ...endpoint }
+    const existing = findDuplicateSshServer(servers, endpoint)
+    const key = `${endpoint.username}@${endpoint.host.toLowerCase()}:${endpoint.port}`
+    if (existing) {
+      out.push({ ...base, status: 'duplicate', duplicateOf: sshServerDisplayName(existing) })
+    } else if (seen.has(key)) {
+      out.push({ ...base, status: 'duplicate', duplicateOf: seen.get(key) })
+    } else if (name && taken.has(name.toLowerCase())) {
+      out.push({ ...base, status: 'name_taken' })
+    } else {
+      seen.set(key, name || endpoint.host)
+      taken.add(generateSshServerAlias(endpoint.host, taken, endpoint.port).toLowerCase())
+      if (name) taken.add(name.toLowerCase())
+      out.push({ ...base, status: 'ready' })
+    }
+  }
+  return out
+}
+
+/**
+ * What stays in the Add several list after its ready lines were saved: the lines that failed or
+ * still need a fix, with each failure under its new line number. Added lines and servers already
+ * there go; empty text means nothing is left to do.
+ */
+export function remainingSshPasteList(
+  text: string,
+  parsed: readonly SshPasteLine[],
+  failed: ReadonlyMap<number, string>,
+): { text: string; errors: string[] } {
+  const open = parsed.filter(
+    (l) => failed.has(l.line) || (l.status !== 'ready' && l.status !== 'duplicate'),
+  )
+  const raw = text.replace(/\r/g, '').split('\n')
+  return {
+    text: open.map((l) => raw[l.line - 1]!.trim()).join('\n'),
+    errors: open.flatMap((l, i) => {
+      const message = failed.get(l.line)
+      return message === undefined ? [] : [`${i + 1}: ${message}`]
+    }),
+  }
+}
+
+/** Which servers use each saved login; a login no server uses maps to an empty list. */
+export function sshLoginUsage(
+  servers: readonly ManagedSshServer[],
+  credentials: readonly SshCredentialMeta[],
+): Map<string, ManagedSshServer[]> {
+  const usage = new Map<string, ManagedSshServer[]>()
+  for (const c of credentials) if (!c.deletedAt) usage.set(c.id, [])
+  for (const s of servers) {
+    if (s.deletedAt || serverSignInMode(s) === 'ssh_config' || !s.credentialId) continue
+    usage.get(s.credentialId)?.push(s)
+  }
+  return usage
+}
+
+/** The vault calls a login change makes, so the dialogs and their tests share one sequence. */
+export interface SshLoginVaultApi {
+  upsertCredential: (input: SshCredentialUpsertInput) => Promise<SshCredentialMeta>
+  deleteCredential: (id: string) => Promise<unknown>
+}
+
+/** A login typed in a dialog, before it is saved. */
+export type SshLoginInput =
+  | { authType: 'managed_password'; password: string }
+  | { authType: 'managed_key'; privateKey: string; passphrase?: string }
+  | { authType: 'key_file'; keyFilePath: string; passphrase?: string }
+  | {
+      authType: 'ssh_agent'
+      agentProvider: SshAgentProvider
+      agentSocketPath?: string
+      agentPublicKey?: string
+    }
+
+/** What a dialog asks to do with a server's login. */
+export type SshLoginChange =
+  /** Keep the login as it is. */
+  | { kind: 'keep' }
+  /** Point the server at a login another server uses. */
+  | { kind: 'saved'; credentialId: string }
+  /** Change the login in place, for every server that shares it. */
+  | { kind: 'update'; credentialId: string; name: string; input: SshLoginInput }
+  /** Give the server a login of its own, leaving any shared one to the others. */
+  | { kind: 'own'; input: SshLoginInput; name: string }
+
+function loginUpsertInput(
+  input: SshLoginInput,
+  name: string,
+  id?: string,
+): SshCredentialUpsertInput {
+  return { ...(id ? { id } : {}), name, ...input }
+}
+
+/**
+ * Saves a login change and answers the credential id the server should point at, or undefined to
+ * leave it unchanged. A login the server alone used that it no longer points at is not deleted
+ * here; deleting the server deletes it.
+ */
+export async function applySshLoginChange(
+  api: SshLoginVaultApi,
+  change: SshLoginChange,
+): Promise<{ credentialId: string | undefined; created?: string }> {
+  switch (change.kind) {
+    case 'keep':
+      return { credentialId: undefined }
+    case 'saved':
+      return { credentialId: change.credentialId }
+    case 'update': {
+      const existing = await api.upsertCredential(
+        loginUpsertInput(change.input, change.name, change.credentialId),
+      )
+      return { credentialId: existing.id }
+    }
+    case 'own': {
+      const created = await api.upsertCredential(loginUpsertInput(change.input, change.name))
+      return { credentialId: created.id, created: created.id }
+    }
+  }
+}
+
+/** Removes a login created for a server whose save then failed, so no orphan is left behind. */
+export async function rollbackCreatedSshLogin(
+  api: SshLoginVaultApi,
+  created: string | undefined,
+): Promise<void> {
+  if (!created) return
+  try {
+    await api.deleteCredential(created)
+  } catch {
+    // The orphan shows under "Use a saved one" as used by no server, where it can be deleted.
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Connecting before saving: the Add dialog probes a server that is not saved yet.
+
+/** The login the Add dialog probes with: one of a saved login or what was typed. */
+export type SshDraftLogin =
+  { kind: 'saved'; credentialId: string } | ({ kind: 'typed' } & SshLoginInput)
+
+export interface SshDraftProbeParams {
+  /** Lets `ssh.cancelDraftProbe` abort this probe. */
+  requestId: string
+  host: string
+  port: number
+  username: string
+  jumpServerId?: string
+  login: SshDraftLogin
+  /**
+   * The host key the user confirmed in the dialog. Without it, or a matching entry in the user's
+   * or Kettu's known_hosts, the probe stops before authentication and sends no secret.
+   */
+  trustedKey?: { algorithm: string; fingerprint: string }
+  /** Shows what the server asks only the user, like a one-time code, in the window that asks. */
+  signIn?: boolean
+}
+
+export interface SshDraftProbeResult {
+  status:
+    | 'verified'
+    | 'new_fingerprint'
+    | 'mismatch'
+    | 'auth_failed'
+    | 'unreachable'
+    | 'git_only'
+    | 'error'
+  algorithm?: string
+  fingerprint?: string
+  /** Where the key was already trusted, when the probe signed in without asking. */
+  trustSource?: SshHostKeyTrustSource
+  expectedAlgorithm?: string
+  expectedFingerprint?: string
+  remoteOs?: SshRemoteOsFamily
+  remoteOsLabel?: string
+  unreachableCause?: string
+  authReason?: SshAuthFailureReason
+  errorCode?: SshProbeErrorCode
+  error?: string
+  latencyMs?: number
+}
+
+/** A private key file found in the user's `~/.ssh`. */
+export interface SshLocalKeyFile {
+  path: string
+  /** Path as shown, with the home folder as `~`. */
+  displayPath: string
+  algorithm?: string
+  encrypted: boolean
+}
+
+/** A key an SSH agent holds. */
+export interface SshAgentKeyInfo {
+  algorithm: string
+  fingerprint: string
+  comment: string
+}
+
+export type SshAgentKeysResult =
+  { state: 'ok'; keys: SshAgentKeyInfo[] } | { state: 'unavailable'; reason: string }

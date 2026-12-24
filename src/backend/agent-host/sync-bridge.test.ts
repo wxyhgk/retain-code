@@ -13,30 +13,32 @@ import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { DEFAULT_BOT_LIMITS, type BotRemoteAnswer } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { decodeSyncItemId, encodeSyncItemId, isValidSyncItemId } from '@shared/config-sync'
-import { PLUGIN_SYNC_BYTES } from '@shared/config-sync-bridge'
-import type {
-  HostSyncBotPersonaItem,
-  HostSyncCustomSkillItem,
-  HostSyncMemoryEntry,
-  HostSyncModelProviderItem,
-  HostSyncPluginItem,
-  HostSyncProjectMetaItem,
-  HostSyncRoutineItem,
+import {
+  PLUGIN_SYNC_BYTES,
+  type HostSyncBotPersonaItem,
+  type HostSyncCustomSkillItem,
+  type HostSyncMemoryEntry,
+  type HostSyncModelProviderItem,
+  type HostSyncPluginItem,
+  type HostSyncProjectMetaItem,
+  type HostSyncRoutineItem,
 } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { BotManager, type BotSessionBridge } from './bots/manager'
+import { BotManager } from './bots/manager'
 import { configBackupsLedgerFile, SealedConfigBackups } from './agent-config/config-backup'
+import type { BotSessionBridge } from './bots/manager-deps'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
+import { Projects } from './projects/projects'
 import { ProviderLibrary } from './providers/library'
 import { AgentProviderManager } from './providers/manager'
 import { RoutinesManager } from './routines/manager'
-import { routinesFile } from './storage'
+import { projectsFile, routinesFile } from './storage'
 import {
   AgentHostSyncBridge,
   disambiguatedPortableProjectKey,
@@ -326,6 +328,8 @@ async function createTestHarness(options?: {
       cancel: async () => {},
       delete: async () => {},
       has: () => false,
+      runHold: () => null,
+      settledRunHold: async () => null,
       summary: () => null,
     },
     agents: {
@@ -333,6 +337,7 @@ async function createTestHarness(options?: {
       modelOption: () => undefined,
       readLimits: async () => {},
       name: (id) => id,
+      added: () => hostSettings.addedAgents,
     },
     log,
     resolveProject: async (p) => p,
@@ -429,6 +434,7 @@ async function createTestHarness(options?: {
   return {
     userDataPath,
     settings,
+    hostSettings,
     marketSkills,
     plugins,
     bots,
@@ -1197,6 +1203,78 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
+  it('keeps the added agent chosen here when a synced Bot or routine names its harness', async () => {
+    const h = await createTestHarness()
+    try {
+      const work = { id: 'codex~work' as const, name: 'Work', configDir: root, created: false }
+      h.hostSettings.addedAgents = [work]
+      const bot = await h.bots.create({ name: 'Reviewer', handle: 'reviewer', agentId: work.id })
+      const routine = await h.routines.create({
+        name: 'Daily check',
+        prompt: 'Old prompt',
+        agentId: work.id,
+        projectPath: null,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const receive = async (agentId: 'codex' | 'claude-code', text: string) => {
+        const res = await h.bridge.applyChanges({
+          botUpserts: [
+            {
+              kind: 'bot_persona',
+              id: bot.id,
+              name: 'Reviewer',
+              handle: 'reviewer',
+              description: text,
+              avatar: { kind: 'preset', preset: 'fox', palette: 'amber' },
+              agentId,
+              model: null,
+              effort: null,
+              roleMarkdown: '',
+              limits: { ...DEFAULT_BOT_LIMITS },
+            },
+          ],
+          routineUpserts: [
+            {
+              kind: 'routine',
+              id: routine.id,
+              name: 'Daily check',
+              prompt: text,
+              agentId,
+              projectName: null,
+              options: [],
+              trigger: routine.trigger,
+              scope: { level: 'read', web: false },
+              timeLimitMinutes: 60,
+              keptRunSessions: 100,
+              enabled: false,
+            },
+          ],
+        })
+        expect(res.warnings).toEqual([])
+        const savedBot = await h.bots.get(bot.id)
+        const savedRoutine = (await h.routines.listRawForSync())[0]!
+        expect([savedBot.description, savedRoutine.prompt]).toEqual([text, text])
+        return [savedBot.agentId, savedRoutine.agentId]
+      }
+
+      expect(await receive('codex', 'New prompt')).toEqual(['codex~work', 'codex~work'])
+      // Removed here since: what arrives is the only agent left to run it.
+      h.hostSettings.addedAgents = []
+      expect(await receive('codex', 'After removal')).toEqual(['codex', 'codex'])
+
+      h.hostSettings.addedAgents = [work]
+      await h.bots.update(bot.id, { agentId: work.id })
+      await h.routines.update(routine.id, { agentId: work.id })
+      expect(await receive('claude-code', 'Other harness')).toEqual(['claude-code', 'claude-code'])
+    } finally {
+      await h.dispose()
+    }
+  })
+
   it('optional.providers 域：更新已有服务商保留本机 API Key 与敏感 Header、新建无 Key、支持删除与广播', async () => {
     const h = await createTestHarness()
     try {
@@ -1855,6 +1933,229 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       await devA.dispose()
       await devB.dispose()
+    }
+  }, 15_000)
+
+  it('propagates cleared custom project icons across devices while preserving local icons for legacy or unhydrated image snapshots (#7106)', async () => {
+    const png16 = Buffer.alloc(33)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png16, 0)
+    png16.writeUInt32BE(13, 8)
+    png16.write('IHDR', 12, 'ascii')
+    png16.writeUInt32BE(16, 16)
+    png16.writeUInt32BE(16, 20)
+    png16[24] = 8
+    png16[25] = 6
+    const validPngDataUrl = `data:image/png;base64,${png16.toString('base64')}`
+
+    const createProjectsSyncDevice = async (label: string, projectDirName: string) => {
+      const userDataPath = path.join(root, `icon-host-${label}`)
+      const projectPath = path.join(root, `workspace-${label}`, projectDirName)
+      const iconsDir = path.join(userDataPath, 'state', 'project-icons')
+      await mkdir(userDataPath, { recursive: true })
+      await mkdir(projectPath, { recursive: true })
+
+      const file = projectsFile(userDataPath, log)
+      const projects = new Projects({
+        file,
+        iconsDir,
+        platform: process.platform === 'win32' ? 'win32' : 'darwin',
+        watchFolder: () => ({ close: () => {} }),
+      })
+      await projects.load()
+      const added = await projects.add(projectPath)
+
+      const bridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('not used')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'created' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'created' }),
+          syncRemoveStructure: async () => false,
+        },
+        listProjects: () => projects.list(),
+        listProjectGroups: () => projects.listGroups(),
+        applyProjectMeta: async (matchedPath, patch) => {
+          const record = projects.match(matchedPath)
+          let groupId: string | null | undefined
+          if (patch.groupName !== undefined) {
+            if (patch.groupName === null || patch.groupName.trim() === '') {
+              groupId = null
+            } else {
+              groupId = projects.ensureGroupByName(patch.groupName).id
+            }
+          }
+          await projects.update(record, {
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+            ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
+            ...(groupId !== undefined ? { groupId } : {}),
+          })
+          if (patch.pinnedAt !== undefined) {
+            projects.pin(record, patch.pinnedAt !== null)
+          }
+        },
+        log,
+      })
+
+      return { userDataPath, projectPath: added.path, iconsDir, file, projects, bridge }
+    }
+
+    const devA = await createProjectsSyncDevice('a', 'Kettu')
+    const devB = await createProjectsSyncDevice('b', 'Kettu')
+
+    try {
+      // 1. Project without a custom icon exports explicit `icon: null`.
+      const initialSnapA = await devA.bridge.readSnapshot()
+      expect(initialSnapA.projectMetas?.find((m) => m.key === 'kettu')?.icon).toBeNull()
+
+      // 2. Custom emoji icon syncs from A to B, and removing it on A emits `icon: null` and clears B.
+      await devA.projects.update(devA.projects.match(devA.projectPath), {
+        icon: { kind: 'emoji', value: '🦊' },
+      })
+      const emojiSnapA = await devA.bridge.readSnapshot()
+      expect(emojiSnapA.projectMetas?.find((m) => m.key === 'kettu')?.icon).toEqual({
+        kind: 'emoji',
+        value: '🦊',
+      })
+      const emojiApplyB = await devB.bridge.applyChanges({
+        projectMetaUpserts: emojiSnapA.projectMetas ?? [],
+      })
+      expect(emojiApplyB.warnings).toEqual([])
+      expect(emojiApplyB.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+      expect(devB.projects.list()[0]?.icon).toEqual({ kind: 'emoji', value: '🦊' })
+
+      await devA.projects.update(devA.projects.match(devA.projectPath), { icon: null })
+      const clearedEmojiSnapA = await devA.bridge.readSnapshot()
+      const clearedEmojiMeta = clearedEmojiSnapA.projectMetas?.find((m) => m.key === 'kettu')
+      expect(clearedEmojiMeta?.icon).toBeNull()
+      const clearEmojiB = await devB.bridge.applyChanges({
+        projectMetaUpserts: clearedEmojiSnapA.projectMetas ?? [],
+      })
+      expect(clearEmojiB.warnings).toEqual([])
+      expect(clearEmojiB.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+      expect(devB.projects.list()[0]?.icon).toBeUndefined()
+
+      // 3. Built-in icon syncs from A to B and clears cleanly on removal.
+      await devA.projects.update(devA.projects.match(devA.projectPath), {
+        icon: { kind: 'icon', value: 'rocket', color: 'blue' },
+      })
+      await devB.bridge.applyChanges({
+        projectMetaUpserts: (await devA.bridge.readSnapshot()).projectMetas ?? [],
+      })
+      expect(devB.projects.list()[0]?.icon).toEqual({
+        kind: 'icon',
+        value: 'rocket',
+        color: 'blue',
+      })
+
+      await devA.projects.update(devA.projects.match(devA.projectPath), { icon: null })
+      await devB.bridge.applyChanges({
+        projectMetaUpserts: (await devA.bridge.readSnapshot()).projectMetas ?? [],
+      })
+      expect(devB.projects.list()[0]?.icon).toBeUndefined()
+
+      // 4. Cached image icon syncs from A to B; removing it on A clears B and cleans up B's cached file.
+      const updatedImgA = await devA.projects.update(devA.projects.match(devA.projectPath), {
+        icon: { kind: 'image', value: '0123456789abcdef.png', dataUrl: validPngDataUrl },
+      })
+      expect(updatedImgA.icon?.kind).toBe('image')
+      const imgFileName = updatedImgA.icon?.value as string
+      const imgSnapA = await devA.bridge.readSnapshot()
+      expect(imgSnapA.projectMetas?.find((m) => m.key === 'kettu')?.icon).toEqual({
+        kind: 'image',
+        value: imgFileName,
+        dataUrl: validPngDataUrl,
+      })
+      const imgApplyB = await devB.bridge.applyChanges({
+        projectMetaUpserts: imgSnapA.projectMetas ?? [],
+      })
+      expect(imgApplyB.warnings).toEqual([])
+      expect(devB.projects.list()[0]?.icon).toEqual({
+        kind: 'image',
+        value: imgFileName,
+        dataUrl: validPngDataUrl,
+      })
+      expect(existsSync(path.join(devB.iconsDir, imgFileName))).toBe(true)
+
+      await devA.projects.update(devA.projects.match(devA.projectPath), { icon: null })
+      await devB.bridge.applyChanges({
+        projectMetaUpserts: (await devA.bridge.readSnapshot()).projectMetas ?? [],
+      })
+      expect(devB.projects.list()[0]?.icon).toBeUndefined()
+      expect(existsSync(path.join(devB.iconsDir, imgFileName))).toBe(false)
+
+      // 5. Legacy snapshots omitting `icon` and unhydrated image icons must preserve B's local icon.
+      await devB.projects.update(devB.projects.match(devB.projectPath), {
+        icon: { kind: 'emoji', value: '🌟' },
+      })
+
+      const legacyRes = await devB.bridge.applyChanges({
+        projectMetaUpserts: [{ kind: 'project_meta', key: 'kettu', name: 'Kettu Legacy' }],
+      })
+      expect(legacyRes.warnings).toEqual([])
+      expect(devB.projects.list()[0]?.name).toBe('Kettu Legacy')
+      expect(devB.projects.list()[0]?.icon).toEqual({ kind: 'emoji', value: '🌟' })
+
+      // Simulate A holding an image icon whose cached file is temporarily missing (`dataUrl` absent).
+      await devA.projects.update(devA.projects.match(devA.projectPath), {
+        icon: { kind: 'image', value: '0123456789abcdef.png', dataUrl: validPngDataUrl },
+      })
+      await devA.file.flush()
+      await rm(path.join(devA.iconsDir, imgFileName), { force: true })
+      await devA.projects.load()
+      expect(devA.projects.list()[0]?.icon).toEqual({ kind: 'image', value: imgFileName })
+
+      const missingImageDataSnapA = await devA.bridge.readSnapshot()
+      const missingImageMeta = missingImageDataSnapA.projectMetas?.find((m) => m.key === 'kettu')
+      expect(missingImageMeta).toBeDefined()
+      expect('icon' in missingImageMeta!).toBe(false)
+
+      const preserveOnMissingImageRes = await devB.bridge.applyChanges({
+        projectMetaUpserts: missingImageDataSnapA.projectMetas ?? [],
+      })
+      expect(preserveOnMissingImageRes.warnings).toEqual([])
+      expect(devB.projects.list()[0]?.icon).toEqual({ kind: 'emoji', value: '🌟' })
+
+      // Defensive guard: a remote payload carrying an unhydrated image icon directly must also preserve B's icon.
+      const unhydratedRemoteRes = await devB.bridge.applyChanges({
+        projectMetaUpserts: [
+          {
+            kind: 'project_meta',
+            key: 'kettu',
+            name: 'Kettu Unhydrated',
+            icon: { kind: 'image', value: 'fedcba9876543210.png' },
+          },
+        ],
+      })
+      expect(unhydratedRemoteRes.warnings).toEqual([])
+      expect(unhydratedRemoteRes.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+      expect(devB.projects.list()[0]?.name).toBe('Kettu Unhydrated')
+      expect(devB.projects.list()[0]?.icon).toEqual({ kind: 'emoji', value: '🌟' })
+    } finally {
+      devA.projects.dispose()
+      devB.projects.dispose()
+      await Promise.all([devA.file.flush(), devB.file.flush()])
     }
   }, 15_000)
 
@@ -2601,6 +2902,155 @@ describe('AgentHostSyncBridge', () => {
       expect(cleanedIds).toEqual(['prov-cleanup-fails', 'prov-ok'])
       expect(res3.warnings.some((w) => w.includes('prov-cleanup-fails'))).toBe(true)
       expect(res3.warnings.some((w) => w.includes('prov-remove-fails'))).toBe(true)
+      expect(res3.outcomes?.providerDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'disk write failed' },
+        { status: 'applied' },
+      ])
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  it('reports per-item delete outcomes across all host-managed domains (#7775)', async () => {
+    const h = await createTestHarness()
+    try {
+      const projDir = path.join(h.userDataPath, 'proj-alpha')
+      await mkdir(projDir, { recursive: true })
+      const memoryDeletesCalled: Array<{ scope: unknown; id: string }> = []
+      const bridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async (id) => {
+            if (id === 'kettu:uninstall-warn') {
+              return { removed: false, warning: 'plugin uninstall locked' }
+            }
+            if (id === 'kettu:uninstall-throw') {
+              throw new Error('plugin store IO error')
+            }
+            if (id === 'kettu:not-installed') {
+              return { removed: false }
+            }
+            return { removed: true }
+          },
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async (id) => {
+            if (id === 'local:skill-fail') throw new Error('EBUSY skill dir')
+            return id === 'local:skill-ok'
+          },
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'skipped' }),
+          syncDeletePersona: async (id) => {
+            if (id === 'bot-fail') throw new Error('bot store locked')
+            return true
+          },
+          hasSyncableBot: async (id) => id === 'bot-present',
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async (id) => {
+            if (id === 'r-fail') throw new Error('routine delete failed')
+            return true
+          },
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async (id) => {
+            if (id === 'prov-fail') throw new Error('provider file locked')
+            return true
+          },
+        },
+        memory: {
+          list: async () => [],
+          syncUpsert: async () => {},
+          syncDelete: async (scope, id) => {
+            memoryDeletesCalled.push({ scope, id })
+            if (id === 'mem-fail') throw new Error('memory index write failed')
+          },
+          isBuiltinLayer: (layer) => layer !== 'global',
+        },
+        listProjects: () => [{ path: projDir, name: 'proj-alpha', archivedAt: null }],
+        log: () => {},
+      })
+
+      const res = await bridge.applyChanges({
+        customSkillDeletes: ['local:skill-ok', 'local:skill-fail', 'local:skill-missing'],
+        pluginDeletes: [
+          'kettu:ok',
+          'kettu:not-installed',
+          'kettu:uninstall-warn',
+          'kettu:uninstall-throw',
+        ],
+        botDeletes: ['bot-ok', 'bot-fail'],
+        routineDeletes: ['r-ok', 'r-fail'],
+        providerDeletes: ['prov-ok', 'prov-fail'],
+        memoryDeletes: [
+          { layer: 'global', id: 'mem-ext' },
+          { layer: 'project', projectKey: 'unmapped-proj', id: 'mem-proj-missing' },
+          { layer: 'bot', botId: 'bot-absent', id: 'mem-bot-missing' },
+          { layer: 'project', projectKey: 'proj-alpha', id: 'mem-ok' },
+          { layer: 'bot', botId: 'bot-present', id: 'mem-fail' },
+        ],
+      })
+
+      expect(res.outcomes?.customSkillDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'EBUSY skill dir' },
+        { status: 'applied' },
+      ])
+      expect(res.outcomes?.pluginDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'applied' },
+        { status: 'failed', reason: 'plugin uninstall locked' },
+        { status: 'failed', reason: 'plugin store IO error' },
+      ])
+      expect(res.outcomes?.botDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'bot store locked' },
+      ])
+      expect(res.outcomes?.routineDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'routine delete failed' },
+      ])
+      expect(res.outcomes?.providerDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'provider file locked' },
+      ])
+      expect(res.outcomes?.memoryDeletes).toEqual([
+        { status: 'deferred', reason: 'external_memory_backend' },
+        { status: 'deferred', reason: 'unmapped_project' },
+        { status: 'deferred', reason: 'unmapped_bot' },
+        { status: 'applied' },
+        { status: 'failed', reason: 'memory index write failed' },
+      ])
+      expect(memoryDeletesCalled).toHaveLength(2)
+
+      // Missing memory service reports memory_unavailable for memoryDeletes.
+      const noMemBridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+      })
+      const noMemRes = await noMemBridge.applyChanges({
+        memoryDeletes: [{ layer: 'global', id: 'mem-1' }],
+      })
+      expect(noMemRes.outcomes?.memoryDeletes).toEqual([
+        { status: 'failed', reason: 'memory_unavailable' },
+      ])
     } finally {
       await h.dispose()
     }

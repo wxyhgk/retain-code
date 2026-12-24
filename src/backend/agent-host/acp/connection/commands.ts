@@ -61,11 +61,11 @@ export class AcpCommands {
   /** Single-flight guard preventing overlapping background-command reconciliations per session. */
   private readonly agyReconciling = new Set<string>()
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
-  private readonly agyCommands = new Map<string, AgyCommands>()
+  readonly agyCommands = new Map<string, AgyCommands>()
   /** 各会话专属底层子进程身份（由 session-router 注入），用于精准限定进程树停止边界。 */
-  private readonly sessionProcesses = new Map<string, ProcessId>()
+  readonly sessionProcesses = new Map<string, ProcessId>()
   /** 已执行过一次性 OS 进程绑定探测的 agy 后台命令 toolCallId（按 sessionId 分组防重复）。 */
-  private readonly agyBoundProbed = new Map<string, Set<string>>()
+  readonly agyBoundProbed = new Map<string, Set<string>>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -145,7 +145,7 @@ export class AcpCommands {
     this.showCommands(target, commands)
   }
 
-  private stopAgyCommandReconciler(sessionId: string): void {
+  stopAgyCommandReconciler(sessionId: string): void {
     const timer = this.agyCommandReconcilers.get(sessionId)
     if (timer) {
       clearInterval(timer)

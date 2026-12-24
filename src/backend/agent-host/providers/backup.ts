@@ -1,6 +1,12 @@
 // 各智能体模型服务商适配器共用的安全校验、脱敏、自定义请求头编解码与端点匹配工具。
 
-import { maskKeyLast4, type ProviderEndpoints } from '@shared/providers'
+import {
+  maskKeyLast4,
+  matchesEndpointMap,
+  normalizeProtocolEndpointUrl,
+  type ModelProvider,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { ProviderPresetHint } from './port'
 
 const MAX_URL_CHARS = 2048
@@ -16,8 +22,8 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
-/** 校验 http(s) 上游地址，剔除末尾多余斜杠。 */
-export function validateBaseUrl(raw: string): string {
+/** Validates an http(s) base URL, strips trailing slashes, preserves queries, and strips protocol suffixes when given. */
+export function validateBaseUrl(raw: string, protocol?: ProviderProtocol): string {
   const trimmed = raw.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_URL_CHARS) {
     throw new Error('Invalid provider base URL')
@@ -31,7 +37,13 @@ export function validateBaseUrl(raw: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Provider base URL must use http or https')
   }
-  return trimmed.replace(/\/+$/, '')
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  const validated = `${parsed.protocol}//${auth}${parsed.host}${cleanPath}${parsed.search}${parsed.hash}`
+  return protocol ? normalizeProtocolEndpointUrl(validated, protocol) : validated
 }
 
 /** 校验模型 ID 为非空、无空白与控制字符的单个标识。 */
@@ -120,37 +132,28 @@ export function hostLabelOf(rawUrl: string): string {
   }
 }
 
-/** 规范化地址以便与预设服务商及既有服务商进行主机与路径匹配。 */
-export function normalizeEndpointForMatch(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    const path = parsed.pathname.replace(/\/+$/, '')
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${path.toLowerCase()}`
-  } catch {
-    return null
-  }
-}
-
-/** 判断 `rawUrl` 是否与 `endpoints` 中的任意协议地址一致（兼容尾随 `/v1` 与 `/v1beta` 差异）。 */
-export function matchesEndpointMap(rawUrl: string, endpoints: ProviderEndpoints): boolean {
-  const target = normalizeEndpointForMatch(rawUrl)
-  if (!target) return false
-  for (const candidate of [
-    endpoints.anthropic,
-    endpoints.chat,
-    endpoints.responses,
-    endpoints.gemini,
-  ]) {
-    if (!candidate) continue
-    const normalized = normalizeEndpointForMatch(candidate)
-    if (!normalized) continue
-    if (target === normalized) return true
-    if (target.replace(/\/v1(?:beta)?$/, '') === normalized.replace(/\/v1(?:beta)?$/, '')) {
-      return true
-    }
-  }
-  return false
+/**
+ * The provider a configuration with `baseUrl` and `key` stands for. Several can share an address, so
+ * the key tells them apart, and `boundIds` go first among equals; a key none of them has is no match.
+ * A provider alone at its address with no saved key is matched by the address.
+ */
+export async function matchExistingProvider<T extends Pick<ModelProvider, 'id' | 'endpoints'>>(
+  baseUrl: string,
+  key: string | null,
+  providers: readonly T[],
+  readKey: (providerId: string) => Promise<string | null>,
+  boundIds: readonly string[] = [],
+): Promise<T | undefined> {
+  const atAddress = providers.filter((p) => matchesEndpointMap(baseUrl, p.endpoints))
+  if (atAddress.length === 0) return undefined
+  const ordered = [
+    ...atAddress.filter((p) => boundIds.includes(p.id)),
+    ...atAddress.filter((p) => !boundIds.includes(p.id)),
+  ]
+  const keys = await Promise.all(ordered.map((p) => readKey(p.id).catch(() => null)))
+  if (ordered.length === 1 && keys[0] === null) return ordered[0]
+  const sameKey = ordered.find((_, i) => (keys[i] ?? null) === key)
+  return sameKey ?? (key === null ? ordered[0] : undefined)
 }
 
 /** 根据发现的上游地址查找匹配的预设服务商（含预设声明的多条可选线路）。 */

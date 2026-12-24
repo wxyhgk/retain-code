@@ -5,13 +5,13 @@
 // 206 Content-Range / 200 / 416 responses safely, and requires full-file SHA-256 verification
 // before atomically moving the package into an exclusive staging directory.
 
-import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { isProductRelease } from '@shared/updates'
 import { parallelBody } from '../../common/node/parallel-body'
+import { failureDetail, failureWords } from '../../backend/agent-host/download-failure'
 import {
   buildRangeHeaders,
   DAEMON_RESUME_DIR_NAME,
@@ -58,6 +58,19 @@ export interface PackageDownloadProgress {
   source: string
 }
 
+export interface PackagePartHandle {
+  write(
+    buffer: Uint8Array,
+    offset?: number,
+    length?: number,
+    position?: number | null,
+  ): Promise<{ bytesWritten: number }>
+  truncate(len?: number): Promise<void>
+  sync(): Promise<void>
+  stat(): Promise<{ size: number }>
+  close(): Promise<void>
+}
+
 export interface DownloadPackageOptions {
   /** Target release version without a leading `v`. */
   version: string
@@ -93,6 +106,8 @@ export interface DownloadPackageOptions {
   onLog?: (message: string) => void
   /** Clock function for deterministic tests. */
   now?: () => number
+  /** Wraps the `.part` FileHandle opened for writing, for deterministic tests. */
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle
 }
 
 export interface DownloadedPackage {
@@ -132,6 +147,10 @@ class CorruptPartError extends PackageDownloadError {
   }
 }
 
+function hostOf(url: string): string {
+  return URL.parse(url)?.host ?? url
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -165,6 +184,75 @@ function uniqueSources(sources: readonly string[]): string[] {
 function packageUrl(source: string, version: string, fileName: string): string {
   const tag = isProductRelease(version) ? version : `v${version}`
   return `${source}/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+}
+
+/**
+ * Writes every byte of `data` to `handle` starting at `startOffset`, looping across short
+ * `FileHandle.write()` calls and failing on zero-progress or out-of-range `bytesWritten`.
+ */
+export async function writeAll(
+  handle: Pick<PackagePartHandle, 'write'>,
+  data: Uint8Array,
+  startOffset: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  if (
+    !Number.isSafeInteger(startOffset) ||
+    startOffset < 0 ||
+    !Number.isSafeInteger(startOffset + data.byteLength)
+  ) {
+    throw new RangeError(`Invalid write start offset: ${startOffset}`)
+  }
+  let written = 0
+  while (written < data.byteLength) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Download aborted')
+    }
+    const remaining = data.byteLength - written
+    const slice = written === 0 ? data : data.subarray(written)
+    const result = await handle.write(slice, 0, remaining, startOffset + written)
+    const bytesWritten = result?.bytesWritten
+    if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining) {
+      throw new CorruptPartError(
+        bytesWritten === 0
+          ? `Short write made no progress at offset ${startOffset + written} (${written} of ${data.byteLength} bytes written)`
+          : `Invalid bytesWritten (${bytesWritten}) at offset ${startOffset + written} (${remaining} bytes remaining)`,
+      )
+    }
+    written += bytesWritten
+  }
+  return written
+}
+
+async function openPartHandle(
+  partPath: string,
+  mode: 'append' | 'truncate',
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle,
+): Promise<PackagePartHandle> {
+  const rawHandle = await openResumePartForWrite(partPath, mode)
+  if (!wrapPartHandle) return rawHandle
+  try {
+    return wrapPartHandle(rawHandle, partPath)
+  } catch (error) {
+    await rawHandle.close().catch(() => {})
+    throw error
+  }
+}
+
+/** Flushes a `.part` handle to disk, reads its persisted byte length, and closes it. */
+async function finalizePartHandle(handle: PackagePartHandle): Promise<number> {
+  let closed = false
+  try {
+    await handle.sync()
+    const { size } = await handle.stat()
+    closed = true
+    await handle.close()
+    return size
+  } finally {
+    if (!closed) {
+      await handle.close().catch(() => {})
+    }
+  }
 }
 
 /**
@@ -214,12 +302,33 @@ export function defaultDaemonResumeDir(options?: {
     : path.join(tmpDir, RESUME_CACHE_DIR_NAME)
 }
 
+/** Active in-process downloads per resolved `resumeDir`, preventing concurrent `rmdir` races. */
+const activeResumeDirUsers = new Map<string, number>()
+/** In-flight `rmdir` cleanups per resolved `resumeDir` so a new download waits before recreating it. */
+const pendingResumeDirCleanup = new Map<string, Promise<void>>()
+
+function acquireResumeDirUser(resumeDir: string): string {
+  const key = path.resolve(resumeDir)
+  activeResumeDirUsers.set(key, (activeResumeDirUsers.get(key) ?? 0) + 1)
+  return key
+}
+
+function releaseResumeDirUser(key: string): number {
+  const next = (activeResumeDirUsers.get(key) ?? 1) - 1
+  if (next <= 0) {
+    activeResumeDirUsers.delete(key)
+    return 0
+  }
+  activeResumeDirUsers.set(key, next)
+  return next
+}
+
 async function resolvePrivateResumeDir(options: {
   tmpRoot: string
   explicitTmpDir?: string
   explicitResumeDir?: string
   onLog?: (message: string) => void
-}): Promise<{ dir: string; ephemeral: boolean }> {
+}): Promise<{ dir: string; ephemeral: boolean; lockKey: string | null }> {
   const candidates: string[] = []
   if (options.explicitResumeDir) {
     candidates.push(options.explicitResumeDir)
@@ -238,14 +347,23 @@ async function resolvePrivateResumeDir(options: {
   }
 
   for (const candidate of candidates) {
+    const lockKey = acquireResumeDirUser(candidate)
+    let holdLock = true
     try {
+      const pending = pendingResumeDirCleanup.get(lockKey)
+      if (pending) await pending
       await ensurePrivateResumeDir(candidate)
       await access(candidate, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK)
-      return { dir: candidate, ephemeral: false }
+      holdLock = false
+      return { dir: candidate, ephemeral: false, lockKey }
     } catch (error) {
       options.onLog?.(
         `Refusing unsafe or inaccessible resume directory ${candidate} (${errorMessage(error)}); using isolated fallback`,
       )
+    } finally {
+      if (holdLock) {
+        releaseResumeDirUser(lockKey)
+      }
     }
   }
 
@@ -254,7 +372,7 @@ async function resolvePrivateResumeDir(options: {
     await chmod(fallback, 0o700)
   }
   await ensurePrivateResumeDir(fallback)
-  return { dir: fallback, ephemeral: true }
+  return { dir: fallback, ephemeral: true, lockKey: null }
 }
 
 async function currentResumeState(
@@ -299,6 +417,7 @@ interface SingleAttemptOptions {
   onProgress?: (progress: PackageDownloadProgress) => void
   onLog?: (message: string) => void
   now: () => number
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle
 }
 
 async function downloadFromSingleSource(
@@ -324,6 +443,7 @@ async function downloadFromSingleSource(
     onProgress,
     onLog,
     now,
+    wrapPartHandle,
   } = options
 
   let forceFullRestart = false
@@ -355,9 +475,11 @@ async function downloadFromSingleSource(
     let connectTimer: ReturnType<typeof setTimeout> | null = null
     let stallTimer: ReturnType<typeof setTimeout> | null = null
     let slowTimer: ReturnType<typeof setTimeout> | null = null
-    let handle: FileHandle | null = null
+    let answer: Response | undefined
+    let handle: PackagePartHandle | null = null
     let activeMeta: PartResumeMeta | null = existing.meta
     let wroteBytes = existing.offset
+    let touchedPart = false
 
     const clearTimers = (): void => {
       if (connectTimer) {
@@ -386,6 +508,7 @@ async function downloadFromSingleSource(
         headers,
         signal: attemptAbort.signal,
       })
+      answer = response
 
       if (connectTimer) {
         clearTimeout(connectTimer)
@@ -441,10 +564,12 @@ async function downloadFromSingleSource(
       }
 
       if (isAppend) {
-        handle = await openResumePartForWrite(partPath, 'append')
+        handle = await openPartHandle(partPath, 'append', wrapPartHandle)
+        touchedPart = true
         await handle.truncate(resumedFrom)
       } else {
-        handle = await openResumePartForWrite(partPath, 'truncate')
+        handle = await openPartHandle(partPath, 'truncate', wrapPartHandle)
+        touchedPart = true
       }
 
       activeMeta = {
@@ -462,7 +587,6 @@ async function downloadFromSingleSource(
       }
       await writePartMeta(metaPath, activeMeta)
 
-      const incrementalHash = resumedFrom === 0 ? createHash('sha256') : null
       let bytes = resumedFrom
       let arrived = resumedFrom
       wroteBytes = resumedFrom
@@ -539,8 +663,18 @@ async function downloadFromSingleSource(
           )
         }
 
-        await handle.write(value, 0, value.byteLength, bytes)
-        bytes += value.byteLength
+        let chunkWritten: number
+        try {
+          chunkWritten = await writeAll(handle, value, bytes, attemptAbort.signal)
+        } catch (error) {
+          if (attemptAbort.signal.aborted || error instanceof CorruptPartError) {
+            throw error
+          }
+          throw new CorruptPartError(
+            `Could not write downloaded chunk for ${url}: ${errorMessage(error)}`,
+          )
+        }
+        bytes += chunkWritten
         wroteBytes = bytes
 
         if (enforceSlowThreshold) {
@@ -557,22 +691,41 @@ async function downloadFromSingleSource(
             armSlowTimer()
           }
         }
-
-        incrementalHash?.update(value)
       }
 
       clearTimers()
-      await handle.close()
-      handle = null
 
       if (bytes === 0) {
+        await handle.close().catch(() => {})
+        handle = null
         throw new CorruptPartError(`Could not download ${url}: empty package archive`)
       }
       if (total !== null && bytes > total) {
+        await handle.close().catch(() => {})
+        handle = null
         throw new CorruptPartError(
           `Corrupted download from ${url}: received ${bytes} bytes exceeding declared ${total}`,
         )
       }
+
+      const activeHandle = handle
+      handle = null
+      let diskBytes: number
+      try {
+        diskBytes = await finalizePartHandle(activeHandle)
+      } catch (error) {
+        if (attemptAbort.signal.aborted) throw attemptAbort.signal.reason
+        throw new CorruptPartError(
+          `Could not finalize downloaded file for ${url}: ${errorMessage(error)}`,
+        )
+      }
+
+      if (diskBytes !== bytes) {
+        throw new CorruptPartError(
+          `Persisted download size mismatch for ${url}: expected ${bytes} bytes on disk, found ${diskBytes}`,
+        )
+      }
+
       if (total !== null && bytes < total) {
         // Partial stream ended early: keep `.part` + metadata so retry or backup source can resume.
         await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
@@ -581,9 +734,17 @@ async function downloadFromSingleSource(
         )
       }
 
-      const actualSha256 = incrementalHash
-        ? incrementalHash.digest('hex')
-        : await hashFile(partPath, 'sha256', 'hex')
+      // Always hash the persisted `.part` file on disk rather than in-memory stream chunks so
+      // short writes, silent truncations, or storage corruption cannot bypass SHA-256 verification.
+      let actualSha256: string
+      try {
+        actualSha256 = await hashFile(partPath, 'sha256', 'hex')
+      } catch (error) {
+        if (error instanceof UnsafeResumePathError) throw error
+        throw new CorruptPartError(
+          `Could not verify downloaded file for ${url}: ${errorMessage(error)}`,
+        )
+      }
       if (actualSha256 !== expectedSha256) {
         await removePartEntry(partPath, metaPath)
         if (resumedFrom > 0 && !forceFullRestart) {
@@ -610,7 +771,7 @@ async function downloadFromSingleSource(
           await removePartEntry(partPath, metaPath).catch(() => {})
         } else if (wroteBytes > 0 && activeMeta) {
           await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
-        } else if (wroteBytes === 0) {
+        } else if (touchedPart && wroteBytes === 0) {
           await removePartEntry(partPath, metaPath).catch(() => {})
         }
       }
@@ -625,7 +786,12 @@ async function downloadFromSingleSource(
       ) {
         throw error
       }
-      throw new PackageDownloadError(`Could not download ${url}: ${errorMessage(error)}`)
+      const failure = failureWords(error, url, answer)
+      if (!failure.network) {
+        throw new PackageDownloadError(`Could not download ${url}: ${failure.log}`)
+      }
+      onLog?.(failureDetail(error))
+      throw new PackageDownloadError(`Could not download from ${hostOf(url)}: ${failure.log}`)
     } finally {
       clearTimers()
       if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
@@ -751,6 +917,7 @@ export async function downloadVerifiedPackage(
           onProgress: options.onProgress,
           onLog: options.onLog,
           now,
+          wrapPartHandle: options.wrapPartHandle,
         })
 
         const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))
@@ -773,7 +940,7 @@ export async function downloadVerifiedPackage(
         if (options.signal?.aborted) throw options.signal.reason
         if (error instanceof UnsafeResumePathError) throw error
         const detail = errorMessage(error)
-        failures.push(detail)
+        failures.push(detail.replace(/\.$/, ''))
         if (error instanceof SlowSourceError) {
           slowFallbacks.push({ source: current.source, allowSlowFallback: false })
         }
@@ -796,9 +963,20 @@ export async function downloadVerifiedPackage(
   } finally {
     if (resolvedResume.ephemeral) {
       await rm(resumeDir, { recursive: true, force: true }).catch(() => {})
-    } else {
-      // Only succeeds if resumeDir is completely empty (preserves any valid partial `.part`).
-      await rmdir(resumeDir).catch(() => {})
+    } else if (resolvedResume.lockKey) {
+      const key = resolvedResume.lockKey
+      if (releaseResumeDirUser(key) === 0) {
+        // Only remove an empty resumeDir once no other in-process download uses it.
+        const cleanup = rmdir(resumeDir)
+          .catch(() => {})
+          .finally(() => {
+            if (pendingResumeDirCleanup.get(key) === cleanup) {
+              pendingResumeDirCleanup.delete(key)
+            }
+          })
+        pendingResumeDirCleanup.set(key, cleanup)
+        await cleanup
+      }
     }
   }
 }

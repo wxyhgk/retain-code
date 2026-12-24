@@ -1,11 +1,20 @@
 // The plugins: their service, their scripts in the plugin host, their hooks, channels, views, refs,
 // storage, secrets and remote calls, and the roles and commands they bring.
 
-import { PLUGIN_LOG_BUFFER_LIMIT } from '@shared/plugin-host'
+import { PluginActivityStore } from '../plugin-runtime/activity'
+import { PluginSystemBridge } from '../plugin-runtime/system-bridge'
+import { createPluginControl } from './plugin-control'
+import { createPluginData } from './plugin-data'
+import { createPluginDomains } from './plugin-domains'
+import { createPluginNative } from './plugin-native'
+import {
+  PLUGIN_LOG_BUFFER_LIMIT,
+  type AgentToPluginHost,
+  type PluginDeadline,
+} from '@shared/plugin-host'
 import { parseBotAccountContext } from '@shared/bots'
-import { writeLog } from '@shared/log/process-log'
+import { writeLog, logSecrets } from '@shared/log/process-log'
 import { channelTrigger, PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
-import type { AgentToPluginHost, PluginDeadline } from '@shared/plugin-host'
 import {
   PLUGIN_REMOTE_MESSAGE_EVENT,
   type PluginRemoteAnswer,
@@ -25,7 +34,7 @@ import { parseMarketKeys } from '../marketplace/servers'
 import { PluginChannels } from '../plugin-runtime/channels'
 import { PluginHostClient } from '../plugin-runtime/client'
 import { PluginFiles } from '../plugin-runtime/files'
-import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from '../plugin-runtime/functions'
+import { createPluginApi, type ColorMode } from '../plugin-runtime/functions'
 import { PluginHooks } from '../plugin-runtime/hooks'
 import { InstalledScripts } from '../plugin-runtime/installed'
 import { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
@@ -33,25 +42,32 @@ import { PluginRefs } from '../plugin-runtime/refs'
 import { PluginStorage } from '../plugin-runtime/storage'
 import { PluginSyncBackendDispatcher } from '../plugin-runtime/sync-backend'
 import { PluginTools } from '../plugin-runtime/tools'
-import { PluginViews } from '../plugin-runtime/views'
 import type { PluginWebSockets } from '../plugin-runtime/ws'
 import { PluginsService } from '../plugins/service'
 import { pluginsFile as kettuPluginsFile } from '../plugins/store'
 import { PluginThemeIndex } from '../plugins/theme-index'
 import { RolesService } from '../roles/service'
 import { threadSecrets } from '../sessions/secret-scrub'
-import { connectorUrl } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
-import { createRedactor } from '@shared/log/redact'
-import type { Redactor } from '@shared/log/redact'
-
-/** 插件常规远程数据原语调用超时（毫秒）。 */
-const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
-
-/** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
-const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
+import { createRedactor, type Redactor } from '@shared/log/redact'
+import { connectorUrl } from './helpers'
+import type { MemoryProvidersConfig } from '@shared/memory'
+import { OutboundFiles } from '../plugin-runtime/outbound-files'
+import { PluginEventSender } from './plugin-events'
+import { WorkspaceWatch } from '../plugin-runtime/workspace-watch'
+import { createPluginViews } from './plugin-views'
+import { PluginInterface } from './plugin-interface'
+import { PluginQuotaSourceDispatcher } from '../plugin-runtime/quota-source'
+import { ExternalQuotaRegistry } from '../external-quotas'
+import { PluginRecalls, recallsFile } from '../plugins/recalls'
+import { findListing } from '../plugins/requirements'
+import type { AgentId } from '@shared/thread'
+import { type PluginHostParts, optionParts } from './plugin-domains'
+import { PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS, PLUGIN_REMOTE_TIMEOUT_MS } from './timings'
+import { pluginChoiceHandlers } from './plugin-choices'
+import { pluginReportCall } from '../plugins/report'
 
 export class HostPlugins {
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
@@ -60,7 +76,16 @@ export class HostPlugins {
   private lastPluginStateJson = ''
   private enabledPluginIds = new Set<string>()
   /** The secrets the plugins declare, by plugin then key, as main's key store holds them. */
-  private pluginSecrets: Record<string, Record<string, string>> = {}
+  pluginSecrets: Record<string, Record<string, string>> = {}
+
+  /**
+   * The memory routing an undoable uninstall reset, by plugin: what it was and what the reset left,
+   * so Undo can put it back while nothing changed it since.
+   */
+  readonly heldRouting = new Map<
+    string,
+    { before: MemoryProvidersConfig; after: MemoryProvidersConfig }
+  >()
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
   private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
@@ -74,38 +99,54 @@ export class HostPlugins {
     (pluginId) => this._plugins.folderOf(pluginId),
     (level, message) => writeLog(level, 'plugins', message),
   )
+
+  /** The files of the messages plugins are sending now, which `network.upload` reads. */
+  readonly outboundFiles = new OutboundFiles()
   /** The themes the plugins that are on bring, listed where main or the daemon reads them. */
   private _pluginThemes!: PluginThemeIndex
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly _pluginFiles = new PluginFiles()
+  /** What each plugin did, as its calls report it. */
+  readonly pluginActivity = new PluginActivityStore({
+    folder: (pluginId) => this.plugins.folderOf(pluginId),
+    clean: (target) => this.redactPluginLog(target),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
+
+  /** Projects, sessions and use as plugins may see them. */
+  readonly pluginData = createPluginData(() => ({
+    platform: this.options.platform,
+    projects: this.core.projects,
+    sessions: this.core.sessions,
+    usage: this.parts.machine.usage,
+    scratch: (folder) => this.core.scratch.contains(folder),
+  }))
+
+  /** Sessions as plugins may start and steer them, and what the user set about each plugin. */
+  readonly pluginControl = createPluginControl(() => ({
+    activity: this.pluginActivity,
+    agents: this.core.agents,
+    defaultAgent: this.core.settings.defaultAgent,
+    optionsOf: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
+    plugins: this.plugins,
+    projects: this.core.projects,
+    sessions: this.core.sessions,
+    dispatcher: this.parts.remote.dispatcher,
+  }))
+
+  /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
+  readonly pluginDomains = createPluginDomains(() => this.pluginParts())
+
+  /** What plugins ask of the system, which main does and answers. */
+  readonly pluginSystem = new PluginSystemBridge((message) => this.options.send(message))
+
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly _pluginHost = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.core.settings.locale,
       colorMode: () => this.colorMode,
-      sessions: {
-        list: () => this.core.sessions.list(),
-        turns: (sessionId, before, limit) =>
-          this.core.sessions.historyTurnPage(sessionId, before, limit),
-        info: (sessionId) => this.core.sessions.sessionInfo(sessionId),
-        summary: (sessionId) => this.core.sessions.summary(sessionId),
-        startedBy: (starter) => this.core.sessions.startedBy(starter),
-        agents: () => this.core.agents.statuses(),
-        defaultAgent: () => this.core.settings.defaultAgent,
-        project: (path) => {
-          try {
-            return this.core.projects.match(path).path
-          } catch {
-            throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
-          }
-        },
-        start: (pluginId, params) => this.core.sessions.startFromPlugin(pluginId, params),
-        send: (pluginId, sessionId, text) =>
-          this.core.sessions.sendFromPlugin(pluginId, sessionId, text),
-        now: () => Date.now(),
-        platform: () => this.options.platform,
-      },
+      sessions: { ...this.pluginData.sessions, ...this.pluginControl.sessions },
       own: {
         setting: (pluginId, key) => this._plugins.settingValue(pluginId, key),
         secret: (pluginId, key) => this.pluginSecret(pluginId, key),
@@ -116,12 +157,15 @@ export class HostPlugins {
         answer: (pluginId, request, decision, from) =>
           this._pluginChannels.answer(pluginId, request, decision, from),
       },
-      transport: (request) => this.parts.web.pluginTransport(request),
+      transport: (request) => this.parts.web.pluginNet.text(request),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
-      customTransport: (request) => this.parts.web.pluginCustomTransport(request),
+      customTransport: (request) => this.parts.web.pluginNet.customText(request),
+      isSyncBackend: (pluginId) => this._plugins.syncBackendOf(pluginId) !== null,
+      answered: (pluginId, status) => this.pluginSyncBackends.noteAnswer(pluginId, status),
       files: this._pluginFiles,
-      binaryTransport: (request) => this.parts.web.pluginBinaryTransport(request),
-      customBinaryTransport: (request) => this.parts.web.pluginCustomBinaryTransport(request),
+      outboundFiles: this.outboundFiles,
+      binaryTransport: (request) => this.parts.web.pluginNet.binary(request),
+      customBinaryTransport: (request) => this.parts.web.pluginNet.customBinary(request),
       ws: new Proxy({} as PluginWebSockets, {
         get: (_, prop) => {
           const target = this.parts.web.pluginWebSockets as unknown as Record<PropertyKey, unknown>
@@ -157,20 +201,34 @@ export class HostPlugins {
       usage: {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.core.agents.cachedUsageLimits(agentId),
+        agentOrder: () => this.core.settings.agentOrder,
+        buckets: this.pluginData.buckets,
+      },
+      providers: {
+        list: () => this.parts.providers.providerLibrary.list(),
+      },
+      quota: {
+        hasQuotaSource: (pluginId) => this._plugins.quotaSourceOf(pluginId) !== null,
+        onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: {
         add: (call, input) => this.parts.web.pluginProjectAdds.add(call, input),
       },
+      projectRefs: this.pluginData.refs,
+      domains: this.pluginDomains.calls,
     }),
+    activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
       for (const st of statuses) {
         if (st.state === 'active') {
           active.add(st.id)
+          this.pluginDomains.loaded(st.id)
         } else {
           this.parts.web.pluginWebSockets.closeAll(st.id)
           this._pluginFiles.clear(st.id)
           this.parts.web.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginDomains.stopped(st.id)
         }
       }
       for (const id of dropped) {
@@ -178,11 +236,13 @@ export class HostPlugins {
         this.parts.web.pluginWebSockets.closeAll(id)
         this._pluginFiles.clear(id)
         this.parts.web.pluginProjectAdds.pluginStopped(id)
+        this.pluginDomains.stopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
       if (!this._pluginScripts.syncing) {
         this.parts.memory.memory.invalidateOverviewCache()
+        this.externalQuotas?.reconcileSources()
         this.core.hub.broadcast({ type: 'plugins.changed' })
       }
     },
@@ -191,6 +251,11 @@ export class HostPlugins {
   })
   private readonly _pluginScripts = new InstalledScripts(this._pluginHost, (pluginId, error) =>
     writeLog('warn', 'plugins', `Could not unload ${pluginId}: ${(error as Error).message}`),
+  )
+  readonly pluginNative = createPluginNative(
+    () => this.pluginParts(),
+    this._pluginScripts,
+    this.pluginDomains,
   )
   /** Waits for any queued script sync to settle before waking a plugin script. */
   private readonly _readyPluginHost = {
@@ -207,11 +272,12 @@ export class HostPlugins {
   private readonly _pluginTools = new PluginTools({
     installed: () => this._plugins.tools(),
     agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
+    holdOf: (sessionId) => this.core.sessions.routineHold(sessionId),
     client: this._readyPluginHost,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's mention sources and links ask of its script, and what it answers. */
-  private readonly pluginRefs = new PluginRefs({
+  readonly pluginRefs = new PluginRefs({
     client: this._readyPluginHost,
     source: (pluginId) => this._plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
     permissions: (pluginId) => this._plugins.permissionsOf(pluginId),
@@ -224,14 +290,26 @@ export class HostPlugins {
   private colorMode: ColorMode | null = null
   private pluginSyncSeq = 0
   private lastPluginTools = ''
-  private pluginSecretsLoaded = false
+  pluginSecretsLoaded = false
   private pluginLogRedactor: Redactor | null = null
-  private readonly pendingPluginSecrets = new Map<string, number>()
+  readonly pendingPluginSecrets = new Map<string, number>()
+
+  readonly pluginEvents = new PluginEventSender(this.pluginHost, (level, message) =>
+    writeLog(level, 'plugins', message),
+  )
+
+  /** Tells plugins which of the lists they read changed. */
+  readonly pluginWorkspace = new WorkspaceWatch({
+    wanted: () => this.pluginHooks.wants('workspace.changed'),
+    tell: (lists) => this.pluginHooks.emit('workspace.changed', null, { lists }),
+    fromPlugins: (kind) => this.plugins.resources(kind),
+  })
   /** Kettu's own events as the plugins that name them hear of them. */
   private readonly _pluginHooks = new PluginHooks({
     client: this._pluginHost,
     refs: this.pluginRefs,
-    title: (pluginId) => this._plugins.titleOf(pluginId),
+    infos: this.pluginData.infos,
+    ...this.pluginControl.hooks,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** Kettu's notices as the channels of plugins hear of them, and the answers relayed from there. */
@@ -252,19 +330,31 @@ export class HostPlugins {
       })[kind],
   })
   /** What a plugin's views are asked of its script, and what it answers. */
-  private readonly pluginViews = new PluginViews({
-    client: this._readyPluginHost,
-    views: (pluginId) => this._plugins.views(pluginId),
-    actions: (pluginId) => this._plugins.actions(pluginId),
-    locale: () => this.core.settings.locale,
-    log: (level, message) => writeLog(level, 'plugins', message),
+  readonly pluginViews = createPluginViews(() => this.pluginParts(), {
+    client: this.readyPluginHost,
+    images: { resolve: (raw, auth) => this.parts.web.cardImages.resolve(raw, auth) },
+    inFolder: (folder, sessionId, read) => this.parts.files.filesReadCall(folder, sessionId, read),
   })
+
+  /** What plugins put into the interface, and the clicks they answer. */
+  readonly pluginInterface = new PluginInterface(() => this.pluginParts(), this.pluginViews)
   /** 第三方插件提供的可插拔 E2EE 云同步存储后端调度器。 */
   private readonly pluginSyncBackends = new PluginSyncBackendDispatcher({
     client: this._readyPluginHost,
     syncBackendOf: (pluginId) => this._plugins.syncBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+
+  /** Dispatcher for pluggable `quotaSource` plugins. */
+  readonly pluginQuotaSources = new PluginQuotaSourceDispatcher({
+    client: this.readyPluginHost,
+    quotaSourceOf: (pluginId) => this.plugins.quotaSourceOf(pluginId, this.core.settings.locale),
+    log: (level, message) => writeLog(level, 'plugins', message),
+    redact: (text) => this.redactPluginLog(text),
+  })
+
+  /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
+  externalQuotas!: ExternalQuotaRegistry
   /** Dispatcher for pluggable `memoryBackend` plugins. */
   private readonly _pluginMemoryBackends = new PluginMemoryBackendDispatcher({
     client: this._readyPluginHost,
@@ -272,12 +362,30 @@ export class HostPlugins {
     log: (level, message) => writeLog(level, 'plugins', message),
   })
 
+  pluginRecalls!: PluginRecalls
+
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'bots' | 'market' | 'memory' | 'remote' | 'service' | 'settings' | 'web' | 'workflows'
+      | 'agents'
+      | 'artifacts'
+      | 'bots'
+      | 'files'
+      | 'git'
+      | 'lightTasks'
+      | 'machine'
+      | 'market'
+      | 'mcpRouter'
+      | 'memory'
+      | 'providers'
+      | 'remote'
+      | 'routines'
+      | 'service'
+      | 'settings'
+      | 'web'
+      | 'workflows'
     >,
   ) {}
 
@@ -335,6 +443,20 @@ export class HostPlugins {
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const { net } = this.core
+    this.externalQuotas = new ExternalQuotaRegistry({
+      locale: () => this.core.settings.locale,
+      pluginQuotaSources: (locale) => this.plugins.quotaSources(locale),
+      readPluginQuota: (pluginId, reason, force) =>
+        this.pluginQuotaSources.read(pluginId, reason, force),
+      listProviders: () => this.parts.providers.providerLibrary.list(),
+      providerSecretKey: (providerId) =>
+        this.parts.providers.providerLibrary.getSecretKey(providerId),
+      fetchFn: this.core.net,
+      log: (level, message) => writeLog(level, 'usage', message),
+    })
+    this.externalQuotas.onChange(() =>
+      this.core.hub.broadcast({ type: 'usage.externalQuotasChanged' }),
+    )
     this._pluginThemes = new PluginThemeIndex({
       file: path.join(options.userDataPath, PLUGIN_THEMES_FILE),
       resources: () => this._plugins.resources('themes'),
@@ -344,6 +466,7 @@ export class HostPlugins {
     this._plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
+      unpacked: this.parts.market.marketSkills.unpacked,
       log,
       appVersion: options.appVersion,
       platform,
@@ -372,12 +495,27 @@ export class HostPlugins {
       },
       kettu: (id) => this.parts.market.marketCommunity.download(id, 'agent-plugin'),
       listing: (id) => this.parts.market.marketCommunity.listing(id),
+      listingNamed: (publisher, name) =>
+        findListing((query) => this.parts.market.marketCommunity.directory(query), publisher, name),
+      settingTargets: {
+        homeDir: options.homeDir ?? os.homedir(),
+        platform,
+        hasAgent: (id) => this.core.agents.has(id as AgentId),
+        hasProvider: (id) => this.parts.providers.providerLibrary.get(id) !== null,
+      },
       count: (id, version, reason) =>
         void this.parts.market.marketCommunity.count(id, version, reason),
+      page: (pluginId) => this.pluginDomains.page(pluginId),
       scriptState: (pluginId) =>
         this._pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      desktop: options.isDesktopApp === true,
+      program: (pluginId) => this.pluginNative.programs.status(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
-      removed: (pluginId) => this.pluginRemoved(pluginId),
+      removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
+      purged: (pluginId) => {
+        this.heldRouting.delete(pluginId)
+        this.clearPluginSecrets(pluginId)
+      },
       activeMemoryLayers: (pluginId) => this.parts.memory.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
         await this.pluginSettingEvent(pluginId, key, false)
@@ -390,6 +528,17 @@ export class HostPlugins {
         void this.parts.bots.bots.syncChannels()
       },
       fetch: net,
+      recalls: { list: () => this.pluginRecalls.list(), fresh: () => this.pluginRecalls.fresh() },
+    })
+    this.pluginRecalls = new PluginRecalls({
+      file: recallsFile(options.userDataPath, log),
+      fetch: (etag) => this.parts.market.marketCall({ kind: 'recalls', etag }),
+      allowed: () => this.core.settings.marketplaceCatalog !== false,
+      apply: (list) => {
+        this.applyRecalls()
+        options.send({ type: 'host:plugin-recalls', list })
+      },
+      log,
     })
     this._roles = new RolesService({
       userDataPath: options.userDataPath,
@@ -398,6 +547,7 @@ export class HostPlugins {
         skills: this.core.settings.marketplace.skills,
         mcp: this.core.settings.marketplace.mcp,
       }),
+      changed: () => this.pluginWorkspace.note('roles'),
       log,
     })
     this._commands = new CommandsService({
@@ -415,20 +565,69 @@ export class HostPlugins {
   setColorMode(mode: ColorMode): void {
     if (this.colorMode === mode) return
     this.colorMode = mode
-    this.pluginEvent('app.colorMode', { colorMode: mode })
+    this.pluginEvents.toAll('app.colorMode', { colorMode: mode })
   }
 
-  /** Tells every plugin whose script is loaded; one that is not loaded reads the value when it is. */
-  pluginEvent(name: (typeof PLUGIN_EVENTS)[number], payload: unknown): void {
-    for (const plugin of this._pluginHost.status()) {
-      if (plugin.state !== 'active') continue
-      this._pluginHost.deliverEvent(plugin.id, name, payload).catch((error: unknown) => {
-        writeLog(
-          'warn',
-          'plugins',
-          `Could not tell ${plugin.id} of ${name}: ${(error as Error).message}`,
-        )
-      })
+  /** What the parts of the plugin API reach of the host. */
+  pluginParts(): PluginHostParts {
+    return {
+      ...optionParts(this.options),
+      settings: this.core.settings,
+      updateSettings: (next) => this.parts.settings.updateSettings(next),
+      agents: this.core.agents,
+      agentOptions: this.pluginControl.agentOptions,
+      artifacts: this.parts.artifacts.artifacts,
+      artifactService: this.parts.service.artifactService,
+      bots: this.parts.bots.bots,
+      commands: this.commands,
+      files: this.parts.files.files,
+      git: this.parts.git.git,
+      hostFs: this.parts.files.hostFs,
+      hub: this.core.hub,
+      memory: this.parts.memory.memory,
+      native: this.pluginNative.programs,
+      pluginHost: this.pluginHost,
+      plugins: this.plugins,
+      pluginViews: this.pluginViews,
+      pluginFrames: this.pluginInterface.frames,
+      pluginTools: this.pluginTools,
+      projects: this.core.projects,
+      projectRefs: this.pluginData.refs,
+      providers: this.parts.providers.providerLibrary,
+      roles: this.roles,
+      routines: this.parts.routines.routines,
+      sessions: this.core.sessions,
+      sessionInfos: this.pluginData.infos,
+      sessionStarts: this.pluginControl.starts,
+      tasks: this.parts.workflows.tasks,
+      usage: this.parts.machine.usage,
+      workflows: this.parts.workflows.workflowLibrary,
+      activity: this.pluginActivity,
+      ...this.pluginInterface.shown,
+      http: (request) => this.parts.web.pluginNet.open(request),
+      customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
+      downloads: this.pluginFiles,
+      secret: (pluginId, key) => this.pluginSecret(pluginId, key),
+      light: {
+        preferred: () => this.parts.lightTasks.preferredAgent(null),
+        candidates: () => this.parts.lightTasks.lightCandidates(null),
+        withProvider: (target, run) =>
+          this.parts.lightTasks.runLightWithProvider(target, null, null, run),
+      },
+      providerRemoved: (providerId) => this.parts.providers.providerReferences.removed(providerId),
+      agentRemoved: async (agentId) => {
+        if (!this.core.agents.has(agentId)) return
+        await this.core.agents.removePluginAgent(agentId)
+        await this.core.sessions.agentsRemoved([agentId])
+      },
+      system: this.pluginSystem,
+      wake: (pluginId, trigger) => this.readyPluginHost.activate(pluginId, trigger),
+      trash: (paths) => this.parts.files.trash(paths),
+      tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
+      env: this.core.env,
+      processes: this.parts.agents.trees,
+      redact: (text) => this.redactPluginLog(text),
+      log: (level, message) => writeLog(level, 'plugins', message),
     }
   }
 
@@ -446,9 +645,7 @@ export class HostPlugins {
    */
   private syncPluginsChanged(): void {
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
-    const currentEnabled = new Set(
-      Object.keys(this._plugins.pluginPermissionSnapshot().permissions),
-    )
+    const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
@@ -458,23 +655,30 @@ export class HostPlugins {
 
     const seq = ++this.pluginSyncSeq
     this.parts.memory.memory.invalidateOverviewCache()
-    void this._pluginScripts.sync(this._plugins.scripts()).then(() => {
+    this.parts.mcpRouter.marketKeysChanged()
+    this.externalQuotas?.reconcileSources()
+    void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
+      void this.pluginDomains.listed()
       this.pushPluginState()
       this.core.hub.broadcast({ type: 'plugins.changed' })
-      const nextTools = JSON.stringify(this._plugins.tools())
+      this.core.sessions.toolPluginsChanged(this.pluginHooks.wants('session.beforeTool'))
+      const nextTools = JSON.stringify(this.plugins.tools())
       if (nextTools !== this.lastPluginTools) {
         this.lastPluginTools = nextTools
         void this.parts.service.artifactService.notifyToolsChanged()
       }
     })
+    // A program that is to end does so at once; one that starts waits for its script.
+    this.pluginNative.programs.sync()
   }
 
   /** 向主进程上报当前已启用插件的同步后端列表与权限快照（带序列化去重）。 */
   pushPluginState(): void {
-    const syncBackends = this._plugins.syncBackends(this.core.settings.locale)
-    const { permissions, titles } = this._plugins.pluginPermissionSnapshot()
-    const installed = this._plugins.installedFingerprint()
+    const listed = this.plugins.syncBackends(this.core.settings.locale)
+    const syncBackends = this.pluginSyncBackends.withRevisions(listed)
+    const { permissions, titles } = this.plugins.pluginPermissionSnapshot()
+    const installed = this.plugins.installedFingerprint()
     const payload = { syncBackends, permissions, titles, installed }
     const serialized = JSON.stringify(payload)
     if (serialized === this.lastPluginStateJson) return
@@ -523,7 +727,7 @@ export class HostPlugins {
   }
 
   /** Redacts secret values, common credential shapes, and the home directory in plugin logs. */
-  private redactPluginLog(text: string): string {
+  redactPluginLog(text: string): string {
     if (!this.pluginLogRedactor) {
       this.pluginLogRedactor = createRedactor({
         home: os.homedir(),
@@ -535,26 +739,44 @@ export class HostPlugins {
   }
 
   private *allPluginSecretValues(): Iterable<string> {
-    for (const map of Object.values(this.pluginSecrets)) {
-      for (const value of Object.values(map)) {
-        if (value) yield value
-      }
-    }
+    yield* logSecrets()
+    for (const values of Object.values(this.pluginSecrets)) yield* Object.values(values)
+  }
+
+  /** Holds the installed plugins against the recalls, behind whatever else changes them. */
+  applyRecalls(): void {
+    void this.plugins
+      .applyRecalls()
+      .catch((error: unknown) =>
+        writeLog('error', 'plugins', `Could not apply the recalls: ${(error as Error).message}`),
+      )
   }
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
-  private async pluginRemoved(pluginId: string): Promise<void> {
+  private async pluginRemoved(pluginId: string, keepSecrets = false): Promise<void> {
     // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
     // `PluginsService` deletes the plugin's folder on disk.
     await this.pluginScripts.whenReady()
+    await this.pluginNative.programs.gone(pluginId)
     this.pluginStorage.forget(pluginId)
-    this._pluginChannels.forget(pluginId)
+    await this.pluginActivity.close(pluginId)
+    this.pluginChannels.forget(pluginId)
     this.parts.web.pluginWebSockets.closeAll(pluginId)
-    this._pluginFiles.clear(pluginId)
-    this._pluginHost.clearLogs(pluginId)
+    this.pluginFiles.clear(pluginId)
+    this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
+    this.heldRouting.delete(pluginId)
+    const before = this.parts.memory.memory.providersConfig()
     await this.parts.memory.memory
       .onPluginUninstalled(pluginId)
+      .then((reset) => {
+        if (reset && keepSecrets) {
+          this.heldRouting.set(pluginId, {
+            before,
+            after: this.parts.memory.memory.providersConfig(),
+          })
+        }
+      })
       .catch((error: unknown) =>
         writeLog(
           'warn',
@@ -562,6 +784,11 @@ export class HostPlugins {
           `Could not reset memory routing after removing ${pluginId}: ${(error as Error).message}`,
         ),
       )
+    if (!keepSecrets) this.clearPluginSecrets(pluginId)
+  }
+
+  /** Clears an uninstalled plugin's secrets from the key store. */
+  private clearPluginSecrets(pluginId: string): void {
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -591,11 +818,13 @@ export class HostPlugins {
 
   /** Tells a plugin whose script is loaded that one of its settings changed; a secret only by key. */
   private async pluginSettingEvent(pluginId: string, key: string, secret: boolean): Promise<void> {
-    if (this._pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
+    if (this.pluginSyncBackends.noteSettings(pluginId)) this.pushPluginState()
+    await this.pluginDomains.changed(pluginId, 'settings')
+    if (this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
       return
     }
-    const value = secret ? null : this._plugins.settingValue(pluginId, key)
-    await this._pluginHost
+    const value = secret ? null : this.plugins.settingValue(pluginId, key)
+    await this.pluginHost
       .deliverEvent(pluginId, 'settings.changed', { key, secret, value })
       .catch((error: unknown) =>
         writeLog(
@@ -671,38 +900,17 @@ export class HostPlugins {
     return {
       'plugins.list': async () => ({ plugins: await this._plugins.list() }),
       'plugins.inspect': ({ source }) => this._plugins.inspect(source),
-      'plugins.install': async ({ token }) => {
-        const plugin = await this._plugins.install(token)
-        await this._pluginScripts.whenReady()
+      'plugins.install': async ({ token, acceptRecall, required }) => {
+        const plugin = await this.plugins.install(token, acceptRecall, required)
+        await this.pluginScripts.whenReady()
         return plugin
       },
       'plugins.discard': ({ token }) => this._plugins.discard(token),
-      'plugins.uninstall': async ({ pluginId }) => {
-        await this._plugins.uninstall(pluginId)
-        await this._pluginScripts.whenReady()
+      'plugins.uninstall': async ({ pluginId, undoable }) => {
+        await this.plugins.uninstall(pluginId, { undoable: undoable === true })
+        await this.pluginScripts.whenReady()
       },
-      'plugins.setEnabled': async ({ pluginId, enabled }) => {
-        const plugin = await this._plugins.setEnabled(pluginId, enabled)
-        await this._pluginScripts.whenReady()
-        if (enabled) {
-          await this._pluginHost.enable(pluginId)
-          return this._plugins.view(pluginId)
-        }
-        return plugin
-      },
-      'plugins.setSetting': ({ pluginId, key, value }) =>
-        this._plugins.setSetting(pluginId, key, value),
       'plugins.setSecret': ({ pluginId, key, value }) => this.setPluginSecret(pluginId, key, value),
-      'plugins.setChannelKinds': ({ pluginId, channel, kinds }) =>
-        this._plugins.setChannelKinds(pluginId, channel, kinds),
-      'plugins.setToolAgents': ({ pluginId, agents }) =>
-        this._plugins.setToolAgents(pluginId, agents),
-      'plugins.reload': async ({ pluginId }) => {
-        await this._plugins.reload(pluginId)
-        await this._pluginScripts.whenReady()
-        await this._pluginHost.enable(pluginId)
-        return this._plugins.view(pluginId)
-      },
       'plugins.logs': ({ pluginId }) => ({
         logs: this._pluginHost.logs(pluginId),
         limit: PLUGIN_LOG_BUFFER_LIMIT,
@@ -731,13 +939,8 @@ export class HostPlugins {
         await this._pluginScripts.whenReady()
         return plugin
       },
-      'plugins.viewData': ({ pluginId, viewId, params }) =>
-        this.pluginViews.data(pluginId, viewId, params ?? {}),
-      'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
-        this.pluginViews.act(pluginId, viewId, params ?? {}, input),
       'plugins.editorPage': ({ pluginId, editorId }) =>
         this._plugins.editorPage(pluginId, editorId),
-      'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
       'plugins.refs': () => ({ plugins: this._plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
@@ -756,13 +959,57 @@ export class HostPlugins {
       }),
       'commands.list': async () => ({ commands: await this._commands.list() }),
       'roles.list': async () => ({ roles: await this._roles.list() }),
-      'roles.listEditable': async () => ({
-        roles: await this._roles.listEditable(),
-        rolesDir: this._roles.userDir,
-      }),
+      'roles.listEditable': async () => {
+        const [roles, occupiedSlugs] = await Promise.all([
+          this.roles.listEditable(),
+          this.roles.listOccupiedUserSlugs(),
+        ])
+        return {
+          roles,
+          rolesDir: this.roles.userDir,
+          occupiedSlugs,
+        }
+      },
       'roles.save': async (params) => ({ role: await this._roles.save(params) }),
-      'roles.delete': async ({ slug }) => {
-        await this._roles.delete(slug)
+      'roles.delete': ({ slug }) => this.roles.delete(slug),
+      'plugins.restore': async ({ pluginId }) => {
+        const plugin = await this.plugins.restore(pluginId)
+        await this.pluginScripts.whenReady()
+        const routing = this.heldRouting.get(pluginId)
+        this.heldRouting.delete(pluginId)
+        if (routing) {
+          await this.parts.memory.memory
+            .restoreProviders(routing.after, routing.before)
+            .catch((error: unknown) =>
+              writeLog(
+                'warn',
+                'memory',
+                `Could not put back memory routing for ${pluginId}: ${(error as Error).message}`,
+              ),
+            )
+        }
+        return plugin
+      },
+      ...this.pluginNative.handlers,
+      ...pluginChoiceHandlers(this.plugins, this.pluginDomains),
+      'plugins.restoreUpdate': ({ pluginId }) => this.plugins.restoreUpdate(pluginId),
+      ...this.pluginInterface.handlers,
+      'plugins.activity': async ({ pluginId }) => {
+        await this.plugins.view(pluginId)
+        return { entries: await this.pluginActivity.list(pluginId) }
+      },
+      'plugins.clearActivity': async ({ pluginId }) => {
+        await this.plugins.view(pluginId)
+        await this.pluginActivity.clear(pluginId)
+      },
+      'plugins.report': async ({ pluginId, ...report }) => {
+        const [plugin, fingerprint] = await Promise.all([
+          this.plugins.view(pluginId),
+          this.plugins.fingerprint(pluginId),
+        ])
+        await this.parts.market.marketCommunity.report(
+          pluginReportCall(plugin, fingerprint, report),
+        )
       },
     }
   }
@@ -821,12 +1068,16 @@ export class HostPlugins {
           'plugins',
           Object.values(held).flatMap((values) => Object.values(values)),
         )
+        this.parts.mcpRouter.marketKeysChanged()
         const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
         if (firstLoad) {
           this.parts.memory.memory.invalidateOverviewCache()
           this.core.hub.broadcast({ type: 'plugins.changed' })
         } else if (external.length > 0) {
-          for (const id of external) void this._plugins.secretChanged(id)
+          for (const id of external) {
+            void this.pluginDomains.changed(id, 'settings')
+            void this._plugins.secretChanged(id)
+          }
         }
       }
     }

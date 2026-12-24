@@ -8,7 +8,7 @@ import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../install/adapter-install'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
-import { proxyFetch } from '../system/proxy-fetch'
+import { fetchThrough } from '../network'
 import {
   failedUsage,
   hasUsageEndpoint,
@@ -188,7 +188,7 @@ export class OpenCodeClient {
 
   constructor(private readonly options: OpenCodeClientOptions) {
     this.run = options.runProgram ?? runProgram
-    this.fetchImpl = options.fetch ?? proxyFetch(() => options.env, options.platform)
+    this.fetchImpl = options.fetch ?? fetchThrough(() => options.env, options.platform)
     this.now = options.now ?? Date.now
     this.cwd = options.cwd ?? os.homedir()
   }

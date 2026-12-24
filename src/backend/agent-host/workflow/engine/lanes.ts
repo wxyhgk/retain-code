@@ -1,16 +1,21 @@
 // The worktrees of parallel lanes: where a lane starts, how its branch merges back, and where its
 // deliverables go after the merge.
 
-import { DELIVERABLE_PATH_CHARS } from '@shared/workflow'
+import path from 'node:path'
+import type { OutsideFiles, RemoteOutsideFiles } from './reports'
+import {
+  DELIVERABLE_PATH_CHARS,
+  MAX_CHECKED_STEP_PATHS,
+  MAX_OUTSIDE_LISTED,
+} from '@shared/workflow'
 import { t } from '../../i18n'
 import type { WorktreeRecord } from '../../storage'
 import type { MergeResult } from '../git'
-import type { RoundRecord, TaskRecord } from '../model'
+import type { RoundRecord, TaskRecord, LaneRecord, PathBase } from '../model'
 import type { TaskEngineDeps } from './deps'
 import { MAIN } from './helpers'
 import {
   type WorktreePathMapping,
-  isMultiRepoWorktree,
   mergeTargetsFor,
   relocateWorktreeFile,
   resolveRealMappings,
@@ -18,11 +23,19 @@ import {
   worktreeKey,
   worktreePathMappings,
   worktreeRootsOf,
+  worktreeWorkDir,
 } from './worktree-paths'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
-import type { LaneRecord } from '../model'
-import { repoLabel } from './worktree-paths'
+import {
+  isMultiRepoWorktree,
+  repoLabel,
+  recordStepFiles,
+  stepFilesOutside,
+  repoKey,
+} from '../step-paths'
+import { stepOf } from '../graph'
+import { parseRemoteStepPaths } from '@shared/host-dispatch'
 
 const MAX_UNCOMMITTED_LISTED = 50
 
@@ -30,7 +43,7 @@ export class TaskLanes {
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'git' | 'log' | 'worktrees'>,
     private readonly core: TaskCore,
-    private readonly parts: Pick<TaskParts, 'flow'>,
+    private readonly parts: Pick<TaskParts, 'flow' | 'hosts'>,
   ) {}
 
   /** 分叉出并行 lane 时计算起点基线：多仓库逐仓校验 HEAD 后采用共享分支名，单仓库保留原 OID 语义。 */
@@ -81,6 +94,124 @@ export class TaskLanes {
     return { left, error: null }
   }
 
+  /** Records the files before a step with `allowed_paths` works; undefined where nothing can be. */
+  async recordPathBase(task: TaskRecord, round: RoundRecord): Promise<PathBase[] | undefined> {
+    if (!stepOf(task.workflow, round.stepId)?.allowedPaths?.length) return undefined
+    const worktree = task.lanes.find((l) => l.id === round.lane)?.worktree ?? null
+    const folder = worktree ? worktreeWorkDir(worktree) : task.projectPath
+    const bases = await recordStepFiles(this.deps.git, folder, worktree)
+    if (bases === null) {
+      this.deps.log(
+        'warn',
+        `Changed files are not checked against allowed_paths outside Git: task=${task.id} step=${round.stepId}`,
+      )
+      return undefined
+    }
+    return bases
+  }
+
+  /**
+   * The step's `allowed_paths` and, where rounds share its folder, those of the rounds `shares`
+   * accepts that ran at the same time, so another's own paths are not held against it.
+   */
+  private allowedEntries(
+    task: TaskRecord,
+    round: RoundRecord,
+    shares: (other: RoundRecord) => boolean,
+  ): string[] {
+    const entries = [...(stepOf(task.workflow, round.stepId)?.allowedPaths ?? [])]
+    const since = round.startedAt ?? round.queuedAt
+    for (const other of task.rounds) {
+      if (other.id === round.id || other.startedAt === null || !shares(other)) continue
+      if (other.endedAt !== null && other.endedAt < since) continue
+      entries.push(...(stepOf(task.workflow, other.stepId)?.allowedPaths ?? []))
+    }
+    return [...new Set(entries)]
+  }
+
+  /** The files the round changed that its `allowed_paths` do not cover. */
+  async outsideFiles(
+    task: TaskRecord,
+    round: RoundRecord,
+    signal?: AbortSignal,
+  ): Promise<OutsideFiles> {
+    const allowed = stepOf(task.workflow, round.stepId)?.allowedPaths ?? []
+    const bases = round.pathBase
+    if (!bases || allowed.length === 0) return { files: [], error: null }
+    const worktree = task.lanes.find((l) => l.id === round.lane)?.worktree ?? null
+    // Parallel steps share the project folder without a worktree.
+    const entries = this.allowedEntries(task, round, (other) => !worktree && !other.hostId)
+    // Kettu asked the step to resolve these.
+    const folder = worktree ? worktreeWorkDir(worktree) : task.projectPath
+    const conflicts = new Set(
+      (round.merge?.conflicts ?? []).map((file) =>
+        path.relative(folder, path.join(worktree?.path ?? folder, file)).replace(/\\/g, '/'),
+      ),
+    )
+    try {
+      const files = await stepFilesOutside(this.deps.git, bases, entries, conflicts, signal)
+      return { files, error: null }
+    } catch (error) {
+      return { files: [], error: (error as Error).message || 'git failed' }
+    }
+  }
+
+  /**
+   * Asks the paired computer which files a round there changed outside its `allowed_paths`. Null
+   * when that computer cannot tell, and the step goes on unchecked.
+   */
+  async remoteOutsideFiles(
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<RemoteOutsideFiles | null> {
+    const { hostId, sessionId } = round
+    if (!hostId || !sessionId) return null
+    if (!stepOf(task.workflow, round.stepId)?.allowedPaths?.length) return null
+    const folder = round.projectPath ? repoKey(round.projectPath) : null
+    const allowedPaths = this.allowedEntries(
+      task,
+      round,
+      (other) =>
+        other.hostId === hostId &&
+        folder !== null &&
+        Boolean(other.projectPath) &&
+        repoKey(other.projectPath!) === folder,
+    ).slice(0, MAX_CHECKED_STEP_PATHS)
+    const answer = await this.parts.hosts.callRemote(
+      { kind: 'check_step_paths', hostId, sessionId, allowedPaths },
+      this.parts.hosts.remotePathsTimeoutMs(),
+    )
+    if (!answer.ok) {
+      return { files: [], error: answer.message, offline: answer.code === 'offline' }
+    }
+    const checked = parseRemoteStepPaths(answer.data)
+    if (checked?.recorded) {
+      return { files: checked.files, more: checked.more, error: checked.error, offline: false }
+    }
+    this.deps.log(
+      'warn',
+      `Changed files are not checked against allowed_paths: ${
+        checked
+          ? 'the paired computer has no record of the files before the step, as outside Git'
+          : 'the paired computer runs a Kettu that cannot report them'
+      }: task=${task.id} step=${round.stepId} host=${hostId}`,
+    )
+    return null
+  }
+
+  /** Stops the workflow at a step that changed files outside its `allowed_paths`, naming them. */
+  stickOutside(task: TaskRecord, round: RoundRecord, outside: OutsideFiles): string {
+    const { files } = outside
+    const more = Math.max(files.length - MAX_OUTSIDE_LISTED, 0) + (outside.more ?? 0)
+    const listed = [...files.slice(0, MAX_OUTSIDE_LISTED), ...(more > 0 ? [`+${more}`] : [])]
+    // Retry must go through the step again, not finish an end these files were never checked for.
+    this.parts.flow.dropEnding(task, round)
+    this.parts.flow.stick(round, 'paths_outside', listed.join('\n'))
+    this.core.save(task)
+    this.parts.flow.pump()
+    return listed.join(', ')
+  }
+
   /** Checks whether any real git repo in a worktree has an unfinished merge and lists remaining conflicts. */
   async worktreeMergeState(
     worktree: WorktreeRecord,
@@ -114,18 +245,18 @@ export class TaskLanes {
     source: WorktreeRecord,
     message: string,
     signal?: AbortSignal,
-  ): Promise<MergeResult & { remaining: boolean }> {
+  ): Promise<MergeResult> {
     const opts = signal ? { signal } : undefined
     const targets = mergeTargetsFor(into, source)
     const branch = source.branch
     for (let i = 0; i < targets.length; i++) {
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+        return { merged: false, conflicts: [], error: 'The command was aborted' }
       }
       const target = targets[i]!
       if (await this.deps.git.contains(target.path, branch, opts)) continue
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+        return { merged: false, conflicts: [], error: 'The command was aborted' }
       }
       const result = await this.deps.git.merge(target.path, branch, message, opts)
       if (!result.merged) {
@@ -136,11 +267,10 @@ export class TaskLanes {
             ? result.conflicts.map((file) => `${prefix}/${file}`)
             : result.conflicts,
           error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
-          remaining: i < targets.length - 1,
         }
       }
     }
-    return { merged: true, conflicts: [], error: null, remaining: false }
+    return { merged: true, conflicts: [], error: null }
   }
 
   /** Makes a parallel branch's worktree when its first step starts, re-checking launch state under the lock. */
@@ -243,14 +373,11 @@ export class TaskLanes {
     })
 
     if (!attached) {
-      await worktrees
-        .remove(plan.projectPath, createdWorktree, 'delete')
-        .catch((error: unknown) => {
-          this.deps.log(
-            'warn',
-            `Could not remove cancelled lane worktree: ${(error as Error).message}`,
-          )
-        })
+      const target = { projectPath: plan.projectPath, record: createdWorktree, into: [] }
+      const result = await worktrees.remove(target, 'delete')
+      if (!result.removed) {
+        this.deps.log('warn', `Kept a cancelled lane worktree at ${createdWorktree.path}`)
+      }
       return { ok: false }
     }
 
@@ -305,7 +432,13 @@ export class TaskLanes {
             const lane = task.lanes.find((l) => l.id === laneId)
             const source = lane?.worktree
             const branch = source?.branch
-            if (!lane || !source || !branch) {
+            if (
+              !lane ||
+              !source ||
+              !branch ||
+              lane.state === 'merged' ||
+              lane.state === 'removed'
+            ) {
               round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
               continue
             }
@@ -318,14 +451,29 @@ export class TaskLanes {
       if (step.kind === 'done') return true
       if (step.kind === 'abort') return false
 
-      const result = await this.core.withWorktreeMergeLock(worktreeKey(step.into), () =>
-        this.mergeWorktreeBranch(
+      const result = await this.core.withWorktreeMergeLock(worktreeKey(step.into), async () => {
+        const mergeResult = await this.mergeWorktreeBranch(
           step.into,
           step.source,
           `Merge ${step.branch}`,
           this.core.closeController.signal,
-        ),
-      )
+        )
+        if (
+          !mergeResult.merged &&
+          mergeResult.error !== null &&
+          !this.core.closeController.signal.aborted
+        ) {
+          // A retriggered or restarted launch may encounter an already-staged MERGE_HEAD.
+          const mergeState = await this.worktreeMergeState(
+            step.into,
+            this.core.closeController.signal,
+          )
+          if (mergeState.merging || mergeState.conflicts.length > 0) {
+            return { merged: false, conflicts: mergeState.conflicts, error: null }
+          }
+        }
+        return mergeResult
+      })
 
       const outcome = await this.core.locked(async (): Promise<'continue' | 'done' | 'abort'> => {
         if (!this.core.isStartingRound(taskId, roundId, task, round)) {
@@ -350,7 +498,7 @@ export class TaskLanes {
           this.core.save(task)
           return 'continue'
         }
-        // The rest merge once the step's agent committed this one.
+        // Keep the conflicting lane open and queued until its merge commit is verified.
         round.merge.conflicts = result.conflicts
         round.merge.error = result.error
         if (result.error !== null) {
@@ -358,10 +506,6 @@ export class TaskLanes {
           this.core.save(task)
           this.parts.flow.pump()
           return 'abort'
-        }
-        if (!result.remaining) {
-          round.merge.lanes = round.merge.lanes.filter((id) => id !== step.laneId)
-          if (lane) lane.state = 'merged'
         }
         this.core.save(task)
         return 'done'
@@ -392,7 +536,7 @@ export class TaskLanes {
       const lane = task.lanes.find((l) => l.id === laneId)
       const source = lane?.worktree
       const branch = source?.branch
-      if (!lane || !source || !branch) {
+      if (!lane || !source || !branch || lane.state === 'merged' || lane.state === 'removed') {
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
         continue
       }
@@ -402,7 +546,6 @@ export class TaskLanes {
             merged: false,
             conflicts: [],
             error: 'The command was aborted',
-            remaining: false,
           })
         }
         return this.mergeWorktreeBranch(targetWorktree, source, `Merge ${branch}`, signal)
@@ -416,7 +559,7 @@ export class TaskLanes {
         this.core.save(task)
         continue
       }
-      // The rest merge once the step's agent committed this one.
+      // Keep the conflicting lane open and queued until its merge commit is verified.
       round.merge.conflicts = result.conflicts
       round.merge.error = result.error
       if (result.error !== null) {
@@ -424,11 +567,6 @@ export class TaskLanes {
         this.core.save(task)
         this.parts.flow.pump()
         return false
-      }
-      // Keep laneId queued when a multi-repo merge still has subsequent repos to merge after this conflict.
-      if (!result.remaining) {
-        round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
-        lane.state = 'merged'
       }
       break
     }
@@ -532,53 +670,5 @@ export class TaskLanes {
       }
     }
     return lanes
-  }
-
-  /** Removes merged and dropped branch worktrees; the task's own stays with its branch. */
-  async cleanLanes(task: TaskRecord): Promise<void> {
-    const worktrees = this.deps.worktrees
-    if (!worktrees) return
-    const candidates: {
-      lane: LaneRecord
-      worktree: WorktreeRecord
-      branch: 'delete' | 'keep'
-      key: string
-    }[] = []
-    for (const lane of task.lanes) {
-      if (lane.id === MAIN || !lane.worktree) continue
-      if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      const key = `${task.id}:${lane.id}`
-      if (this.core.cleaningLanes.has(key)) continue
-      this.core.cleaningLanes.add(key)
-      candidates.push({
-        lane,
-        worktree: lane.worktree,
-        branch: lane.state === 'merged' ? 'delete' : 'keep',
-        key,
-      })
-    }
-    if (candidates.length === 0) return
-    const removed: LaneRecord[] = []
-    try {
-      for (const item of candidates) {
-        try {
-          await worktrees.remove(task.projectPath, item.worktree, item.branch)
-          removed.push(item.lane)
-        } catch (error) {
-          this.deps.log(
-            'warn',
-            `Could not remove a task's branch worktree: ${(error as Error).message}`,
-          )
-        }
-      }
-    } finally {
-      for (const item of candidates) this.core.cleaningLanes.delete(item.key)
-    }
-    if (removed.length === 0) return
-    await this.core.locked(() => {
-      for (const lane of removed) lane.state = 'removed'
-      if (this.core.tasks.get(task.id) !== task) return
-      this.core.save(task)
-    })
   }
 }

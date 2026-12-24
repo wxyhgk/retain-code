@@ -10,13 +10,12 @@ import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { modelOf } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import { settled } from '../threads/model'
-import { RECOVERED_CARRY_ID } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { idNumber } from './records'
 import type { SessionConnection } from './connection'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { RECOVERED_CARRY_ID, idNumber } from './fork-values'
 
 export class SessionModelFallback {
   constructor(
@@ -27,7 +26,7 @@ export class SessionModelFallback {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'checkpoints' | 'connection' | 'failures' | 'release'
+      'checkpoints' | 'connection' | 'failures' | 'folderQuestions' | 'release'
     >,
   ) {}
 
@@ -127,7 +126,8 @@ export class SessionModelFallback {
         const stored = await this.parts.checkpoints.readThread(live.record, true).catch(() => null)
         if (stored && stored.entries.length > 0) {
           const now = this.core.now()
-          restored = stored.entries.map(({ entry }) => settled(entry, now))
+          const asks = this.parts.folderQuestions.entryOf(live.id)
+          restored = stored.entries.map(({ entry }) => settled(entry, now, asks))
         }
       }
       if (live.closing || this.core.live.get(live.id) !== live) return

@@ -6,9 +6,13 @@ import {
   type CanvasObject,
   type CanvasOp,
 } from '@shared/canvas-doc'
-import { artifactHost, host } from '@renderer/lib/host'
+import { randomId } from '@shared/random-id'
+import { toast } from '@renderer/components/ui/toast'
+import { artifactHost, errorMessage, host } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 import { useArtifactHostConnected } from './artifact-host'
+import { setCanvasUnsaved } from './canvas-unsaved'
 
 /** How many of this client's changes undo can step back through. */
 const UNDO_DEPTH = 200
@@ -103,7 +107,7 @@ export function inverseOps(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasOp[]
  */
 export function useCanvasDoc(id: string, enabled: boolean) {
   const connected = useArtifactHostConnected(id)
-  const client = useMemo(() => `c${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, [])
+  const client = useMemo(() => `c${randomId().replace(/-/g, '').slice(0, 20)}`, [])
   const [state, setState] = useState<CanvasState | null>(null)
   const confirmed = useRef<CanvasDoc | null>(null)
   const sent = useRef<Sent[]>([])
@@ -132,6 +136,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
         sent.current = []
         setState(next)
         setFailed(false)
+        setCanvasUnsaved(artifactHostId, id, next.unsaved ?? null)
         recompute()
       },
       () => {
@@ -164,7 +169,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   }, [id, enabled, connected, client, recompute, reads, artifactHostId])
 
   const send = useCallback(
-    (ops: CanvasOp[]) => {
+    (ops: CanvasOp[], onRefused?: () => void) => {
       if (ops.length === 0) return
       const seq = nextSeq.current++
       sent.current = [...sent.current, { seq, ops }]
@@ -172,7 +177,15 @@ export function useCanvasDoc(id: string, enabled: boolean) {
       host('artifacts.canvasOps', { id, ops, client, clientSeq: seq }).catch((reason: unknown) => {
         console.error('A canvas change was refused', reason)
         sent.current = sent.current.filter((s) => s.seq !== seq)
+        onRefused?.()
         recompute()
+        const tooLarge =
+          typeof reason === 'object' &&
+          reason !== null &&
+          (reason as { data?: { reason?: unknown } }).data?.reason === 'too_large'
+        toast(tooLarge ? i18n.t('artifacts:canvas.tooLarge') : errorMessage(reason), undefined, {
+          tone: 'warning',
+        })
       })
     },
     [id, client, recompute],
@@ -183,13 +196,17 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     (ops: CanvasOp[]) => {
       const doc = view
       if (!doc || ops.length === 0) return
-      undoStack.current = [
-        ...undoStack.current.slice(-UNDO_DEPTH + 1),
-        { undo: inverseOps(doc, ops), redo: ops },
-      ]
+      const step: Step = { undo: inverseOps(doc, ops), redo: ops }
+      undoStack.current = [...undoStack.current.slice(-UNDO_DEPTH + 1), step]
       redoStack.current = []
       setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-      send(ops)
+      send(ops, () => {
+        const next = undoStack.current.filter((entry) => entry !== step)
+        if (next.length !== undoStack.current.length) {
+          undoStack.current = next
+          setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
+        }
+      })
     },
     [view, send],
   )
@@ -203,7 +220,12 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     undoStack.current = undoStack.current.slice(0, -1)
     redoStack.current = [...redoStack.current, step]
     setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-    send(step.undo)
+    send(step.undo, () => {
+      if (redoStack.current.at(-1) !== step) return
+      redoStack.current = redoStack.current.slice(0, -1)
+      undoStack.current = [...undoStack.current, step]
+      setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
+    })
   }, [send])
 
   const redo = useCallback(() => {
@@ -212,8 +234,15 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     redoStack.current = redoStack.current.slice(0, -1)
     undoStack.current = [...undoStack.current, step]
     setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-    send(step.redo)
+    send(step.redo, () => {
+      if (undoStack.current.at(-1) !== step) return
+      undoStack.current = undoStack.current.slice(0, -1)
+      redoStack.current = [...redoStack.current, step]
+      setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
+    })
   }, [send])
+
+  const start = useCallback((ops: CanvasOp[]) => send(ops), [send])
 
   const shown = useMemo(() => (view && preview ? applyLoose(view, preview) : view), [view, preview])
 
@@ -231,7 +260,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     canUndo: history.undo > 0,
     canRedo: history.redo > 0,
     /** Splits an old canvas into the canvas format, with a first change. */
-    start: send,
+    start,
     /** Reads the document again, as after an earlier version without one was restored. */
     reload: () => setReads((n) => n + 1),
   }

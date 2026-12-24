@@ -145,13 +145,21 @@ describe('output speed', () => {
     )
     expect(thread.session.speed).toEqual({
       basis: 'overall',
-      last: { tokens: 1_000, ms: 10_000, approx: false, firstTokenMs: 7_000 },
+      // The 700 reasoning tokens never showed, so they came before the first output.
+      last: {
+        tokens: 1_000,
+        ms: 10_000,
+        approx: false,
+        firstTokenMs: 7_000,
+        streamedTokens: 300,
+      },
       recent: [
         { rate: 60, approx: false, tokens: 300 },
         { rate: 100, approx: false, tokens: 1_000 },
       ],
       turn: { since: 1_000, tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
       session: { tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
+      firstToken: { ms: 10_000, requests: 2 },
     })
   })
 
@@ -176,7 +184,7 @@ describe('output speed', () => {
       { turnStartedAt: 1_000 },
     )
     expect(thread.session.speed).toMatchObject({
-      last: { tokens: 400, ms: 4_000, firstTokenMs: 1_000 },
+      last: { tokens: 400, ms: 4_000, firstTokenMs: 1_000, streamedTokens: 400 },
       recent: [
         { rate: 36.3, tokens: 900 },
         { rate: 100, tokens: 400 },
@@ -490,7 +498,7 @@ describe('diffs', () => {
       }),
     ])
     expect(entries[0]).toMatchObject({
-      locations: [{ path: '/p/b' }, { path: '/p/c' }],
+      locations: [{ path: '/p/a' }, { path: '/p/b' }, { path: '/p/c' }],
       content: [
         { type: 'diff', path: '/p/b', oldStart: 1, newStart: 1, oldText: '1', newText: '2' },
         { type: 'diff', path: '/p/c', oldText: 'gone\n', newText: '' },
@@ -1316,6 +1324,17 @@ describe('imageGeneration', () => {
       content: [
         { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image data is invalid' } },
       ],
+    })
+  })
+
+  it('rejects stray padding and characters outside the Base64 alphabet', () => {
+    const png = Buffer.concat([PNG_HEAD, Buffer.alloc(16)]).toString('base64')
+    for (const bad of ['=', '==', `${png}===`, `${png.slice(0, 8)}=${png.slice(8)}`, `${png}-`]) {
+      expect(parseImageGenerationResult(bad)).toEqual({ ok: false, reason: 'invalid' })
+    }
+    expect(parseImageGenerationResult(`${png.slice(0, 30)}==`)).toMatchObject({
+      ok: true,
+      mimeType: 'image/png',
     })
   })
 

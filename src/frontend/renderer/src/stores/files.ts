@@ -1,15 +1,26 @@
 import { create } from 'zustand'
-import type { EditorState, Text } from '@codemirror/state'
+import type { EditorState, Text, StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { isActivelyRunning } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
+  copyFileName,
   isDirectoryReadError,
+  isOutsideProjectError,
+  isRelativePathWithin,
+  pruneClipboardPathsForRemoval,
+  remapMovedRelativePath,
+  retainLazyFolderReadKeys,
+  shouldRefreshFilesForGitStatus,
+  syncClipboardPathsForMoves,
   type FileContent,
   type FolderList,
   type ProjectPathStat,
 } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
+import type { TextEncoding } from '@shared/text-encoding'
 import {
   buildNfcPathMap,
   classifyReplyProjectRef,
@@ -18,25 +29,23 @@ import {
 } from '@shared/reply-file-link'
 import { mergeLines, type LineMerge } from '@shared/text-merge'
 import { toast } from '@renderer/components/ui/toast'
-import type { Platform } from '@shared/platform'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { errorCode, errorMessage, host, botWorkspaceHost } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { lineBreakOf, lineChanges } from '@renderer/features/files/editor-text'
+import { lineChanges } from '@renderer/features/files/editor-text'
+import { collectKnownFolders, nameOf } from '@renderer/features/files/paths'
+import { rootFileTabId, resolveRootFileRef } from '@renderer/features/files/multi-root'
 import {
-  collectKnownFolders,
-  insideAny,
-  isWithin,
-  movedPath,
-  nameOf,
-} from '@renderer/features/files/paths'
-import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
-import {
+  FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
   invalidateMediaForProject,
+  markProjectMediaStale,
+  markSessionMediaStale,
+  notifyProjectMediaListeners,
+  recheckStaleMedia,
 } from '@renderer/features/session/media/grants'
 import {
   activeBotPageId,
@@ -44,10 +53,15 @@ import {
   openFileOnBotPage,
   revealFolderOnBotPage,
 } from '@renderer/features/bots/bot-open-targets'
+import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
-import { isPathWithinRepo } from './project-repos'
+import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
+import { explainFolderLink } from './folder-link'
+import { isPathWithinRepo, sameRepoPath } from './project-repos'
+import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
+import { useWebHostStore } from './web-host'
 import {
   changeDocs,
   closeDoc,
@@ -69,6 +83,7 @@ import {
   type OpenDocOptions,
 } from './view'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
+import type { Platform } from '@shared/platform'
 
 export interface ProjectFiles {
   paths: string[]
@@ -76,8 +91,10 @@ export interface ProjectFiles {
   folders: string[]
   /** Files git ignores, outside `ignoredFolders`; in no other list of the project. */
   ignored: string[]
-  /** Folders git ignores as a whole, read with `readIgnoredFolder` only once opened. */
+  /** Folders git ignores as a whole, read with `readProjectFolder` only once opened. */
   ignoredFolders: string[]
+  /** Folders truncated or omitted when the list hit FILE_LIST_LIMIT, read on demand when opened. */
+  partialFolders: string[]
   /** Symlinked folders pointing outside the project root; shown as non-expandable notices. */
   externalSymlinks: string[]
   /** The same paths, for telling whether a reference in a reply names a file. */
@@ -104,7 +121,9 @@ export interface FolderRevealRequest {
 
 /** What was read of a folder git ignores, or one in it, whose insides the list leaves unread. */
 export type FolderRead =
-  { status: 'loading' } | ({ status: 'read' } & FolderList) | { status: 'failed'; error: string }
+  | { status: 'loading' }
+  | ({ status: 'read' } & FolderList)
+  | { status: 'failed'; error: string; outside: boolean }
 
 /** Files and folders cut or copied in a project's tree, for pasting in the same project and host. */
 export interface FileClipboard {
@@ -122,6 +141,8 @@ export interface OpenFile {
   root?: string
   /** Path relative to `root` when `root` is set. */
   relativePath?: string
+  /** Optional Bot session ID authorizing reads from a Bot-granted `root`. */
+  sessionId?: string
   /** For a file of that folder, the session it is read through and never written. */
   agent?: { sessionId: string; agentId: AgentId }
   /** The line to show and mark, from a reference such as `src/x.ts:12`. */
@@ -142,6 +163,8 @@ export interface OpenFile {
   clashes: number | null
   /** The version on disk while edits are unsaved, when it differs from theirs. */
   diskVersion: string | null
+  /** What the file on disk became while edits are unsaved and conflicted. */
+  diskKind: Exclude<FileContent['kind'], 'media'> | 'directory' | null
   /** The version on disk the user chose to overwrite with their edits. */
   kept: string | null
   saving: boolean
@@ -208,7 +231,7 @@ interface FilesStore {
   /** By `agentFolderKey`, the folder a session's agent keeps its own files in, null for none. */
   agentFolders: Record<string, string | null>
   clipboard: FileClipboard | null
-  /** By project, then by folder, what was read of the ignored folders opened in its trees. */
+  /** By project, then by folder, what was read on demand of ignored or partial folders opened in its trees. */
   folderReads: Record<string, Record<string, FolderRead>>
   /**
    * By project, then by normalized project-relative path, on-demand disk verification results
@@ -298,8 +321,21 @@ export function ensureAgentFolder(sessionId: string, agentId: AgentId): void {
 export interface Buffer {
   path: string
   version: string
+  /** The encoding `base` was read in, since choosing another changes the text but not the file. */
+  encoding?: TextEncoding | null
   base: Text
   state: EditorState
+  /** Serializes `state` back to disk text, preserving per-line breaks when tracked. */
+  serialize?: (state: EditorState) => string
+  /** Whether `state` differs from the saved snapshot at `base`. */
+  isDirty?: (state: EditorState, base: Text) => boolean
+  /** Records the saved line-ending baseline matching `state` after a write or reload. */
+  markSaved?: (state: EditorState) => void
+  /**
+   * Takes `disk` as the saved baseline and gives the effect that sets the line breaks of `lines`,
+   * the edits merged with it: a line keeps the break it has on disk.
+   */
+  merged?: (disk: string, lines: readonly string[]) => StateEffect<unknown>
   /** Where the editor was scrolled to when it last left the file. */
   scroll: ReturnType<EditorView['scrollSnapshot']> | null
   /** The last jump request the editor acted on. */
@@ -312,10 +348,20 @@ const buffers = new Map<string, Buffer>()
 
 const bufferKey = (projectPath: string, path: string): string => `${projectPath}\0${path}`
 
+interface InFlightSave {
+  path: string
+  promise: Promise<boolean>
+}
+
+interface InFlightCopySave {
+  path: string
+}
+
 let nextFileReadGen = 0
 const fileReadGens = new Map<string, number>()
 const pendingMediaRenew = new Set<string>()
-const inFlightSaves = new Map<string, { promise: Promise<boolean> }>()
+const inFlightSaves = new Map<string, InFlightSave>()
+const inFlightCopySaves = new Map<string, InFlightCopySave>()
 
 let nextDiffReadGen = 0
 const diffReadGens = new Map<string, number>()
@@ -335,6 +381,7 @@ function clearFileReadGen(projectPath: string, path: string): void {
   fileReadGens.delete(key)
   pendingMediaRenew.delete(key)
   inFlightSaves.delete(key)
+  inFlightCopySaves.delete(key)
 }
 
 export const getBuffer = (projectPath: string, path: string): Buffer | undefined =>
@@ -365,6 +412,9 @@ const isTrackedRoot = (projectPath: string): boolean =>
 /** Projects whose working tree changed since their list was read, while nothing showed it. */
 const staleLists = new Set<string>()
 
+/** The host's digest of each list read from it, which goes with that very snapshot. */
+const listDigests = new WeakMap<ProjectFiles, string>()
+
 const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((path, i) => path === b[i])
 
@@ -382,17 +432,23 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
-  const request = host('files.list', { projectPath })
+  const held = useFilesStore.getState().byProject[projectPath]
+  const known = held && listDigests.get(held)
+  const request = host('files.list', { projectPath, ...(known && { known }) })
     .then(
       ({
+        digest,
+        unchanged,
         paths,
         folders = [],
         ignored = [],
         ignoredFolders = [],
+        partialFolders = [],
         externalSymlinks = [],
         truncated,
       }): ProjectFiles => {
         // An unchanged list keeps its arrays, so nothing that indexes them works again.
+        if (unchanged && held) return held
         const before = useFilesStore.getState().byProject[projectPath]
         if (
           before &&
@@ -402,8 +458,10 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           samePaths(before.folders, folders) &&
           samePaths(before.ignored, ignored) &&
           samePaths(before.ignoredFolders, ignoredFolders) &&
+          samePaths(before.partialFolders, partialFolders) &&
           samePaths(before.externalSymlinks, externalSymlinks)
         ) {
+          if (digest) listDigests.set(before, digest)
           return before
         }
         const knownFolders = collectKnownFolders(
@@ -412,15 +470,17 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           ignored,
           ignoredFolders,
           externalSymlinks,
+          partialFolders,
         )
         const normalizedKnown = buildNfcPathMap(paths)
         const normalizedIgnored = buildNfcPathMap(ignored)
         const normalizedFolders = buildNfcPathMap(knownFolders)
-        return {
+        const files: ProjectFiles = {
           paths,
           folders,
           ignored,
           ignoredFolders,
+          partialFolders,
           externalSymlinks,
           known: new Set(paths),
           knownFolders,
@@ -430,6 +490,8 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           truncated,
           error: null,
         }
+        if (digest) listDigests.set(files, digest)
+        return files
       },
     )
     .catch((error: unknown) => {
@@ -442,6 +504,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         folders: before?.folders ?? [],
         ignored: before?.ignored ?? [],
         ignoredFolders: before?.ignoredFolders ?? [],
+        partialFolders: before?.partialFolders ?? [],
         externalSymlinks: before?.externalSymlinks ?? [],
         known: before?.known ?? new Set<string>(),
         knownFolders: before?.knownFolders ?? new Set<string>(),
@@ -476,6 +539,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
             }
             delete byProject[oldest]
             staleLists.delete(oldest)
+            clearFolderReadTracking(oldest)
             clearPendingLinkCheck(oldest)
             lastLinkCheckAt.delete(oldest)
             clearLinkProbeTracking(oldest)
@@ -496,7 +560,9 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           return linkChecks === s.linkChecks ? s : { linkChecks }
         })
       }
-      return files.error ? undefined : readFoldersAgain(projectPath, files.ignoredFolders)
+      return files.error
+        ? undefined
+        : readFoldersAgain(projectPath, files.ignoredFolders, files.partialFolders)
     })
     .finally(() => {
       inFlight.delete(projectPath)
@@ -509,37 +575,25 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
 }
 
 const readingFolders = new Map<string, Promise<FolderRead>>()
+let nextFolderReadSeq = 0
+const folderReadSeqs = new Map<string, number>()
 
-function setFolderRead(projectPath: string, folder: string, read: FolderRead | null): void {
-  useFilesStore.setState((s) => {
-    const reads = { ...s.folderReads[projectPath] }
-    if (read) reads[folder] = read
-    else delete reads[folder]
-    return { folderReads: { ...s.folderReads, [projectPath]: reads } }
-  })
+function bumpFolderReadSeq(projectPath: string, folder: string): number {
+  const seq = ++nextFolderReadSeq
+  folderReadSeqs.set(`${projectPath}\0${folder}`, seq)
+  return seq
 }
 
-/**
- * Reads the files and folders directly in `folder`, inside a folder git ignores, which the list
- * leaves unread; one request at a time per folder.
- */
-export function readIgnoredFolder(projectPath: string, folder: string): Promise<FolderRead> {
-  const key = `${projectPath}\0${folder}`
-  const running = readingFolders.get(key)
-  if (running) return running
-  setFolderRead(projectPath, folder, { status: 'loading' })
-  const request = host('files.listFolder', { projectPath, path: folder })
-    .then(
-      (list): FolderRead => ({ status: 'read', ...list }),
-      (error: unknown): FolderRead => ({ status: 'failed', error: errorMessage(error) }),
-    )
-    .then((read) => {
-      setFolderRead(projectPath, folder, read)
-      return read
-    })
-    .finally(() => readingFolders.delete(key))
-  readingFolders.set(key, request)
-  return request
+function clearFolderReadTracking(projectPath: string): void {
+  const prefix = `${projectPath}\0`
+  for (const key of folderReadSeqs.keys()) {
+    if (key.startsWith(prefix)) folderReadSeqs.delete(key)
+  }
+  const timer = timers.get(projectPath)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    timers.delete(projectPath)
+  }
 }
 
 const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
@@ -549,18 +603,80 @@ const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
   samePaths(read.folders, list.folders) &&
   samePaths(read.externalSymlinks ?? [], list.externalSymlinks ?? [])
 
+const sameFolderRead = (a: FolderRead | undefined, b: FolderRead): boolean => {
+  if (a === b) return true
+  if (!a || a.status !== b.status) return false
+  if (a.status === 'loading') return true
+  if (a.status === 'failed' && b.status === 'failed') return a.error === b.error
+  if (a.status === 'read' && b.status === 'read') return sameRead(a, b)
+  return false
+}
+
+function setFolderRead(projectPath: string, folder: string, read: FolderRead | null): void {
+  useFilesStore.setState((s) => {
+    const current = s.folderReads[projectPath]
+    if (read === null) {
+      if (!current || !(folder in current)) return s
+      const reads = { ...current }
+      delete reads[folder]
+      return { folderReads: { ...s.folderReads, [projectPath]: reads } }
+    }
+    if (sameFolderRead(current?.[folder], read)) return s
+    const reads = { ...current, [folder]: read }
+    return { folderReads: { ...s.folderReads, [projectPath]: reads } }
+  })
+}
+
 /**
- * Reads again the folders read before that are still in an ignored folder of the new list, and
- * forgets the others, which the list itself now names or which are gone. What cannot be read
- * again for another reason keeps what it showed.
+ * Reads the files and folders directly in `folder`, inside an ignored or truncated folder that
+ * `files.list` leaves unread or partial; one request at a time per folder.
  */
-async function readFoldersAgain(projectPath: string, ignoredFolders: string[]): Promise<void> {
+export function readProjectFolder(projectPath: string, folder: string): Promise<FolderRead> {
+  const key = `${projectPath}\0${folder}`
+  const running = readingFolders.get(key)
+  if (running) return running
+  const seq = bumpFolderReadSeq(projectPath, folder)
+  setFolderRead(projectPath, folder, { status: 'loading' })
+  const request = host('files.listFolder', { projectPath, path: folder })
+    .then(
+      (list): FolderRead => ({ status: 'read', ...list }),
+      (error: unknown): FolderRead => ({
+        status: 'failed',
+        error: errorMessage(error),
+        outside: isOutsideProjectError(error),
+      }),
+    )
+    .then((read) => {
+      if (folderReadSeqs.get(key) === seq) setFolderRead(projectPath, folder, read)
+      return read
+    })
+    .finally(() => readingFolders.delete(key))
+  readingFolders.set(key, request)
+  return request
+}
+
+export const readIgnoredFolder = readProjectFolder
+
+/**
+ * Reads again the folders read before that are still in an ignored or partial folder of the new
+ * list, and forgets the others, which the list itself now names completely or which are gone.
+ * What cannot be read again for another reason keeps what it showed.
+ */
+async function readFoldersAgain(
+  projectPath: string,
+  ignoredFolders: string[],
+  partialFolders: string[],
+): Promise<void> {
   const reads = useFilesStore.getState().folderReads[projectPath]
   if (!reads) return
-  const roots = new Set(ignoredFolders)
-  const inIgnored = (folder: string) => roots.has(folder) || insideAny(folder, roots)
-  const again = Object.keys(reads).filter(
-    (folder) => inIgnored(folder) && reads[folder]!.status === 'read',
+  const initialRetained = retainLazyFolderReadKeys(
+    Object.keys(reads),
+    ignoredFolders,
+    partialFolders,
+  )
+  const again = initialRetained.filter((folder) => reads[folder]?.status === 'read')
+  const startedSeq = new Map(
+    again.map((folder) => [folder, folderReadSeqs.get(`${projectPath}\0${folder}`) ?? 0]),
   )
   const results = await Promise.all(
     again.map((folder) =>
@@ -570,11 +686,33 @@ async function readFoldersAgain(projectPath: string, ignoredFolders: string[]): 
       ),
     ),
   )
-  // All at once, so a folder and the folders gone from it change together.
+  // All at once, so a folder and the folders gone from it change together. Re-evaluate retained
+  // keys against the latest store state so folders opened concurrently during this refresh are
+  // never dropped or overwritten with stale results.
   useFilesStore.setState((s) => {
-    const before = s.folderReads[projectPath] ?? {}
-    const next = Object.fromEntries(Object.entries(before).filter(([folder]) => inIgnored(folder)))
+    const before = s.folderReads[projectPath]
+    if (!before) return s
+    const latestProject = s.byProject[projectPath]
+    const activeIgnored =
+      latestProject && !latestProject.error ? latestProject.ignoredFolders : ignoredFolders
+    const activePartial =
+      latestProject && !latestProject.error ? latestProject.partialFolders : partialFolders
+    const retained = new Set(
+      retainLazyFolderReadKeys(Object.keys(before), activeIgnored, activePartial),
+    )
+    const next: Record<string, FolderRead> = {}
+    for (const [folder, read] of Object.entries(before)) {
+      if (retained.has(folder)) next[folder] = read
+    }
     for (const { folder, list, gone } of results) {
+      if (!retained.has(folder)) continue
+      const key = `${projectPath}\0${folder}`
+      if (
+        readingFolders.has(key) ||
+        (folderReadSeqs.get(key) ?? 0) !== (startedSeq.get(folder) ?? 0)
+      ) {
+        continue
+      }
       if (list && !sameRead(next[folder], list)) next[folder] = { status: 'read', ...list }
       else if (gone) delete next[folder]
     }
@@ -1096,6 +1234,7 @@ export function watchFiles(projectPath: string): () => void {
  */
 export function rewatchFiles(hostId: string | null = null): void {
   unsupportedStatHosts.delete(hostId)
+  forgetOutsideFiles(hostId)
   invalidateAllMedia()
   invalidateFilePreviewCache()
   const refreshed = new Set<string>()
@@ -1133,7 +1272,7 @@ export function rewatchFiles(hostId: string | null = null): void {
 
 /** Refreshes every currently watched or session-active project root on window focus. */
 export function refreshWatchedFiles(): void {
-  invalidateAllMedia()
+  invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })
   invalidateFilePreviewCache()
   const targets = new Set<string>([...watchers.keys(), ...activeSessions.keys()])
   for (const projectPath of targets) refreshFiles(projectPath)
@@ -1151,6 +1290,7 @@ function fresh(path: string, line: number | null, content: FileContent | null): 
     changedOnDisk: false,
     clashes: null,
     diskVersion: null,
+    diskKind: null,
     kept: null,
     saving: false,
     saveError: null,
@@ -1358,6 +1498,10 @@ export async function closeFileTabsBatch(
   const immediate: string[] = []
   const pendingSave: string[] = []
   const conflicted: string[] = []
+  // A buffer follows its file through moves, so while saves run a path may come to name another file.
+  const asked = new Map(uniquePaths.map((path) => [path, getBuffer(projectPath, path)]))
+  const stillAsked = (path: string): boolean =>
+    hasFileTabInPanel(panel, path) && getBuffer(projectPath, path) === asked.get(path)
 
   for (const path of uniquePaths) {
     if (!hasFileTabInPanel(panel, path)) continue
@@ -1384,12 +1528,8 @@ export async function closeFileTabsBatch(
   if (pendingSave.length > 0) {
     await Promise.all(
       pendingSave.map(async (path) => {
-        const saved = await autoSaveFile(projectPath, path)
-        if (!hasFileTabInPanel(panel, path)) return
-        if (saved) {
-          if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
-          return
-        }
+        await autoSaveFile(projectPath, path)
+        if (!stillAsked(path)) return
         const latest = findFile(projectPath, path)
         if (!latest?.dirty || heldElsewhere(projectPath, `file:${path}`, panel)) {
           if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
@@ -1405,7 +1545,7 @@ export async function closeFileTabsBatch(
   }
 
   for (const path of conflicted) {
-    if (!hasFileTabInPanel(panel, path)) continue
+    if (!stillAsked(path)) continue
     const latest = findFile(projectPath, path)
     if (!latest?.dirty) continue
     if (heldElsewhere(projectPath, `file:${path}`, panel)) {
@@ -1422,7 +1562,7 @@ export async function closeFileTabsBatch(
   const blocked: BatchCloseBlockedTab[] = []
   for (const path of uniquePaths) {
     const item = blockedByPath.get(path)
-    if (item) blocked.push(item)
+    if (item && stillAsked(path)) blocked.push(item)
   }
 
   if (blocked.length === 0) {
@@ -1468,26 +1608,41 @@ export function openFile(
   options: OpenDocOptions & {
     agent?: OpenFile['agent']
     root?: string
+    granted?: boolean
+    sessionId?: string
     endLine?: number | null
   } = {},
 ): void {
+  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, options.root) : null
+  const resolvedPath = resolved ? resolved.path : path
+  const externalRoot = resolved?.root
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
-    openFileOnBotPage(botId, projectPath, path, line, options, panelProjects)
+    openFileOnBotPage(
+      botId,
+      projectPath,
+      resolvedPath,
+      line,
+      externalRoot ? { ...options, root: externalRoot } : options,
+      panelProjects,
+    )
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { agent, root, endLine = null, ...place } = options
-  const externalRoot = root && root !== projectPath ? root : undefined
-  const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
+  const { agent, sessionId, endLine = null, preview, fromPanel } = options
+  const place: OpenDocOptions = {
+    ...(preview !== undefined && { preview }),
+    ...(fromPanel !== undefined && { fromPanel }),
+  }
+  const id = resolved ? resolved.tabId : path
   const replaced = openFileTab(
     panel,
     {
       kind: 'file',
       id,
-      ...(externalRoot && { root: externalRoot, filePath: path }),
+      ...(externalRoot && { root: externalRoot, filePath: resolvedPath }),
       ...(agent && { agent }),
     },
     place,
@@ -1498,6 +1653,8 @@ export function openFile(
       line,
       endLine,
       jump: line === null ? file.jump : file.jump + 1,
+      ...(externalRoot && !file.root && { root: externalRoot, relativePath: resolvedPath }),
+      ...(sessionId && { sessionId }),
     }))
   } else {
     setFiles(projectPath, [
@@ -1505,12 +1662,13 @@ export function openFile(
       {
         ...fresh(id, line, null),
         endLine,
-        ...(externalRoot && { root: externalRoot, relativePath: path }),
+        ...(externalRoot && { root: externalRoot, relativePath: resolvedPath }),
+        ...(sessionId && { sessionId }),
         ...(agent && { agent }),
       },
     ])
   }
-  void readOpenFile(projectPath, id)
+  void readOpenFile(projectPath, id, { opened: fromPanel === true })
 }
 
 let folderRevealSeq = 0
@@ -1521,7 +1679,7 @@ let folderRevealSeq = 0
 export function revealFolder(
   projectPath: string,
   path: string,
-  options: { fromPanel?: boolean; root?: string } = {},
+  options: { fromPanel?: boolean; root?: string; sessionId?: string } = {},
 ): void {
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
@@ -1531,7 +1689,8 @@ export function revealFolder(
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  if (!normalized) return
+  // An added folder itself has no path of its own.
+  if (!normalized && !options.root) return
   notePanel(panel, projectPath)
   openSingleTab(panel, 'files', { fromPanel: options.fromPanel === true })
   const root = options.root ?? projectPath
@@ -1548,15 +1707,14 @@ export function revealFolder(
 export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: 'file' }>): void {
   const file = findFile(projectPath, tab.id)
   if (!file) {
-    const parsed = !tab.agent && !tab.root ? parseRootFileTabId(projectPath, tab.id) : null
-    const externalRoot =
-      tab.root && tab.root !== projectPath ? tab.root : parsed?.isExternal ? parsed.root : undefined
-    const relPath = tab.filePath ?? (externalRoot ? parsed?.path : undefined)
+    const resolved = !tab.agent
+      ? resolveRootFileRef(projectPath, tab.filePath ?? tab.id, tab.root)
+      : null
     setFiles(projectPath, [
       ...filesOf(projectPath),
       {
         ...fresh(tab.id, null, null),
-        ...(externalRoot && relPath && { root: externalRoot, relativePath: relPath }),
+        ...(resolved?.root && { root: resolved.root, relativePath: resolved.path }),
         ...(tab.agent && { agent: tab.agent }),
       },
     ])
@@ -1567,52 +1725,320 @@ export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: '
   void readOpenFile(projectPath, tab.id)
 }
 
-/**
- * The tabs of files that moved follow them, with their edits, undo history and place: each move
- * takes a file or a folder from `from` to `to`, and what was in a folder with it.
- */
-export function followMoves(projectPath: string, moves: readonly { from: string; to: string }[]) {
-  const files = filesOf(projectPath)
-  if (moves.length === 0) return
-  const moved = (path: string) => {
-    const move = moves.find(({ from }) => isWithin(path, from))
-    return move ? movedPath(path, move.from, move.to) : path
+const WINDOWS_ROOT_PATH = /^(?:[a-z]:(?:[\\/]|$)|\\\\)/i
+const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
+
+type ResolvedClipboardHost = { ok: true; hostId: string | null } | { ok: false }
+
+function normalizeClipboardHostId(hostId: unknown): ResolvedClipboardHost {
+  if (hostId === null) return { ok: true, hostId: null }
+  if (typeof hostId !== 'string') return { ok: false }
+  const trimmed = hostId.trim()
+  return trimmed.length > 0 ? { ok: true, hostId: trimmed } : { ok: false }
+}
+
+/** Resolves the host owning `projectPath` for file clipboard scoping. */
+export function resolveClipboardHost(
+  projectPath: string,
+  explicitHostId?: string | null,
+): ResolvedClipboardHost {
+  const fromPath = hostOfPath(projectPath)
+  if (fromPath !== null) {
+    if (explicitHostId !== undefined) {
+      const explicit = normalizeClipboardHostId(explicitHostId)
+      if (!explicit.ok || explicit.hostId !== fromPath) return { ok: false }
+    }
+    return { ok: true, hostId: fromPath }
   }
-  for (const panel of panelsOf(projectPath)) {
-    changeDocs(panel, (tab) =>
-      tab.kind === 'file' && !tab.agent && moved(tab.id) !== tab.id
-        ? { ...tab, id: moved(tab.id) }
-        : tab,
+  if (explicitHostId !== undefined) return normalizeClipboardHostId(explicitHostId)
+  const fromBotWorkspace = botWorkspaceHost(projectPath)
+  if (fromBotWorkspace !== null) return { ok: true, hostId: fromBotWorkspace }
+  if (isWebClient()) {
+    const webHost = useWebHostStore.getState?.().host
+    if (!webHost) return { ok: true, hostId: null }
+    return normalizeClipboardHostId(webHost.id)
+  }
+  return { ok: true, hostId: null }
+}
+
+/**
+ * Whether `clipboard` belongs to the same host and project as `projectPath`. Cross-host entries
+ * never match even when their host-native paths collide.
+ */
+export function clipboardMatchesProject(
+  clipboard: FileClipboard | null,
+  projectPath: string,
+  hostId?: string | null,
+): clipboard is FileClipboard {
+  if (!clipboard) return false
+  const source = normalizeClipboardHostId(clipboard.hostId)
+  if (!source.ok) return false
+  const sourcePathHost = hostOfPath(clipboard.projectPath)
+  if (sourcePathHost !== null && sourcePathHost !== source.hostId) return false
+  const target = resolveClipboardHost(projectPath, hostId)
+  if (!target.ok) return false
+  if (source.hostId !== target.hostId) return false
+  return sameRepoPath(hostPath(clipboard.projectPath), hostPath(projectPath))
+}
+
+function inferPlatformFromPath(projectPath: string): Platform | undefined {
+  return WINDOWS_ROOT_PATH.test(hostPath(projectPath)) ? 'win32' : undefined
+}
+
+function runtimePlatform(): Platform | undefined {
+  if (typeof window === 'undefined') return undefined
+  const api = (window as { kettu?: { platform?: Platform; hostPlatform?: () => Platform } }).kettu
+  return api?.hostPlatform?.() ?? api?.platform
+}
+
+export function resolveFileTargetPlatform(
+  projectPath: string,
+  explicitHostId?: string | null,
+): Platform | undefined {
+  const routedHostId = hostOfPath(projectPath) ?? botWorkspaceHost(projectPath)
+  const webHost = useWebHostStore.getState?.().host ?? null
+  const web = isWebClient()
+  const localPlatform = runtimePlatform()
+
+  if (routedHostId !== null) {
+    if (webHost && webHost.id === routedHostId && webHost.platform) {
+      return webHost.platform
+    }
+    return (
+      hostPlatformById(useHostPlatformsStore.getState(), routedHostId) ??
+      inferPlatformFromPath(projectPath)
     )
   }
-  if (!files.some((file) => moved(file.path) !== file.path)) return
-  for (const file of files) {
-    const to = moved(file.path)
-    if (to === file.path) continue
-    clearFileReadGen(projectPath, file.path)
-    bumpFileReadGen(projectPath, to)
-    const buffer = getBuffer(projectPath, file.path)
-    if (!buffer) continue
-    // The same buffer, which its editor state's listener writes to, under its new path.
-    dropBuffer(projectPath, file.path)
-    buffer.path = to
-    putBuffer(projectPath, buffer)
+
+  if (explicitHostId !== undefined) {
+    const normalized = normalizeClipboardHostId(explicitHostId)
+    if (normalized.ok && normalized.hostId !== null) {
+      if (webHost && webHost.id === normalized.hostId) {
+        return (
+          webHost.platform ??
+          inferPlatformFromPath(projectPath) ??
+          (web ? localPlatform : undefined)
+        )
+      }
+      return (
+        hostPlatformById(useHostPlatformsStore.getState(), normalized.hostId) ??
+        inferPlatformFromPath(projectPath)
+      )
+    }
   }
-  setFiles(
-    projectPath,
-    files.map((file) => {
-      const path = moved(file.path)
-      if (path === file.path) return file
-      return { ...file, path, content: file.content && { ...file.content, path } }
-    }),
-  )
+
+  if (web) {
+    return webHost?.platform ?? inferPlatformFromPath(projectPath) ?? localPlatform
+  }
+
+  return inferPlatformFromPath(projectPath) ?? localPlatform
+}
+
+function resolvePanelProject(panel: string): string | undefined {
+  const noted = panelProjects.get(panel)
+  if (noted) return noted
+  const summary = useSessionsStore.getState().byId[panel]
+  if (summary) {
+    const folder = sessionFolder(summary)
+    if (folder) return folder
+  }
+  if (panel.startsWith(DRAFT_BROWSER_PREFIX) && !panel.startsWith(DRAFT_NO_PROJECT_PREFIX)) {
+    const path = panel.slice(DRAFT_BROWSER_PREFIX.length)
+    if (path) return path
+  }
+  return undefined
+}
+
+export interface FilePathSyncOptions {
+  hostId?: string | null
+  platform?: Platform
+}
+
+function movedFileTab(
+  ownerProject: string,
+  targetProject: string,
+  tab: Extract<DocTab, { kind: 'file' }>,
+  moved: (path: string) => string,
+): Extract<DocTab, { kind: 'file' }> {
+  if (tab.agent) return tab
+  const resolved = resolveRootFileRef(ownerProject, tab.filePath ?? tab.id, tab.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return tab
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return tab
+  const nextId = resolved.root ? rootFileTabId(ownerProject, resolved.root, nextRel) : nextRel
+  return {
+    ...tab,
+    id: nextId,
+    ...(resolved.root ? { root: resolved.root, filePath: nextRel } : {}),
+  }
+}
+
+function movedOpenFileTarget(
+  ownerProject: string,
+  targetProject: string,
+  file: OpenFile,
+  moved: (path: string) => string,
+): { nextPath: string; nextRel: string } | null {
+  if (file.agent) return null
+  const resolved = resolveRootFileRef(ownerProject, file.relativePath ?? file.path, file.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return null
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return null
+  const nextPath = resolved.root ? rootFileTabId(ownerProject, resolved.root, nextRel) : nextRel
+  return { nextPath, nextRel }
+}
+
+function isFileTabRemoved(
+  ownerProject: string,
+  targetProject: string,
+  tab: Extract<DocTab, { kind: 'file' }>,
+  gone: (path: string) => boolean,
+): boolean {
+  if (tab.agent) return false
+  const resolved = resolveRootFileRef(ownerProject, tab.filePath ?? tab.id, tab.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+function isOpenFileRemoved(
+  ownerProject: string,
+  targetProject: string,
+  file: OpenFile,
+  gone: (path: string) => boolean,
+): boolean {
+  if (file.agent) return false
+  const resolved = resolveRootFileRef(ownerProject, file.relativePath ?? file.path, file.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+function remapPendingClose(
+  item: PendingClose,
+  targetProject: string,
+  moved: (path: string) => string,
+): PendingClose {
+  const resolved = resolveRootFileRef(item.projectPath, item.path)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return item
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return item
+  const nextPath = resolved.root ? rootFileTabId(item.projectPath, resolved.root, nextRel) : nextRel
+  return { ...item, path: nextPath }
+}
+
+function isPendingCloseRemoved(
+  item: PendingClose,
+  targetProject: string,
+  gone: (path: string) => boolean,
+): boolean {
+  const resolved = resolveRootFileRef(item.projectPath, item.path)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+/**
+ * The tabs, clipboard entries, pending reviews, and inline comment drafts of files that moved
+ * follow them, with their edits, undo history and place: each move takes a file or a folder from
+ * `from` to `to`, and what was in a folder with it.
+ */
+export function followMoves(
+  projectPath: string,
+  moves: readonly { from: string; to: string }[],
+  options: FilePathSyncOptions = {},
+): void {
+  if (moves.length === 0) return
+  const platform = options.platform ?? resolveFileTargetPlatform(projectPath, options.hostId)
+  const moved = (path: string) => remapMovedRelativePath(path, moves, platform)
+
+  const clipboard = useFilesStore.getState().clipboard
+  if (clipboardMatchesProject(clipboard, projectPath, options.hostId)) {
+    const nextPaths = syncClipboardPathsForMoves(clipboard.paths, moves, platform)
+    if (!samePaths(clipboard.paths, nextPaths)) {
+      useFilesStore.setState({
+        clipboard: nextPaths.length > 0 ? { ...clipboard, paths: nextPaths } : null,
+      })
+    }
+  }
+
+  followFileReviewMoves(projectPath, moves, { platform, resolvePanelProject })
+
+  const panelOwners = new Map<string, string>(panelProjects)
+  for (const panel of Object.keys(useViewStore.getState().sideDocs)) {
+    if (panelOwners.has(panel)) continue
+    const owner = resolvePanelProject(panel)
+    if (owner) panelOwners.set(panel, owner)
+  }
+  for (const [panel, owner] of panelOwners) {
+    changeDocs(panel, (tab) =>
+      tab.kind === 'file' ? movedFileTab(owner, projectPath, tab, moved) : tab,
+    )
+  }
+
+  for (const [owner, files] of Object.entries(useFilesStore.getState().open)) {
+    const targets = files.map((file) => movedOpenFileTarget(owner, projectPath, file, moved))
+    if (!targets.some(Boolean)) continue
+    const movedBuffers: Array<{ nextPath: string; buffer: Buffer }> = []
+    const movedSaves: Array<{ nextPath: string; entry: InFlightSave }> = []
+    const movedCopySaves: Array<{ nextPath: string; entry: InFlightCopySave }> = []
+    for (let i = 0; i < files.length; i++) {
+      const target = targets[i]
+      if (!target) continue
+      const file = files[i]!
+      const oldKey = bufferKey(owner, file.path)
+      const activeSave = inFlightSaves.get(oldKey)
+      if (activeSave) {
+        inFlightSaves.delete(oldKey)
+        movedSaves.push({ nextPath: target.nextPath, entry: activeSave })
+      }
+      const activeCopySave = inFlightCopySaves.get(oldKey)
+      if (activeCopySave) {
+        inFlightCopySaves.delete(oldKey)
+        movedCopySaves.push({ nextPath: target.nextPath, entry: activeCopySave })
+      }
+      clearFileReadGen(owner, file.path)
+      bumpFileReadGen(owner, target.nextPath)
+      const buffer = getBuffer(owner, file.path)
+      if (!buffer) continue
+      // The same buffer, which its editor state's listener writes to, under its new path.
+      dropBuffer(owner, file.path)
+      movedBuffers.push({ nextPath: target.nextPath, buffer })
+    }
+    for (const { nextPath, buffer } of movedBuffers) {
+      buffer.path = nextPath
+      putBuffer(owner, buffer)
+    }
+    for (const { nextPath, entry } of movedSaves) {
+      entry.path = nextPath
+      inFlightSaves.set(bufferKey(owner, nextPath), entry)
+    }
+    for (const { nextPath, entry } of movedCopySaves) {
+      entry.path = nextPath
+      inFlightCopySaves.set(bufferKey(owner, nextPath), entry)
+    }
+    setFiles(
+      owner,
+      files.map((file, i) => {
+        const target = targets[i]
+        if (!target) return file
+        const nextKey = bufferKey(owner, target.nextPath)
+        const hasActiveSave = inFlightSaves.has(nextKey) || inFlightCopySaves.has(nextKey)
+        return {
+          ...file,
+          path: target.nextPath,
+          ...(file.root && { relativePath: target.nextRel }),
+          saving: file.saving && hasActiveSave,
+          content: file.content && { ...file.content, path: target.nextRel },
+        }
+      }),
+    )
+  }
+
   const { pending, pendingQueue } = useFilesStore.getState()
-  const nextPending =
-    pending?.projectPath === projectPath ? { ...pending, path: moved(pending.path) } : pending
-  const nextQueue = pendingQueue.map((item) =>
-    item.projectPath === projectPath ? { ...item, path: moved(item.path) } : item,
-  )
-  const queueChanged = nextQueue.some((item, index) => item.path !== pendingQueue[index]!.path)
+  const nextPending = pending ? remapPendingClose(pending, projectPath, moved) : pending
+  const nextQueue = pendingQueue.map((item) => remapPendingClose(item, projectPath, moved))
+  const queueChanged = nextQueue.some((item, index) => item !== pendingQueue[index])
   if (nextPending !== pending || queueChanged) {
     useFilesStore.setState({
       pending: nextPending,
@@ -1623,38 +2049,77 @@ export function followMoves(projectPath: string, moves: readonly { from: string;
 
 /** The open files at or under `paths` that hold unsaved edits. */
 export function unsavedUnder(projectPath: string, paths: readonly string[]): string[] {
+  const platform = resolveFileTargetPlatform(projectPath)
   return filesOf(projectPath)
-    .filter((file) => file.dirty && paths.some((path) => isWithin(file.path, path)))
+    .filter(
+      (file) => file.dirty && paths.some((path) => isRelativePathWithin(file.path, path, platform)),
+    )
     .map((file) => file.path)
 }
 
-/** Closes the tabs of files that were deleted, or were in a deleted folder, edits and all. */
-export function closeRemoved(projectPath: string, paths: readonly string[]): void {
-  const gone = (path: string) => paths.some((removed) => isWithin(path, removed))
+/**
+ * Closes the tabs of files that were deleted, or were in a deleted folder, edits and all, and
+ * clears matching clipboard entries, pending reviews, and inline comment drafts.
+ */
+export function closeRemoved(
+  projectPath: string,
+  paths: readonly string[],
+  options: FilePathSyncOptions = {},
+): void {
+  if (paths.length === 0) return
+  const platform = options.platform ?? resolveFileTargetPlatform(projectPath, options.hostId)
+  const gone = (path: string) =>
+    paths.some((removed) => isRelativePathWithin(path, removed, platform))
+
+  const clipboard = useFilesStore.getState().clipboard
+  if (clipboardMatchesProject(clipboard, projectPath, options.hostId)) {
+    const remaining = pruneClipboardPathsForRemoval(clipboard.paths, paths, platform)
+    if (!samePaths(clipboard.paths, remaining)) {
+      useFilesStore.setState({
+        clipboard: remaining.length > 0 ? { ...clipboard, paths: remaining } : null,
+      })
+    }
+  }
+
+  pruneRemovedFileReviews(projectPath, paths, { platform, resolvePanelProject })
+
   const { sideDocs } = useViewStore.getState()
-  for (const panel of panelsOf(projectPath)) {
+  const panelOwners = new Map<string, string>(panelProjects)
+  for (const panel of Object.keys(sideDocs)) {
+    if (panelOwners.has(panel)) continue
+    const owner = resolvePanelProject(panel)
+    if (owner) panelOwners.set(panel, owner)
+  }
+  for (const [panel, owner] of panelOwners) {
     for (const tab of sideDocs[panel] ?? []) {
-      if (tab.kind === 'file' && !tab.agent && gone(tab.id)) {
+      if (tab.kind === 'file' && isFileTabRemoved(owner, projectPath, tab, gone)) {
         closeFileTabInView(panel, docKey(tab))
       }
     }
   }
-  const files = filesOf(projectPath)
-  for (const file of files) {
-    if (!file.agent && gone(file.path)) {
-      clearFileReadGen(projectPath, file.path)
-      dropBuffer(projectPath, file.path)
+
+  for (const [owner, files] of Object.entries(useFilesStore.getState().open)) {
+    let anyRemoved = false
+    for (const file of files) {
+      if (isOpenFileRemoved(owner, projectPath, file, gone)) {
+        anyRemoved = true
+        clearFileReadGen(owner, file.path)
+        dropBuffer(owner, file.path)
+      }
+    }
+    if (anyRemoved) {
+      setFiles(
+        owner,
+        files.filter((file) => !isOpenFileRemoved(owner, projectPath, file, gone)),
+      )
     }
   }
-  setFiles(
-    projectPath,
-    files.filter((file) => file.agent || !gone(file.path)),
-  )
+
   const { pending, pendingQueue } = useFilesStore.getState()
-  const removePending = pending?.projectPath === projectPath && gone(pending.path)
+  const removePending = pending !== null && isPendingCloseRemoved(pending, projectPath, gone)
   const nextQueue = removePending
     ? []
-    : pendingQueue.filter((item) => item.projectPath !== projectPath || !gone(item.path))
+    : pendingQueue.filter((item) => !isPendingCloseRemoved(item, projectPath, gone))
   if (removePending || nextQueue.length !== pendingQueue.length) {
     pendingGen += 1
     useFilesStore.setState({
@@ -1727,7 +2192,17 @@ function update(
 /** The editor's word on whether its text differs from the file it started from. */
 export function setDirty(projectPath: string, path: string, dirty: boolean): void {
   if (findFile(projectPath, path)?.dirty === dirty) return
-  update(projectPath, path, { dirty, saveError: null })
+  update(projectPath, path, {
+    dirty,
+    saveError: null,
+    // Undoing back to clean drops any prior conflict or overwrite permission.
+    ...(!dirty && {
+      changedOnDisk: false,
+      diskVersion: null,
+      diskKind: null,
+      kept: null,
+    }),
+  })
   // A file with unsaved edits is never the preview tab, which the next click would replace.
   if (dirty) for (const panel of panelsOf(projectPath)) keepDoc(panel, `file:${path}`)
 }
@@ -1759,7 +2234,6 @@ const readsSource = (path: string) => isSvgFile(path) && useFilesStore.getState(
 function mergeWithDisk(buffer: Buffer, content: FileContent): LineMerge | null {
   if (content.kind !== 'text' || !content.editable) return null
   const { state } = buffer
-  if (/[\r\n]/.test(content.text) && lineBreakOf(content.text) !== state.lineBreak) return null
   return mergeLines(buffer.base.toJSON(), state.doc.toJSON(), state.toText(content.text).toJSON())
 }
 
@@ -1778,18 +2252,23 @@ function takeMerge(
   }))
   buffer.base = state.toText(content.text)
   buffer.version = content.version
-  if (changes.length > 0) {
-    const edit = { changes, userEvent: 'merge' }
+  buffer.encoding = content.encoding?.used
+  const lineBreaks = buffer.merged?.(content.text, merge.lines)
+  if (changes.length > 0 || lineBreaks) {
+    const edit = { changes, userEvent: 'merge', ...(lineBreaks && { effects: lineBreaks }) }
     if (buffer.view) buffer.view.dispatch(edit)
     else buffer.state = state.update(edit).state
   }
   update(projectPath, path, {
     content,
     error: null,
-    dirty: !buffer.state.doc.eq(buffer.base),
+    dirty: buffer.isDirty
+      ? buffer.isDirty(buffer.state, buffer.base)
+      : !buffer.state.doc.eq(buffer.base),
     changedOnDisk: false,
     clashes: null,
     diskVersion: null,
+    diskKind: null,
     kept: null,
     saveError: null,
   })
@@ -1797,6 +2276,40 @@ function takeMerge(
     const name = nameOf(findFile(projectPath, path)?.relativePath ?? path)
     toast(i18n.t('files:preview.merged', { count: merge.taken, name }))
   }
+}
+
+/** Extracts the disk version token from any readable, binary, or oversize file result. */
+function diskVersionOf(content: FileContent): string | null {
+  if (content.kind === 'text') return content.version
+  if (
+    (content.kind === 'binary' || content.kind === 'too-large') &&
+    'version' in content &&
+    typeof content.version === 'string' &&
+    content.version.length > 0
+  ) {
+    return content.version
+  }
+  return null
+}
+
+function unverifiableConflictMessage(diskKind: OpenFile['diskKind']): string {
+  if (diskKind === 'directory') return i18n.t('files:preview.changedOnDiskDirectory')
+  if (diskKind === 'binary') return i18n.t('files:preview.changedOnDiskBinaryUnverifiable')
+  if (diskKind === 'too-large') return i18n.t('files:preview.changedOnDiskTooLargeUnverifiable')
+  return i18n.t('files:preview.changedOnDiskUnverifiable')
+}
+
+// SHA-256 of empty bytes, matching a freshly created file from `files.create`.
+const EMPTY_FILE_VERSION = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+const MAX_SAVE_COPY_ATTEMPTS = 100
+
+function copyPathFor(relativePath: string, n: number, platform?: Platform): string | null {
+  const slash = relativePath.lastIndexOf('/')
+  const folder = slash < 0 ? '' : relativePath.slice(0, slash)
+  const name = slash < 0 ? relativePath : relativePath.slice(slash + 1)
+  const copy = copyFileName(name, n, false, platform)
+  if (copy === null) return null
+  return folder === '' ? copy : `${folder}/${copy}`
 }
 
 /**
@@ -1808,10 +2321,19 @@ function takeMerge(
 async function readOpenFile(
   projectPath: string,
   path: string,
-  { renew = false, keepMine = false }: { renew?: boolean; keepMine?: boolean } = {},
-): Promise<void> {
+  {
+    renew = false,
+    keepMine = false,
+    opened = false,
+  }: {
+    renew?: boolean
+    keepMine?: boolean
+    /** The user opened it in the pane, so a link to a folder outside the project says where it leads. */
+    opened?: boolean
+  } = {},
+): Promise<boolean> {
   const file = findFile(projectPath, path)
-  if (!file) return
+  if (!file) return false
   const key = bufferKey(projectPath, path)
   const gen = bumpFileReadGen(projectPath, path)
   if (renew) pendingMediaRenew.add(key)
@@ -1826,8 +2348,9 @@ async function readOpenFile(
           projectPath: targetProject,
           path: targetPath,
           ...(asText && { asText }),
+          ...(file.sessionId && { sessionId: file.sessionId }),
         })
-    if (!isCurrentFileReadGen(projectPath, path, gen)) return
+    if (!isCurrentFileReadGen(projectPath, path, gen)) return false
     const shouldRenew = renew || pendingMediaRenew.has(key)
     pendingMediaRenew.delete(key)
     const before = findFile(projectPath, path)
@@ -1842,11 +2365,14 @@ async function readOpenFile(
         ? mergeWithDisk(edited, content)
         : null
     if (merge && edited && content.kind === 'text' && (keepMine || merge.clashes === 0)) {
-      return takeMerge(projectPath, path, content, edited, merge)
+      takeMerge(projectPath, path, content, edited, merge)
+      return true
     }
+    let applied = false
     update(projectPath, path, (now) => {
       // The choice of an SVG's picture or source changed meanwhile, and its own read follows.
       if (!now.agent && readsSource(targetPath) !== asText) return {}
+      applied = true
       const buffer = getBuffer(projectPath, path)
       if (!shouldRenew && sameMedia(now.content, content)) return { error: null, missing: false }
       // An SVG's picture has no text to set the edits against; they wait for its source.
@@ -1855,7 +2381,13 @@ async function readOpenFile(
           content,
           error: null,
           missing: false,
-          ...(content.kind !== 'media' && { changedOnDisk: false, diskVersion: null }),
+          ...(content.kind !== 'media' && {
+            changedOnDisk: false,
+            diskVersion: null,
+            diskKind: null,
+            kept: null,
+            saveError: null,
+          }),
         }
       }
       // Back from the picture, the source shows, and the bar says if it changed.
@@ -1863,29 +2395,91 @@ async function readOpenFile(
         now.content?.kind === 'media'
           ? { content, error: null, missing: false }
           : { error: null, missing: false }
-      const version = content.kind === 'text' ? content.version : null
-      if (version === buffer.version || (version !== null && version === now.kept)) {
-        return { ...shown, changedOnDisk: false, diskVersion: null }
-      }
-      const clashes = merge?.clashes ?? null
-      return { ...shown, changedOnDisk: true, clashes, diskVersion: version, error: null }
-    })
-  } catch (error) {
-    if (!isCurrentFileReadGen(projectPath, path, gen)) return
-    if (!agent && isDirectoryReadError(error)) {
-      // 运行期发现按文件打开的路径实际是目录：仅在标签仍打开时关闭错误标签，并转为文件树定位该目录。
-      if (findFile(projectPath, path)) {
-        for (const panel of panelsOf(projectPath)) {
-          closeFileTab(panel, projectPath, path)
+      const version = diskVersionOf(content)
+      if (version === buffer.version) {
+        return {
+          ...shown,
+          changedOnDisk: false,
+          diskVersion: null,
+          diskKind: null,
+          kept: null,
+          saveError: null,
         }
-        revealFolder(projectPath, targetPath, file.root ? { root: file.root } : undefined)
       }
-      return
+      if (version !== null && version === now.kept) {
+        return {
+          ...shown,
+          changedOnDisk: false,
+          diskVersion: null,
+          diskKind: null,
+          saveError: null,
+        }
+      }
+      const unverifiableChange =
+        version === null
+          ? {
+              ...(now.saveError !== null &&
+                now.diskKind !== content.kind &&
+                now.saveError === unverifiableConflictMessage(now.diskKind) && {
+                  saveError: unverifiableConflictMessage(content.kind),
+                }),
+            }
+          : { saveError: null }
+      return {
+        ...shown,
+        changedOnDisk: true,
+        clashes: merge?.clashes ?? null,
+        diskVersion: version,
+        diskKind: content.kind,
+        kept: null,
+        ...unverifiableChange,
+        error: null,
+      }
+    })
+    return applied
+  } catch (error) {
+    if (!isCurrentFileReadGen(projectPath, path, gen)) return false
+    if (!agent && isDirectoryReadError(error)) {
+      const current = findFile(projectPath, path)
+      if (!current) return false
+      // Preserve unsaved edits when a file is replaced by a same-name folder on disk.
+      if (current.dirty || current.saving) {
+        update(projectPath, path, (now) => ({
+          error: null,
+          missing: false,
+          changedOnDisk: true,
+          diskVersion: null,
+          diskKind: 'directory',
+          clashes: null,
+          kept: null,
+          ...(now.saveError !== null &&
+            now.diskKind !== 'directory' &&
+            now.saveError === unverifiableConflictMessage(now.diskKind) && {
+              saveError: unverifiableConflictMessage('directory'),
+            }),
+        }))
+        return true
+      }
+      // Close the tab and reveal the folder in the tree when a clean or newly opened path is a directory.
+      for (const panel of panelsOf(projectPath)) {
+        closeFileTab(panel, projectPath, path)
+      }
+      revealFolder(projectPath, targetPath, file.root ? { root: file.root } : undefined)
+      return false
     }
     update(projectPath, path, {
       error: errorMessage(error),
       missing: errorCode(error) === 'not_found',
     })
+    if (opened && !agent && isOutsideProjectError(error)) {
+      const explained = await explainFolderLink(projectPath, targetProject, targetPath)
+      const now = findFile(projectPath, path)
+      // A folder is no file to keep a tab for.
+      if (explained && now && !now.dirty && !now.content) {
+        for (const panel of panelsOf(projectPath)) closeFileTab(panel, projectPath, path)
+      }
+    }
+    return false
   }
 }
 
@@ -1909,103 +2503,187 @@ export function renewOpenFile(projectPath: string, path: string): void {
   void readOpenFile(projectPath, path, { renew: true })
 }
 
-function saveOnce(projectPath: string, path: string): Promise<boolean> {
+const MAX_SAVE_MOVE_RETRIES = 3
+
+function saveOnce(projectPath: string, path: string): InFlightSave {
   const key = bufferKey(projectPath, path)
   const existing = inFlightSaves.get(key)
-  if (existing) return existing.promise
+  if (existing) return existing
   const file = findFile(projectPath, path)
   const buffer = getBuffer(projectPath, path)
-  if (!file || !file.dirty || file.agent) return Promise.resolve(true)
-  if (!buffer) return Promise.resolve(false)
-  const targetProject = file.root ?? projectPath
-  const targetPath = file.relativePath ?? path
-  const { version } = buffer
-  const doc = buffer.state.doc
-  const text = buffer.state.sliceDoc()
+  if (!file || !file.dirty || file.agent) return { path, promise: Promise.resolve(true) }
+  if (!buffer) return { path, promise: Promise.resolve(false) }
   update(projectPath, path, { saving: true, saveError: null })
-  const entry: { promise: Promise<boolean> } = { promise: Promise.resolve(false) }
+  const entry: InFlightSave = { path, promise: Promise.resolve(false) }
   entry.promise = (async (): Promise<boolean> => {
+    let moveRetries = 0
+    let conflictRetried = false
     try {
-      const written = await host('files.write', {
-        projectPath: targetProject,
-        path: targetPath,
-        text,
-        version: file.kept ?? version,
-      })
-      invalidateMediaForProject(targetProject)
-      invalidateFilePreviewCache({ projectPath: targetProject })
-      // Discard state updates if the tab was closed, discarded, or moved while writing.
-      if (getBuffer(projectPath, path) !== buffer || !findFile(projectPath, path)) return false
-      bumpFileReadGen(projectPath, path)
-      buffer.version = written.version
-      buffer.base = doc
-      // Saved while an SVG's picture shows: the picture is read again, at its new version.
-      const picture = findFile(projectPath, path)?.content?.kind === 'media'
-      update(projectPath, path, {
-        saving: false,
-        // Typing during the save left more to save.
-        dirty: !buffer.state.doc.eq(doc),
-        error: null,
-        missing: false,
-        changedOnDisk: false,
-        clashes: null,
-        diskVersion: null,
-        kept: null,
-        ...(!picture && {
-          content: {
-            kind: 'text',
+      for (;;) {
+        const attemptedPath = entry.path
+        const currentFile = findFile(projectPath, attemptedPath)
+        if (!currentFile || !currentFile.dirty || currentFile.agent) {
+          if (currentFile?.saving) update(projectPath, attemptedPath, { saving: false })
+          return true
+        }
+        if (getBuffer(projectPath, attemptedPath) !== buffer) return false
+        const targetProject = currentFile.root ?? projectPath
+        const targetPath = currentFile.relativePath ?? attemptedPath
+        const state = buffer.state
+        const doc = state.doc
+        const text = buffer.serialize ? buffer.serialize(state) : state.sliceDoc()
+        const { version } = buffer
+        const expectedVersion = currentFile.kept ?? version
+        const usedKept = currentFile.kept !== null && currentFile.kept !== version
+        try {
+          const written = await host('files.write', {
+            projectPath: targetProject,
             path: targetPath,
-            size: written.size,
             text,
-            version: written.version,
-            editable: true,
-          },
-        }),
-      })
-      if (picture) void readOpenFile(projectPath, path)
-      return true
-    } catch (error) {
-      if (getBuffer(projectPath, path) === buffer && findFile(projectPath, path)) {
-        if (errorCode(error) === 'conflict') {
-          update(projectPath, path, { saving: false })
-          await readOpenFile(projectPath, path)
-          // Merged with what is on disk now, the edits can be saved again.
-          if (buffer.version !== version) return true
-          // The file may have changed back meanwhile; the bar shows only when it still differs.
-          update(projectPath, path, (now) =>
-            now.changedOnDisk ? {} : { saveError: errorMessage(error) },
-          )
-        } else {
-          update(projectPath, path, { saving: false, saveError: errorMessage(error) })
+            version: expectedVersion,
+          })
+          invalidateMediaForProject(targetProject)
+          invalidateFilePreviewCache({ projectPath: targetProject })
+          const latestPath = entry.path
+          const latestFile = findFile(projectPath, latestPath)
+          // Discard state updates if the tab was closed or reverted while writing.
+          if (getBuffer(projectPath, latestPath) !== buffer || !latestFile) return false
+          const latestTargetPath = latestFile.relativePath ?? latestPath
+          bumpFileReadGen(projectPath, latestPath)
+          buffer.version = written.version
+          buffer.base = doc
+          buffer.markSaved?.(state)
+          // Saved while an SVG's picture shows: the picture is read again, at its new version.
+          const picture = latestFile.content?.kind === 'media'
+          update(projectPath, latestPath, {
+            saving: false,
+            // Typing during the save left more to save.
+            dirty: buffer.isDirty ? buffer.isDirty(buffer.state, doc) : !buffer.state.doc.eq(doc),
+            error: null,
+            missing: false,
+            changedOnDisk: false,
+            clashes: null,
+            diskVersion: null,
+            diskKind: null,
+            kept: null,
+            saveError: null,
+            ...(!picture && {
+              content: {
+                kind: 'text',
+                path: latestTargetPath,
+                size: written.size,
+                text,
+                version: written.version,
+                editable: true,
+                ...(latestFile.content?.kind === 'text' &&
+                  latestFile.content.encoding && { encoding: latestFile.content.encoding }),
+              },
+            }),
+          })
+          if (picture) void readOpenFile(projectPath, latestPath)
+          return true
+        } catch (error) {
+          const latestPath = entry.path
+          const latestFile = findFile(projectPath, latestPath)
+          if (getBuffer(projectPath, latestPath) !== buffer || !latestFile) return false
+          // If the file or a parent folder moved while writing and the old path vanished, retry
+          // against the remapped path instead of stranding the tab in saving state.
+          if (
+            errorCode(error) === 'not_found' &&
+            latestPath !== attemptedPath &&
+            latestFile.dirty &&
+            !latestFile.agent &&
+            !latestFile.changedOnDisk &&
+            moveRetries < MAX_SAVE_MOVE_RETRIES
+          ) {
+            moveRetries++
+            continue
+          }
+          if (!latestFile.agent && isDirectoryReadError(error)) {
+            update(projectPath, latestPath, {
+              saving: false,
+              error: null,
+              missing: false,
+              changedOnDisk: true,
+              diskVersion: null,
+              diskKind: 'directory',
+              kept: null,
+              saveError: unverifiableConflictMessage('directory'),
+            })
+            return false
+          }
+          if (errorCode(error) === 'conflict') {
+            update(projectPath, latestPath, { saving: false, kept: null })
+            const refreshed = await readOpenFile(projectPath, latestPath)
+            const afterReadPath = entry.path
+            const afterReadFile = findFile(projectPath, afterReadPath)
+            if (getBuffer(projectPath, afterReadPath) !== buffer || !afterReadFile) return false
+            // Retry once against the editor's baseline when an outdated "Keep mine" token caused
+            // the conflict and the refresh confirms disk matches buffer.version.
+            if (
+              usedKept &&
+              refreshed &&
+              afterReadPath === latestPath &&
+              !conflictRetried &&
+              afterReadFile.dirty &&
+              !afterReadFile.agent &&
+              !afterReadFile.changedOnDisk &&
+              !afterReadFile.error &&
+              !afterReadFile.missing &&
+              afterReadFile.kept === null
+            ) {
+              conflictRetried = true
+              update(projectPath, afterReadPath, { saving: true, saveError: null })
+              continue
+            }
+            // Merged with what is on disk now, the edits can be saved again.
+            if (buffer.version !== version) return true
+            // The file may have changed back meanwhile; surface an explanation when the host
+            // returned no verifiable disk version (legacy host) or the conflict bar did not stay up.
+            update(projectPath, afterReadPath, (now) =>
+              now.changedOnDisk
+                ? now.diskVersion === null
+                  ? { saveError: unverifiableConflictMessage(now.diskKind) }
+                  : {}
+                : { saveError: errorMessage(error) },
+            )
+            return false
+          }
+          update(projectPath, latestPath, { saving: false, saveError: errorMessage(error) })
+          return false
         }
       }
-      return false
     } finally {
-      if (inFlightSaves.get(key) === entry) inFlightSaves.delete(key)
+      const finalKey = bufferKey(projectPath, entry.path)
+      if (inFlightSaves.get(finalKey) === entry) inFlightSaves.delete(finalKey)
     }
   })()
   inFlightSaves.set(key, entry)
-  return entry.promise
+  return entry
 }
 
 /** Saves an open file's edits; false when they are still unsaved. */
 export async function saveFile(projectPath: string, path: string): Promise<boolean> {
+  let currentPath = path
   for (;;) {
-    const active = inFlightSaves.get(bufferKey(projectPath, path))
+    const active = inFlightSaves.get(bufferKey(projectPath, currentPath))
     if (active) {
       const ok = await active.promise
+      currentPath = active.path
       if (!ok) return false
-      const after = findFile(projectPath, path)
+      const after = findFile(projectPath, currentPath)
       if (!after || !after.dirty || after.agent) return true
       if (after.changedOnDisk) return false
       continue
     }
-    const file = findFile(projectPath, path)
+    const file = findFile(projectPath, currentPath)
     if (!file || !file.dirty || file.agent) return true
-    if (file.saving || !getBuffer(projectPath, path)) return false
-    const ok = await saveOnce(projectPath, path)
+    if (file.saving || !getBuffer(projectPath, currentPath)) return false
+    const started = saveOnce(projectPath, currentPath)
+    const ok = await started.promise
+    currentPath = started.path
     if (!ok) return false
-    const after = findFile(projectPath, path)
+    const after = findFile(projectPath, currentPath)
     if (!after || !after.dirty || after.agent) return true
     if (after.changedOnDisk) return false
   }
@@ -2017,19 +2695,23 @@ export async function saveFile(projectPath: string, path: string): Promise<boole
  * awaits any in-flight save before reporting whether the current document is confirmed saved.
  */
 export async function autoSaveFile(projectPath: string, path: string): Promise<boolean> {
+  let currentPath = path
   for (;;) {
-    const active = inFlightSaves.get(bufferKey(projectPath, path))
+    const active = inFlightSaves.get(bufferKey(projectPath, currentPath))
     if (active) {
       const ok = await active.promise
+      currentPath = active.path
       if (!ok) return false
       continue
     }
-    const file = findFile(projectPath, path)
+    const file = findFile(projectPath, currentPath)
     if (!file || !file.dirty || file.agent) return true
-    if (file.changedOnDisk || file.saving || !getBuffer(projectPath, path)) return false
-    const ok = await saveOnce(projectPath, path)
+    if (file.changedOnDisk || file.saving || !getBuffer(projectPath, currentPath)) return false
+    const started = saveOnce(projectPath, currentPath)
+    const ok = await started.promise
+    currentPath = started.path
     if (!ok) return false
-    const after = findFile(projectPath, path)
+    const after = findFile(projectPath, currentPath)
     if (!after || !after.dirty || after.agent) return true
     if (after.changedOnDisk) return false
   }
@@ -2039,8 +2721,10 @@ export async function autoSaveFile(projectPath: string, path: string): Promise<b
 export function discardEdits(projectPath: string, path: string): void {
   const file = findFile(projectPath, path)
   if (!file) return
+  const key = bufferKey(projectPath, path)
   bumpFileReadGen(projectPath, path)
-  inFlightSaves.delete(bufferKey(projectPath, path))
+  inFlightSaves.delete(key)
+  inFlightCopySaves.delete(key)
   dropBuffer(projectPath, path)
   update(projectPath, path, {
     ...fresh(path, null, file.content),
@@ -2050,11 +2734,101 @@ export function discardEdits(projectPath: string, path: string): void {
   void readOpenFile(projectPath, path)
 }
 
-/** Keeps the edits over the change on disk: the next save overwrites that version. */
-export function keepEdits(projectPath: string, path: string): void {
+/**
+ * Keeps the edits over the change on disk: the next save overwrites that version.
+ * Returns false and preserves the conflict notice when the host did not report a verifiable
+ * version for the disk file (such as an older remote host reading a binary or oversized file).
+ */
+export function keepEdits(projectPath: string, path: string): boolean {
   const file = findFile(projectPath, path)
-  if (file) {
-    update(projectPath, path, { changedOnDisk: false, clashes: null, kept: file.diskVersion })
+  if (!file || !file.changedOnDisk) return false
+  if (file.diskVersion === null) {
+    update(projectPath, path, {
+      changedOnDisk: true,
+      kept: null,
+      saveError: unverifiableConflictMessage(file.diskKind),
+    })
+    return false
+  }
+  update(projectPath, path, {
+    changedOnDisk: false,
+    clashes: null,
+    diskVersion: null,
+    diskKind: null,
+    kept: file.diskVersion,
+    saveError: null,
+  })
+  return true
+}
+
+/**
+ * Saves an open file's unsaved text into a new sibling file (`name copy.ext`, `name copy 2.ext`,
+ * ...) without modifying the conflicted original, then opens the saved copy.
+ */
+export async function saveEditsAsCopy(projectPath: string, path: string): Promise<string | null> {
+  const file = findFile(projectPath, path)
+  const buffer = getBuffer(projectPath, path)
+  if (!file || !buffer || file.agent || file.saving) return null
+  const targetProject = file.root ?? projectPath
+  const targetPath = file.relativePath ?? path
+  const text = buffer.serialize ? buffer.serialize(buffer.state) : buffer.state.sliceDoc()
+  const entry: InFlightCopySave = { path }
+  inFlightCopySaves.set(bufferKey(projectPath, path), entry)
+  update(projectPath, path, { saving: true, saveError: null })
+  try {
+    const targetPlatform = resolveFileTargetPlatform(targetProject)
+    let created: string | null = null
+    for (let n = 1; n <= MAX_SAVE_COPY_ATTEMPTS; n++) {
+      const candidate = copyPathFor(targetPath, n, targetPlatform)
+      if (candidate === null) {
+        throw new Error(i18n.t('files:preview.saveCopyTooLong'))
+      }
+      try {
+        await host('files.create', {
+          projectPath: targetProject,
+          path: candidate,
+          kind: 'file',
+        })
+        created = candidate
+        break
+      } catch (error) {
+        if (errorCode(error) === 'conflict') continue
+        throw error
+      }
+    }
+    if (created === null) {
+      throw new Error(i18n.t('files:preview.saveCopyTooMany'))
+    }
+    // A failed write leaves the new file: by then it may hold another writer's text, or this one's
+    // when only the answer was lost, and a delete cannot check for that.
+    await host('files.write', {
+      projectPath: targetProject,
+      path: created,
+      text,
+      version: EMPTY_FILE_VERSION,
+    })
+    invalidateMediaForProject(targetProject)
+    invalidateFilePreviewCache({ projectPath: targetProject })
+    void loadFiles(targetProject, { queue: true })
+    const latestPath = entry.path
+    if (getBuffer(projectPath, latestPath) === buffer && findFile(projectPath, latestPath)) {
+      update(projectPath, latestPath, { saving: false, saveError: null })
+    }
+    openFile(projectPath, created, null, {
+      ...(file.root && { root: file.root }),
+      ...(file.sessionId && { sessionId: file.sessionId }),
+      fromPanel: true,
+    })
+    return created
+  } catch (error) {
+    const latestPath = entry.path
+    if (getBuffer(projectPath, latestPath) === buffer && findFile(projectPath, latestPath)) {
+      update(projectPath, latestPath, { saving: false, saveError: errorMessage(error) })
+    }
+    return null
+  } finally {
+    const finalKey = bufferKey(projectPath, entry.path)
+    if (inFlightCopySaves.get(finalKey) === entry) inFlightCopySaves.delete(finalKey)
   }
 }
 
@@ -2200,13 +2974,50 @@ function refreshSoon(projectPath: string, delay: number): void {
   clearTimeout(timers.get(projectPath))
   timers.set(
     projectPath,
-    setTimeout(() => refreshFiles(projectPath), delay),
+    setTimeout(() => {
+      timers.delete(projectPath)
+      refreshFiles(projectPath)
+    }, delay),
   )
+}
+
+/**
+ * Something in the project changed on disk, but not which file. While a session works there its
+ * own tools say more, so the media they show waits for the end of the turn.
+ */
+function projectMediaChanged(projectPath: string): void {
+  const working = Object.values(useSessionsStore.getState().byId).some(
+    (summary) =>
+      isActivelyRunning(summary) &&
+      (summary.projectPath === projectPath || sessionFolder(summary) === projectPath),
+  )
+  if (working) markProjectMediaStale(projectPath)
+  else invalidateMediaForProject(projectPath)
+}
+
+/**
+ * A session's turn ended: its folders' lists are read again, and the media its tools may have
+ * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
+ * otherwise the turn may have written anything.
+ */
+export function sessionTurnEnded(
+  sessionId: string,
+  folders: Iterable<string>,
+  followed: boolean,
+): void {
+  const paths = [...folders]
+  if (!followed) markSessionMediaStale(sessionId, paths)
+  for (const projectPath of paths) {
+    notifyProjectMediaListeners(projectPath)
+    invalidateFilePreviewCache({ projectPath })
+    refreshSoon(projectPath, CHANGED_DELAY_MS)
+  }
+  recheckStaleMedia()
 }
 
 /** The host saw the project's folder change on disk, in a repository or not. */
 export function filesChanged(projectPath: string): void {
-  invalidateMediaForProject(projectPath)
+  projectMediaChanged(projectPath)
   invalidateFilePreviewCache({ projectPath })
   refreshSoon(projectPath, CHANGED_DELAY_MS)
 }
@@ -2227,17 +3038,20 @@ function notifyGitPathChanged(repoPath: string): void {
     if (isPathWithinRepo(repoPath, loading)) targets.add(loading)
   }
   for (const target of targets) {
-    invalidateMediaForProject(target)
+    projectMediaChanged(target)
     invalidateFilePreviewCache({ projectPath: target })
     refreshSoon(target, REFRESH_DELAY_MS)
   }
 }
 
-// A new git status means the working tree changed, after an agent's edit as after one of yours,
-// or the window came back into focus.
+// A working-tree git status change means files on disk may have changed after an agent's or
+// user's edit; metadata-only refreshes (timestamps, upstream fetch counts, stale errors) are
+// ignored so idle repositories do not re-scan large remote file trees.
 useGitStore.subscribe((state, previous) => {
   for (const [projectPath, status] of Object.entries(state.status)) {
-    if (status !== previous.status[projectPath]) notifyGitPathChanged(projectPath)
+    if (shouldRefreshFilesForGitStatus(previous.status[projectPath], status)) {
+      notifyGitPathChanged(projectPath)
+    }
   }
 })
 

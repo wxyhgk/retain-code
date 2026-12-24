@@ -8,40 +8,22 @@ import {
   type BotRequest,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
-import type { FromDevice } from '@shared/thread'
+import type { FromDevice, FromSession } from '@shared/thread'
 import { t } from '../../i18n'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-import { RESUME_PROMPT, resumeFrom } from './resumes'
-import type { StopReason } from '@shared/thread'
-
-/** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
-export function isReleased(request: BotRequest): boolean {
-  return (
-    request.status === 'approval_timeout' ||
-    (request.status === 'queued' && request.releasedAt !== undefined)
-  )
-}
-
-/** Extracts the turn failure error from a session status update, or null when not failed. */
-export function updateTurnFailureError(update: {
-  status: string
-  error?: string | null
-  lastTurnReason?: StopReason | 'failed' | 'limit' | null
-}): string | null {
-  if (typeof update.error === 'string' && update.error.trim() !== '') return update.error
-  if (update.lastTurnReason === 'limit') return 'Plan limit reached.'
-  if (update.lastTurnReason === 'failed') return 'Turn failed.'
-  if (update.status === 'failed') return 'Session failed.'
-  return null
-}
+import type { BotManagerDeps } from '../manager-deps'
+import { RESUME_PROMPT, resumeFrom, isReleased, resumeFromOutside } from '../resume-order'
+import { ResumeUnsure } from '../remote-resume'
+import { HostError } from '../../errors'
+import { effectiveBotRequestLevel } from '@shared/bot-grants'
+import { setWorkError } from '../outside-reasons'
 
 export class BotApprovals {
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
   private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
-  private readonly heldAnswers = new Map<
+  readonly heldAnswers = new Map<
     string,
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
   >()
@@ -59,10 +41,13 @@ export class BotApprovals {
       | 'handoffState'
       | 'queries'
       | 'queue'
+      | 'reconcile'
       | 'records'
+      | 'resumes'
       | 'targets'
       | 'views'
       | 'waits'
+      | 'workLevels'
       | 'workPermissions'
       | 'workState'
     >,
@@ -210,7 +195,7 @@ export class BotApprovals {
       'failed',
       t('bot.work.expiredTitle', { bot: bot.name }),
       t('bot.work.approvalExpiredBody', { title: request.title }),
-      this.parts.chats.chatSessionOfRequest(bot, request),
+      this.parts.chats.noticeSessionOf(bot, request),
     )
     await this.parts.workState.finishRequest(bot, request, prevStatus)
   }
@@ -236,16 +221,15 @@ export class BotApprovals {
       this.parts.deliveries.syncMainDispatchCard(bot, request)
       this.parts.views.emitRequest(request)
       await this.parts.views.emitBotChanged(this.core.bots.get(bot.id) ?? bot)
+      const guardInserted = !this.parts.workPermissions.answeringWorkPermissions.has(held.requestId)
+      if (guardInserted) {
+        this.parts.workPermissions.answeringWorkPermissions.set(held.requestId, held.device ?? null)
+      }
       try {
-        const result = await this.parts.workPermissions.forwardWorkPermissionAnswer(
+        await this.parts.workPermissions.forwardAndSettleWorkPermissionAnswer(
           tracked,
           held.answer,
           held.device,
-        )
-        await this.parts.workPermissions.onWorkPermissionSettled(
-          tracked.workSessionId,
-          held.requestId,
-          result,
         )
       } catch (error) {
         this.deps.log(
@@ -253,6 +237,10 @@ export class BotApprovals {
           `Could not hand a held answer to Bot work ${request.id}: ${String(error)}`,
         )
         await this.failResumed(bot, request, error)
+      } finally {
+        if (guardInserted) {
+          await this.parts.workPermissions.finishAnsweringWorkPermission(held.requestId)
+        }
       }
       return
     }
@@ -278,7 +266,8 @@ export class BotApprovals {
     })
     try {
       if (!request.sessionId) throw new Error('Work session no longer exists.')
-      const from = resumeFrom(bot, 'released')
+      await this.parts.workLevels.capResumed(bot, request)
+      const from = await this.resumeOrigin(bot, request, 'released')
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -286,18 +275,13 @@ export class BotApprovals {
           { kettu: true, from },
         )
       } else {
-        const res = await this.parts.targets.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
-          text: RESUME_PROMPT,
-          from,
-        })
-        if (!res.ok) throw new Error(res.message)
+        await this.parts.resumes.resumeRemote(request, RESUME_PROMPT, from)
       }
     } catch (error) {
       this.parts.workState.clearWake(request.id)
-      await this.failResumed(bot, request, error)
+      if (error instanceof ResumeUnsure)
+        await this.parts.resumes.interrupt(request, { unsure: error.message })
+      else await this.failResumed(bot, request, error)
       return
     }
     await this.parts.records.persistRequests()
@@ -306,10 +290,30 @@ export class BotApprovals {
     await this.parts.views.emitBotChanged(this.core.bots.get(bot.id) ?? bot)
   }
 
-  private async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
+  /** Who the prompt that resumes `request` comes from: its level goes with it to another computer. */
+  async resumeOrigin(
+    bot: Bot,
+    request: BotRequest,
+    reason: 'cut' | 'background' | 'released',
+  ): Promise<FromSession> {
+    const from = resumeFrom(bot, reason)
+    if (request.targetHostId === null || !this.parts.queue.isRequestFromOutside(request))
+      return from
+    const probe = await this.parts.reconcile.readWorkStateProbe(request)
+    if (probe.kind === 'failed') throw new HostError('unavailable', probe.message)
+    const work = {
+      level: effectiveBotRequestLevel(request),
+      asker: this.parts.queries.askerOf(request),
+    }
+    const there =
+      probe.kind === 'found' ? { hostName: request.targetHostName, ...probe.state } : null
+    return resumeFromOutside(bot, from, work, there)
+  }
+
+  async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
     const prevStatus = request.status
     request.status = 'failed'
-    request.error = error instanceof Error ? error.message : String(error)
+    setWorkError(request, error)
     request.summary = null
     request.endedAt = this.core.now()
     request.updatedAt = this.core.now()

@@ -10,10 +10,10 @@ import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, agentTimedRequest, latestTime, timeRequest } from '@shared/output-speed'
-import { addTurnCacheSample } from '@shared/prompt-cache'
+import { patchTurnCache } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../agent-config/prompt-cache'
-import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
+import { resolveAgyModelName, resolveAgyResponseModel } from './agy-proto'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
   readAgyDbStepSupplementFromDb,
@@ -181,7 +181,7 @@ export function parseAgyPlannerStep(json: string): AgyStepUsage | null {
   })
   return {
     stepIndex,
-    model: rawModel && !isAgyPlaceholderModel(rawModel) ? rawModel : null,
+    model: resolveAgyResponseModel(rawModel),
     createdAt: parseIsoTime(record.created_at),
     input: input ?? 0,
     cacheRead: cacheRead ?? 0,
@@ -253,11 +253,12 @@ export function agyStepReader(
       () => null,
     )
     if (!sup) return step
-    const stepModel = step.model && !isAgyPlaceholderModel(step.model) ? step.model : null
-    const supModel = sup.model && !isAgyPlaceholderModel(sup.model) ? sup.model : null
+    const supResponseModel = resolveAgyResponseModel(sup.responseModel)
+    const stepModel = resolveAgyResponseModel(step.model)
+    const supModel = resolveAgyResponseModel(sup.model)
     return {
       ...step,
-      model: stepModel ?? supModel,
+      model: supResponseModel ?? stepModel ?? supModel,
       ...(sup.thinking !== null ? { thinking: sup.thinking } : {}),
       ...(sup.ttftMs !== null ? { ttftMs: sup.ttftMs } : {}),
       ...(sup.streamingMs !== null ? { streamingMs: sup.streamingMs } : {}),
@@ -338,12 +339,14 @@ export class AgyMetrics {
   }
 
   /** 开始一轮 prompt 前调用：先确保历史基线已就绪，再记录请求发出时刻，彻底避免读写竞态。 */
-  async preparePrompt(sessionId: string): Promise<void> {
+  async preparePrompt(sessionId: string, isAborted?: () => boolean): Promise<void> {
+    if (isAborted?.()) return
     const state = this.stateOf(sessionId)
     if (state.lastStepIndex === null && !state.baseline) {
       this.onExistingSession(sessionId)
     }
     if (state.baseline) await state.baseline
+    if (isAborted?.()) return
     const now = this.now()
     state.captureSeq++
     state.sentAt = now
@@ -565,7 +568,7 @@ export class AgyMetrics {
     // agy's own timing covers the thinking before the first token, which its streaming alone
     // leaves out while the output tokens count it; without both, time it from the ACP stream.
     const sample =
-      agentTimedRequest(step.output, nativeTtftMs, nativeStreamMs) ??
+      agentTimedRequest(step.output, nativeTtftMs, nativeStreamMs, step.thinking ?? null) ??
       timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
     const speed = sample && addSpeedSample(session.speed, sample, turnSince)
     const lastRequest: LastRequest = {
@@ -576,7 +579,7 @@ export class AgyMetrics {
       output: step.output,
       ms: nativeTotalMs ?? observedTotalMs,
     }
-    const turnCache = addTurnCacheSample(session.turnCache, lastRequest, turnSince)
+    const turnCache = patchTurnCache(session.turnCache, lastRequest, turnSince)
     const latestSeq = state.captureSeq === seq
     state.pendingContextRefreshStep = latestSeq ? null : step.stepIndex
     target.apply({
@@ -586,7 +589,7 @@ export class AgyMetrics {
           changes: {
             ...(speed ? { speed } : {}),
             lastRequest,
-            ...(turnCache ? { turnCache } : {}),
+            ...(turnCache !== undefined ? { turnCache } : {}),
           },
         },
       ],

@@ -312,6 +312,7 @@ class DualModeMockExtensionClient {
   readonly attached = new Set<number>()
   readonly events: { method: string; tabId?: number; kind?: string; cdpMethod?: string }[] = []
   readonly receivedStates: Record<string, unknown>[] = []
+  readonly tabRequests: { method: string; params: Record<string, unknown> }[] = []
   private nextTabId = 200
 
   async connectTcp(port: number, token: string): Promise<void> {
@@ -368,6 +369,9 @@ class DualModeMockExtensionClient {
   }
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
+    if (method === 'tabs.create' || method === 'tabs.focus') {
+      this.tabRequests.push({ method, params })
+    }
     if (method === 'tabs.list') {
       this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
       return
@@ -379,7 +383,7 @@ class DualModeMockExtensionClient {
         windowId: 1,
         title: 'New Tab',
         url: String(params.url ?? 'about:blank'),
-        active: true,
+        active: params.active !== false,
         groupId: 77,
         inKettuGroup: true,
       }
@@ -593,9 +597,11 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
       dialogOpened: (tabId, type, accepted) =>
         toolsRef.current!.dialogOpened(tabId, type, accepted),
-      userTakeOver: (sessionId) => toolsRef.current!.takeOver(sessionId),
-      userHandBack: (sessionId) => toolsRef.current!.handBack(sessionId),
-      userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
+      userTakeOver: (sessionId, tabId) => toolsRef.current!.takeOver(sessionId, tabId),
+      revertUserTakeOver: (sessionId, tabId) => toolsRef.current!.revertTakeOver(sessionId, tabId),
+      userHandBack: (sessionId, tabId) => toolsRef.current!.handBack(sessionId, tabId),
+      userAnswerAsk: (sessionId, outcome, tabId) =>
+        toolsRef.current!.answerAsk(sessionId, outcome, tabId),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       log: vi.fn(),
@@ -824,6 +830,75 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     // 切换后应同时向旧标签下发 idle（撤销护盾）并向新选中标签下发 agent（恢复护盾）。
     expect(evals.some((e) => e.expr.includes('"kind":"idle"'))).toBe(true)
     expect(evals.some((e) => e.expr.includes('"kind":"agent"'))).toBe(true)
+  })
+
+  it('keeps agent tabs in the background and raises only what the user opens (#9026)', async () => {
+    const { server, external, tools } = await setup({ withExtensionHost: true })
+    const extServer = external.getExtensionServer()
+    const ext = new DualModeMockExtensionClient()
+    await ext.connectTcp(extServer.port!, extServer.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => expect(extServer.listConnections()).toHaveLength(1))
+
+    const directRequests = () =>
+      server.commands.filter((c) =>
+        ['Target.createTarget', 'Target.activateTarget', 'Page.bringToFront'].includes(c.method),
+      )
+    const agentWork = async (sessionId: string, firstCall: number) => {
+      const calls: [string, Record<string, unknown>][] = [
+        ['browser_navigate', { url: 'http://localhost:5173/' }],
+        ['browser_tabs', { action: 'new' }],
+        ['browser_tabs', { action: 'select', index: 0 }],
+      ]
+      for (const [index, [tool, args]] of calls.entries()) {
+        expect('result' in (await tools.call(firstCall + index, sessionId, tool, args))).toBe(true)
+      }
+      const { tabs, agentTab } = external.sessionState(sessionId)
+      expect(tabs).toHaveLength(2)
+      expect(agentTab).toBe(tabs[0]?.id)
+      return tabs[0]!.id
+    }
+
+    external.setSessionEngine('s-direct', 'autoconnect')
+    const directTab = await agentWork('s-direct', 1)
+    expect(directRequests().map((c) => [c.method, c.params.background])).toEqual([
+      ['Target.createTarget', true],
+      ['Target.createTarget', true],
+    ])
+
+    // Input to a tab that is not shown needs the emulated focus.
+    const focusEmulation = 'Emulation.setFocusEmulationEnabled'
+    expect(
+      server.commands.filter((c) => c.method === focusEmulation).map((c) => c.params.enabled),
+    ).toEqual([true, true])
+
+    external.setSessionEngine('s-ext', 'extension')
+    const extTab = await agentWork('s-ext', 11)
+    expect(ext.tabRequests.map((r) => [r.method, r.params.active])).toEqual([
+      ['tabs.create', false],
+      ['tabs.create', false],
+    ])
+    expect(ext.events.filter((e) => e.cdpMethod === focusEmulation)).toHaveLength(2)
+
+    // The user's own focus action and links still come to the front.
+    server.commands.length = 0
+    await external.focusTab(directTab)
+    await expect(external.openLink('s-direct', 'http://localhost:6000/')).resolves.toBe(true)
+    expect(directRequests().map((c) => [c.method, c.params.background])).toEqual([
+      ['Target.activateTarget', undefined],
+      ['Target.createTarget', false],
+      ['Target.activateTarget', undefined],
+    ])
+
+    ext.tabRequests.length = 0
+    await external.focusTab(extTab)
+    await expect(external.openLink('s-ext', 'http://localhost:6000/')).resolves.toBe(true)
+    expect(ext.tabRequests.map((r) => [r.method, r.params.active])).toEqual([
+      ['tabs.focus', undefined],
+      ['tabs.create', true],
+      ['tabs.focus', undefined],
+    ])
   })
 
   it('lists and switches to Chrome direct (autoconnect) via browser_targets and browser_select_target (#4814)', async () => {
@@ -2259,5 +2334,132 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     ).toBe(true)
     expect(tools.control('sAuthExt').kind).toBe('agent')
     expect(ext.attached.has(88)).toBe(true)
+  })
+
+  it('resyncs or clears stale direct-CDP overlays when hand-back, take-over, or done arrives out of sync (#7588)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', idleDetach: 'manual' },
+    })
+
+    // 1. Navigate tab 1 -> 'agent', take-over -> 'you', normal hand-back -> 'agent'.
+    await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:5173/direct-7588' })
+    const tab1 = external.agentTab('s1')!
+    const tab1Session = [...server.sessions.entries()].find(([, tid]) => tid === tab1)![0]
+    expect(tools.control('s1').kind).toBe('agent')
+
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const cmdsBeforeNormalHandBack = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(
+        server.commands
+          .slice(cmdsBeforeNormalHandBack)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    // 2. State drift (already 'agent'): stale hand-back and done must resync overlay to 'agent'.
+    const cmdsBeforeAgentDrift = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeAgentDrift)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    const cmdsBeforeDoneDrift = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'done' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeDoneDrift)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    // 3. Stale hand-back on a non-agentTab of the same session clears only that tab without handing back s1.
+    await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    await tools.call(3, 's1', 'browser_navigate', { url: 'http://localhost:5173/direct-tab2' })
+    const tab2 = external.agentTab('s1')!
+    const tab2Session = [...server.sessions.entries()].find(([, tid]) => tid === tab2)![0]
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const cmdsBeforeWrongTab = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeWrongTab)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    // 4. Turn ended -> 'idle' (tab stays attached under idleDetach: 'manual'):
+    //    even after cached isolated world is invalidated by navigation, stale hand-back and take-over clear to 'idle'.
+    tools.turnEnded('s1')
+    expect(tools.control('s1').kind).toBe('idle')
+    server.emitFrameNavigated(tab2Session, 'http://localhost:5173/direct-tab2-nav')
+    await new Promise((r) => setTimeout(r, 20))
+
+    const cmdsBeforeIdleHandBack = server.commands.length
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeIdleHandBack)
+          .some(
+            (c) =>
+              c.sessionId === tab2Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
+
+    const cmdsBeforeIdleTakeOver = server.commands.length
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeIdleTakeOver)
+          .some(
+            (c) =>
+              c.sessionId === tab2Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
   })
 })

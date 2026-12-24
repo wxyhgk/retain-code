@@ -22,19 +22,19 @@ import type { SessionParts } from './parts'
 
 export class SessionSshCards {
   /** Pending Managed SSH access lease cards, indexed by entry id. */
-  private readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
+  readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
   /** Pending Managed SSH command execution cards, indexed by entry id. */
-  private readonly sshExecWaits = new Map<string, (answer: SshExecAnswer) => void>()
+  readonly sshExecWaits = new Map<string, (answer: SshExecAnswer) => void>()
   /** Pending Managed SSH canary rollout continuation cards, indexed by entry id. */
-  private readonly sshRolloutWaits = new Map<string, (answer: SshRolloutAnswer) => void>()
+  readonly sshRolloutWaits = new Map<string, (answer: SshRolloutAnswer) => void>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'events'>,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'activity' | 'permissions'>,
+    private readonly parts: Pick<SessionParts, 'activity' | 'botSessions' | 'permissions'>,
   ) {}
 
-  private sshWaitKey(sessionId: string, entryId: string): string {
+  sshWaitKey(sessionId: string, entryId: string): string {
     return `${sessionId}:${entryId}`
   }
 
@@ -138,6 +138,12 @@ export class SessionSshCards {
     this.parts.permissions.stopWaiting(live)
     this.core.touch(live.id)
     this.parts.activity.updateBadge()
+  }
+
+  /** An SSH card's outcome reached the session, or never will: its work may be done now. */
+  sshOutcomeSettled(sessionId: string): void {
+    this.core.touch(sessionId)
+    this.parts.botSessions.refreshSessionRelease(sessionId)
   }
 
   sshLeaseRevoked(sessionId: string, leaseId: string, closedConnections: number): void {
@@ -376,7 +382,7 @@ export class SessionSshCards {
     this.core.touch(live.id)
   }
 
-  private settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
+  settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshAccessWaits.get(waitKey)
     this.sshAccessWaits.delete(waitKey)
@@ -399,7 +405,7 @@ export class SessionSshCards {
     resolve?.(answer)
   }
 
-  private settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
+  settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshExecWaits.get(waitKey)
     this.sshExecWaits.delete(waitKey)
@@ -430,7 +436,7 @@ export class SessionSshCards {
     resolve?.(answer)
   }
 
-  private settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
+  settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshRolloutWaits.get(waitKey)
     this.sshRolloutWaits.delete(waitKey)

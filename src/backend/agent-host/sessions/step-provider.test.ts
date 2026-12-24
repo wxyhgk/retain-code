@@ -19,7 +19,9 @@ import { Diagnostics } from '../agent-config/diagnostics'
 import type { Projects } from '../projects/projects'
 import { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../projects/scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import { SYNTHETIC_MODE_ID } from '../session-updates'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const tempDirs: string[] = []
@@ -94,6 +96,8 @@ async function createTestHarness(params: {
   sessionTitles?: boolean
   isDefault?: boolean
   configDir?: string | null
+  extraConfig?: ConfigOption[]
+  providerUsed?: (providerId: string) => void
 }) {
   const { agentId } = params
   const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
@@ -170,7 +174,7 @@ async function createTestHarness(params: {
       { value: 'gpt-5.4', name: 'GPT-5.4' },
     ],
   }
-  const configState: ConfigOption[] = [modeOption, modelOption]
+  const configState: ConfigOption[] = [modeOption, modelOption, ...(params.extraConfig ?? [])]
 
   const fakeConnection: Partial<AgentConnection> = {
     isClosed: false,
@@ -190,6 +194,7 @@ async function createTestHarness(params: {
       setConfigCalls.push({ optionId, value })
       return configState.map((o) => (o.id === optionId ? { ...o, value: String(value) } : { ...o }))
     },
+    setMode: async () => {},
     collect: async () => ['{"0":"Provider session title"}'],
     removeHidden: async () => {},
     prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
@@ -246,6 +251,7 @@ async function createTestHarness(params: {
       refreshLimits: async () => {},
     } as unknown as AgentManager,
     agentProviders,
+    ...(params.providerUsed ? { providerUsed: params.providerUsed } : {}),
     options: optionsStore,
     projects: {
       list: () => [],
@@ -270,7 +276,7 @@ async function createTestHarness(params: {
       }) as never,
   })
   managers.push(sessions)
-  return { sessions, store, dir, repoDir, launches, setConfigCalls }
+  return { sessions, store, optionsStore, dir, repoDir, launches, setConfigCalls }
 }
 
 describe('Internal session creation resolves agent defaultSelection provider', () => {
@@ -317,6 +323,34 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       providerId: 'custom-codex',
       model: 'custom-gpt-5',
     })
+  })
+
+  it('tells once that a turn on a model provider ended, and nothing for the official one (#6346)', async () => {
+    const providerUsed = vi.fn()
+    const { sessions, repoDir } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: {
+        codex: { bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }] },
+      },
+      providerUsed,
+    })
+    const run = async (provider: { providerId: string; model: string } | null) => {
+      const { id } = await sessions.create(
+        {
+          agentId: 'codex',
+          projectPath: repoDir,
+          provider,
+          prompt: [{ type: 'text', text: 'Hello' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    }
+
+    await run({ providerId: 'custom-codex', model: 'custom-gpt-5' })
+    await vi.waitFor(() => expect(providerUsed.mock.calls).toEqual([['custom-codex']]))
+    await run(null)
+    expect(providerUsed).toHaveBeenCalledTimes(1)
   })
 
   it('createStep respects explicit provider override, explicit null official override, and encoded model choice', async () => {
@@ -3017,4 +3051,346 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     expect(promptCalls).toHaveLength(2)
     expect(optionsStore.rememberedOf('codex').model).toBeUndefined()
   })
+})
+
+describe('Remembered choices of a provider-backed session', () => {
+  it('keeps the provider model out of the native cache when a legacy mode is picked (#8462)', async () => {
+    const legacyMode: ConfigOption = {
+      id: SYNTHETIC_MODE_ID,
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'ask',
+      choices: [
+        { value: 'ask', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    const { sessions, optionsStore, repoDir } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: { codex: { bindings: [{ providerId: 'custom-codex' }] } },
+      extraConfig: [legacyMode, effort],
+    })
+    optionsStore.started('codex', [legacyMode], repoDir)
+
+    const session = await sessions.create({
+      agentId: 'codex',
+      projectPath: repoDir,
+      provider: { providerId: 'custom-codex', model: 'custom-gpt-5' },
+    })
+    await sessions.setConfigOption(session.id, SYNTHETIC_MODE_ID, 'auto')
+
+    expect(optionsStore.rememberedOf('codex')).toEqual({ [SYNTHETIC_MODE_ID]: 'auto' })
+    expect(optionsStore.get('codex')?.levels).toEqual({})
+  })
+})
+
+describe('Routine createRun resolves kettu-provider:* models across harnesses (#8363)', () => {
+  it.each([
+    {
+      agentId: 'opencode' as const,
+      harnessId: 'opencode' as const,
+      agentName: 'OpenCode',
+      effortOptionId: 'effort',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
+      setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
+      nativeChoices: [
+        { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
+        { value: 'workbuddy/deepseek-v4.1-flash', name: 'workbuddy/deepseek-v4.1-flash' },
+      ],
+    },
+    {
+      agentId: 'pi' as const,
+      harnessId: 'pi' as const,
+      agentName: 'Pi',
+      effortOptionId: 'thought_level',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
+      setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
+      nativeChoices: [
+        {
+          value: 'magpie/workbuddy/deepseek-v4.1-flash',
+          name: 'magpie/workbuddy/deepseek-v4.1-flash',
+          modelId: 'workbuddy/deepseek-v4.1-flash',
+        },
+      ],
+    },
+    {
+      agentId: 'claude-code' as const,
+      harnessId: 'claude-code' as const,
+      agentName: 'Claude Code',
+      effortOptionId: 'effort',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
+      setupModelValue: 'default',
+      nativeChoices: [
+        { value: 'default', name: 'Default' },
+        { value: 'sonnet', name: 'Sonnet' },
+      ],
+    },
+    {
+      // A native model named like the provider's is not the provider's model (#8472).
+      agentId: 'opencode' as const,
+      harnessId: 'opencode' as const,
+      agentName: 'OpenCode',
+      effortOptionId: 'effort',
+      modelId: 'gpt-5',
+      setupModelValue: 'gpt-5',
+      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
+      sentModel: 'kettu_magpie/gpt-5',
+    },
+    {
+      // A native model named like the provider's is not the provider's model (#8472).
+      agentId: 'pi' as const,
+      harnessId: 'pi' as const,
+      agentName: 'Pi',
+      effortOptionId: 'thought_level',
+      modelId: 'gpt-5',
+      setupModelValue: 'gpt-5',
+      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
+      sentModel: 'kettu_magpie/gpt-5',
+    },
+  ])(
+    'executes createRun with encoded kettu-provider:* model and effort on $agentId without clobbering onto colliding native choices',
+    async ({
+      agentId,
+      harnessId,
+      agentName,
+      effortOptionId,
+      modelId,
+      setupModelValue,
+      nativeChoices,
+      sentModel,
+    }: {
+      agentId: 'opencode' | 'pi' | 'claude-code'
+      harnessId: 'opencode' | 'pi' | 'claude-code'
+      agentName: string
+      effortOptionId: string
+      modelId: string
+      setupModelValue: string
+      nativeChoices: NonNullable<ConfigOption['choices']>
+      sentModel?: string
+    }) => {
+      const dir = await makeTempDir(`kettu-routine-provider-${agentId}-`)
+      const repoDir = path.join(dir, 'repo')
+      await mkdir(repoDir, { recursive: true })
+
+      const gateway = makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        isLocal: true,
+        endpoints: {
+          chat: 'http://127.0.0.1:4100/v1',
+          anthropic: 'http://127.0.0.1:4100/anthropic',
+        },
+        models: [
+          {
+            id: modelId,
+            name: 'DeepSeek V4.1 Flash',
+            contextWindow: 128_000,
+            reasoning: true,
+            reasoningLevels: ['low', 'medium', 'high'],
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      })
+      const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+        [agentId]: { bindings: [{ providerId: gateway.id }] },
+      }
+      const key = randomBytes(32)
+      const agentProviders = new AgentProviderManager({
+        agents: {
+          harnessOf: (id) => (id === agentId ? harnessId : null),
+          nameOf: () => agentName,
+          envOf: () => ({}),
+          configDirOf: () => null,
+          listAgentIds: () => [agentId],
+        },
+        persistence: {
+          read: (id) => persisted[id] ?? { bindings: [] },
+          write: async (id, cfg) => {
+            persisted[id] = cfg
+          },
+          readAll: () => ({ ...persisted }),
+        },
+        platform: 'darwin',
+        home: dir,
+        port: {
+          listProviders: async () => [gateway],
+          getProvider: async (id) => (id === gateway.id ? gateway : null),
+          getProviderSync: (id) => (id === gateway.id ? gateway : null),
+          listPresets: async () => [],
+          readProviderKey: async () => 'sk-local',
+          importProvider: async () => gateway,
+        },
+        backups: new SealedConfigBackups({
+          folder: path.join(dir, 'backups'),
+          ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
+          log: () => {},
+          key: () => key,
+        }),
+      })
+
+      const launches: SessionOptions[] = []
+      const setConfigCalls: Array<{ optionId: string; value: string | boolean }> = []
+      const promptCalls: string[] = []
+      let currentModel = setupModelValue
+      let currentEffort = 'medium'
+      const makeConfig = (): ConfigOption[] => [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: currentModel,
+          choices: nativeChoices,
+        },
+        {
+          id: effortOptionId,
+          name: 'Effort',
+          category: 'thought_level',
+          type: 'select',
+          value: currentEffort,
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ]
+
+      const fakeConnection: Partial<AgentConnection> = {
+        isClosed: false,
+        hiddenSessions: true,
+        newSession: async (_cwd, opts) => {
+          launches.push(opts ?? {})
+          return { sessionId: `acp-${launches.length}`, config: makeConfig() }
+        },
+        setConfigOption: async (_sid, optionId, value) => {
+          setConfigCalls.push({ optionId, value })
+          if (optionId === 'model') currentModel = String(value)
+          if (optionId === effortOptionId) currentEffort = String(value)
+          return makeConfig()
+        },
+        prompt: async (sid) => {
+          promptCalls.push(sid)
+          return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        register: () => {},
+        unregister: () => {},
+        closeSession: async () => {},
+      }
+
+      const optionsStore = new AgentOptionsStore({
+        file: agentOptionsFile(dir, () => {}),
+        changed: () => {},
+      })
+      await optionsStore.load()
+
+      const fakeRuntime = {
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: fakeConnection,
+      }
+      const sessions = new SessionManager({
+        platform: 'darwin',
+        agents: {
+          has: () => true,
+          name: () => agentName,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          runningConfig: () => null,
+          sessionsChanged: () => {},
+          restoreConfig: (_id: string, config: unknown[]) => config,
+          status: () => ({
+            isDefault: true,
+            capabilities: fakeRuntime.init.capabilities,
+            limits: [],
+            signIn: 'signed-in',
+            account: null,
+          }),
+          whileOpening: (_id: string, start: Promise<unknown>) => start,
+          runtime: () => fakeRuntime,
+          ensureReady: async () => fakeRuntime,
+          authRequired: () => {},
+          signedIn: () => {},
+          refreshLimits: async () => {},
+        } as unknown as AgentManager,
+        agentProviders,
+        options: optionsStore,
+        projects: {
+          list: () => [],
+          find: () => null,
+          resolveDirectory: async (folder: string) => folder,
+          add: async () => {},
+        } as unknown as Projects,
+        scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+        file: sessionsFile(dir, () => {}),
+        returned: returnedFile(dir, () => {}),
+        portOpen: () => true,
+        threads: null,
+        reportsDir: path.join(dir, 'reports'),
+        diagnostics: new Diagnostics(),
+        git: () => null,
+        events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+        settings: () =>
+          ({
+            startModes: {},
+            sessionTitles: false,
+            lightModel: { mode: 'small' },
+          }) as never,
+      })
+      managers.push(sessions)
+
+      const encoded = encodeProviderModelChoice('magpie', modelId)
+      const summary = await sessions.createRun({
+        agentId,
+        projectPath: repoDir,
+        options: { model: encoded, [effortOptionId]: 'high' },
+        prompt: 'Run provider routine',
+        routine: { routineId: 'r-8363', runId: 'run-8363', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'read', web: false },
+        mode: null,
+      })
+
+      expect(summary.provider).toMatchObject({
+        providerId: 'magpie',
+        model: modelId,
+      })
+      expect(launches).toHaveLength(1)
+      if (harnessId === 'opencode') {
+        expect(launches[0]?.providerLaunch?.opencodeProviderEntry?.modelRef).toEqual({
+          providerID: 'kettu_magpie',
+          id: modelId,
+        })
+      } else if (harnessId === 'pi') {
+        expect(launches[0]?.providerLaunch?.piProvider).toMatchObject({
+          providerKey: 'kettu_magpie',
+          model: modelId,
+        })
+      } else {
+        expect(launches[0]?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe(modelId)
+      }
+      // Must never clobber the active kettu-managed provider model onto a colliding native choice.
+      expect(setConfigCalls).toEqual([
+        ...(sentModel ? [{ optionId: 'model', value: sentModel }] : []),
+        { optionId: effortOptionId, value: 'high' },
+      ])
+      await vi.waitFor(() => expect(promptCalls).toHaveLength(1))
+    },
+  )
 })

@@ -5,13 +5,20 @@
 
 import { hostname } from 'node:os'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
-import { attentionTarget, attentionText } from '@shared/attention'
+import {
+  attentionBackgroundTasks,
+  attentionReminder,
+  attentionTarget,
+  attentionText,
+} from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
-import type { IslandStyle } from '@shared/settings'
+import type { IslandStyle, ReduceMotion } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
+import type { PlacedEntry } from '@shared/plugin-placed'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, t } from '../i18n'
 import {
@@ -37,6 +44,7 @@ import {
   type PopKind,
 } from './protocol'
 import type { NoticeAction } from './notices'
+import { PlacedLines } from './placed-lines'
 import {
   buildIslandSnapshot,
   buildOfflineSnapshot,
@@ -44,7 +52,14 @@ import {
   type IslandSnapshotWriter,
   type SnapshotHostInput,
 } from './snapshot'
-import { buildView, diffView, type BuiltView, type HostState } from './view'
+import {
+  buildView,
+  collapsedViewChanged,
+  diffView,
+  nextCollapsedStuckSyncAt,
+  type BuiltView,
+  type HostState,
+} from './view'
 import { limitPhrase } from './windows'
 
 /** Changes this close together go as one message. */
@@ -62,6 +77,8 @@ const MAX_BAD_LINES = 5
 const LIMITS_EVERY_MS = 60_000
 /** A tool call with no result for this long shows as stuck. */
 export const STUCK_AFTER_MS = 5 * 60_000
+/** Margin before `STUCK_AFTER_MS` at which a collapsed view flushes a deferred `toolSince`. */
+export const STUCK_SYNC_MARGIN_MS = 2_000
 /** What the helper may leave unread on its input before it counts as hung. */
 const MAX_UNREAD_BYTES = 8 * 1024 * 1024
 /** Answers that may wait for their hosts at once. */
@@ -100,6 +117,8 @@ export interface IslandBridgeDeps {
   allowed(kind: HostAttention['kind'] | 'update'): boolean
   windowFocused(): boolean
   colorMode(): ColorMode
+  /** Reduced-motion preference (`system` / `always`); defaults to `'system'` when omitted. */
+  reduceMotion?: () => ReduceMotion
   /** Cutout presentation preference (`auto` / `notch` / `pill`); defaults to `'auto'` when omitted. */
   style?: () => IslandStyle
   version: string
@@ -122,6 +141,8 @@ export interface IslandBridgeDeps {
   updateStatus(): UpdateStatus | null
   /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
   limitView?: () => LimitView
+  /** The lines of plugins the user put on the island; none when omitted. */
+  pluginLines?: () => PluginSlotKey[]
   /** A notice was clicked: restart into the update, or open the page it is about. */
   noticeAction(action: NoticeAction): void
   status(state: IslandState): void
@@ -217,18 +238,36 @@ export class IslandBridge {
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private readyTimer: ReturnType<typeof setTimeout> | null = null
   private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private stuckSyncTimer: ReturnType<typeof setTimeout> | null = null
+  private stuckSyncAt: number | null = null
   private badLines = 0
   private seq = 0
   /** What the helper was last sent, which its answers and opens are checked against. */
   private sent: BuiltView = EMPTY_BUILT
+  /** Whether the helper panel is currently expanded; collapsed mode skips expanded-only diffs. */
+  private expanded = false
+  /** True when expanded-only changes were deferred while collapsed and must flush on open or pop. */
+  private dirtyWhileCollapsed = false
   private readonly answering = new Set<string>()
   private readonly popActions = new Map<string, PopAction>()
   private popSeq = 0
   private limitsReadAt = -Infinity
   private readonly hosts = new Map<string, Host>()
   private local: IslandConnection | null = null
+  private lines: PlacedEntry[] = []
+  private readonly placed = new PlacedLines({
+    request: (method, params) =>
+      this.local?.request(method, params) ?? Promise.reject(new Error('Not connected')),
+    changed: (entries) => {
+      this.lines = entries
+      this.changed()
+    },
+    warn: (error) => this.deps.log.warn(`Could not read a plugin's line: ${errorLog(error)}`),
+  })
   private locale: string
   private colorMode: ColorMode
+  private reduceMotion: ReduceMotion
+  private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
   private style: IslandStyle
   private limitView: LimitView
   private quitting = false
@@ -240,6 +279,7 @@ export class IslandBridge {
   constructor(private readonly deps: IslandBridgeDeps) {
     this.locale = deps.locale()
     this.colorMode = deps.colorMode()
+    this.reduceMotion = deps.reduceMotion?.() ?? 'system'
     this.style = deps.style?.() ?? 'auto'
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
@@ -258,9 +298,12 @@ export class IslandBridge {
     return this.phase === 'running'
   }
 
-  /** Whether it shows this in place of a notification: all but a workflow task's, while it runs. */
+  /**
+   * Whether it shows this in place of a notification while it runs: all but a workflow task's,
+   * and a reminder, whose notification can put it off.
+   */
   shows(message: HostAttention): boolean {
-    return this.showing() && !('taskId' in message)
+    return this.showing() && !('taskId' in message) && !attentionReminder(message)
   }
 
   state(): IslandState {
@@ -290,6 +333,7 @@ export class IslandBridge {
   /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
   settingsChanged(): void {
     this.apply()
+    this.followLines(true)
     const locale = this.deps.locale()
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
@@ -314,9 +358,11 @@ export class IslandBridge {
 
   appearanceChanged(): void {
     const colorMode = this.deps.colorMode()
-    if (colorMode === this.colorMode) return
+    const reduceMotion = this.deps.reduceMotion?.() ?? 'system'
+    if (colorMode === this.colorMode && reduceMotion === this.reduceMotion) return
     this.colorMode = colorMode
-    if (this.phase === 'running') this.send({ type: 'appearance', colorMode })
+    this.reduceMotion = reduceMotion
+    if (this.phase === 'running') this.send({ type: 'appearance', colorMode, reduceMotion })
   }
 
   /** Settings' Try again after the island stopped. */
@@ -392,8 +438,15 @@ export class IslandBridge {
   attention(message: HostAttention, hostKey = LOCAL): void {
     if (this.phase !== 'running' || !attentionTarget(message)) return
     if (!this.deps.allowed(message.kind)) return
+    if (message.kind !== 'plan-limit' && 'taskId' in message) return
+    if (attentionReminder(message)) return
     const front = 'front' in message ? message.front : undefined
     if (this.deps.windowFocused() && front?.any) return
+    // Flush deferred collapsed diffs or queued 50ms batches before emitting a pop so the helper's
+    // grown banner and request auto-expand see the exact latest row metadata and pending requests.
+    if (this.dirtyWhileCollapsed || this.flushTimer !== null) {
+      this.flushNow(true)
+    }
     const { title, body } = attentionText(message)
     if (message.kind === 'plan-limit') {
       const { sessionId } = message
@@ -423,15 +476,7 @@ export class IslandBridge {
       })
       return
     }
-    if ('taskId' in message) return
-    let row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
-    // session.summary 往往先于 attention 几毫秒进入 50ms 合批队列：若此时尚未刷出该行，立即同步 flush 再查一次，避免弹窗丢失 row。
-    if (row === null && message.kind !== 'routine-paused' && this.flushTimer !== null) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-      this.flush()
-      row = this.rowKeyOf(hostKey, message.sessionId)
-    }
+    const row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
     const fallbackAction =
       row === null && message.kind !== 'routine-paused'
         ? this.popAction({
@@ -439,12 +484,14 @@ export class IslandBridge {
             target: { kind: 'session', hostKey, sessionId: message.sessionId },
           })
         : null
+    const background = attentionBackgroundTasks(message)
     this.send({
       type: 'pop',
       row,
       kind: message.kind,
       title,
-      body,
+      body: background > 0 ? t('notifications.stillRunning', { count: background, body }) : body,
+      ...(background > 0 ? { label: islandT('pop.replied') } : {}),
       ...(fallbackAction ? { action: fallbackAction } : {}),
     })
   }
@@ -554,6 +601,7 @@ export class IslandBridge {
   private setPhase(phase: Phase): void {
     if (phase === this.phase) return
     this.phase = phase
+    this.followLines()
     this.deps.status(this.state())
   }
 
@@ -611,6 +659,7 @@ export class IslandBridge {
       this.deps.log.warn('The island did not answer its hello')
       helper.kill()
     }, READY_WAIT_MS)
+    this.helloAppearance = { colorMode: this.colorMode, reduceMotion: this.reduceMotion }
     this.send({
       type: 'hello',
       protocol: ISLAND_PROTOCOL,
@@ -619,6 +668,7 @@ export class IslandBridge {
       strings: this.deps.strings(),
       colorMode: this.colorMode,
       style: this.style,
+      reduceMotion: this.reduceMotion,
       stuckAfterMs: STUCK_AFTER_MS,
     })
   }
@@ -667,6 +717,33 @@ export class IslandBridge {
       if (timer) clearTimeout(timer)
     }
     this.restartTimer = this.readyTimer = this.flushTimer = null
+    this.clearStuckSyncTimer()
+  }
+
+  private clearStuckSyncTimer(): void {
+    if (this.stuckSyncTimer !== null) {
+      clearTimeout(this.stuckSyncTimer)
+      this.stuckSyncTimer = null
+    }
+    this.stuckSyncAt = null
+  }
+
+  private scheduleStuckSync(syncAt: number | null, now: number): void {
+    if (syncAt === null) {
+      this.clearStuckSyncTimer()
+      return
+    }
+    if (this.stuckSyncTimer !== null && this.stuckSyncAt === syncAt) return
+    this.clearStuckSyncTimer()
+    this.stuckSyncAt = syncAt
+    this.stuckSyncTimer = setTimeout(
+      () => {
+        this.stuckSyncTimer = null
+        this.stuckSyncAt = null
+        this.flushNow(true)
+      },
+      Math.max(COALESCE_MS, syncAt - now),
+    )
   }
 
   private exited(helper: HelperProcess, code: number | null, signal: string | null): void {
@@ -745,6 +822,18 @@ export class IslandBridge {
       }
       this.deps.log.info(`The island ${message.version} is ready`)
       this.setPhase('running')
+      if (
+        this.helloAppearance &&
+        (this.helloAppearance.colorMode !== this.colorMode ||
+          this.helloAppearance.reduceMotion !== this.reduceMotion)
+      ) {
+        this.send({
+          type: 'appearance',
+          colorMode: this.colorMode,
+          reduceMotion: this.reduceMotion,
+        })
+      }
+      this.helloAppearance = null
       this.ensureHostsConnected()
       this.sendView()
       this.publishSnapshot()
@@ -759,19 +848,36 @@ export class IslandBridge {
         this.sendView()
         return
       case 'open':
+        this.expanded = false
+        this.placed.collapsed()
         this.open(message.row)
         return
       case 'openRequest':
+        this.expanded = false
+        this.placed.collapsed()
         this.openRequest(message.request)
         return
       case 'notice':
+        this.expanded = false
+        this.placed.collapsed()
         this.notice(message.notice)
         return
       case 'newSession':
+        this.expanded = false
+        this.placed.collapsed()
         this.deps.open({ kind: 'new-session' })
         return
       case 'expanded':
+        this.expanded = true
+        this.placed.expanded()
+        if (this.dirtyWhileCollapsed || this.flushTimer !== null) {
+          this.flushNow(true)
+        }
         this.readLimits()
+        return
+      case 'collapsed':
+        this.expanded = false
+        this.placed.collapsed()
         return
       case 'answer':
         void this.answer(message.id, message.request, message.option)
@@ -910,10 +1016,14 @@ export class IslandBridge {
       warn: (message) => this.deps.log.warn(message),
     })
     const connection = this.deps.connectLocal(
-      (event) => feed.event(event),
+      (event) => {
+        feed.event(event)
+        this.placed.event(event)
+      },
       () => {
         if (this.local !== connection) return
         this.local = null
+        this.followLines()
         feed.clear()
         this.hosts.delete(LOCAL)
       },
@@ -921,14 +1031,21 @@ export class IslandBridge {
     if (!connection) return
     this.local = connection
     this.hosts.set(LOCAL, { key: LOCAL, host: null, feed, request: connection.request })
+    this.followLines()
     feed.load().then(
       // A reloaded host is sent whole, as after the agent host restarted.
       () => {
-        if (this.phase === 'running') this.sendView()
+        if (this.phase === 'running' && this.local === connection) this.sendView()
       },
       (error: unknown) =>
         this.deps.log.warn(`Could not read this computer's sessions: ${errorLog(error)}`),
     )
+  }
+
+  /** Follows the plugins' lines while the island runs, and again once the user picks others. */
+  private followLines(again = false): void {
+    const shown = this.local !== null && this.phase !== 'off' && this.phase !== 'failed'
+    this.placed.follow(shown ? (this.deps.pluginLines?.() ?? []) : [], again)
   }
 
   private addRemote(id: string, name: string, open: boolean): void {
@@ -986,6 +1103,10 @@ export class IslandBridge {
     this.answering.clear()
     this.popActions.clear()
     this.sent = EMPTY_BUILT
+    this.expanded = false
+    this.dirtyWhileCollapsed = false
+    this.helloAppearance = null
+    this.clearStuckSyncTimer()
   }
 
   private disconnect(): void {
@@ -1103,28 +1224,60 @@ export class IslandBridge {
   }
 
   /** The view now; null when what a host sent could not be read into one. */
-  private build(): BuiltView | null {
+  private build(now = this.now()): BuiltView | null {
     try {
-      return buildView(this.hostStates(), this.now(), this.deps.updateStatus(), this.limitView)
+      return buildView(this.hostStates(), now, this.deps.updateStatus(), this.limitView, this.lines)
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null
     }
   }
 
-  private flush(): void {
+  private flushNow(force = false): void {
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    this.flush(force)
+  }
+
+  private flush(force = false): void {
     if (this.phase !== 'running') return
-    const built = this.build()
+    const now = this.now()
+    const built = this.build(now)
     if (!built) return
     const change = diffView(this.sent.view, built.view)
+    if (!change) {
+      this.sent = built
+      this.dirtyWhileCollapsed = false
+      this.clearStuckSyncTimer()
+      return
+    }
+    if (!force && !this.expanded) {
+      const stuckSyncAt = nextCollapsedStuckSyncAt(
+        this.sent.view,
+        built.view,
+        STUCK_AFTER_MS,
+        STUCK_SYNC_MARGIN_MS,
+      )
+      const stuckDueNow = stuckSyncAt !== null && stuckSyncAt <= now
+      if (!stuckDueNow && !collapsedViewChanged(this.sent.view, built.view, now, STUCK_AFTER_MS)) {
+        this.dirtyWhileCollapsed = true
+        this.scheduleStuckSync(stuckSyncAt, now)
+        return
+      }
+    }
+    this.dirtyWhileCollapsed = false
+    this.clearStuckSyncTimer()
     this.sent = built
-    if (!change) return
     this.send({ type: 'change', seq: ++this.seq, ...change })
   }
 
   private sendView(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer)
     this.flushTimer = null
+    this.dirtyWhileCollapsed = false
+    this.clearStuckSyncTimer()
     const built = this.build()
     if (!built) return
     this.sent = built

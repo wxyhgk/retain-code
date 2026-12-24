@@ -9,6 +9,7 @@ import {
 } from 'react'
 import {
   ArchiveArrowDownIcon,
+  File02Icon,
   GlobalIcon,
   SquareLock02Icon,
   Tag01Icon,
@@ -21,11 +22,13 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
+  pullRequestNumberPrefix,
   type GitRemote,
   type GitStatus,
   type PushTag,
   type RepositoryVisibility,
 } from '@shared/git'
+import { resolveStashUntracked } from '@shared/git-counts'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import {
   AlertDialog,
@@ -38,7 +41,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
   DialogClose,
@@ -48,6 +50,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import {
+  DialogList,
+  DialogListItem,
+  DialogNote,
+  DialogOption,
+  DialogSub,
+} from '@renderer/components/ui/dialog-parts'
 import {
   Field,
   FieldContent,
@@ -66,9 +75,9 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { cn } from '@renderer/lib/utils'
 import {
   closeGitDialog,
   gitToolsOf,
@@ -80,7 +89,8 @@ import {
 } from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
-import { runStep } from './steps'
+import { mergeMethodText } from './merge-method'
+import { runMerge, runStep } from './steps'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
 import { isBranchName } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -120,8 +130,9 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <MergeDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_112}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'dirtyConflict' && (
             <DirtyConflictForm
               status={status}
@@ -138,50 +149,23 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         </DialogContent>
       </Dialog>
       <Dialog open={shown('publishBranch')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_112}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'publishBranch' && (
             <PublishBranchForm status={status} onClose={close} />
           )}
         </DialogContent>
       </Dialog>
       <Dialog open={shown('newBranch')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_100}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'newBranch' && <NewBranchForm status={status} onClose={close} />}
         </DialogContent>
       </Dialog>
       <Dialog open={shown('log')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false} className="sm:max-w-160">
+        <DialogContent finalFocus={returnFocus} size="wide" showCloseButton>
           {dialog?.kind === 'log' && <LogView projectPath={status.projectPath} />}
         </DialogContent>
       </Dialog>
     </>
-  )
-}
-
-// The git dialogs lay out their own padding: a title, the fields under it, the buttons apart.
-// The column is capped to the dialog, or a long path in a row would widen it past the dialog.
-const SHEET = 'grid-cols-[minmax(0,1fr)] gap-0 p-0'
-const SHEET_100 = cn(SHEET, 'sm:max-w-100')
-const SHEET_112 = cn(SHEET, 'sm:max-w-112')
-
-function Head({ children }: { children: ReactNode }) {
-  return (
-    <DialogHeader className="px-5.5 pt-5">
-      <DialogTitle className="truncate">{children}</DialogTitle>
-    </DialogHeader>
-  )
-}
-
-function Body({ children }: { children: ReactNode }) {
-  return <div className="flex min-h-0 flex-col px-5.5 pt-3.5">{children}</div>
-}
-
-function Foot({ children, note }: { children: ReactNode; note?: ReactNode }) {
-  return (
-    <div className="flex items-center gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
-      <span className="min-w-0 flex-1 truncate text-hint text-tertiary">{note}</span>
-      {children}
-    </div>
   )
 }
 
@@ -196,7 +180,7 @@ function Label({
   action?: ReactNode
 }) {
   return (
-    <div className="mt-3 mb-1.5 flex items-center">
+    <div className="mb-1.5 flex items-center">
       <label htmlFor={htmlFor} className="flex-1 text-control font-medium text-primary">
         {children}
       </label>
@@ -207,39 +191,9 @@ function Label({
 
 function FailureText({ log }: { log: string }) {
   return (
-    <p
-      role="alert"
-      className="mt-3 text-small leading-normal text-danger [overflow-wrap:anywhere]"
-      title={log}
-    >
-      {lastLine(log)}
-    </p>
-  )
-}
-
-function PushTagsSection({ tags }: { tags: readonly PushTag[] }) {
-  const { t } = useTranslation('git')
-  return (
-    <div className="rounded-lg border border-subtle bg-subtle px-3 py-2.5">
-      <div className="text-caption font-medium text-secondary">
-        {t('dialog.pushTags.detected', { count: tags.length })}
-      </div>
-      <ul className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-        {tags.map((tag) => (
-          <li
-            key={tag.name}
-            title={`${tag.name} (${tag.oid.slice(0, 7)})`}
-            className="inline-flex max-w-full items-center gap-1 rounded-full bg-warning-tint px-2 py-0.5 font-mono text-code-sm text-warning ring-1 ring-inset ring-border-subtle"
-          >
-            <Glyph icon={Tag01Icon} size={11} className="shrink-0" />
-            <span className="min-w-0 truncate">{tag.name}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-caption leading-normal text-tertiary">
-        {t('dialog.pushTags.atomicNote')}
-      </p>
-    </div>
+    <DialogNote tone="danger" className="[overflow-wrap:anywhere]">
+      <span title={log}>{lastLine(log)}</span>
+    </DialogNote>
   )
 }
 
@@ -275,36 +229,54 @@ export function ConfirmPushDialog({
 
   return (
     <AlertDialog open={!!confirm} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent
-        finalFocus={returnFocus}
-        className={hasTags ? 'sm:max-w-md' : 'sm:max-w-sm'}
-      >
+      <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {toDefaultBranch
-              ? t('dialog.confirmPush.title', { branch })
-              : t('dialog.confirmPush.tagsTitle', { branch })}
+            {hasTags
+              ? t('dialog.confirmPush.tagsTitle', { branch, count: tags.length })
+              : t('dialog.confirmPush.title', { branch })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {toDefaultBranch
-              ? count > 0
-                ? t('dialog.confirmPush.description', { branch, count })
-                : t('dialog.confirmPush.descriptionUncounted', { branch })
-              : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
+            {hasTags
+              ? t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })
+              : toDefaultBranch
+                ? count > 0
+                  ? t('dialog.confirmPush.description', { branch, count })
+                  : t('dialog.confirmPush.descriptionUncounted', { branch })
+                : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
           </AlertDialogDescription>
+          {hasTags && <DialogSub>{t('dialog.pushTags.atomicSub')}</DialogSub>}
         </AlertDialogHeader>
-        {hasTags && <PushTagsSection tags={tags} />}
+        {hasTags && (
+          <DialogList>
+            {tags.map((tag) => (
+              <DialogListItem
+                key={tag.name}
+                icon={Tag01Icon}
+                mono
+                meta={t('dialog.pushTags.localTag')}
+              >
+                <span title={`${tag.name} (${tag.oid.slice(0, 7)})`}>{tag.name}</span>
+              </DialogListItem>
+            ))}
+          </DialogList>
+        )}
         <AlertDialogFooter>
+          {hasTags && (
+            <Button
+              variant="outline"
+              size="md"
+              className="sm:mr-auto"
+              onClick={() => runPush(false)}
+            >
+              {t('dialog.pushTags.pushBranchOnly')}
+            </Button>
+          )}
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           {hasTags ? (
-            <>
-              <Button variant="outline" size="dialog" onClick={() => runPush(false)}>
-                {t('dialog.pushTags.pushBranchOnly')}
-              </Button>
-              <AlertDialogAction onClick={() => runPush(true)}>
-                {t('dialog.pushTags.pushWithTags')}
-              </AlertDialogAction>
-            </>
+            <AlertDialogAction onClick={() => runPush(true)}>
+              {t('dialog.pushTags.pushWithTags')}
+            </AlertDialogAction>
           ) : (
             <AlertDialogAction onClick={() => runPush(false)}>
               {t('dialog.confirmPush.action', { branch })}
@@ -329,19 +301,21 @@ function DiscardDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const discard = dialog?.kind === 'discard' ? dialog : null
-  const paths = discard?.paths ?? []
-  const name = paths.length === 1 ? paths[0]!.slice(paths[0]!.lastIndexOf('/') + 1) : ''
+  const rawPaths = discard?.entries?.map((entry) => entry.path) ?? discard?.paths ?? []
+  const uniquePaths = [...new Set(rawPaths)]
+  const name =
+    uniquePaths.length === 1 ? uniquePaths[0]!.slice(uniquePaths[0]!.lastIndexOf('/') + 1) : ''
   return (
     <AlertDialog open={!!discard} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent finalFocus={returnFocus} className="sm:max-w-sm">
+      <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {paths.length === 1
+            {uniquePaths.length === 1
               ? t('dialog.discard.titleOne', { name })
-              : t('dialog.discard.title', { count: paths.length })}
+              : t('dialog.discard.title', { count: uniquePaths.length })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {t('dialog.discard.description', { count: paths.length })}
+            {t('dialog.discard.description', { count: uniquePaths.length })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -351,7 +325,11 @@ function DiscardDialog({
             onClick={() => {
               if (!discard) return
               onClose()
-              void runStep(status.projectPath, { kind: 'discard', paths: discard.paths })
+              void runStep(status.projectPath, {
+                kind: 'discard',
+                ...(discard.paths ? { paths: discard.paths } : {}),
+                ...(discard.entries ? { entries: discard.entries } : {}),
+              })
             }}
           >
             {t('dialog.discard.action')}
@@ -377,8 +355,13 @@ function DropStashDialog({
   const drop = dialog?.kind === 'dropStash' ? dialog : null
   const entry = drop?.entry ?? null
   return (
-    <AlertDialog open={!!drop} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent finalFocus={returnFocus} className="sm:max-w-sm">
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!drop}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('dialog.dropStash.title', { ref: entry?.ref ?? '' })}
@@ -411,6 +394,57 @@ function DropStashDialog({
   )
 }
 
+function MergeDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const merge = dialog?.kind === 'merge' ? dialog : null
+  const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
+  return (
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!merge}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <AlertDialogContent finalFocus={returnFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t('merge.confirm.title', { number, base: merge?.request.base ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {merge &&
+              t('merge.confirm.description', {
+                method: mergeMethodText(merge.pr, merge.request.method),
+                oid: merge.request.headOid.slice(0, 7),
+              })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              if (!merge) return
+              onClose()
+              void runMerge(status.projectPath, merge.pr, merge.request)
+            }}
+          >
+            {t('merge.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 const CONFLICT_FILES_SHOWN = 6
 
 function DirtyConflictForm({
@@ -427,11 +461,11 @@ function DirtyConflictForm({
   const { t } = useTranslation(['git', 'common'])
   const { projectPath, changes } = status
   const messageId = useId()
-  const untrackedId = useId()
+  const untracked = resolveStashUntracked(changes)
   const mentionsUntracked = /untracked/i.test(log)
   const [message, setMessage] = useState('')
   const [includeUntracked, setIncludeUntracked] = useState(
-    () => mentionsUntracked || (changes.staged + changes.unstaged === 0 && changes.untracked > 0),
+    () => mentionsUntracked || (changes.staged + changes.unstaged === 0 && untracked.hasUntracked),
   )
   const [busy, setBusy] = useState<'stashing' | 'continuing' | null>(null)
   const [stashedOnce, setStashedOnce] = useState(false)
@@ -440,10 +474,10 @@ function DirtyConflictForm({
   const conflictFiles = useMemo(() => parseConflictFiles(log), [log])
   const shownFiles = conflictFiles.slice(0, CONFLICT_FILES_SHOWN)
   const extraFiles = conflictFiles.length - shownFiles.length
-  const showUntrackedOption = changes.untracked > 0 || mentionsUntracked || includeUntracked
+  const showUntrackedOption = untracked.hasUntracked || mentionsUntracked || includeUntracked
 
   const hasRemainingChanges =
-    changes.staged + changes.unstaged > 0 || (includeUntracked && changes.untracked > 0)
+    changes.staged + changes.unstaged > 0 || (includeUntracked && untracked.hasUntracked)
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -498,31 +532,33 @@ function DirtyConflictForm({
       ? t('dialog.dirtyConflict.stashing')
       : busy === 'continuing'
         ? t('dialog.dirtyConflict.continuing')
-        : t('dialog.dirtyConflict.stashAndContinue')
+        : operation.kind === 'switch'
+          ? t('dialog.dirtyConflict.stashAndSwitch')
+          : t('dialog.dirtyConflict.stashAndPull')
 
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
-      <Head>{title}</Head>
-      <Body>
-        <p className="text-control leading-normal text-secondary">
-          {t('dialog.dirtyConflict.description')}
-        </p>
-        {shownFiles.length > 0 && (
-          <div className="mt-3 rounded-lg border border-subtle bg-subtle px-3 py-2">
-            <ul className="flex flex-col gap-0.5 font-mono text-code-sm text-secondary">
-              {shownFiles.map((file) => (
-                <li key={file} className="truncate" title={file}>
-                  {file}
-                </li>
-              ))}
-            </ul>
-            {extraFiles > 0 && (
-              <p className="mt-1 text-caption text-tertiary">
-                {t('timeline.more', { count: extraFiles })}
-              </p>
-            )}
-          </div>
-        )}
+      <DialogHeader>
+        <DialogTitle className="truncate">{title}</DialogTitle>
+        <DialogDescription>
+          {operation.kind === 'switch'
+            ? t('dialog.dirtyConflict.descriptionSwitch')
+            : t('dialog.dirtyConflict.description')}
+        </DialogDescription>
+      </DialogHeader>
+      {shownFiles.length > 0 && (
+        <DialogList>
+          {shownFiles.map((file) => (
+            <DialogListItem key={file} mono icon={File02Icon}>
+              <span title={file}>{file}</span>
+            </DialogListItem>
+          ))}
+          {extraFiles > 0 && (
+            <DialogListItem>{t('timeline.more', { count: extraFiles })}</DialogListItem>
+          )}
+        </DialogList>
+      )}
+      <div>
         <Label htmlFor={messageId}>{t('dialog.dirtyConflict.messageLabel')}</Label>
         <Input
           id={messageId}
@@ -538,49 +574,38 @@ function DirtyConflictForm({
             }
           }}
         />
-        {showUntrackedOption && (
-          <label
-            htmlFor={untrackedId}
-            className="mt-3 flex cursor-pointer items-center gap-2 text-control text-secondary select-none"
-          >
-            <Checkbox
-              id={untrackedId}
-              checked={includeUntracked}
-              disabled={busy !== null}
-              onCheckedChange={(checked) => setIncludeUntracked(checked === true)}
-            />
-            <span>
-              {changes.untracked > 0
-                ? t('pane.stash.includeUntrackedCount', { count: changes.untracked })
-                : t('pane.stash.includeUntracked')}
-            </span>
-          </label>
-        )}
-        {stashedOnce && error !== null && (
-          <p className="mt-2.5 text-small leading-normal text-secondary">
-            {t('dialog.dirtyConflict.alreadyStashed')}
-          </p>
-        )}
-        {error !== null && <FailureText log={error} />}
-      </Body>
-      <Foot
-        note={
-          <Button
-            type="button"
-            variant="quiet"
-            size="xs"
-            disabled={busy !== null}
-            onClick={() => openGitDialog(projectPath, { kind: 'log' })}
-            className="px-1.5 text-tertiary hover:text-primary"
-          >
-            {t('failure.showLog')}
-          </Button>
-        }
-      >
-        <DialogClose render={<Button variant="outline" size="compact" disabled={busy !== null} />}>
+      </div>
+      {showUntrackedOption && (
+        <DialogOption
+          checked={includeUntracked}
+          disabled={busy !== null}
+          onCheckedChange={setIncludeUntracked}
+          label={
+            untracked.exactCount !== null && untracked.exactCount > 0
+              ? t('pane.stash.includeUntrackedCount', { count: untracked.exactCount })
+              : t('pane.stash.includeUntracked')
+          }
+        />
+      )}
+      {stashedOnce && error !== null && (
+        <DialogNote tone="info">{t('dialog.dirtyConflict.alreadyStashed')}</DialogNote>
+      )}
+      {error !== null && <FailureText log={error} />}
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          size="md"
+          className="sm:mr-auto"
+          disabled={busy !== null}
+          onClick={() => openGitDialog(projectPath, { kind: 'log' })}
+        >
+          {t('failure.showLog')}
+        </Button>
+        <DialogClose render={<Button variant="outline" size="md" disabled={busy !== null} />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" size="compact" disabled={busy !== null} data-stash-and-continue="">
+        <Button type="submit" size="md" disabled={busy !== null} data-stash-and-continue="">
           {busy !== null ? (
             <Spinner data-icon="inline-start" />
           ) : (
@@ -588,7 +613,7 @@ function DirtyConflictForm({
           )}
           {actionLabel}
         </Button>
-      </Foot>
+      </DialogFooter>
     </form>
   )
 }
@@ -684,19 +709,23 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
 
   return (
     <form className="contents" onSubmit={submit}>
-      <Head>{t('dialog.publishBranch.title', { branch })}</Head>
-      <Body>
-        <p className="text-control leading-normal text-secondary">
+      <DialogHeader>
+        <DialogTitle className="truncate">
+          {t('dialog.publishBranch.title', { branch })}
+        </DialogTitle>
+        <DialogDescription>
           <Trans
             t={t}
             i18nKey="dialog.publishBranch.description"
             values={{ remote: remote ?? 'origin' }}
             components={{ remote: <span className="font-mono text-command text-primary" /> }}
           />
-        </p>
+        </DialogDescription>
+      </DialogHeader>
+      <div>
         <Label htmlFor="publish-remote">{t('dialog.publishBranch.remote')}</Label>
         {loadError ? (
-          <p className="text-small text-danger">{loadError.split('\n')[0]}</p>
+          <DialogNote tone="danger">{loadError.split('\n')[0]}</DialogNote>
         ) : (
           <Select
             value={remote}
@@ -721,7 +750,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
             <SelectContent>
               <SelectGroup>
                 {(remotes ?? []).map((r) => (
-                  <SelectItem key={r.name} value={r.name}>
+                  <SelectItem key={r.name} value={r.name} title={`${r.name} · ${remoteWhere(r)}`}>
                     <RemoteLabel remote={r} />
                   </SelectItem>
                 ))}
@@ -729,57 +758,56 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
             </SelectContent>
           </Select>
         )}
-        {tagsLoading && (
-          <p className="mt-2.5 inline-flex items-center gap-1.5 text-caption text-tertiary">
-            <Spinner className="size-3" />
-            {t('dialog.pushTags.checking')}
-          </p>
-        )}
-        {hasTags && (
-          <div className="mt-3">
-            <PushTagsSection tags={tags} />
-          </div>
-        )}
-        {error !== null &&
-          (errorKind === 'atomicUnsupported' ? (
-            <p
-              role="alert"
-              className="mt-3 text-small leading-normal text-danger [overflow-wrap:anywhere]"
-              title={error}
-            >
+      </div>
+      {tagsLoading && (
+        <p className="inline-flex items-center gap-1.5 text-caption text-tertiary">
+          <Spinner className="size-3" />
+          {t('dialog.pushTags.checking')}
+        </p>
+      )}
+      {hasTags && (
+        <DialogNote tone="info">
+          {t('dialog.pushTags.publishNote', { count: tags.length })}
+        </DialogNote>
+      )}
+      {error !== null &&
+        (errorKind === 'atomicUnsupported' ? (
+          <DialogNote tone="danger" className="[overflow-wrap:anywhere]">
+            <span title={error}>
               {t('failure.atomicUnsupported', { operation: t('failure.operation.publish') })}
-            </p>
-          ) : (
-            <FailureText log={error} />
-          ))}
-      </Body>
-      <Foot>
-        <DialogClose render={<Button variant="outline" size="compact" />}>
+            </span>
+          </DialogNote>
+        ) : (
+          <FailureText log={error} />
+        ))}
+      <DialogFooter>
+        {hasTags && (
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            className="sm:mr-auto"
+            disabled={!remote || busy !== null}
+            onClick={() => void submitMode(false)}
+          >
+            {busy === 'branch' && <Spinner data-icon="inline-start" />}
+            {t('dialog.pushTags.publishBranchOnly')}
+          </Button>
+        )}
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
         {hasTags ? (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="compact"
-              disabled={!remote || busy !== null}
-              onClick={() => void submitMode(false)}
-            >
-              {busy === 'branch' && <Spinner data-icon="inline-start" />}
-              {t('dialog.pushTags.publishBranchOnly')}
-            </Button>
-            <Button type="submit" size="compact" disabled={!remote || busy !== null}>
-              {busy === 'tags' ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <Glyph icon={Upload04Icon} data-icon="inline-start" />
-              )}
-              {t('dialog.pushTags.publishWithTags')}
-            </Button>
-          </>
+          <Button type="submit" size="md" disabled={!remote || busy !== null}>
+            {busy === 'tags' ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <Glyph icon={Upload04Icon} data-icon="inline-start" />
+            )}
+            {t('dialog.pushTags.publishWithTags')}
+          </Button>
         ) : (
-          <Button type="submit" size="compact" disabled={!remote || busy !== null || tagsLoading}>
+          <Button type="submit" size="md" disabled={!remote || busy !== null || tagsLoading}>
             {busy !== null ? (
               <Spinner data-icon="inline-start" />
             ) : (
@@ -788,7 +816,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
             {t('dialog.publishBranch.action')}
           </Button>
         )}
-      </Foot>
+      </DialogFooter>
     </form>
   )
 }
@@ -826,13 +854,15 @@ function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => 
 
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
-      <Head>{t('dialog.newBranch.title')}</Head>
-      <Body>
-        <p className="text-control leading-normal text-secondary">
+      <DialogHeader>
+        <DialogTitle className="truncate">{t('dialog.newBranch.title')}</DialogTitle>
+        <DialogDescription>
           {status.head.detached
             ? t('dialog.newBranch.fromCommit', { commit: status.head.oid?.slice(0, 7) ?? 'HEAD' })
             : t('dialog.newBranch.from', { branch: status.head.branch ?? 'HEAD' })}
-        </p>
+        </DialogDescription>
+      </DialogHeader>
+      <div>
         <Label htmlFor="new-branch">{t('dialog.newBranch.name')}</Label>
         <Input
           id="new-branch"
@@ -843,20 +873,20 @@ function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => 
           className="h-8.5 text-control"
           onChange={(event) => setName(event.target.value)}
         />
-        {typed !== '' && !valid && (
-          <p className="mt-1.5 text-small text-danger">{t('dialog.newBranch.invalid')}</p>
-        )}
-        {error !== null && <FailureText log={error} />}
-      </Body>
-      <Foot>
-        <DialogClose render={<Button variant="outline" size="compact" />}>
+      </div>
+      {typed !== '' && !valid && (
+        <DialogNote tone="danger">{t('dialog.newBranch.invalid')}</DialogNote>
+      )}
+      {error !== null && <FailureText log={error} />}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" size="compact" disabled={!valid || busy}>
+        <Button type="submit" size="md" disabled={!valid || busy}>
           {busy && <Spinner data-icon="inline-start" />}
           {t('dialog.newBranch.action')}
         </Button>
-      </Foot>
+      </DialogFooter>
     </form>
   )
 }
@@ -1008,10 +1038,10 @@ function PublishRepoForm({ status, onClose }: { status: GitStatus; onClose: () =
         </p>
       )}
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" disabled={!valid || busy}>
+        <Button type="submit" size="md" disabled={!valid || busy}>
           {busy && <Spinner data-icon="inline-start" />}
           {t('dialog.publish.action')}
         </Button>
@@ -1042,7 +1072,7 @@ function LogView({ projectPath }: { projectPath: string }) {
   const [copied, setCopied] = useState(false)
   const log = failed?.log ?? ''
   const copy = (): void => {
-    void navigator.clipboard.writeText(log).then(() => {
+    void copyOrTell(log, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })
@@ -1062,11 +1092,10 @@ function LogView({ projectPath }: { projectPath: string }) {
         {log || t('dialog.log.empty')}
       </pre>
       <DialogFooter>
-        <Button variant="outline" disabled={!log} onClick={copy}>
+        <Button variant="outline" size="md" disabled={!log} onClick={copy}>
           {copied && <Glyph icon={Tick02Icon} data-icon="inline-start" />}
           {copied ? t('common:actions.copied') : t('dialog.log.copy')}
         </Button>
-        <DialogClose render={<Button />}>{t('common:actions.close')}</DialogClose>
       </DialogFooter>
     </>
   )

@@ -12,7 +12,12 @@ const OFF_ROWS =
 
 const SIDEBAR_GLIDE: GlideFillOptions = {
   resolve: (target) => {
+    // A row the theme draws has a hover of its own.
+    if (target.closest('[data-kc]')) return null
     const holder = target.closest(HOLDERS)
+    // A row that cannot be picked takes no fill while its section selects.
+    if (holder?.matches('[data-selecting="off"]')) return null
+    if (holder?.querySelector(':scope > [data-kc]')) return null
     if (holder) return holder.querySelector(HELD_ROW) ?? undefined
     const row = target.closest('.ui-as-side__item, .kettu-bot-subchat')
     if (row) return row
@@ -20,20 +25,53 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
     return target.closest(OFF_ROWS) ? null : undefined
   },
   // A tooltip open on a row marks it popup-open too, but leaves the hover fill to the glide.
+  // Sticky folder rows paint an opaque sidebar background above the glide fill, so they keep their own fill.
   ownsFill: (row) =>
     row.matches(
       '[aria-current="page"], [data-multi-selected], [data-popup-open]:not([data-base-ui-tooltip-trigger]), .kettu-row-in-view, :focus-visible',
-    ) || !!row.parentElement?.matches(`:is(${HOLDERS}):is([data-menu], :has(:focus-visible))`),
+    ) ||
+    !!row.parentElement?.matches(
+      `:is(${HOLDERS}):is([data-menu], [data-sticky], :has(:focus-visible))`,
+    ),
+}
+
+/** A window too short for a fixed menu; the same height as in app-shell.tsx and affect.css. */
+export const SHORT_WINDOW = '(max-height: 560px)'
+
+/**
+ * What scrolls around `inside` in the sidebar: an Activity bar view's body, or in the Classic
+ * sidebar the list under the menu, which in a short window scrolls together with the menu.
+ */
+export function sidebarScroller(inside: Element | null): HTMLElement | null {
+  const classic = window.matchMedia(SHORT_WINDOW).matches ? '.ui-as-side__nav' : '.ui-as-side__list'
+  return inside?.closest<HTMLElement>(`.kettu-ab-view__body, ${classic}`) ?? null
+}
+
+let savedSidebarScrollTop = 0
+
+/** Records the sidebar projects scroll position so switching Classic <-> Activity keeps it. */
+export function rememberSidebarScrollTop(scrollTop: number): void {
+  if (Number.isFinite(scrollTop) && scrollTop >= 0) savedSidebarScrollTop = scrollTop
+}
+
+/** Last recorded sidebar projects scroll position for restoring across style switches. */
+export function readRememberedSidebarScrollTop(): number {
+  return savedSidebarScrollTop
 }
 
 /**
- * One hover fill for the whole sidebar, gliding between its rows (the menu's included) as the
- * pointer moves and the list scrolls; `list` is any element inside the sidebar's scroller.
+ * The sidebar's hover fill, gliding between its rows as the pointer moves and the list scrolls;
+ * `list` is any element inside the sidebar's scroller. The Classic menu over the list has a fill of
+ * its own, so the list's is cut off at the list's top edge as its rows are.
  */
 export function useSidebarGlide(list: RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    const scroller = list.current?.closest<HTMLElement>('.ui-as-side__nav')
-    if (!scroller || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
-    return attachGlideFill(scroller, SIDEBAR_GLIDE)
+    const rows = list.current?.closest<HTMLElement>('.kettu-ab-view__body, .ui-as-side__list')
+    if (!rows || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
+    const menu = rows.parentElement?.querySelector<HTMLElement>(
+      ':scope > .ui-as-side__group:first-child',
+    )
+    const detach = [rows, menu].map((el) => el && attachGlideFill(el, SIDEBAR_GLIDE))
+    return () => detach.forEach((stop) => stop?.())
   }, [list])
 }

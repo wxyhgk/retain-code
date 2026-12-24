@@ -12,6 +12,7 @@ import {
 import { compactsAgy } from '../acp/agy-compact'
 import type { PromptBlock } from '../connection'
 import type { HostError } from '../errors'
+import { supportsDshQuery } from '../dsh/commands'
 
 const STRUCTURED_OVERFLOW_CODES = new Set([
   'context_length_exceeded',
@@ -80,7 +81,7 @@ export function supportsCompactCommand(
   ) {
     return true
   }
-  if (harnessOf(agentId) === 'deepseek') return true
+  if (harnessOf(agentId) === 'deepseek') return supportsDshQuery(version)
   return harnessOf(agentId) === 'antigravity' && compactsAgy(version ?? null)
 }
 

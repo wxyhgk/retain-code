@@ -1,30 +1,22 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import {
-  Add01Icon,
-  ArrowRight01Icon,
-  Edit02Icon,
-  QrCodeIcon,
-  UserSwitchIcon,
-} from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowRight01Icon, Edit02Icon, UserSwitchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
-import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
-import { openFleetUpdatesSettings } from './host-sections'
+import { openFleetUpdatesSettings } from '@renderer/stores/host-sections'
 import { useApply } from './use-apply'
 import { AddHostDialog } from './host-add'
 import {
@@ -34,25 +26,16 @@ import {
   hostRelayRouteLabel,
   hostRouteBadge,
   hostRowLine,
-  hostVersionText,
   mainRelayOrigin,
   platformName,
   renameRemoteHost,
 } from './host-text'
 import { LoadColumns } from './host-load'
-import { closeRequest } from './pair-close'
 import { relayLatencyTier } from './relay-latency'
 import { buildHostRelayChain } from './relay-ui-model'
-import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { ControlError, IconAction, Pill, Segmented, SetButton, SettingSwitch } from './controls'
 import { GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
-import {
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-} from './settings-dialog'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -209,123 +192,6 @@ export function InlineHostName({
   )
 }
 
-/**
- * Secondary header action in Settings › Computers: directly opens the local Remote Access
- * add-device QR modal, or guides enabling Remote Access first in a single seamless flow.
- */
-export function ConnectPhoneButton() {
-  const { t } = useTranslation(['settings', 'common'])
-  const [open, setOpen] = useState(false)
-  const [round, setRound] = useState(0)
-  const [enabling, setEnabling] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const confirmRef = useRef<ConfirmHandle>(null)
-  const remoteEnabled = useSettingsStore((s) => s.settings.remote.enabled)
-  const remoteStatus = useRemoteStore((s) => s.status)
-
-  const handleOpen = (): void => {
-    setError(null)
-    setEnabling(false)
-    setRound((n) => n + 1)
-    setOpen(true)
-  }
-
-  const enableRemote = async (): Promise<void> => {
-    setEnabling(true)
-    setError(null)
-    try {
-      await window.kettu.settings.update({ remote: { enabled: true } })
-    } catch (err) {
-      setError(errorMessage(err))
-      setEnabling(false)
-    }
-  }
-
-  const ready = remoteEnabled && remoteStatus?.state === 'on'
-  const failed = remoteEnabled && remoteStatus?.state === 'failed'
-  const starting = (remoteEnabled || enabling) && !ready && !failed
-
-  return (
-    <>
-      <SetButton
-        ref={trigger}
-        variant="secondary"
-        icon={<Icon icon={QrCodeIcon} size={14} />}
-        onClick={handleOpen}
-      >
-        {t('hosts.connectPhone.button')}
-      </SetButton>
-      <HostScopeContext.Provider value={LOCAL_SCOPE}>
-        <Dialog
-          open={open}
-          onOpenChange={(next, details) => {
-            if (next) return setOpen(true)
-            const action = closeRequest(confirmRef.current !== null, details.reason)
-            if (action === 'reject') confirmRef.current?.reject()
-            else if (action === 'close') setOpen(false)
-          }}
-        >
-          {ready ? (
-            <PairFlow
-              key={round}
-              open={open}
-              confirmRef={confirmRef}
-              onNewCode={() => setRound((n) => n + 1)}
-              onDone={() => setOpen(false)}
-            />
-          ) : (
-            <SettingsDialogContent finalFocus={trigger} className="sm:max-w-115">
-              <SettingsDialogHeader title={t('hosts.connectPhone.title')}>
-                {t('hosts.connectPhone.description')}
-              </SettingsDialogHeader>
-              <SettingsDialogBody>
-                {starting && (
-                  <div role="status" className="kettu-sd__waiting">
-                    <TurnDots phase="working" className="size-3.5" />
-                    <span className="kettu-sd__waiting-text">
-                      {t('hosts.connectPhone.starting')}
-                    </span>
-                  </div>
-                )}
-                {failed && <p className="kettu-sd__error">{t('hosts.connectPhone.failed')}</p>}
-                {error && <p className="kettu-sd__error">{error}</p>}
-              </SettingsDialogBody>
-              <SettingsDialogFooter>
-                <DialogClose render={<SetButton size="md" variant="ghost" />}>
-                  {t('common:actions.cancel')}
-                </DialogClose>
-                {failed ? (
-                  <SetButton
-                    size="md"
-                    variant="primary"
-                    onClick={() => {
-                      setOpen(false)
-                      openSettings('remote')
-                    }}
-                  >
-                    {t('hosts.connectPhone.openRemote')}
-                  </SetButton>
-                ) : (
-                  <SetButton
-                    size="md"
-                    variant="primary"
-                    disabled={starting}
-                    icon={starting ? <TurnDots phase="working" className="size-3" /> : undefined}
-                    onClick={() => void enableRemote()}
-                  >
-                    {t('hosts.connectPhone.enableAction')}
-                  </SetButton>
-                )}
-              </SettingsDialogFooter>
-            </SettingsDialogContent>
-          )}
-        </Dialog>
-      </HostScopeContext.Provider>
-    </>
-  )
-}
-
 /** Add computer, at the end of the list's heading. */
 export function AddHostButton() {
   const { t } = useTranslation('settings')
@@ -378,8 +244,16 @@ export function HostRoutePill({ host, showDual = true }: { host: HostStatus; sho
           </span>
         </Pill>
       )}
-      {chainCount === 2 && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
-      {chainCount > 2 && <Pill>{t('hosts.via.multiRelayBadge', { count: chainCount })}</Pill>}
+      {chainCount === 2 && (
+        <Pill>
+          <span>{t('hosts.via.dualRelayBadge')}</span>
+        </Pill>
+      )}
+      {chainCount > 2 && (
+        <Pill>
+          <span>{t('hosts.via.multiRelayBadge', { count: chainCount })}</span>
+        </Pill>
+      )}
     </>
   )
 }
@@ -458,16 +332,19 @@ function HostUpdateLink({ hostId }: { hostId: string | null }) {
 
 /**
  * A host's state at the end of its row: CPU and memory while it is online and reports them,
- * read every 2 s while the list shows, else whether it is online.
+ * read every 2 s while the list shows, else whether it is online, followed by its quiet version
+ * and a light link to Updates when behind or needing action.
  */
 function HostEnd({ host }: { host: HostStatus }) {
   const online = host.connection.state === 'online'
   useLoadWatch(host.id, online)
   const live = useLiveLoad(host.id)
+  const ver = host.version?.trim()
   return (
-    <span className="k-end">
-      <HostUpdateLink hostId={host.id} />
+    <span className="k-end k-host-end">
       {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
+      {ver && <span className="k-muted k-num text-small">{ver}</span>}
+      <HostUpdateLink hostId={host.id} />
     </span>
   )
 }
@@ -505,7 +382,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
     }
   }
   return (
-    <div className="ui-sg-row">
+    <div className="ui-sg-row k-host-row">
       <Thing
         mark={<DeviceTile icon={<HostIcon platform={self.platform} />} />}
         name={
@@ -521,19 +398,17 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
         }
       >
         <ItemLine>
-          {[
-            t('hosts.self.label'),
-            platformName(self.platform),
-            hostVersionText(t, self.version),
-            hostOriginalNameText(t, original),
-          ]
+          {[t('hosts.self.label'), platformName(self.platform), hostOriginalNameText(t, original)]
             .filter((part): part is string => !!part)
             .join(' \u00b7 ')}
         </ItemLine>
       </Thing>
-      <span className="ui-sg-control k-load-self">
-        <HostUpdateLink hostId={null} />
+      <span className="ui-sg-control k-host-end k-load-self">
         {live && <LoadColumns load={live.load} />}
+        {self.version?.trim() && (
+          <span className="k-muted k-num text-small">{self.version.trim()}</span>
+        )}
+        <HostUpdateLink hostId={null} />
       </span>
     </div>
   )
@@ -557,6 +432,7 @@ export function HostRow({ host }: { host: HostStatus }) {
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (
     <ItemRow
+      className="k-host-row"
       item={host.id}
       label={displayName}
       onOpen={() => openSettingsItem('hosts', host.id)}

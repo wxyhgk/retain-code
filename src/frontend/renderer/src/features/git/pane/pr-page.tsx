@@ -20,6 +20,7 @@ import {
   isMergeRequest,
   pullRequestNumberPrefix,
   remoteHostOf,
+  type ChangedFile,
   type CheckRun,
   type GitStatus,
   type GitTools,
@@ -28,18 +29,23 @@ import {
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo, shortDuration } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { ghInvalidTokenOf, useGitStore } from '@renderer/stores/git'
 import { CopyButton } from '../copy-button'
 import { handOffText } from '../hand-off'
-import { readyToMerge, waitingVariant } from '../next-step'
+import { MergeActions, MergeNote } from '../merge-actions'
+import { asksMergeOptions, nextStepOf, readyToMerge, waitingVariant } from '../next-step'
 import { PILL, Segment } from '../pr-part'
 import { PrIcon } from '../pr-icon'
-import { BADGE, prStateText, REVIEW_BADGE, REVIEW_KEY } from '../pr-text'
+import { BADGE, prStateText, REVIEW_BADGE, REVIEW_KEY, waitingWords } from '../pr-text'
 import { LineCounts } from '../rows'
+import { useMergeState } from '../use-merge-state'
 import { CreatePullRequest } from './create-pr-form'
 import { ActionBtn, Note, PAGE_PAD } from './pane-ui'
 
@@ -52,6 +58,8 @@ export function PullRequestPage({
   pr,
   gh,
   glab = null,
+  files,
+  changesError,
   panel,
   onHandOff,
 }: {
@@ -59,11 +67,16 @@ export function PullRequestPage({
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
   glab?: GitTools['gh']['state'] | null
+  /** Every changed file, null while they load. */
+  files: readonly ChangedFile[] | null
+  /** Non-null when the latest load of the changes failed. */
+  changesError: string | null
   panel: string
   onHandOff: (text: string) => void
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
+  const invalidToken = useGitStore((s) => ghInvalidTokenOf(s, hostOfPath(status.projectPath)))
   const remoteHost = remoteHostOf(status.remote)
   if (!remoteHost) {
     return (
@@ -150,6 +163,15 @@ export function PullRequestPage({
     )
   }
   if (gh === 'signed-out') {
+    if (invalidToken) {
+      return (
+        <div className={PAGE_PAD}>
+          <Note icon={Alert02Icon} tone="warn">
+            {t('prPart.invalidToken', { variable: invalidToken })}
+          </Note>
+        </div>
+      )
+    }
     return (
       <div className={PAGE_PAD}>
         <Note
@@ -162,7 +184,9 @@ export function PullRequestPage({
       </div>
     )
   }
-  return <CreatePullRequest status={status} panel={panel} />
+  return (
+    <CreatePullRequest status={status} files={files} changesError={changesError} panel={panel} />
+  )
 }
 
 function Loading() {
@@ -243,7 +267,7 @@ function PullRequestView({
   const showMergeCard = !(
     mr &&
     pr.state === 'open' &&
-    pr.mergeable === 'unknown' &&
+    (pr.mergeable === 'unknown' || (pr.mergeable === 'clean' && pr.checks.unknown === true)) &&
     pr.checks.state === 'none' &&
     pr.review === null
   )
@@ -295,7 +319,7 @@ function PullRequestView({
       </header>
       {!done && <ChecksCard pr={pr} onFix={fix} />}
       {!done && <ReviewCard pr={pr} />}
-      {showMergeCard && <MergeCard pr={pr} />}
+      {showMergeCard && <MergeCard status={status} pr={pr} />}
       <div className="flex gap-1.5">
         <a
           {...sessionLinkProps(pr.url, sessionId)}
@@ -322,17 +346,14 @@ function CopyLink({ url }: { url: string }) {
   }, [])
 
   const copy = (): void => {
-    void navigator.clipboard.writeText(url).then(
-      () => {
-        setCopied(true)
-        if (timer.current !== null) clearTimeout(timer.current)
-        timer.current = setTimeout(() => {
-          setCopied(false)
-          timer.current = null
-        }, 1500)
-      },
-      () => {},
-    )
+    void copyOrTell(url, () => {
+      setCopied(true)
+      if (timer.current !== null) clearTimeout(timer.current)
+      timer.current = setTimeout(() => {
+        setCopied(false)
+        timer.current = null
+      }, 1500)
+    })
   }
 
   return (
@@ -470,9 +491,12 @@ function ReviewCard({ pr }: { pr: PullRequest }) {
   )
 }
 
-function MergeCard({ pr }: { pr: PullRequest }) {
+function MergeCard({ status, pr }: { status: GitStatus; pr: PullRequest }) {
   const { t } = useTranslation('git')
   const now = useNow()
+  const merge = useMergeState(status.projectPath, pr, asksMergeOptions(pr))
+  // Work not pushed yet comes before the merge, as in the branch popover.
+  const offered = nextStepOf(status, pr, null, merge.blocker).kind === 'merge'
   const mr = isMergeRequest(pr)
   if (pr.state === 'merged') {
     return (
@@ -500,7 +524,7 @@ function MergeCard({ pr }: { pr: PullRequest }) {
       </Card>
     )
   }
-  if (readyToMerge(pr)) {
+  if (readyToMerge(pr, merge.blocker)) {
     return (
       <Card
         icon={GitMergeIcon}
@@ -509,18 +533,31 @@ function MergeCard({ pr }: { pr: PullRequest }) {
         pill={<span className={cn(PILL, BADGE.open)}>{t('pane.pr.mergeReady')}</span>}
       >
         <p className="text-small text-tertiary">{t('next.merge.clean', { base: pr.base })}</p>
+        <MergeNote state={merge} className="mt-1" />
+        {offered && <MergeActions projectPath={status.projectPath} pr={pr} state={merge} />}
       </Card>
     )
   }
-  const variant = waitingVariant(pr)
+  const variant = waitingVariant(pr, merge.blocker)
+  const { title, note } = waitingWords(pr, variant)
   return (
     <Card
       icon={GitMergeIcon}
       tone="warn"
-      title={t(`next.waiting.${variant}.title`, { base: pr.base, number: pr.number })}
-      pill={<span className={cn(PILL, REVIEW_BADGE.review_required)}>{t('pane.pr.blocked')}</span>}
+      title={title}
+      pill={
+        <span className={cn(PILL, REVIEW_BADGE.review_required)}>
+          {variant === 'queue' || variant === 'queued'
+            ? t(`journey.note.${variant}`)
+            : t('pane.pr.blocked')}
+        </span>
+      }
     >
-      <p className="text-small text-tertiary">{t(`next.waiting.${variant}.note`)}</p>
+      {merge.blocker || merge.problem ? (
+        <MergeNote state={merge} />
+      ) : (
+        <p className="text-small text-tertiary">{note}</p>
+      )}
     </Card>
   )
 }

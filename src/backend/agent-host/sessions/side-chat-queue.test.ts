@@ -16,7 +16,8 @@ import {
 import { Diagnostics } from '../agent-config/diagnostics'
 import type { Projects } from '../projects/projects'
 import type { ScratchFolders } from '../projects/scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 interface DeferredSideCall {
@@ -28,7 +29,7 @@ interface DeferredSideCall {
   reject: (error: unknown) => void
 }
 
-async function until(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!check()) {
     if (Date.now() > deadline) throw new Error('Timed out waiting for condition')

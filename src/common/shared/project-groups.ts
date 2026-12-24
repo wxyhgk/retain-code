@@ -124,13 +124,58 @@ export function projectGroupCollapseKey(hostId: string | null, groupId: string):
   return hostId === null ? `project-group:${groupId}` : `project-group:${hostId}:${groupId}`
 }
 
-export interface ProjectGroupSectionData<T> {
-  group: ProjectGroup
+export type ProjectGroupEmptyHintKey =
+  'projectGroup.emptyHint' | 'projectGroup.emptyHintNoDrag' | 'projectGroup.empty'
+
+export interface ProjectGroupEmptyState {
+  /** Value for `data-pg-empty-id`, omitted when project dragging is disabled or the host is away. */
+  dropTargetId: string | undefined
+  /** Value for `data-drop`, omitted when project dragging is disabled, away, or not targeted. */
+  dropState: 'into' | undefined
+  /** Sidebar locale key describing the empty project group state. */
+  hintKey: ProjectGroupEmptyHintKey
+}
+
+/**
+ * Resolves drop-target attributes and localized empty-state copy for an expanded project group
+ * with no projects. Only exposes `data-pg-empty-id` / `data-drop` and the drag-and-drop prompt
+ * when project dragging is enabled on an online host; otherwise omits drop attributes and points
+ * users to non-drag actions (or a plain empty label while the host is away).
+ */
+export function resolveProjectGroupEmptyState(params: {
+  groupId: string
+  canDragProjects: boolean
+  isDropInto: boolean
+  away?: boolean
+}): ProjectGroupEmptyState {
+  if (params.away) {
+    return {
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.empty',
+    }
+  }
+  if (!params.canDragProjects) {
+    return {
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.emptyHintNoDrag',
+    }
+  }
+  return {
+    dropTargetId: params.groupId,
+    dropState: params.isDropInto ? 'into' : undefined,
+    hintKey: 'projectGroup.emptyHint',
+  }
+}
+
+export interface ProjectGroupSectionData<T, G = ProjectGroup> {
+  group: G
   projects: T[]
 }
 
-export interface PartitionedProjects<T> {
-  grouped: ProjectGroupSectionData<T>[]
+export interface PartitionedProjects<T, G = ProjectGroup> {
+  grouped: ProjectGroupSectionData<T, G>[]
   ungrouped: T[]
 }
 
@@ -139,10 +184,10 @@ export interface PartitionedProjects<T> {
  * ungrouped projects. Projects whose `groupId` does not match any existing group fall back cleanly
  * to `ungrouped` so no project is ever hidden or lost.
  */
-export function partitionProjectsByGroup<T extends { path: string; groupId?: string | null }>(
-  projects: readonly T[],
-  groups: readonly ProjectGroup[],
-): PartitionedProjects<T> {
+export function partitionProjectsByGroup<
+  T extends { path: string; groupId?: string | null },
+  G extends ProjectGroup = ProjectGroup,
+>(projects: readonly T[], groups: readonly G[]): PartitionedProjects<T, G> {
   if (groups.length === 0) {
     return { grouped: [], ungrouped: [...projects] }
   }

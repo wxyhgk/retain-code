@@ -37,6 +37,7 @@ import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle } from '@renderer/stores/sessions'
@@ -58,7 +59,9 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
-  const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
+  const request = useBotWorkRequest(summary)
+  // Here before a button needs to know whether that chat is still open.
+  useBotChatOfSession(knownBot, request?.source.sessionId)
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
@@ -80,6 +83,11 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
   const running = isWorkingSessionStatus(summary.status)
   const awaitingPermission = summary.status === 'awaiting_permission'
+  // A webhook's work asks here, in its own session, so no chat has the card to go to.
+  const asksInChat =
+    awaitingPermission &&
+    botId !== null &&
+    (request?.source.kind !== 'webhook' || request.escalatedSessionId !== null)
   const projectName = summary.scratch ? null : basename(summary.projectPath)
   const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
 
@@ -122,7 +130,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
 
     const avatarWidth = outerWidth('avatar')
     const attnWidth = awaitingPermission ? outerWidth('attn') : 0
-    const approvalWidth = awaitingPermission && botId ? outerWidth('approval') : 0
+    const approvalWidth = asksInChat ? outerWidth('approval') : 0
     const stopWidth = running ? outerWidth('stop') : 0
     const fullBadgeWidth = fullLevelLabel ? outerWidth('badge-full') : 0
     const shortBadgeWidth = levelName ? outerWidth('badge-short') : 0
@@ -137,7 +145,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       leadingWidth: avatarWidth + attnWidth,
       leadingCount: 1 + (awaitingPermission ? 1 : 0),
       primaryActionsWidth: approvalWidth + stopWidth,
-      primaryActionsCount: (awaitingPermission && botId ? 1 : 0) + (running ? 1 : 0),
+      primaryActionsCount: (asksInChat ? 1 : 0) + (running ? 1 : 0),
       fullBadgeWidth,
       shortBadgeWidth,
       secondaryActionsWidth: showInProjectWidth + tellBotWidth + copyWidth,
@@ -145,7 +153,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       moreButtonWidth,
     })
     setMode((prev) => (prev === next ? prev : next))
-  }, [awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
+  }, [asksInChat, awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
 
   useLayoutEffect(() => {
     measure()
@@ -208,9 +216,8 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     const targetSessionId =
       latestRequest?.escalatedSessionId ??
       (knownBot
-        ? latestRequest
-          ? botRequestChatSession(knownBot, latestRequest)
-          : knownBot.mainSessionId
+        ? ((latestRequest ? botRequestChatSession(knownBot, latestRequest) : null) ??
+          knownBot.mainSessionId)
         : null)
     const entryId = latestRequest?.escalatedEntryId ?? null
     if (targetSessionId && latestRequest && !entryId) {
@@ -224,9 +231,8 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     // The chat that handed this work out hears about it; the main chat when that one is gone.
     const latestRequest = findBotWorkRequest(useBotsStore.getState().requestsById, summary)
     const chatSessionId = knownBot
-      ? latestRequest
-        ? botRequestChatSession(knownBot, latestRequest)
-        : knownBot.mainSessionId
+      ? ((latestRequest ? botRequestChatSession(knownBot, latestRequest) : null) ??
+        knownBot.mainSessionId)
       : null
     const draftKey = chatSessionId ?? botDraftId(botId)
     const title = sessionTitle(summary)
@@ -273,7 +279,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               {levelName}
             </span>
           )}
-          {awaitingPermission && botId && (
+          {asksInChat && (
             <span
               data-measure="approval"
               className={buttonVariants({ variant: 'default', size: 'dialog' })}
@@ -365,7 +371,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             >
               {compactBadge ? levelName : fullLevelLabel}
             </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-xs">
+            <TooltipContent side="top" className="max-w-[calc(20rem*var(--ui-scale))]">
               {compactBadge ? (
                 <div className="flex flex-col gap-0.5">
                   <div className="font-medium">{fullLevelLabel}</div>
@@ -377,7 +383,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             </TooltipContent>
           </Tooltip>
         )}
-        {awaitingPermission && botId && (
+        {asksInChat && (
           <Button variant="default" size="dialog" onClick={reviewApproval}>
             {t('work.goToApproval')}
           </Button>

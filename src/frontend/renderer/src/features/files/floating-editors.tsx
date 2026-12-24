@@ -1,13 +1,7 @@
 import { Cancel01Icon, MinusSignIcon, SquareArrowDownLeftIcon } from '@hugeicons/core-free-icons'
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type PointerEvent,
-  type ReactNode,
-} from 'react'
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -29,7 +23,7 @@ import { Lines } from './file-preview'
 import { FileTypeIcon } from './file-type-icon'
 import { nameOf } from './paths'
 
-const FileEditorFrame = lazy(() => import('./editors/file-editor-frame'))
+const FileEditorFrame = lazyPart(() => import('./editors/file-editor-frame'))
 
 // Over the workbench and under menus and dialogs, which sit at z-50.
 const WINDOW_LAYER = 40
@@ -278,7 +272,7 @@ function FloatingBody({ item }: { item: FloatingEditor }) {
   }, [missing, item.id])
   if (!file.content || !editor) return <Lines />
   return (
-    <Suspense fallback={<Lines />}>
+    <PartBoundary fallback={<Lines />}>
       <FileEditorFrame
         key={`${editor.key}\0${editor.revision}`}
         projectPath={item.projectPath}
@@ -291,7 +285,7 @@ function FloatingBody({ item }: { item: FloatingEditor }) {
           closeFloating(item.id)
         }}
       />
-    </Suspense>
+    </PartBoundary>
   )
 }
 

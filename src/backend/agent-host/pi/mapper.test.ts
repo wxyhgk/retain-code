@@ -735,6 +735,38 @@ describe('the usage', () => {
   })
 })
 
+describe('output speed', () => {
+  /** Each unknown event moves the clock 10 ms. */
+  const wait = (ms: number) => Array.from({ length: ms / 10 }, () => ({ type: 'tick' }))
+  const speedOf = (before: unknown[], reasoning?: number) => {
+    const message = { role: 'assistant', timestamp: 5, content: [], stopReason: 'stop' }
+    const usage = { input: 10, output: 500, cacheRead: 0, cacheWrite: 0, reasoning }
+    const update = { type: 'text_delta', contentIndex: 1, delta: 'Hi' }
+    const { thread } = run([
+      { type: 'turn_start' },
+      ...wait(1_000),
+      { type: 'message_start', message },
+      ...before,
+      ...wait(1_000),
+      { type: 'message_update', assistantMessageEvent: update },
+      ...wait(1_000),
+      { type: 'message_end', message: { ...message, usage: { ...usage, totalTokens: 510 } } },
+    ])
+    return thread.session.speed!.last
+  }
+
+  it('counts thinking after the first output only once its block started', () => {
+    const update = { type: 'thinking_start', contentIndex: 0 }
+    const started = speedOf([{ type: 'message_update', assistantMessageEvent: update }], 300)
+    expect(started).toMatchObject({ firstTokenMs: 1_020, streamedTokens: 500 })
+    // Counted but never shown: it came before the text.
+    const hidden = speedOf([], 300)
+    expect(hidden).toMatchObject({ firstTokenMs: 2_020, streamedTokens: 200 })
+    // Not counted either, so whether there was any is unknown.
+    expect(speedOf([]).streamedTokens).toBeUndefined()
+  })
+})
+
 describe('a replay of stored entries', () => {
   const branch = activeBranch(stored.entries as PiEntry[], stored.leafId)
   const { entries, effects, thread } = run(branch, { replaying: true })
@@ -1441,5 +1473,53 @@ describe('pi-subagents tool semantics and subagent-notify custom messages (#5556
       userCtx,
     )
     expect(clearedOut?.effects).toEqual([{ kind: 'title', title: null }])
+  })
+})
+
+describe('reports of background work (#10219)', () => {
+  const report =
+    '<background-task-notification><status>killed</status></background-task-notification>'
+  const reply = (id: string, stopReason: string) => ({
+    role: 'assistant',
+    timestamp: Number(id),
+    content: [{ type: 'text', text: `Reply ${id}` }],
+    stopReason,
+  })
+  const resumed = (effects: readonly MapperEffect[]) =>
+    effects.filter((effect) => effect.kind === 'roundResumed')
+
+  it('opens a round, live and in history, without showing its own text', () => {
+    const messages = [
+      reply('1', 'stop'),
+      { role: 'custom', customType: 'bg', content: report, display: true },
+      { role: 'user', content: [{ type: 'text', text: report }] },
+      reply('2', 'stop'),
+    ]
+    const live = run(messages.map((message) => ({ type: 'message_end', message })))
+    const history = run(
+      messages.map((message, i) => ({ type: 'message', id: `p${i}`, parentId: null, message })),
+      { replaying: true },
+    )
+    for (const { entries, effects } of [live, history]) {
+      expect(rows(entries)).toEqual([
+        ['agent', 'Reply 1'],
+        ['agent', 'Reply 2'],
+      ])
+      expect(resumed(effects)).toEqual([
+        { kind: 'roundResumed', background: true },
+        { kind: 'roundResumed', background: true },
+      ])
+    }
+  })
+
+  it('takes another message as a new round only after a reply', () => {
+    const note = { role: 'custom', customType: 'note', content: 'Go on', display: false }
+    const of = (stopReason: string) =>
+      resumed(
+        run([reply('1', stopReason), note].map((message) => ({ type: 'message_end', message })))
+          .effects,
+      )
+    expect(of('stop')).toEqual([{ kind: 'roundResumed', background: false }])
+    expect(of('toolUse')).toEqual([])
   })
 })

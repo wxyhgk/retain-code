@@ -7,25 +7,11 @@ import type { AgentRun, ExitInfo, SpawnedAgent } from '../system/agent-process'
 import { HostedRun, type HostedRunHooks } from '../lifecycle/hosted-run'
 import { QUIT_REASON, type ToolOptions } from '../system/process-tree'
 import type { AgentManagerDeps } from './deps'
-import { describeExit } from './launch'
-import type { Slot } from './slot'
+import { type Slot, describeExit, exitText } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-
-// A stop waits this long at most for a hidden session's removal, well under the 6 s main gives
-// the host to stop on quit; removing takes milliseconds unless the agent hangs.
-const REMOVAL_WAIT_MS = 1_000
-
-/** Waits for `promise`, which never rejects, for at most `ms`. */
-function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | null = null
-  return Promise.race([
-    promise,
-    new Promise<void>((resolve) => (timer = setTimeout(resolve, ms))),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
-}
+import { settledWithin, REMOVAL_WAIT_MS } from './timings'
+import { t } from '../i18n'
 
 export class AgentProcesses {
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
@@ -36,14 +22,7 @@ export class AgentProcesses {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      | 'antigravity'
-      | 'autoUpdates'
-      | 'externalConfig'
-      | 'launch'
-      | 'limits'
-      | 'status'
-      | 'updateChecks'
-      | 'versions'
+      'configWatch' | 'installs' | 'launch' | 'status' | 'usageLimits'
     >,
   ) {}
 
@@ -118,6 +97,8 @@ export class AgentProcesses {
     slot.idleTimer = slot.progressTimer = null
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    slot.launchAbort?.abort()
+    if (slot.stopping) await slot.stopping
     if (slot.starting && !(this.core.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -165,9 +146,13 @@ export class AgentProcesses {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
-    this.parts.externalConfig.clearOpenCodeRuntimeState(slot)
-    this.parts.externalConfig.clearCodexRuntimeState(slot)
-    this.parts.externalConfig.clearClaudeRuntimeState(slot)
+    slot.terminatingLaunched = null
+    slot.livenessCheck = null
+    const unresponsiveReason = slot.unresponsiveReason
+    slot.unresponsiveReason = null
+    this.parts.configWatch.clearOpenCodeRuntimeState(slot)
+    this.parts.configWatch.clearCodexRuntimeState(slot)
+    this.parts.configWatch.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
     slot.optionsRefreshPending = false
@@ -177,6 +162,21 @@ export class AgentProcesses {
     void this.reapTree(slot, launched)
     // A start that failed reports itself.
     if (slot.starting) return
+    if (!slot.intentionalStop) {
+      const exitInfo: ExitInfo =
+        unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
+      slot.lastExit = { at: Date.now(), info: exitInfo }
+      this.core.hooks.agentExited(slot.id, exitInfo)
+      if (this.parts.launch.recordFailure(slot)) {
+        slot.state = 'failed'
+        slot.detail = t('agent.stoppedTooOften', {
+          detail: t('agent.exited', { exit: exitText(slot.name, exitInfo) }),
+          count: this.core.timings.maxFailures,
+        })
+        this.parts.status.emit(slot)
+        return
+      }
+    }
     slot.state = slot.h.detection?.state ?? 'available'
     slot.detail = null
     this.parts.status.emit(slot)
@@ -187,7 +187,7 @@ export class AgentProcesses {
     return { quitting: this.core.stopped }
   }
 
-  private noteTree(launched: AgentRun): Promise<void> {
+  noteTree(launched: AgentRun): Promise<void> {
     const { trees } = this.deps
     if (!trees || launched.pid === null || launched.hasExited) return Promise.resolve()
     return trees.note({ pid: launched.pid, startedAt: launched.startedAt }, this.tools())
@@ -198,6 +198,7 @@ export class AgentProcesses {
     const { trees } = this.deps
     if (!trees || launched.pid === null) return Promise.resolve()
     const root = { pid: launched.pid, startedAt: launched.startedAt }
+    if (slot.def.plugin) this.parts.installs.pluginTrees?.forget(slot.id, String(root.pid))
     return trees.reap(root, slot.name, this.tools())
   }
 
@@ -209,7 +210,12 @@ export class AgentProcesses {
     const slots = [...this.core.slots.values()]
     const stops = Promise.all([
       ...others,
-      ...slots.map((slot) => this.stop(slot.id)),
+      ...slots.map((slot) =>
+        this.stop(slot.id).then(() =>
+          this.parts.installs.pluginTrees?.stopped(slot.id, { quitting: true }),
+        ),
+      ),
+      ...slots.map((slot) => this.parts.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined

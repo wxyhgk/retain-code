@@ -18,22 +18,18 @@ import {
   browserTarget,
   DeviceBrowserCalls,
   type BrowserTarget,
+  type BrowserRoute,
+  shouldBindBrowserRoute,
+  SessionBrowserRoutes,
+  routeOfTarget,
 } from '../browser/device-browser'
 import { HostError } from '../errors'
-import type { RequestContext } from '../rpc'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
-import type { BrowserRoute } from '../browser/device-browser'
-import { shouldBindBrowserRoute, SessionBrowserRoutes } from '../browser/device-browser'
-
-/** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
-function browserApp(ctx: RequestContext): void {
-  if (!ctx.device?.browser) {
-    throw new HostError('forbidden', 'Only a paired desktop app answers browser calls')
-  }
-}
+import { fromDevice, browserApp } from './helpers'
+import { watchSyncedChanges } from '../sync-changes'
+import { pluginOfCaller } from '@shared/plugin-caller'
 
 export class HostBrowser {
   /** Browser calls awaiting main's answer, by the id the call was given. */
@@ -47,16 +43,16 @@ export class HostBrowser {
   /** Each session's open browser tabs reported by main or paired desktop apps. */
   private readonly _browserTabs = new SessionBrowserTabs()
   /** The site each session's page last showed, from its calls' answers, which an asked step names. */
-  private readonly browserSites = new Map<string, string>()
+  readonly browserSites = new Map<string, string>()
   /** In-flight `browser_ask_user` calls per page session, to detect idle-gap answers. */
-  private readonly browserAsksInFlight = new Map<string, number>()
+  readonly browserAsksInFlight = new Map<string, number>()
   /** Pages whose ask was answered while no `browser_ask_user` waited, awaiting next ask or move-on. */
-  private readonly browserAskAnsweredPending = new Set<string>()
+  readonly browserAskAnsweredPending = new Set<string>()
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'service'>,
+    private readonly parts: Pick<HostParts, 'remote' | 'service'>,
   ) {}
 
   get deviceBrowser(): DeviceBrowserCalls {
@@ -77,6 +73,9 @@ export class HostBrowser {
       send: (portId, event) => this.core.hub.send([portId], event),
       servicePort: () => this.parts.service.artifactService.listeningPort,
     })
+    this.parts.remote.syncedChanges = watchSyncedChanges(() =>
+      this.options.send({ type: 'host:sync-local-changed' }),
+    )
   }
 
   /**
@@ -93,8 +92,8 @@ export class HostBrowser {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
-    const routeForCall = this.routeForBrowserTarget(target)
-    const left = this._browserTurns.used(caller, page, target)
+    const routeForCall = routeOfTarget(target, this.core.hub, this.options.hasMainBrowser === true)
+    const left = this.browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
     const consumingAnswered = asking && this.browserAskAnsweredPending.delete(page)
@@ -112,7 +111,7 @@ export class HostBrowser {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      !isExternalStarter(page) && this.core.sessions.isSessionFullAccess(page)
+      !isExternalStarter(page) && this.core.sessions.surfaceAccessOf(page).fullAccess
         ? false
         : this.core.settings.strictPermissions === true ||
           isExternalStarter(page) ||
@@ -125,7 +124,7 @@ export class HostBrowser {
     try {
       answer =
         target.kind === 'device'
-          ? await this._deviceBrowser.call(target.portId, enrichedRequest)
+          ? await this.deviceBrowser.call(target.portId, enrichedRequest)
           : await this.mainBrowserCall(enrichedRequest)
     } finally {
       if (asking) {
@@ -134,7 +133,7 @@ export class HostBrowser {
         else this.browserAsksInFlight.set(page, leftAsks)
       }
     }
-    if (routeForCall && shouldBindBrowserRoute(answer)) {
+    if (routeForCall && shouldBindBrowserRoute(answer, request.tool)) {
       this.browserRoutes.bind(page, routeForCall)
     }
     if ('result' in answer) {
@@ -246,7 +245,7 @@ export class HostBrowser {
     }
   }
 
-  private resolveBrowserTarget(sessionId: string): BrowserTarget {
+  resolveBrowserTarget(sessionId: string): BrowserTarget {
     const page = this.core.sessions.browserSession(sessionId) ?? sessionId
     return browserTarget(
       this.core.sessions.browserSender(page),
@@ -254,17 +253,6 @@ export class HostBrowser {
       this.options.hasMainBrowser === true,
       this.browserRoutes.get(page),
     )
-  }
-
-  private routeForBrowserTarget(
-    target: Exclude<BrowserTarget, { kind: 'gone' }>,
-  ): BrowserRoute | null {
-    if (target.kind === 'main') {
-      return this.options.hasMainBrowser === true ? { kind: 'main' } : null
-    }
-    const device = this.core.hub.deviceOf(target.portId)
-    if (!device?.browser) return null
-    return { kind: 'device', deviceId: device.id, portId: target.portId }
   }
 
   private bindBrowserRouteFromSource(page: string, source: string): void {
@@ -291,7 +279,7 @@ export class HostBrowser {
     return null
   }
 
-  private reportBrowserTabs(source: string, sessionId: string, tabs: SessionBrowserTab[]): void {
+  reportBrowserTabs(source: string, sessionId: string, tabs: SessionBrowserTab[]): void {
     const page = this.core.sessions.browserSession(sessionId)
     if (tabs.length > 0 && !page) return
     const targetId = page ?? sessionId
@@ -318,13 +306,11 @@ export class HostBrowser {
   /** `host:browser-origin-ask`: main's page waits for a new origin, which the thread shows. */
   browserOriginAsked(requestId: number, sessionId: string, origin: string): void {
     // 外部 MCP 没有 Kettu 会话线程承载域名审批卡，立即拒绝未预授权的外部站点，避免卡死超时。
-    if (isExternalStarter(sessionId)) {
-      this.options.send({
-        type: 'host:browser-origin-decide',
-        sessionId,
-        requestId,
-        decision: 'deny',
-      })
+    // A plugin has none either, and the user agreed to `browser.control` when they installed it.
+    const plugin = pluginOfCaller(sessionId) !== null
+    if (plugin || isExternalStarter(sessionId)) {
+      const decision = plugin ? 'session' : 'deny'
+      this.options.send({ type: 'host:browser-origin-decide', sessionId, requestId, decision })
       return
     }
     this.core.sessions.browserOriginAsked(sessionId, requestId, origin)
@@ -429,6 +415,16 @@ export class HostBrowser {
             decision,
           })
         }
+      },
+      'browser.bind': ({ sessionId }, ctx) => {
+        browserApp(ctx)
+        const page = this.core.sessions.browserSession(sessionId)
+        if (!page || !ctx.device?.browser) return
+        this.browserRoutes.bind(page, {
+          kind: 'device',
+          deviceId: ctx.device.id,
+          portId: ctx.portId,
+        })
       },
     }
   }

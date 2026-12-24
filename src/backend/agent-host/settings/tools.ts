@@ -1,19 +1,25 @@
 // The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, changes rows for them, and reads a secret's value. Interactive user
-// sessions (outside read-only or plan mode) apply ordinary settings at once and leave a line with
-// Undo in the thread; read-only or plan sessions, delegated/background/external sessions, and
-// high-risk security boundary rows always wait for the user's answer in a card. Secrets (agents'
-// API keys, plugins' secrets, model providers' keys) are set, cleared and read only through a card
-// in every mode, never undone: the card, the thread and the results of a write hold only a mask of
-// the value, which stays in memory only until the card settles, and only an allowed read_secret's
-// result carries it. Paths, actions and the Cloudflare account never change through them.
+// takes the user to a row, changes rows for them, and reads a secret's value. Full access and Auto
+// apply every row but a secret at once and leave a line with Undo in the thread. Below Auto,
+// interactive user sessions (outside read-only or plan mode) apply ordinary settings the same way,
+// while read-only or plan sessions, delegated/background/external sessions, and high-risk security
+// boundary rows wait for the user's answer in a card. Secrets (agents' API keys, plugins' secrets,
+// model providers' keys) are set, cleared and read only through a card in every mode, never undone:
+// the card, the thread and the results of a write hold only a mask of the value, which stays in
+// memory only until the card settles, and only an allowed read_secret's result carries it. Paths,
+// actions and the Cloudflare account never change through them.
 
 import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { isAgentId, type AgentId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
+import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
+import { TOOL_CLOSED } from '@shared/plugin-tools'
+import { lockedNow } from '@shared/proxy-text'
+import type { GateAction, GateDecision } from '../permission-gates'
 import {
   asksAlways,
   CATALOG,
@@ -23,7 +29,6 @@ import {
   defaultValue,
   keywordKeys,
   literalWords,
-  lockedNow,
   mergePatches,
   optionsOf,
   optionWords,
@@ -42,10 +47,18 @@ import {
   type CatalogSection,
 } from '@shared/settings-catalog'
 import type { ControlChange } from '@shared/control-tree'
+import {
+  closedSetting,
+  NO_WIDER_THAN_AUTO,
+  pluginAccess,
+  startModeRank,
+} from '@shared/settings-plugins'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
 import { checkApiKey } from '../agent-config/api-key'
 import type { Caller } from '../artifacts/tools'
+import { callingPlugin } from '../session-tools/plugin-caller'
+import { widerThanAllowed } from '../sessions/plugin-steering'
 
 export const FIND_SETTINGS = 'find_settings'
 export const OPEN_SETTINGS = 'open_settings'
@@ -249,6 +262,11 @@ export interface SettingsToolsDeps {
   page?(sessionId: string, patch: SettingsPatch | null): Promise<SettingsPatch | null>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
+  /**
+   * How far the user lets a plugin's sessions with the agent go. It follows the start mode a plugin
+   * may change, so without this check a plugin could let itself go further.
+   */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Updates a MemoryService routing setting (`memory.defaultBackend` / `memory.layerOverrides.*`). */
   setMemorySetting?(id: SettingId, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
@@ -257,8 +275,11 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode (applies all settings directly, including asksAlways). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies every setting directly,
+   * including the rows that always ask in Ask mode; `default` keeps the rule above.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /**
@@ -421,6 +442,11 @@ function hide(text: string, secrets: readonly (string | null)[]): string {
   return secrets.reduce<string>((out, secret) => (secret ? out.split(secret).join('…') : out), text)
 }
 
+/** A plugin asks nobody, so the rows that keep the user safe are closed to it. */
+function isPlugin(caller: Caller): boolean {
+  return caller.external?.transport === 'plugin'
+}
+
 /** Keys in a fixed order, so two equal objects read the same. */
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -473,7 +499,7 @@ export class SettingsTools {
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
-    const patches: { row: Row; patch: SettingsPatch }[] = []
+    const changes: { row: Row; to: SettingScalar }[] = []
     const plugins: { row: Row; to: SettingScalar }[] = []
     const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
@@ -495,12 +521,9 @@ export class SettingsTools {
       }
       if (row.entry.store === 'plugin') plugins.push({ row, to: item.from.value })
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
-      else {
-        const file = fileOf(row.entry, snapshot)
-        patches.push({ row, patch: row.entry.patch!(item.from.value, file, row.item) })
-      }
+      else changes.push({ row, to: item.from.value })
     }
-    await this.applyAll(sessionId, snapshot, patches, plugins, memoryItems)
+    await this.applyAll(sessionId, snapshot, filePatches(changes, snapshot), plugins, memoryItems)
   }
 
   /** The named rows this host has and agents may change, with their values, for the control tree. */
@@ -569,13 +592,17 @@ export class SettingsTools {
     const settings = items.filter(({ secret }) => !secret)
     const plugins = settings.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = settings.filter(({ row }) => row.entry.store === 'memory')
-    const patches = settings
-      .filter(({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory')
-      .map(({ row, to }) => ({
-        row,
-        patch: row.entry.patch!(to, fileOf(row.entry, snapshot), row.item),
-      }))
-    return this.applyAll(sessionId, snapshot, patches, plugins, memoryItems, secrets)
+    const changes = settings.filter(
+      ({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory',
+    )
+    return this.applyAll(
+      sessionId,
+      snapshot,
+      filePatches(changes, snapshot),
+      plugins,
+      memoryItems,
+      secrets,
+    )
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
@@ -651,6 +678,13 @@ export class SettingsTools {
     return { id: parsed.id, item: parsed.item, entry }
   }
 
+  /** How far the plugin that calls may let the agent go; the least when nothing says so. */
+  private async ceilingOf(caller: Caller, agentId: string | null): Promise<ModeRank> {
+    const pluginId = callingPlugin(caller)
+    if (pluginId === null || !isAgentId(agentId)) return 1
+    return (await this.deps.pluginCeiling?.(pluginId, agentId)) ?? 1
+  }
+
   private async find(caller: Caller, input: unknown): Promise<CallToolResult> {
     const o = fields(input, ['query', 'changed'])
     const query = o.query === undefined || o.query === null ? '' : o.query
@@ -688,7 +722,8 @@ export class SettingsTools {
       )
     }
     const full = (words !== '' || changed !== null) && rows.length <= MAX_FOUND
-    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full))
+    const plugin = isPlugin(caller)
+    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full, plugin))
     const lines: string[] = []
     let section: string | null = null
     for (const row of listed) {
@@ -852,13 +887,27 @@ export class SettingsTools {
     row: Row,
     file: SettingsSnapshot['file'],
     value: SettingScalar | undefined,
+    plugin: boolean,
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
-    if (this.keepsSecret(row, value)) {
+    // A plugin that calls the tools itself never reaches a secret, not even through a card.
+    if (!plugin && this.keepsSecret(row, value)) {
       return {
         may: 'asks',
         how: 'a secret: only whether it is set; when the user asks, you may set it (change_settings with the secret as one word) or clear it (null), and read_secret gives you its value; each always asks the user in a card in every mode, and a change of it has no undo',
       }
+    }
+    const closed = plugin ? closedSetting(entry) : null
+    if (closed) {
+      return {
+        may: 'no',
+        how: `closed to plugins: ${TOOL_CLOSED[closed]}; only the user changes it, on the page`,
+      }
+    }
+    if (plugin && changeable(entry) && !lockedNow(row.id, file, row.item)) {
+      const limit = pluginAccess(entry)
+      const only = typeof limit === 'object' ? `, to ${limit.only}` : ''
+      return { may: 'yes', how: `a plugin may change it${only}; it applies at once` }
     }
     if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
@@ -923,6 +972,7 @@ export class SettingsTools {
     snapshot: Snapshot,
     facts: SettingFacts,
     full: boolean,
+    plugin: boolean,
   ) {
     const { entry } = row
     const id = toolId(row.id, row.item)
@@ -933,22 +983,26 @@ export class SettingsTools {
     const place = this.place(row, ctx, t)
     const value = this.valueOf(row, snapshot, facts)
     const text = this.valueText(row, value, ctx, t)
-    const access = this.access(row, snapshot.file, value)
+    const access = this.access(row, snapshot.file, value, plugin)
+    const limit = plugin ? pluginAccess(entry) : 'open'
     const initial = defaultValue(row.id)
     const takes =
       access.may === 'no'
         ? undefined
         : entry.kind === 'choice'
-          ? optionsOf(entry, ctx, row.item).map((o) => ({
-              value: o.value,
-              label: this.label(o.label, ctx, t),
-            }))
+          ? optionsOf(entry, ctx, row.item)
+              .filter((o) => typeof limit !== 'object' || limit.allows(o.value, ctx, row.item))
+              .map((o) => ({
+                value: o.value,
+                label: this.label(o.label, ctx, t),
+              }))
           : entry.kind === 'switch'
             ? [
                 { value: true, label: t('agentSettings.on') },
                 { value: false, label: t('agentSettings.off') },
               ]
             : undefined
+    const own = entry.own?.(ctx, row.item)
     const description = full ? this.descriptionOf(row, ctx, t) : undefined
     // A secret's value, whatever the owner sent, goes out only as whether it is set.
     const shown = entry.kind === 'secret' ? undefined : value
@@ -960,15 +1014,17 @@ export class SettingsTools {
           : 'value: not read here',
       takes && takes.length > 0
         ? `takes ${takes.map((o) => `${JSON.stringify(o.value)} (${o.label})`).join(', ')}`
-        : entry.kind === 'number' && access.may !== 'no'
-          ? entry.nullable
-            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
-            : `takes a whole number from ${entry.min} to ${entry.max}`
-          : entry.kind === 'text' && access.may !== 'no'
-            ? `takes a text of at most ${entry.chars} characters, "" to clear it`
-            : entry.kind === 'secret' && access.may !== 'no'
-              ? 'takes the secret as one word, or null to clear it'
-              : null,
+        : own && access.may !== 'no'
+          ? `takes ${own.takes}`
+          : entry.kind === 'number' && access.may !== 'no'
+            ? entry.nullable
+              ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+              : `takes a whole number from ${entry.min} to ${entry.max}`
+            : entry.kind === 'text' && access.may !== 'no'
+              ? `takes a text of at most ${entry.chars} characters, "" to clear it`
+              : entry.kind === 'secret' && access.may !== 'no'
+                ? 'takes the secret as one word, or null to clear it'
+                : null,
       initial !== undefined && !sameValue(initial, value ?? null)
         ? `default: ${JSON.stringify(initial)} (${this.valueText(row, initial, ctx, t)})`
         : null,
@@ -1024,12 +1080,13 @@ export class SettingsTools {
     const where = row.entry.section === 'marketplace' ? place : `Settings › ${place}`
     const text = opened
       ? `Opened ${where} in the window that shows this session.`
-      : `No Kettu window shows this session now, so nothing opened. Tell the user it is in ${where}.`
+      : `No Kettu desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
     return reply(text, { opened, place })
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-    if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
+    const direct = this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow'
+    if (this.deps.isBotWork?.(caller.sessionId) && !direct) {
       throw new Refusal(
         'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -1059,6 +1116,7 @@ export class SettingsTools {
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
+    const plugin = isPlugin(caller)
     const seen = new Set<string>()
     const items: (Pending & { from: SettingScalar; item: SettingChangeItem })[] = []
     const problems: string[] = []
@@ -1080,7 +1138,7 @@ export class SettingsTools {
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
       const current = this.valueOf(row, snapshot, facts)
-      if (this.keepsSecret(row, current)) {
+      if (!plugin && this.keepsSecret(row, current)) {
         const secret = secretValue(change.value)
         if ('error' in secret) {
           problems.push(`${id} (${place} › ${name}) ${secret.error}.`)
@@ -1110,10 +1168,9 @@ export class SettingsTools {
         })
         continue
       }
-      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
-        problems.push(
-          `${id} (${place} › ${name}): ${this.access(row, snapshot.file, current).how}.`,
-        )
+      const access = this.access(row, snapshot.file, current, plugin)
+      if (access.may === 'no') {
+        problems.push(`${id} (${place} › ${name}): ${access.how}.`)
         continue
       }
       const coerced = coerce(row.entry, ctx, row.item, change.value)
@@ -1125,6 +1182,24 @@ export class SettingsTools {
       if (taken) {
         problems.push(`${id} (${place} › ${name}): ${taken}.`)
         continue
+      }
+      const limit = plugin ? pluginAccess(row.entry) : 'open'
+      if (typeof limit === 'object' && !limit.allows(coerced.value, ctx, row.item)) {
+        problems.push(
+          `${id} (${place} › ${name}): a plugin may set only ${limit.only}, since ` +
+            `${TOOL_CLOSED.trust}; ${JSON.stringify(coerced.value)} is not known to be one.`,
+        )
+        continue
+      }
+      if (limit === NO_WIDER_THAN_AUTO) {
+        const ceiling = await this.ceilingOf(caller, row.item)
+        const rank = startModeRank(coerced.value, ctx, row.item)
+        if (rank === null || rank > ceiling) {
+          problems.push(
+            `${id} (${place} › ${name}): ${widerThanAllowed(ceiling, String(coerced.value))}`,
+          )
+          continue
+        }
       }
       const from = current ?? null
       if (sameValue(from, coerced.value)) {
@@ -1167,16 +1242,13 @@ export class SettingsTools {
     // Even full access shows a card for a secret, which must not reach a key by itself.
     const secret = items.some((entry) => entry.secret !== undefined)
     const askAlways = secret || items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (
-      (this.deps.fullAccess?.(caller.sessionId) && !secret) ||
-      (this.deps.directAccess(caller.sessionId) && !askAlways)
-    ) {
+    if ((direct && !secret) || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
       try {
         await this.applyItems(caller.sessionId, items, snapshot)
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
-      this.deps.recorded(
+      const line = this.deps.recorded(
         caller.sessionId,
         items.map(({ item }) => item),
       )
@@ -1184,6 +1256,7 @@ export class SettingsTools {
         items.map(({ item }) => item),
         false,
         already,
+        line !== null,
       )
     }
     const card = this.deps.ask(caller.sessionId, { items: items.map(({ item }) => item) })
@@ -1279,10 +1352,10 @@ export class SettingsTools {
     const words = this.deps.words
     const what = `${this.place(row, ctx, words)} › ${this.nameOf(row, ctx, words)}`
     const set = this.valueOf(row, snapshot, facts)
-    if (!this.keepsSecret(row, set)) {
+    if (isPlugin(caller) || !this.keepsSecret(row, set)) {
       throw new Refusal(
         row.entry.kind === 'secret'
-          ? `${id} (${what}): ${this.access(row, snapshot.file, set).how}.`
+          ? `${id} (${what}): ${this.access(row, snapshot.file, set, isPlugin(caller)).how}.`
           : `${id} (${what}) is no secret: find_settings gives its value.`,
       )
     }
@@ -1379,6 +1452,24 @@ export class SettingsTools {
   }
 }
 
+/**
+ * The patches that set `changes` in order, each made from the settings the ones before it leave,
+ * since rows of one list each patch the whole list.
+ */
+function filePatches(
+  changes: readonly { row: Row; to: SettingScalar }[],
+  snapshot: Snapshot,
+): { row: Row; patch: SettingsPatch }[] {
+  let current = snapshot
+  return changes.map(({ row, to }) => {
+    const file = fileOf(row.entry, current)
+    const patch = row.entry.patch!(to, file, row.item)
+    const next = mergePatches([file as unknown as SettingsPatch, patch]) as unknown as SettingsFile
+    current = file === current.page ? { ...current, page: next } : { ...current, file: next }
+    return { row, patch }
+  })
+}
+
 /** An undo refused because a row changed again since: its line no longer offers it. */
 export class StaleUndo extends Error {
   constructor(message: string) {
@@ -1391,6 +1482,8 @@ function changedResult(
   items: SettingChangeItem[],
   asked: boolean,
   already: string,
+  /** The thread shows the change; a caller without a session has none. */
+  inThread = true,
 ): CallToolResult {
   const lines = items.map(
     (item) => `${item.place} › ${item.name}: ${item.from.text} → ${item.to.text}`,
@@ -1398,9 +1491,13 @@ function changedResult(
   const secrets = items.some((item) => item.secret !== undefined)
   const text =
     `${asked ? 'The user pressed Change. ' : ''}Changed ${lines.join('; ')}.${already} ` +
-    (secrets
-      ? 'It takes effect at once; a secret’s change has no undo.'
-      : 'It takes effect at once; the thread shows a line the user can undo.')
+    `It takes effect at once${
+      secrets
+        ? '; a secret’s change has no undo'
+        : inThread
+          ? '; the thread shows a line the user can undo'
+          : ''
+    }.`
   return reply(text, { changed: true, rows: items.map((item) => item.id) })
 }
 

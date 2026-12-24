@@ -1,6 +1,7 @@
 // The thread database: every session's entries in one SQLite file, read a page at a time.
 // node:sqlite is synchronous, so this runs in the thread worker, never on the host's event loop.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
 import path from 'node:path'
@@ -22,9 +23,18 @@ import type { SessionOutputs } from '@shared/agent-host'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
-import { isRoutineRun, type RoutineRun } from '@shared/routines'
+import { cutText } from '@shared/whole-text'
+import {
+  isRoutineRun,
+  RECENT_RUNS,
+  RUN_DIGEST_OUTPUT_CHARS,
+  runDigest,
+  type RoutineRun,
+  type RunDigest,
+} from '@shared/routines'
 import {
   isThreadEntry,
+  isValidEntryId,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   type AgentId,
@@ -59,10 +69,12 @@ import type { RoutineCall, RoutineCalls, RoutineRunStats } from '../routines/cal
 import { indexedMessage, type IndexedMessage } from '../search/messages'
 import { isDiskFullError } from '../system/disk-full'
 import { transaction } from '../sqlite'
+import { foldWal, foldWalToClose } from '../wal'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
 import { sideChatBlobs } from './side-chat'
 import {
+  CARRIED_MEDIA_KINDS,
   storedBlobs,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
@@ -91,6 +103,7 @@ import {
 import { originOf, type MessageOrigin, type StoredOrigin } from './origins'
 import type { HostMessage } from '../i18n'
 import type { EncodedThreadLoad, ThreadDbStatus, ThreadErrorCode } from './protocol'
+import { sentRefsOf, sentRefsPage, type SentRefsPage } from './sent-refs'
 import { TRANSFER_THRESHOLD_BYTES } from './transfer'
 import {
   declarationAt,
@@ -136,6 +149,30 @@ function hasStoredBlobRef(entry: Record<string, unknown>): boolean {
     return ref
   })
   return found
+}
+
+// Stored `audio` and `video` refs carry `blob` instead of inline `data` until `entryOf()`
+// rehydrates them; validate them without mutating `value` so `blob` stays available to `storedBlobs`.
+function isStoredThreadEntry(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const checkable = mapRefs(value as Record<string, unknown>, (ref) => {
+    if (
+      (ref.kind === 'audio' || ref.kind === 'video') &&
+      typeof ref.blob === 'string' &&
+      ref.blob !== '' &&
+      ref.data === undefined
+    ) {
+      return { ...ref, data: '' }
+    }
+    return ref
+  })
+  return isThreadEntry(checkable)
+}
+
+function hasValidEntryShape(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const kind = (value as { kind?: unknown }).kind
+  return typeof kind === 'string' && kind !== ''
 }
 
 function isCompressibleEntry(entry: Record<string, unknown>): boolean {
@@ -598,9 +635,6 @@ function githubLinks(markdown: string): string[] {
   return links.sort((a, b) => a.at - b.at).map((link) => link.url)
 }
 
-// The content refs that carry bytes, which a large one keeps in the blobs table.
-const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
-
 /** `loadEncoded()` 单个分片的目标字节上限（2 MiB）：流式按片封口为独立 JSON 数组，避免 worker 与宿主侧出现巨型连续字符串。 */
 const LOAD_CHUNK_TARGET_BYTES = 2 * 1024 * 1024
 /** Threads last written before this may still hold the artifact links of #156. */
@@ -812,11 +846,21 @@ function listing(row: Row): ArtifactListing {
   }
 }
 
-/** A version's type row, or null for a plain artifact's version. */
-function typeOf(row: Row | undefined): ArtifactTypeInfo | null {
+/**
+ * A version's type row, or null for a plain artifact's version. A type a newer Kettu wrote is
+ * refused: taken for a plain page, the artifact would lose it with the next version.
+ */
+function typeOf(id: string, row: Row | undefined): ArtifactTypeInfo | null {
   if (!row) return null
   const name = String(row.type)
-  if (!isArtifactTypeName(name)) throw new Error(`Unknown artifact type ${name}`)
+  if (!isArtifactTypeName(name)) {
+    throw new ThreadDbError(
+      `${id} is a ${name}, which this version of ${PRODUCT_NAME} does not know`,
+      'invalid',
+      undefined,
+      { key: 'artifacts.newerType', params: { id } },
+    )
+  }
   return { name, format: Number(row.format) }
 }
 
@@ -876,6 +920,7 @@ function prepareAll(db: DatabaseSync) {
       "SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
     ),
     byId: sql('SELECT pos FROM entries WHERE session_id = ? AND entry_id = ?'),
+    idAtPos: sql('SELECT entry_id FROM entries WHERE session_id = ? AND pos = ?'),
     entryById: sql('SELECT pos, json FROM entries WHERE session_id = ? AND entry_id = ?'),
     turnFrom: sql(
       'SELECT turn FROM entries WHERE session_id = ? AND pos >= ? ORDER BY pos LIMIT 1',
@@ -909,6 +954,9 @@ function prepareAll(db: DatabaseSync) {
       WHERE session_id = ? AND pos >= ? AND pos < ?
         AND kind IN ('user', 'agent', 'tool', 'thought', 'genui', 'decision')
       ORDER BY pos`),
+    writtenAt: sql(
+      "SELECT pos FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind IN ('user', 'agent')",
+    ),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
     storedThreads: sql('SELECT count(*) AS n FROM threads'),
@@ -1143,6 +1191,15 @@ function prepareAll(db: DatabaseSync) {
     markCommentsSent: sql(
       'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL',
     ),
+    markCommentSent: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    markCommentSentAt: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    hasUnsentComment: sql(
+      'SELECT 1 AS has_unsent FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL LIMIT 1',
+    ),
     lastSentComment: sql(
       'SELECT sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NOT NULL ORDER BY sent_at DESC, n DESC LIMIT 1',
     ),
@@ -1171,6 +1228,7 @@ function prepareAll(db: DatabaseSync) {
       SELECT t.artifact_id, t.type FROM artifact_types t
       JOIN artifacts a ON a.id = t.artifact_id AND t.n = a.head`),
     runSeq: sql('SELECT seq FROM routine_runs WHERE run_id = ?'),
+    runJson: sql('SELECT json FROM routine_runs WHERE run_id = ?'),
     lastSeq: sql('SELECT MAX(seq) AS seq FROM routine_runs WHERE routine_id = ?'),
     insertRun: sql(
       'INSERT INTO routine_runs (routine_id, seq, run_id, session_id, status, json) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1180,6 +1238,11 @@ function prepareAll(db: DatabaseSync) {
       'SELECT seq, json FROM routine_runs WHERE routine_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
     ),
     lastRun: sql('SELECT json FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT 1'),
+    // The strip's runs: SQLite drops the bulky fields, so a page of 64 KB answers is never parsed.
+    recentRuns: sql(`
+      SELECT json_remove(json, '$.output', '$.usage', '$.changedFiles', '$.error.detail') AS json,
+        substr(json_extract(json, '$.output'), 1, ?) AS output
+      FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT ?`),
     activeRun: sql(
       "SELECT json FROM routine_runs WHERE routine_id = ? AND status IN ('queued', 'starting', 'running', 'waiting') ORDER BY seq DESC LIMIT 1",
     ),
@@ -1855,7 +1918,7 @@ export class ThreadDb {
       if (!head) return null
       const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => {
         const rawText = optionalText(row.text)
-        const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+        const text = rawText !== null ? cutText(stripLegacyBotContext(rawText), OUTLINE_TEXT) : ''
         const rawTitle = optionalText(row.title)
         const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
         const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
@@ -1912,12 +1975,20 @@ export class ThreadDb {
         } catch {
           continue
         }
-        if (!isThreadEntry(parsed)) continue
+        if (!isStoredThreadEntry(parsed)) continue
         const indexed = indexedMessage(Number(row.pos), parsed, { includeStreaming: true })
         if (indexed) out.push(indexed)
       }
       return out
     }, [])
+  }
+
+  /** Where the messages of the user and the agent lie in a stored thread. */
+  writtenAt(sessionId: string): Set<number> {
+    return this.guard(
+      (sql) => new Set(sql.writtenAt.all(sessionId).map((row) => Number(row.pos))),
+      new Set<number>(),
+    )
   }
 
   /** What the session made, from its stored thread; null without one. */
@@ -1980,7 +2051,7 @@ export class ThreadDb {
         }
         const markdown = this.replyMarkdownOf(row)
         if (markdown !== null && markdown.trim() !== '') {
-          reply = markdown.slice(0, OUTPUT_REPLY)
+          reply = cutText(markdown, OUTPUT_REPLY)
           break
         }
       }
@@ -2369,7 +2440,7 @@ export class ThreadDb {
         const raw = decodeStoredEntryJson(row.json)
         if (raw === null) continue
         const value: unknown = JSON.parse(raw)
-        if (isThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
+        if (isStoredThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
       } catch {
         // Unreadable, so it names nothing that could be kept.
       }
@@ -2378,27 +2449,88 @@ export class ThreadDb {
   }
 
   /**
+   * Synthesizes a valid non-empty entry id when a caller supplies a null/missing/empty one so
+   * SQLite NOT NULL constraints on `entries.entry_id` and `set_aside.entry_id` never lock a
+   * session's persistence in an infinite retry loop.
+   */
+  private repairEntryId(
+    sql: Statements,
+    sessionId: string,
+    pos: number,
+    table: 'entries' | 'set_aside',
+    usedIds: Set<string>,
+  ): string {
+    if (table === 'entries') {
+      const existing = sql.idAtPos.get(sessionId, pos)
+      const existingId = optionalText(existing?.entry_id)
+      if (existingId && existingId !== '') {
+        usedIds.add(existingId)
+        return existingId
+      }
+    }
+    const base = table === 'entries' ? `recovered:${pos}` : `recovered:aside:${pos}`
+    for (let n = 1; ; n++) {
+      const candidate = n === 1 ? base : `${base}#${n}`
+      if (usedIds.has(candidate)) continue
+      if (table === 'entries' && sql.byId.get(sessionId, candidate)) continue
+      usedIds.add(candidate)
+      return candidate
+    }
+  }
+
+  /**
    * Writes the set-aside entries whole. The bytes and outline titles that only the earlier ones
    * named go, unless the thread names them again, as after Put back.
    */
-  private writeSetAside(sql: Statements, sessionId: string, next: PositionedEntry[]): void {
+  private writeSetAside(
+    sql: Statements,
+    sessionId: string,
+    next: PositionedEntry[],
+    keepBlobs?: readonly string[],
+  ): void {
     const before = this.storedSetAside(sql, sessionId)
-    sql.clearSetAside.run(sessionId)
-    for (const { pos, entry } of next) {
-      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry))
+    const validNext: PositionedEntry[] = []
+    for (const item of next) {
+      const entry = item?.entry
+      if (!hasValidEntryShape(entry)) {
+        this.log(
+          'warn',
+          `Skipped malformed set-aside entry at pos ${String(item?.pos)} of session ${sessionId}`,
+        )
+        continue
+      }
+      validNext.push(item)
     }
-    const kept = storedBlobs(next.map(({ entry }) => entry))
+    const kept = storedBlobs(validNext.map(({ entry }) => entry))
+    sql.clearSetAside.run(sessionId)
+    const usedIds = new Set<string>()
+    for (const { entry } of validNext) {
+      if (isValidEntryId(entry.id)) usedIds.add(entry.id)
+    }
+    for (const { pos, entry: rawEntry } of validNext) {
+      let entry = rawEntry
+      if (!isValidEntryId(entry.id)) {
+        const repairedId = this.repairEntryId(sql, sessionId, pos, 'set_aside', usedIds)
+        this.log(
+          'warn',
+          `Set-aside entry at pos ${pos} of session ${sessionId} had invalid id; storing as ${repairedId}`,
+        )
+        entry = { ...entry, id: repairedId }
+      }
+      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry, kept))
+    }
     const storedRow = sql.thread.get(sessionId)
     if (storedRow?.session_json) {
       for (const hash of sideChatBlobs(parseStoredSessionJson(storedRow.session_json)?.sideChat)) {
         kept.add(hash)
       }
     }
+    for (const hash of keepBlobs ?? []) kept.add(hash)
     for (const hash of storedBlobs(before.map(({ entry }) => entry))) {
       if (kept.has(hash) || sql.namesBlob.get(sessionId, hash)) continue
       sql.deleteBlob.run(sessionId, hash)
     }
-    const positions = new Set(next.map(({ pos }) => pos))
+    const positions = new Set(validNext.map(({ pos }) => pos))
     for (const { pos, entry } of before) {
       if (entry.kind !== 'user' || positions.has(pos) || sql.userAt.get(sessionId, pos)) continue
       sql.deleteTitle.run(sessionId, pos)
@@ -2408,17 +2540,23 @@ export class ThreadDb {
   // Writing.
 
   /** The entry's JSON, with large images, sounds and clips moved into the session's blobs. */
-  private storedJson(sql: Statements, sessionId: string, entry: ThreadEntry): string {
+  private storedJson(
+    sql: Statements,
+    sessionId: string,
+    entry: ThreadEntry,
+    writtenBlobs?: Set<string>,
+  ): string {
     let hasBlob = false
     const stored = mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
       if (
-        CARRIED_KINDS.has(String(ref.kind)) &&
+        CARRIED_MEDIA_KINDS.has(String(ref.kind)) &&
         typeof ref.data === 'string' &&
         ref.data.length > INLINE_MEDIA_LIMIT
       ) {
         const bytes = Buffer.from(ref.data, 'base64')
         const hash = createHash('sha256').update(bytes).digest('hex')
         sql.insertBlob.run(sessionId, hash, String(ref.mimeType), bytes)
+        writtenBlobs?.add(hash)
         hasBlob = true
         const moved: Record<string, unknown> = { ...ref, blob: hash }
         delete moved.data
@@ -2451,8 +2589,17 @@ export class ThreadDb {
    * write fails with `conflict`.
    */
   write(sessionId: string, change: ThreadWrite): void {
+    this.writeNormalized(sessionId, change)
+  }
+
+  /**
+   * Writes new and changed entries as `write()` does and returns normalized entries when any
+   * missing/null entry id was repaired or a malformed entry skipped, or null when unchanged.
+   */
+  writeNormalized(sessionId: string, change: ThreadWrite): PositionedEntry[] | null {
     this.outputsRefCache.delete(sessionId)
-    this.guard((sql, db) => {
+    return this.guard((sql, db) => {
+      let normalizedEntries: PositionedEntry[] | null = null
       this.transaction(db, () => {
         const prior = sql.thread.get(sessionId)
         const priorUpdatedAt = prior ? Number(prior.updated_at) : null
@@ -2463,7 +2610,9 @@ export class ThreadDb {
         // An edit's set-aside entries, written whole with a replace, keep theirs as well.
         const aside = change.setAside ?? []
         if (change.replace) {
-          const named = [...change.entries, ...aside].map(({ entry }) => entry)
+          const named = [...change.entries, ...aside]
+            .map(({ entry }) => entry)
+            .filter(hasValidEntryShape)
           const hashes = storedBlobs(named)
           const sideChat =
             change.session !== undefined
@@ -2505,7 +2654,31 @@ export class ThreadDb {
         }
         if (change.cut !== undefined && !change.replace) sql.cutFrom.run(sessionId, change.cut)
         const entries = [...change.entries].sort((a, b) => a.pos - b.pos)
-        for (const { pos, entry } of entries) {
+        const usedIds = new Set<string>()
+        for (const item of entries) {
+          if (isValidEntryId(item?.entry?.id)) usedIds.add(item.entry.id)
+        }
+        for (let i = 0; i < entries.length; i++) {
+          const item = entries[i]!
+          const { pos } = item
+          let entry = item.entry
+          if (!hasValidEntryShape(entry)) {
+            this.log('warn', `Skipped malformed entry at pos ${pos} of session ${sessionId}`)
+            normalizedEntries ??= entries.slice(0, i)
+            continue
+          }
+          if (!isValidEntryId(entry.id)) {
+            const repairedId = this.repairEntryId(sql, sessionId, pos, 'entries', usedIds)
+            this.log(
+              'warn',
+              `Entry at pos ${pos} of session ${sessionId} had invalid id; storing as ${repairedId}`,
+            )
+            entry = { ...entry, id: repairedId }
+            normalizedEntries ??= entries.slice(0, i)
+            normalizedEntries.push({ pos, entry })
+          } else {
+            normalizedEntries?.push(item)
+          }
           const json = this.storedJson(sql, sessionId, entry)
           const known = sql.byId.get(sessionId, entry.id)
           if (known) {
@@ -2526,9 +2699,11 @@ export class ThreadDb {
           )
           sql.insertEntry.run(sessionId, pos, turn, entry.id, entry.kind, json)
         }
-        if (change.setAside !== undefined) this.writeSetAside(sql, sessionId, change.setAside)
+        if (change.setAside !== undefined) {
+          this.writeSetAside(sql, sessionId, change.setAside, change.keepBlobs)
+        }
         const asideUsers = new Set(
-          aside.flatMap(({ pos, entry }) => (entry.kind === 'user' ? [pos] : [])),
+          aside.flatMap(({ pos, entry }) => (entry?.kind === 'user' ? [pos] : [])),
         )
         for (const { pos, title } of titles) {
           if (asideUsers.has(Number(pos)) || sql.userAt.get(sessionId, pos)) {
@@ -2543,7 +2718,8 @@ export class ThreadDb {
           // Non-fatal: the write transaction is already committed to the WAL.
         }
       }
-    }, undefined)
+      return normalizedEntries
+    }, null)
   }
 
   /** The bytes a session keeps under this hash, as for a sent attachment; null when none. */
@@ -2583,11 +2759,21 @@ export class ThreadDb {
     }, false)
   }
 
-  /** Drops the threads of these sessions, with their images, and returns the space. */
-  remove(sessionIds: readonly string[]): void {
+  /** The sent copies of attachments the sessions after `after` refer to. */
+  sentRefs(after: string | null): SentRefsPage {
+    return this.must((_sql, db) => sentRefsPage(db, after))
+  }
+
+  /**
+   * Drops the threads of these sessions, with their images, and returns the space. Answers the
+   * sent copies of attachments they referred to.
+   */
+  remove(sessionIds: readonly string[]): string[] {
     for (const sessionId of sessionIds) this.outputsRefCache.delete(sessionId)
-    this.guard((sql, db) => {
+    return this.guard((sql, db) => {
+      let sent: string[] = []
       this.transaction(db, () => {
+        sent = sentRefsOf(db, sessionIds)
         for (const sessionId of sessionIds) {
           sql.deleteThread.run(sessionId)
           sql.deleteOrigins.run(sessionId)
@@ -2595,7 +2781,8 @@ export class ThreadDb {
       })
       // 限制单次增量回收页数，防止批量删除会话时全库搬页阻塞 writer worker。
       db.exec('PRAGMA incremental_vacuum(200)')
-    }, undefined)
+      return sent
+    }, [])
   }
 
   // Artifacts.
@@ -2730,11 +2917,15 @@ export class ThreadDb {
           : params.deleted
             ? sql.listedDeleted.all(accountId)
             : sql.listed.all(accountId)
-      const types = new Map(sql.headTypes.all().map((row) => [String(row.artifact_id), row]))
-      return rows.map((row) => ({
-        ...listing(row),
-        type: typeOf(types.get(String(row.id)))?.name ?? null,
-      }))
+      const types = new Map(
+        sql.headTypes.all().map((row) => [String(row.artifact_id), String(row.type)]),
+      )
+      return rows.flatMap((row) => {
+        const type = types.get(String(row.id)) ?? null
+        // One a newer Kettu made has no viewer here; it is left out and the rest are listed.
+        if (type !== null && !isArtifactTypeName(type)) return []
+        return [{ ...listing(row), type }]
+      })
     })
   }
 
@@ -2758,7 +2949,7 @@ export class ThreadDb {
         artifact,
         version: versionRecord(row),
         files: sql.files.all(id, n).map(storedFile),
-        type: typeOf(sql.versionType.get(id, n)),
+        type: typeOf(id, sql.versionType.get(id, n)),
       }
     })
   }
@@ -2836,7 +3027,7 @@ export class ThreadDb {
           else if (!files.delete(path)) throw new Error(`${artifact.id} has no file ${path}`)
         }
         // A type is the artifact's for good: every version of a typed one names it, of a plain none.
-        const was = typeOf(sql.versionType.get(artifact.id, artifact.head))
+        const was = typeOf(artifact.id, sql.versionType.get(artifact.id, artifact.head))
         const type = params.type ?? null
         if (was?.name !== type?.name) {
           const kind = (of: ArtifactTypeInfo | null) => (of ? `a ${of.name}` : 'plain')
@@ -3207,15 +3398,37 @@ export class ThreadDb {
     threadIds,
     sessionId,
     at,
+    sentComments,
     accountId,
   }: ArtifactCalls['markSent']['params']): null {
     return this.must((sql, db) =>
       this.transaction(db, () => {
         this.artifactIn(sql, id, null, true, accountId ?? null)
+        const scopeByThread =
+          sentComments !== undefined
+            ? new Map(sentComments.map((scope) => [scope.threadId, scope]))
+            : null
         for (const threadId of threadIds) {
           this.threadRow(sql, id, threadId)
-          sql.setSent.run(at, sessionId, id, threadId)
-          sql.markCommentsSent.run(at, sessionId, id, threadId)
+          const scope = scopeByThread?.get(threadId)
+          if (scope !== undefined) {
+            for (const ref of scope.comments) {
+              if (ref.createdAt !== undefined) {
+                sql.markCommentSentAt.run(at, sessionId, id, threadId, ref.n, ref.createdAt)
+              } else {
+                sql.markCommentSent.run(at, sessionId, id, threadId, ref.n)
+              }
+            }
+            const hasUnsent = sql.hasUnsentComment.get(id, threadId) !== undefined
+            if (hasUnsent) {
+              sql.setSent.run(null, null, id, threadId)
+            } else {
+              sql.setSent.run(at, sessionId, id, threadId)
+            }
+          } else {
+            sql.setSent.run(at, sessionId, id, threadId)
+            sql.markCommentsSent.run(at, sessionId, id, threadId)
+          }
         }
         return null
       }),
@@ -3360,8 +3573,30 @@ export class ThreadDb {
         unseenEnded: count(sql.unseenEnded.get(routineId)),
         last: last ? this.runOf(last.json) : null,
         active: active ? this.runOf(active.json) : null,
+        recent: this.recentRuns(sql, routineId),
       }
     })
+  }
+
+  /** The latest runs, newest first, without what the strip never shows; unreadable ones left out. */
+  private recentRuns(sql: Statements, routineId: string): RunDigest[] {
+    const rows = sql.recentRuns.all(RUN_DIGEST_OUTPUT_CHARS, routineId, RECENT_RUNS) as {
+      json: string
+      output: string | null
+    }[]
+    const out: RunDigest[] = []
+    for (const row of rows) {
+      let value: unknown
+      try {
+        value = JSON.parse(row.json)
+      } catch {
+        continue
+      }
+      if (typeof value !== 'object' || value === null) continue
+      const run = { ...value, output: row.output ?? null, usage: null, changedFiles: [] }
+      if (isRoutineRun(run)) out.push(runDigest(run))
+    }
+    return out
   }
 
   /** The runs with a session beyond the newest `keep`, oldest first. */
@@ -3430,6 +3665,22 @@ export class ThreadDb {
     return null
   }
 
+  routineDeliver({
+    runId,
+    delivery,
+  }: RoutineCalls['deliver']['params']): RoutineCalls['deliver']['result'] {
+    return this.must((sql, db) =>
+      this.transaction(db, () => {
+        const row = sql.runJson.get(runId) as { json: string } | undefined
+        const run = row ? this.runOf(row.json) : null
+        if (!run) return null
+        const next: RoutineRun = { ...run, delivery }
+        sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
+        return next
+      }),
+    )
+  }
+
   routineRemove({ routineId }: RoutineCalls['remove']['params']): null {
     this.guard((sql, db) => {
       this.transaction(db, () => sql.deleteRoutineRuns.run(routineId))
@@ -3456,6 +3707,8 @@ export class ThreadDb {
         return this.routineClearSession(call.params)
       case 'markSeen':
         return this.routineMarkSeen(call.params)
+      case 'deliver':
+        return this.routineDeliver(call.params)
       case 'remove':
         return this.routineRemove(call.params)
     }
@@ -3844,13 +4097,19 @@ export class ThreadDb {
     }, undefined)
   }
 
+  /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
+  foldWal(minBytes?: number): boolean {
+    if (this.reader) return true
+    return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
+  }
+
   close(checkpoint = true): void {
     const db = this.db
     this.db = null
     this.sql = null
     if (!db) return
     try {
-      if (checkpoint && !this.reader) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      if (checkpoint && !this.reader) foldWalToClose(db)
     } catch (error) {
       this.log('warn', `Could not fold the thread database's WAL: ${(error as Error).message}`)
     }

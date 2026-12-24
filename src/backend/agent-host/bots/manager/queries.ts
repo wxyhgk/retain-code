@@ -2,7 +2,7 @@
 // see a Bot, and whether work is still running.
 
 import os from 'node:os'
-import { widerGrantIndices } from '@shared/bot-grants'
+import { widerGrantIndices, effectiveBotRequestLevel, scopeLevelOf } from '@shared/bot-grants'
 import {
   type Bot,
   BOT_DESCRIPTION_CHARS,
@@ -18,19 +18,35 @@ import {
   isBotPrivate,
   normalizeBotCollab,
   normalizeBotProjectPath,
+  type BotGrantLevel,
+  activeBotGrants,
+  type BotRequestSource,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
+import { botDeliveryWaits, hasPendingBotDelivery } from '@shared/bot-delivery'
+import { deliveryPassed } from '../delivery'
+import type { BotRequestStart } from '../records/calls'
+import type { SessionStart } from '../../turn-origin'
+import { cutText } from '@shared/whole-text'
+import type { PermissionScope } from '@shared/routines'
+import type { TurnSender } from '../../sessions/outside-turns'
+import { type BotAskedIn, parseAskedIn } from '@shared/bot-channel-roles'
+
+/** Who asked, as far as the levels go by it. */
+type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
 
 export class BotQueries {
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'hostName' | 'platform' | 'sessions'>,
+    private readonly deps: Pick<BotManagerDeps, 'hostName' | 'log' | 'platform' | 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
+      | 'chatCards'
       | 'chats'
+      | 'deliveries'
       | 'folderReports'
       | 'handoffState'
       | 'handoffs'
@@ -38,18 +54,100 @@ export class BotQueries {
       | 'lifecycle'
       | 'records'
       | 'reports'
-      | 'targets'
+      | 'targetsUnit'
       | 'views'
+      | 'workLevels'
       | 'workState'
     >,
   ) {}
 
-  /** Resets unattended report limits when a real user submits a message in a Bot's chat. */
+  /**
+   * Resets unattended report limits and settles waiting delivery cards in `sessionId` when a real
+   * user submits a message in a Bot's chat (or directly inside a visible Bot work session).
+   */
   onMainUserMessage(sessionId: string): void {
     const botId = this.parts.chats.botIdOfChat(sessionId)
-    if (!botId) return
-    this.parts.reports.resetUnattended(botId)
-    this.recordBotWork(botId)
+    if (botId) {
+      this.parts.chats.resetUnattendedRounds(botId, 'zero')
+      this.parts.reports.unattendedLimitNoticed.delete(botId)
+      this.recordBotWork(botId)
+      void this.settleWaitingDeliveriesInChat(botId, sessionId).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not settle waiting deliveries for chat ${sessionId}: ${String(error)}`,
+        )
+      })
+      return
+    }
+    const workReq = this.parts.deliveries.workRequestOf(sessionId)
+    if (
+      workReq &&
+      workReq.archivedAt === null &&
+      !workReq.supersededBy &&
+      workReq.delivery &&
+      botDeliveryWaits(workReq.delivery)
+    ) {
+      void this.settleWaitingDeliveryRequest(workReq.id).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not settle waiting delivery for work session ${sessionId}: ${String(error)}`,
+        )
+      })
+    }
+  }
+
+  /**
+   * Marks waiting delivery cards belonging to `chatSessionId` as continued in chat so they stop
+   * showing the waiting ring and sidebar attention dot once the user replies via prompt.
+   */
+  private async settleWaitingDeliveriesInChat(botId: string, chatSessionId: string): Promise<void> {
+    if (this.core.disposed) return
+    const bot = this.core.bots.get(botId)
+    if (!bot) return
+    const now = this.core.now()
+    const settled: BotRequest[] = []
+    for (const req of this.core.requests.values()) {
+      if (req.botId !== botId || req.archivedAt !== null || req.supersededBy) continue
+      if (!req.delivery || !botDeliveryWaits(req.delivery)) continue
+      if (this.parts.chatCards.sessionOf(bot, req) !== chatSessionId) continue
+      if (req.delivery.reportedAt > now) continue
+      const next = deliveryPassed(req.delivery, now)
+      if (next === req.delivery) continue
+      req.delivery = next
+      req.updatedAt = now
+      settled.push(req)
+    }
+    if (settled.length === 0) return
+    await this.parts.records.persistRequests()
+    if (this.core.disposed) return
+    const latestBot = this.core.bots.get(botId) ?? bot
+    for (const req of settled) {
+      this.parts.deliveries.syncDeliveryCard(latestBot, req)
+      this.parts.views.emitRequest(req)
+      void this.parts.deliveries.syncRemoteDelivery(req).catch(() => {})
+    }
+    await this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? latestBot)
+  }
+
+  /** Marks a single work request's waiting delivery card as continued outside the card. */
+  private async settleWaitingDeliveryRequest(requestId: string): Promise<void> {
+    if (this.core.disposed) return
+    const req = this.core.requests.get(requestId)
+    if (!req || req.archivedAt !== null || req.supersededBy) return
+    if (!req.delivery || !botDeliveryWaits(req.delivery)) return
+    const now = this.core.now()
+    if (req.delivery.reportedAt > now) return
+    const next = deliveryPassed(req.delivery, now)
+    if (next === req.delivery) return
+    req.delivery = next
+    req.updatedAt = now
+    await this.parts.records.persistRequests()
+    if (this.core.disposed) return
+    const bot = this.core.bots.get(req.botId)
+    if (bot) this.parts.deliveries.syncDeliveryCard(bot, req)
+    this.parts.views.emitRequest(req)
+    if (bot) await this.parts.views.emitBotChanged(this.core.bots.get(req.botId) ?? bot)
+    void this.parts.deliveries.syncRemoteDelivery(req).catch(() => {})
   }
 
   /**
@@ -140,6 +238,25 @@ export class BotQueries {
     return best
   }
 
+  /** The request a local work session runs, when it is out of memory. */
+  awayWorkOf(sessionId: string): string | null {
+    const named = this.deps.sessions.botRefOf?.(sessionId)?.requestId
+    if (named && this.core.requests.isAway(named)) return named
+    return named && this.core.requests.has(named)
+      ? null
+      : this.core.requests.awayOfSession(sessionId)
+  }
+
+  recallWorkOf(sessionId: string): Promise<void> {
+    return this.core.requests.recall([this.awayWorkOf(sessionId)])
+  }
+
+  /** Where the work a session runs came from, in memory or not, then the work it is part of. */
+  workLineOf(sessionId: string): BotRequestStart[] {
+    const id = this.findRequestBySession(sessionId)?.id ?? this.awayWorkOf(sessionId)
+    return id ? this.core.requests.lineOf(id) : []
+  }
+
   /** Finds a BotRequest owning a local work session, if any. */
   findRequestBySession(sessionId: string): BotRequest | undefined {
     const direct = this.findLatestRequestForSession(null, sessionId)
@@ -155,32 +272,75 @@ export class BotQueries {
     escalatedChatSessions: ReadonlySet<string>,
     escalatedComputerSessions: ReadonlySet<string>,
   ): boolean {
-    if (escalatedComputerSessions.has(sessionId)) return false
     if (this.deps.sessions.isChatDirectlyWaiting) {
       return this.deps.sessions.isChatDirectlyWaiting(sessionId)
     }
+    if (escalatedComputerSessions.has(sessionId)) return false
     return (
       !escalatedChatSessions.has(sessionId) &&
       this.deps.sessions.isSessionWaiting?.(sessionId) === true
     )
   }
 
-  /** Whether a session is a group chat or work handed out from one, which no other Bot is handed. */
-  isSessionFromOutsideChat(sessionId: string): boolean {
-    for (const bot of this.core.bots.values()) {
-      if (this.parts.levels.outsideChatOf(bot, sessionId)) return true
+  /** The level of the turn a session runs now for someone who may not do all; null for any other. */
+  narrowTurn(sessionId: string | null | undefined): BotGrantLevel | null {
+    const turn = sessionId ? this.deps.sessions.turnLevel?.(sessionId) : null
+    return turn && turn !== 'own' && turn !== 'full' ? turn : null
+  }
+
+  /**
+   * How far a session that works on someone else's text may go now, a group's chat, work from one
+   * or from a webhook, and what either handed on; null for any other session, and while the owner's
+   * own turn runs in a group's chat.
+   */
+  outsideLevelOf(sessionId: string): BotGrantLevel | null {
+    const { origin, botId } = this.parts.handoffs.handoffTrailOf(sessionId)
+    const turn = this.deps.sessions.turnLevel?.(sessionId)
+    // Someone who may only ask can write into work the owner started, too.
+    if (origin !== 'outside') return this.narrowTurn(sessionId)
+    if (turn) return turn === 'own' ? null : turn
+    const request = this.findRequestBySession(sessionId)
+    if (request) return effectiveBotRequestLevel(request)
+    return (botId && this.parts.handoffState.activeHandoffOf(sessionId)?.callerLevel) || 'read'
+  }
+
+  /** Whether work out of memory came from outside, a group's chat included. */
+  isStartOutside(start: BotRequestStart): boolean {
+    const bot = this.core.bots.get(start.botId)
+    return (
+      start.outside ||
+      (bot !== undefined && !!this.parts.levels.outsideChatOf(bot, start.sourceSessionId))
+    )
+  }
+
+  /**
+   * What the Bots know of where `sessionId` began: whether it is a channel's chat, the owner's
+   * private one included, or work a channel or webhook opened, and the sessions it came from.
+   */
+  sessionStart(sessionId: string): SessionStart {
+    const own = this.parts.chats.findBotChatBySession(sessionId)
+    let channel = own?.chat.kind === 'channel'
+    const from: string[] = []
+    const answering = own ? this.parts.handoffState.activeHandoffOf(sessionId) : undefined
+    if (answering) from.push(answering.sourceSessionId)
+    const line = this.workLineOf(sessionId)
+    // Work whose request is gone no longer tells which chat it came from.
+    if (line.length === 0 && this.deps.sessions.botRefOf?.(sessionId)?.role === 'work') {
+      channel = true
     }
-    const seen = new Set<string>()
-    let request = this.findRequestBySession(sessionId)
-    while (request && !seen.has(request.id)) {
-      seen.add(request.id)
-      const bot = this.core.bots.get(request.botId)
-      if (bot && this.parts.levels.outsideChatOf(bot, request.source.sessionId)) return true
-      request = request.parentRequestId
-        ? this.core.requests.get(request.parentRequestId)
-        : undefined
+    for (const start of line) {
+      if (start.outside) channel = true
+      else if (start.sourceSessionId) from.push(start.sourceSessionId)
+      const serving = this.parts.handoffState.handoffServing(start.id)
+      if (serving) from.push(serving.sourceSessionId)
     }
-    return false
+    return { channel, from }
+  }
+
+  /** The mark of work asked for by a session that has come through a channel by now. */
+  channelMark(sessionId: string | null | undefined): Pick<BotRequest, 'fromChannel'> {
+    if (!sessionId || !this.deps.sessions.cameThroughChannel?.(sessionId)) return {}
+    return { fromChannel: true }
   }
 
   /**
@@ -208,7 +368,7 @@ export class BotQueries {
     sshServerName?: (serverId: string) => string | undefined
   }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
     await this.parts.lifecycle.load()
-    const targets = await this.parts.targets.discoverAllTargets({ allowCached: true })
+    const targets = await this.parts.targetsUnit.discoverAllTargets({ allowCached: true })
     const hostById = new Map(targets.map((t) => [t.hostId, t]))
     const localName = this.deps.hostName().trim() || os.hostname()
     const platformOf = (hostId: string | null): Platform =>
@@ -240,11 +400,11 @@ export class BotQueries {
     })
 
     const now = this.core.now()
-    const request = params.requestSnippet?.trim().slice(0, BOT_DESCRIPTION_CHARS) || undefined
+    const request = cutText(params.requestSnippet?.trim() ?? '', BOT_DESCRIPTION_CHARS) || undefined
     const proposerBotId = this.parts.chats.botIdOfChat(params.sessionId)
     const proposerBot = proposerBotId ? this.core.bots.get(proposerBotId) : undefined
     if (proposerBot) {
-      const wider = widerGrantIndices(grants, proposerBot.grants, platformOf)
+      const wider = widerGrantIndices(grants, activeBotGrants(proposerBot), platformOf)
       const createdBy: BotCreatedBy = {
         kind: 'bot',
         at: now,
@@ -265,7 +425,7 @@ export class BotQueries {
       }
     }
 
-    const sessionTitle = params.sessionTitle?.trim().slice(0, 160) || undefined
+    const sessionTitle = cutText(params.sessionTitle?.trim() ?? '', 160) || undefined
     const createdBy: BotCreatedBy = {
       kind: 'session',
       at: now,
@@ -274,6 +434,25 @@ export class BotQueries {
       ...(request ? { request } : {}),
     }
     return { grants, proposer: { createdBy } }
+  }
+
+  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
+  hasOpenWorkFrom(sessionId: string): boolean {
+    for (const handoffs of [
+      this.parts.handoffState.handoffs,
+      this.parts.handoffs.settlingHandoffs,
+    ]) {
+      for (const handoff of handoffs.values()) {
+        if (handoff.sourceSessionId === sessionId) return true
+      }
+    }
+    for (const req of this.core.requests.values()) {
+      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
+      if (hasPendingBotDelivery(req.delivery)) return true
+    }
+    return false
   }
 
   /**
@@ -459,6 +638,97 @@ export class BotQueries {
     const bot = this.core.bots.get(request.botId)
     if (!bot || bot.paused) return false
     return this.parts.chats.chatSessionOfRequest(bot, request) === callerSessionId
+  }
+
+  /**
+   * Keeps what a follow-up from the chat asked for: one that wants a report always gets it, and one
+   * that does not silences only work it reopened, never a report still owed.
+   */
+  keepFollowUpReport(
+    targetHostId: string | null,
+    sessionId: string,
+    { report, rearmed }: { report: boolean; rearmed: boolean },
+  ): void {
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request || request.source.kind === 'routine') return
+    const source = { ...request.source }
+    if (report) delete source.reportPolicy
+    else if (rearmed) source.reportPolicy = 'on_error'
+    if (source.reportPolicy === request.source.reportPolicy) return
+    request.source = source
+    void this.parts.records.persistRequests()
+  }
+
+  /**
+   * Returns the effective Bot work permission ceiling for `(targetHostId, sessionId)` from the
+   * Bot dispatch ledger so `get_session` stays consistent with `read_bot_work` locally and across
+   * paired hosts (including legacy persisted sessions).
+   */
+  workPermissionForSession(
+    targetHostId: string | null,
+    sessionId: string,
+  ): {
+    level: BotGrantLevel
+    scopeLevel: PermissionScope['level']
+    requestedMode?: string | null
+  } | null {
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request) return null
+    const level = effectiveBotRequestLevel(request)
+    const scopeLevel = level === 'full' ? request.scope.level : scopeLevelOf(level)
+    return {
+      level,
+      scopeLevel,
+      ...(request.requestedMode ? { requestedMode: request.requestedMode } : {}),
+    }
+  }
+
+  /** How far what comes from outside may go in one of the Bots' local sessions now. */
+  turnCeiling(sessionId: string, sender: TurnSender | null): BotGrantLevel | null {
+    const found = this.parts.chats.findBotChatBySession(sessionId)
+    return found
+      ? this.parts.workLevels.chatCeiling(found.bot, found.chat, sender)
+      : // What work out of memory was granted is not known at once, so it goes no further than reading.
+        this.awayWorkOf(sessionId)
+        ? 'read'
+        : this.parts.workLevels.ceilingOf(sessionId)
+  }
+
+  /** How far the turn a group's chat runs now may go: its sender's level, or the owner's own. */
+  outsideTurnLevel(sessionId: string): BotGrantLevel {
+    const level = this.deps.sessions.turnLevel?.(sessionId)
+    return level === 'own' ? 'full' : (level ?? 'read')
+  }
+
+  /** Who the turn a group's chat runs now answers, kept with what it asks for; not the owner. */
+  askerOfTurn(sessionId: string): Asker {
+    const level = this.deps.sessions.turnLevel?.(sessionId)
+    if (level === 'own') return {}
+    const origin = this.deps.sessions.chatTurn?.(sessionId)?.origin
+    const role = origin?.kind === 'channel' ? origin.channel.role : undefined
+    const reported = origin?.kind === 'report' ? origin.role : undefined
+    const asked = role ?? reported ?? this.deps.sessions.turnRole?.(sessionId)
+    let askedIn: BotAskedIn | undefined
+    if (origin?.kind === 'report') askedIn = origin.askedIn
+    else if (origin?.kind === 'channel') askedIn = parseAskedIn(origin.channel)
+    return {
+      access: level === 'full' ? 'act' : 'ask',
+      ...(asked ? { role: asked } : {}),
+      ...(askedIn ? { askedIn } : {}),
+    }
+  }
+
+  /** Who asked for work, itself or for the work it is part of. */
+  askerOf(request: BotRequest): Asker {
+    const seen = new Set<string>()
+    let cur: BotRequest | undefined = request
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      const { access, role, askedIn }: BotRequestSource = cur.source
+      if (access) return { access, ...(role ? { role } : {}), ...(askedIn ? { askedIn } : {}) }
+      cur = cur.parentRequestId ? this.core.requests.get(cur.parentRequestId) : undefined
+    }
+    return {}
   }
 
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */

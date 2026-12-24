@@ -1,9 +1,11 @@
 // 可覆写应用快捷键注册表：跨进程（主进程菜单/转发、设置校验、渲染进程分发与 UI 提示）的唯一真理源。
 
+import type { RunningSend } from './settings'
+
 /** 快捷键在设置页与快捷键清单中的分组名称。 */
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
-/** 开放给用户自定义的 15 项核心快捷键标识。 */
+/** 开放给用户自定义的 16 项核心快捷键标识。 */
 export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'newSession',
   'newSessionNoProject',
@@ -11,6 +13,7 @@ export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'openProject',
   'settings',
   'toggleSidebar',
+  'toggleSidePanel',
   'toggleAlwaysOnTop',
   'showShortcuts',
   'previousSession',
@@ -39,7 +42,7 @@ export interface CustomizableShortcutDef {
   macMenu?: boolean
 }
 
-/** 全部 15 项核心可自定义快捷键定义，按设置页展示顺序排列。 */
+/** 全部 16 项核心可自定义快捷键定义，按设置页展示顺序排列。 */
 export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'newSession', group: 'general', defaultKeys: 'Mod+N', macMenu: true },
   { id: 'newSessionNoProject', group: 'general', defaultKeys: 'Mod+Shift+N', macMenu: true },
@@ -47,6 +50,7 @@ export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'openProject', group: 'general', defaultKeys: 'Mod+O', desktopOnly: true, macMenu: true },
   { id: 'settings', group: 'general', defaultKeys: 'Mod+,', macMenu: true },
   { id: 'toggleSidebar', group: 'general', defaultKeys: 'Mod+B', macMenu: true },
+  { id: 'toggleSidePanel', group: 'general', defaultKeys: 'Mod+Shift+B', macMenu: true },
   {
     id: 'toggleAlwaysOnTop',
     group: 'general',
@@ -203,6 +207,21 @@ const KEY_ALIASES: Readonly<Record<string, string>> = {
 const FUNCTION_KEY_RE = /^F(?:[1-9]|1[0-2])$/
 const LETTER_KEY_RE = /^[A-Z]$/
 const DIGIT_KEY_RE = /^[0-9]$/
+const LETTER_CODE_RE = /^Key([A-Z])$/
+const DIGIT_CODE_RE = /^Digit([0-9])$/
+const NUMPAD_DIGIT_CODE_RE = /^Numpad([0-9])$/
+
+// Physical Numpad1-Numpad9 keys emit navigation keys when NumLock is off on Windows/Linux.
+const NUMPAD_NAV_CODE_TO_KEY: Readonly<Record<string, string>> = {
+  Numpad1: 'End',
+  Numpad2: 'Down',
+  Numpad3: 'PageDown',
+  Numpad4: 'Left',
+  Numpad6: 'Right',
+  Numpad7: 'Home',
+  Numpad8: 'Up',
+  Numpad9: 'PageUp',
+}
 
 /** 在输入框/编辑器中容易劫持光标或编辑行为的主键集合。 */
 const TEXT_EDITING_KEYS: ReadonlySet<string> = new Set([
@@ -391,11 +410,18 @@ export function sanitizeToggleWindowShortcut(raw: unknown): string {
   return checked.ok ? checked.normalized : ''
 }
 
-/** Runtime OS registration outcome for the desktop global toggle-window shortcut. */
+/** The desktop shortcuts the system can register, so they work while Kettu is in the background. */
+export type GlobalShortcutId = 'toggleWindow' | 'captureArea'
+
+export function isGlobalShortcutId(value: unknown): value is GlobalShortcutId {
+  return value === 'toggleWindow' || value === 'captureArea'
+}
+
+/** Runtime OS registration outcome for a desktop global shortcut. */
 export type GlobalShortcutState = 'disabled' | 'registered' | 'conflict' | 'error'
 
-/** Registration status of the desktop global toggle-window shortcut shown in Settings. */
-export interface ToggleWindowShortcutStatus {
+/** Registration status of a desktop global shortcut shown in Settings. */
+export interface GlobalShortcutStatus {
   /** Normalized canonical shortcut currently configured, or empty string when disabled. */
   shortcut: string
   /** Current OS registration outcome from Electron globalShortcut. */
@@ -404,11 +430,27 @@ export interface ToggleWindowShortcutStatus {
   wayland: boolean
 }
 
+// Resolves physical Numpad0-Numpad9 events to digits when NumLock is on (or on macOS),
+// or to their navigation keys when NumLock is off, preventing false digit matches.
+function numpadDigitKeyFromEvent(event: ShortcutKeyEventLike): string | null {
+  const code = event.code ?? ''
+  const match = NUMPAD_DIGIT_CODE_RE.exec(code)
+  if (!match) return null
+  const digit = match[1]!
+  if (event.key === digit) return digit
+  const navKey = NUMPAD_NAV_CODE_TO_KEY[code]
+  if (navKey && canonicalKeyToken(event.key) === navKey) return navKey
+  return null
+}
+
 /** 从键盘事件中提取物理按键名，避免 Option/Shift 组合导致字符偏移。 */
 function keyFromEvent(event: ShortcutKeyEventLike): string | null {
   const code = event.code ?? ''
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  const letterMatch = LETTER_CODE_RE.exec(code)
+  if (letterMatch) return letterMatch[1]!
+  const digitMatch = DIGIT_CODE_RE.exec(code)
+  if (digitMatch) return digitMatch[1]!
+  if (NUMPAD_DIGIT_CODE_RE.test(code)) return numpadDigitKeyFromEvent(event)
   if (FUNCTION_KEY_RE.test(code)) return code
   if (code in CODE_TO_KEY) return CODE_TO_KEY[code]!
 
@@ -483,7 +525,7 @@ export function resolveShortcut(
   return CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
 }
 
-/** 一次性解析全部 15 项可自定义快捷键当前生效绑定。 */
+/** 一次性解析全部 16 项可自定义快捷键当前生效绑定。 */
 export function resolveAllShortcuts(
   overrides?: CustomShortcutOverrides | null,
 ): Record<CustomizableShortcutId, string> {
@@ -599,6 +641,9 @@ export function matchesShortcutEvent(
   if (event.code) {
     if (event.code === expectedCode) return true
     if (parsed.key === 'Enter' && event.code === 'NumpadEnter') return true
+    if (NUMPAD_DIGIT_CODE_RE.test(event.code)) {
+      return numpadDigitKeyFromEvent(event) === parsed.key
+    }
     // 非美式键盘布局下，标点键的物理 code 与字符可能分离，允许按字符回退匹配（非字母且未按 Alt）。
     if (!LETTER_KEY_RE.test(parsed.key) && !DIGIT_KEY_RE.test(parsed.key) && !event.altKey) {
       const fallback =
@@ -793,6 +838,7 @@ export type ShortcutConflict =
   | { kind: 'builtin'; builtinId: BuiltinReservedShortcutId; binding: string }
   | { kind: 'stop-shortcut'; binding: string }
   | { kind: 'toggle-window'; binding: string }
+  | { kind: 'capture-area'; binding: string }
 
 export interface ShortcutConflictOptions {
   desktop?: boolean
@@ -800,6 +846,8 @@ export interface ShortcutConflictOptions {
   stopShortcut?: string
   /** Effective global show/hide main window shortcut (canonical shortcut format). */
   toggleWindowShortcut?: string
+  /** Shortcut that captures an area of the screen (canonical shortcut format). */
+  captureAreaShortcut?: string
 }
 
 /** 将 Computer use 的 Electron accelerator 转为规范快捷键串以参与冲突检测。 */
@@ -847,15 +895,24 @@ function findShortcutConflictInternal(
     }
   }
 
-  const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
-  if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
-    return { kind: 'stop-shortcut', binding: stopCanonical }
+  if (desktop && options.stopShortcut) {
+    const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
+    if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
+      return { kind: 'stop-shortcut', binding: stopCanonical }
+    }
   }
 
   if (desktop && options.toggleWindowShortcut) {
     const toggleCanonical = normalizeShortcut(options.toggleWindowShortcut)
     if (toggleCanonical && shortcutsEquivalentOnPlatform(normalized, toggleCanonical, platform)) {
       return { kind: 'toggle-window', binding: toggleCanonical }
+    }
+  }
+
+  if (desktop && options.captureAreaShortcut) {
+    const captureCanonical = normalizeShortcut(options.captureAreaShortcut)
+    if (captureCanonical && shortcutsEquivalentOnPlatform(normalized, captureCanonical, platform)) {
+      return { kind: 'capture-area', binding: captureCanonical }
     }
   }
 
@@ -873,9 +930,29 @@ export function findShortcutConflict(
   return findShortcutConflictInternal(targetId, candidate, overrides, platform, options)
 }
 
+export type ResetShortcutResult =
+  { ok: true; overrides: CustomShortcutOverrides } | { ok: false; conflict: ShortcutConflict }
+
+/**
+ * Checks whether restoring a single customizable shortcut to its default binding conflicts with
+ * any active shortcut (respecting platform and desktop context) before clearing its override.
+ */
+export function tryResetShortcutOverride(
+  overrides: CustomShortcutOverrides | null | undefined,
+  id: CustomizableShortcutId,
+  platform: string,
+  options: ShortcutConflictOptions = {},
+): ResetShortcutResult {
+  const defaultKeys = CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
+  const conflict = findShortcutConflict(id, defaultKeys, overrides, platform, options)
+  if (conflict) return { ok: false, conflict }
+  return { ok: true, overrides: resetShortcutOverride(overrides, id) }
+}
+
 /**
  * Checks whether a candidate global `shortcuts.toggleWindow` binding conflicts with any
- * customizable in-app shortcut, built-in reserved shortcut, or Computer use stop shortcut.
+ * customizable in-app shortcut, built-in reserved shortcut, Computer use stop shortcut, or the
+ * area capture shortcut.
  */
 export function findToggleWindowConflict(
   candidate: string,
@@ -888,6 +965,21 @@ export function findToggleWindowConflict(
   return findShortcutConflictInternal(null, candidate, overrides, platform, {
     desktop: true,
     stopShortcut: options.stopShortcut,
+    captureAreaShortcut: options.captureAreaShortcut,
+  })
+}
+
+/** Checks a candidate `shortcuts.captureArea` binding against every other shortcut of the app. */
+export function findCaptureAreaConflict(
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: Omit<ShortcutConflictOptions, 'captureAreaShortcut' | 'desktop'> = {},
+): ShortcutConflict | null {
+  return findShortcutConflictInternal(null, candidate, overrides, platform, {
+    desktop: true,
+    stopShortcut: options.stopShortcut,
+    toggleWindowShortcut: options.toggleWindowShortcut,
   })
 }
 
@@ -1056,4 +1148,221 @@ export function pageHandlesCustomizableShortcut(
   const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
   if (!def.macMenu) return true
   return !menuRegistersAcceleratorOnMac(id, overrides)
+}
+
+/** Bot workbench state snapshot used to gate in-session find (`Mod+F`). */
+export interface BotFindInSessionContext {
+  /** Bot ID whose settings sub-view is currently open (`view.botManage?.botId`). */
+  manageBotId: string | null
+  /** Bot ID whose full-sheet memory document editor is open (`botPanel.memoryDoc?.botId`). */
+  memoryDocBotId: string | null
+  /** Bot ID whose full-sheet work record is open (`botPanel.record`). */
+  recordBotId: string | null
+  /** Bot ID whose read-only diff dialog is open (`botPanel.diffPreview?.botId`). */
+  diffPreviewBotId: string | null
+  /** Active chat session ID currently shown on the Bot page, or null for a blank chat. */
+  chatSessionId: string | null
+  /** True when `chatSessionId` has a loaded summary so `SessionView` (and `FindInSession`) is mounted. */
+  hasChatSummary: boolean
+}
+
+/** View and focus snapshot used to decide whether `Mod+F` emits `find-in-session`. */
+export interface FindInSessionContext {
+  shiftKey: boolean
+  inCodeEditor: boolean
+  inTerminal: boolean
+  inBrowser: boolean
+  settingsOpen: boolean
+  hasUsedPane: boolean
+  layerOpen: boolean
+  main: { kind: 'session' } | { kind: 'bot'; botId: string } | { kind: string }
+  bot?: BotFindInSessionContext
+}
+
+/**
+ * Whether plain `Mod+F` should emit `find-in-session` for the visible chat thread:
+ * - Standard session view (`main.kind === 'session'`) keeps existing focus/pane/overlay guards.
+ * - Bot workbench (`main.kind === 'bot'`) allows it only when no full-page/dialog Bot sub-view
+ *   (`botManage`, `memoryDoc`, `record`, `diffPreview`) covers the chat and a live chat session
+ *   with a loaded summary is mounted (never on `BotEmptyComposer` or loading skeletons).
+ */
+export function canTriggerFindInSession(ctx: FindInSessionContext): boolean {
+  if (
+    ctx.shiftKey ||
+    ctx.inCodeEditor ||
+    ctx.inTerminal ||
+    ctx.inBrowser ||
+    ctx.settingsOpen ||
+    ctx.hasUsedPane ||
+    ctx.layerOpen
+  ) {
+    return false
+  }
+  if (ctx.main.kind === 'session') return true
+  if (ctx.main.kind !== 'bot' || !('botId' in ctx.main)) return false
+  const bot = ctx.bot
+  if (!bot) return false
+  const { botId } = ctx.main
+  if (
+    bot.manageBotId === botId ||
+    bot.memoryDocBotId === botId ||
+    bot.recordBotId === botId ||
+    bot.diffPreviewBotId === botId
+  ) {
+    return false
+  }
+  return bot.chatSessionId !== null && bot.hasChatSummary
+}
+
+export type ShortcutAction =
+  | 'newSession'
+  | 'newSessionNoProject'
+  | 'searchSessions'
+  | 'openProject'
+  | 'settings'
+  | 'toggleSidebar'
+  | 'toggleSidePanel'
+  | 'toggleAlwaysOnTop'
+  | 'toggleWindow'
+  | 'back'
+  | 'forward'
+  | 'history'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'resetZoom'
+  | 'wheelZoom'
+  | 'showShortcuts'
+  | 'close'
+  | 'quit'
+  | 'previousSession'
+  | 'nextSession'
+  | 'focusPane'
+  | 'answerPermission'
+  | 'cancelTurn'
+  | 'findInSession'
+  | 'jumpToMessage'
+  | 'toggleSwarm'
+  | 'send'
+  | 'sendNow'
+  | 'queue'
+  | 'newLine'
+  | 'focusComposer'
+  | 'sideChat'
+  | 'addFiles'
+  | 'addMenu'
+  | 'captureArea'
+  | 'stashPrompt'
+  | 'toggleTerminal'
+  | 'newTerminal'
+  | 'askSelection'
+
+export interface Shortcut {
+  group: ShortcutGroupName
+  action: ShortcutAction
+  /** Keys joined by "+"; the last may be a range of keys such as "1-9". */
+  keys: string
+}
+
+export interface HistoryShortcutKeys {
+  readonly back: string
+  readonly forward: string
+  readonly all: string
+}
+
+export function historyShortcutsForPlatform(platform: string): HistoryShortcutKeys {
+  return platform === 'darwin'
+    ? { back: 'Mod+[', forward: 'Mod+]', all: 'Mod+Y' }
+    : { back: 'Alt+\u2190', forward: 'Alt+\u2192', all: 'Mod+H' }
+}
+
+const DEFAULT_STASH_PROMPT_SHORTCUT = 'Alt+Shift+S'
+
+export interface BuildShortcutListOptions {
+  sendKey: 'enter' | 'mod-enter'
+  runningSend?: RunningSend
+  desktop?: boolean
+  overrides?: CustomShortcutOverrides | null
+  toggleWindow?: string
+  captureArea?: string
+  historyShortcuts?: HistoryShortcutKeys
+  stashPromptShortcut?: string
+}
+
+/**
+ * Builds the ordered list of shortcuts shown in the quick-reference dialog and command palette.
+ * Customizable items are filtered from `CUSTOMIZABLE_SHORTCUT_MAP` metadata so desktop-only
+ * actions (such as `openProject` and `toggleAlwaysOnTop`) stay hidden on Web.
+ */
+export function buildShortcutList({
+  sendKey,
+  runningSend = 'queue',
+  desktop = true,
+  overrides,
+  toggleWindow,
+  captureArea,
+  historyShortcuts = historyShortcutsForPlatform('darwin'),
+  stashPromptShortcut = DEFAULT_STASH_PROMPT_SHORTCUT,
+}: BuildShortcutListOptions): Shortcut[] {
+  const customItem = (id: CustomizableShortcutId): Shortcut[] => {
+    const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+    if (!desktop && def.desktopOnly) return []
+    return [{ group: def.group, action: id, keys: resolveShortcut(id, overrides) }]
+  }
+
+  return [
+    // General: 9 editable, then optional global toggleWindow, then 8 fixed.
+    ...customItem('newSession'),
+    ...customItem('newSessionNoProject'),
+    ...customItem('searchSessions'),
+    ...customItem('openProject'),
+    ...customItem('settings'),
+    ...customItem('toggleSidebar'),
+    ...customItem('toggleSidePanel'),
+    ...customItem('toggleAlwaysOnTop'),
+    ...customItem('showShortcuts'),
+    ...(desktop && toggleWindow
+      ? [{ group: 'general' as const, action: 'toggleWindow' as const, keys: toggleWindow }]
+      : []),
+    { group: 'general', action: 'back', keys: historyShortcuts.back },
+    { group: 'general', action: 'forward', keys: historyShortcuts.forward },
+    { group: 'general', action: 'history', keys: historyShortcuts.all },
+    { group: 'general', action: 'zoomIn', keys: 'Mod+=' },
+    { group: 'general', action: 'zoomOut', keys: 'Mod+-' },
+    { group: 'general', action: 'resetZoom', keys: 'Mod+0' },
+    // A browser zooms its own page with the wheel.
+    ...(desktop
+      ? [{ group: 'general' as const, action: 'wheelZoom' as const, keys: 'Mod+Wheel' }]
+      : []),
+    { group: 'general', action: 'close', keys: 'Mod+W' },
+    ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
+    // Sessions: 4 editable, then 4 fixed.
+    ...customItem('previousSession'),
+    ...customItem('nextSession'),
+    ...customItem('jumpToMessage'),
+    ...customItem('toggleSwarm'),
+    { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },
+    { group: 'sessions', action: 'answerPermission', keys: '1-9' },
+    { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
+    { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
+    // Composer: 2 editable, then 6 fixed.
+    ...customItem('focusComposer'),
+    ...customItem('sideChat'),
+    { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
+    {
+      group: 'composer',
+      action: runningSend === 'steer' ? 'queue' : 'sendNow',
+      keys: sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter',
+    },
+    { group: 'composer', action: 'newLine', keys: sendKey === 'enter' ? 'Shift+Enter' : 'Enter' },
+    { group: 'composer', action: 'addFiles', keys: 'Mod+U' },
+    { group: 'composer', action: 'addMenu', keys: 'Mod+Shift+A' },
+    ...(desktop && captureArea
+      ? [{ group: 'composer' as const, action: 'captureArea' as const, keys: captureArea }]
+      : []),
+    { group: 'composer', action: 'stashPrompt', keys: stashPromptShortcut },
+    // Terminal: 1 editable, then 2 fixed.
+    ...customItem('toggleTerminal'),
+    { group: 'terminal', action: 'newTerminal', keys: 'Ctrl+Shift+`' },
+    { group: 'terminal', action: 'askSelection', keys: 'Mod+L' },
+  ]
 }

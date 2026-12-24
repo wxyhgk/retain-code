@@ -18,8 +18,10 @@ import {
   type WorkflowStep,
 } from '@shared/workflow'
 import { SERVICE_NAME } from '../service-name'
+import { askUserText, lastReportBlock, questionIn, WAIT_FIELD } from './ask-user'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
+import { cutText } from '@shared/whole-text'
 
 export const REPORT_TOOL = 'report_step'
 export const PICK_TOOL = 'pick_step_agents'
@@ -34,7 +36,8 @@ const HOW =
   `to fix when something is missing; fix it and report again. Do not end your turn before your ` +
   `report is accepted. When the step made something for the user beyond its document, such as an ` +
   `installer or a build sent to a store, pass it in \`deliverables\`, so the user finds it when ` +
-  `the task ends.`
+  `the task ends. ` +
+  askUserText(`call \`${REPORT_TOOL}\` with only \`${WAIT_FIELD}\`, your question,`)
 
 /** 交互式步骤（interactive: true）的流程说明：允许与用户自由多轮对话，待用户确认后再上报。 */
 const HOW_INTERACTIVE =
@@ -53,15 +56,57 @@ function howText(step: WorkflowStep): string {
   return stepModeOf(step) === 'collab' || step.interactive === true ? HOW_INTERACTIVE : HOW
 }
 
+export interface ResolvedStepAttachment {
+  /** Readable path on the executing host, or `null` to omit an unreachable coordinator-local path. */
+  path?: string | null
+  /** Optional UTF-8 text embedded directly when the executing host cannot read a local path. */
+  text?: string | null
+  /** Optional short note when neither a host-readable path nor inline text is available. */
+  note?: string | null
+}
+
+export type StepAttachmentResolver = (
+  attachment: StepInputAttachment,
+) => ResolvedStepAttachment | string | null | undefined
+
+export interface StepPromptOptions {
+  resolveAttachment?: StepAttachmentResolver
+}
+
+function formatFencedText(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text
+  return `${fence}\n${body}\n${fence}`
+}
+
 function formatAttachmentsContext(
   attachments: readonly StepInputAttachment[] | undefined,
+  resolveAttachment?: StepAttachmentResolver,
 ): string | null {
   if (!attachments || attachments.length === 0) return null
-  const lines = attachments.map((att) =>
-    att.path
-      ? `- [${att.kind}] ${att.name} (\`${att.path}\`)`
-      : `- [${att.kind}] ${att.name}${att.mimeType ? ` (${att.mimeType})` : ''}`,
-  )
+  const lines = attachments.map((att) => {
+    const raw = resolveAttachment?.(att)
+    const resolved: ResolvedStepAttachment | null =
+      typeof raw === 'string' ? { path: raw } : raw && typeof raw === 'object' ? raw : null
+    const resolvedPath = resolved && 'path' in resolved ? resolved.path || null : att.path || null
+    const inlineText =
+      typeof resolved?.text === 'string' && resolved.text.length > 0 ? resolved.text : null
+    const note =
+      typeof resolved?.note === 'string' && resolved.note.trim() ? resolved.note.trim() : null
+    const header = resolvedPath
+      ? `- [${att.kind}] ${att.name} (\`${resolvedPath}\`)`
+      : (() => {
+          const meta = [att.mimeType, note].filter(Boolean).join('; ')
+          return `- [${att.kind}] ${att.name}${meta ? ` (${meta})` : ''}`
+        })()
+    if (!inlineText) return header
+    const indented = formatFencedText(inlineText)
+      .split('\n')
+      .map((line) => `  ${line}`)
+      .join('\n')
+    return `${header}\n${indented}`
+  })
   return `Attachments:\n${lines.join('\n')}`
 }
 
@@ -104,7 +149,24 @@ function earlier(task: TaskRecord, round: RoundRecord): RoundRecord[] {
   )
 }
 
-function earlierText(task: TaskRecord, round: RoundRecord): string | null {
+/** Collects all attachments visible to `round`'s prompt (its own input plus earlier completed steps). */
+export function collectPromptAttachments(
+  task: TaskRecord,
+  round: RoundRecord,
+): StepInputAttachment[] {
+  const out: StepInputAttachment[] = []
+  for (const prev of earlier(task, round)) {
+    if (prev.userInput?.attachments?.length) out.push(...prev.userInput.attachments)
+  }
+  if (round.userInput?.attachments?.length) out.push(...round.userInput.attachments)
+  return out
+}
+
+function earlierText(
+  task: TaskRecord,
+  round: RoundRecord,
+  resolveAttachment?: StepAttachmentResolver,
+): string | null {
   const rounds = earlier(task, round)
   if (rounds.length === 0) return null
   const lines = rounds.map((r) => {
@@ -117,7 +179,7 @@ function earlierText(task: TaskRecord, round: RoundRecord): string | null {
     }
     if (r.userInput?.choice) parts.push(`  Choice: ${r.userInput.choice}`)
     if (r.note) parts.push(`  Note: ${r.note.replace(/\n/g, '\n  ')}`)
-    const attText = formatAttachmentsContext(r.userInput?.attachments)
+    const attText = formatAttachmentsContext(r.userInput?.attachments, resolveAttachment)
     if (attText) parts.push(`  ${attText.replace(/\n/g, '\n  ')}`)
     return parts.join('\n')
   })
@@ -138,17 +200,24 @@ function sentBackText(task: TaskRecord, round: RoundRecord): string | null {
   return lines.join('\n\n')
 }
 
-function userInputText(round: RoundRecord): string | null {
+function userInputText(
+  round: RoundRecord,
+  resolveAttachment?: StepAttachmentResolver,
+): string | null {
   const blocks = [
     round.retryNote ?? '',
-    formatAttachmentsContext(round.userInput?.attachments) ?? '',
+    formatAttachmentsContext(round.userInput?.attachments, resolveAttachment) ?? '',
   ].filter(Boolean)
   return blocks.length > 0 ? blocks.join('\n\n') : null
 }
 
-function roundContextSections(task: TaskRecord, round: RoundRecord): string[] {
+function roundContextSections(
+  task: TaskRecord,
+  round: RoundRecord,
+  resolveAttachment?: StepAttachmentResolver,
+): string[] {
   const sections: string[] = []
-  const before = earlierText(task, round)
+  const before = earlierText(task, round, resolveAttachment)
   if (before) sections.push(`## Earlier steps\n\n${before}`)
   if (task.notes.length > 0) {
     sections.push(
@@ -157,7 +226,7 @@ function roundContextSections(task: TaskRecord, round: RoundRecord): string[] {
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  const fromUser = userInputText(round)
+  const fromUser = userInputText(round, resolveAttachment)
   if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   return sections
 }
@@ -171,14 +240,38 @@ function whereText(round: RoundRecord, folder: string, branch: string | null): s
     )
   }
   if (round.merge && (round.merge.conflicts.length > 0 || round.merge.lanes.length > 0)) {
-    lines.push(
-      'Kettu is merging the parallel branches into this folder. These files conflict: ' +
-        round.merge.conflicts.map((file) => `\`${file}\``).join(', ') +
-        '. Resolve the conflicts, keeping what both branches meant, and commit the merge before ' +
-        'anything else; Kettu refuses your report until the merge is committed.',
-    )
+    if (round.merge.conflicts.length > 0) {
+      lines.push(
+        'Kettu is merging the parallel branches into this folder. These files conflict: ' +
+          round.merge.conflicts.map((file) => `\`${file}\``).join(', ') +
+          '. Resolve the conflicts, keeping what both branches meant, and commit the merge before ' +
+          'anything else; Kettu refuses your report until the merge is committed.',
+      )
+    } else {
+      lines.push(
+        'Kettu is merging the parallel branches into this folder, and an uncommitted merge is ' +
+          'still in progress. Review and commit the merge before anything else; Kettu refuses ' +
+          'your report until the merge is committed.',
+      )
+    }
   }
   return lines.join(' ')
+}
+
+function stepConstraintsText(step: WorkflowStep): string | null {
+  const lines: string[] = []
+  if (step.permission === 'read-only') {
+    lines.push(
+      'This step is constrained to read-only access: inspect and analyze without editing files or running mutating commands.',
+    )
+  }
+  if (step.allowedPaths && step.allowedPaths.length > 0) {
+    lines.push(
+      'File edit allowlist (keep all file modifications strictly within these paths): ' +
+        step.allowedPaths.map((entry) => `\`${entry}\``).join(', '),
+    )
+  }
+  return lines.length > 0 ? lines.join('\n') : null
 }
 
 /** The first message of a step's session. */
@@ -186,6 +279,7 @@ export function stepPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { folder: string; branch: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const n = stepIndex(task.workflow, step.id) + 1
@@ -200,7 +294,9 @@ export function stepPrompt(
         ? '\n\nThe user reviews what you hand in before the task goes on, and may send it back.'
         : ''),
   ]
-  const before = earlierText(task, round)
+  const constraints = stepConstraintsText(step)
+  if (constraints) sections.push(`## Scope constraints\n\n${constraints}`)
+  const before = earlierText(task, round, options?.resolveAttachment)
   if (before) sections.push(`## Earlier steps\n\n${before}`)
   if (step.reviewOf.length > 0) {
     const names = step.reviewOf.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(', ')
@@ -213,7 +309,7 @@ export function stepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  const fromUser = userInputText(round)
+  const fromUser = userInputText(round, options?.resolveAttachment)
   if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
@@ -224,11 +320,14 @@ export function againPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { folder: string; branch: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
+  const constraints = stepConstraintsText(step)
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}). ${howText(step)}`,
-    ...roundContextSections(task, round),
+    ...(constraints ? [`## Scope constraints\n\n${constraints}`] : []),
+    ...roundContextSections(task, round, options?.resolveAttachment),
     `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]
   return parts.join('\n\n')
@@ -238,7 +337,7 @@ export function againPrompt(
 export function reminderPrompt(picking: boolean): string {
   return picking
     ? `Your report was accepted, but you have not picked who does the next steps. Call \`${PICK_TOOL}\` with a pick for each step the report's result listed.`
-    : `Your step is not reported yet. If it is done, call \`${REPORT_TOOL}\` now with an outcome and what the step hands in; if it is not, finish it first. Kettu stops the task for the user if this turn also ends without a report.`
+    : `Your step is not reported yet. If it is done, call \`${REPORT_TOOL}\` now with an outcome and what the step hands in; if it is not, finish it first. If you wait for the user, call it with only \`${WAIT_FIELD}\`, your question, and end your turn: the step then stays open until they reply. Kettu stops the task for the user if this turn also ends without a report.`
 }
 
 /** Sent when the user retries a step whose turn a used-up plan limit stopped. */
@@ -279,6 +378,11 @@ export function notePrompt(text: string): string {
   return `A note from the user for this task, to keep in mind from now on:\n\n${text}`
 }
 
+/** How a step that reports in its reply asks the user. */
+const ASK_IN_REPLY =
+  `end your reply with a \`${REMOTE_REPORT_FENCE}\` block that holds only ` +
+  `\`{ "${WAIT_FIELD}": "Your question" }\``
+
 /** 远端步骤通用的结构化回报格式说明。 */
 function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
   const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
@@ -304,7 +408,8 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
-    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
+    askUserText(ASK_IN_REPLY)
   )
 }
 
@@ -328,6 +433,7 @@ export function remoteStepPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { hostName: string; coordinatorName: string; folder: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const n = stepIndex(task.workflow, step.id) + 1
@@ -343,7 +449,7 @@ export function remoteStepPrompt(
         ? '\n\nThe user reviews what you hand in on the coordinator host before the task goes on, and may send it back.'
         : ''),
   ]
-  const before = earlierText(task, round)
+  const before = earlierText(task, round, options?.resolveAttachment)
   if (before) sections.push(`## Earlier steps\n\n${before}`)
   if (step.reviewOf.length > 0) {
     const names = step.reviewOf.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(', ')
@@ -356,7 +462,7 @@ export function remoteStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  const fromUser = userInputText(round)
+  const fromUser = userInputText(round, options?.resolveAttachment)
   if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(
     `## Where you work\n\n` +
@@ -372,12 +478,13 @@ export function remoteAgainPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { hostName: string; coordinatorName: string; folder: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const parts = [
     `The remote step "${step.name}" starts again (round ${round.n}) on host "${where.hostName}".`,
     remoteHowText(step, where.coordinatorName),
-    ...roundContextSections(task, round),
+    ...roundContextSections(task, round, options?.resolveAttachment),
     `## Where you work\n\n` +
       (where.folder
         ? `You work on host "${where.hostName}" in \`${where.folder}\`.`
@@ -413,7 +520,8 @@ function localStructuredHowText(step: WorkflowStep): string {
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
-    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
+    askUserText(ASK_IN_REPLY)
   )
 }
 
@@ -422,6 +530,7 @@ export function localStructuredStepPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { folder: string; branch: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const n = stepIndex(task.workflow, step.id) + 1
@@ -437,7 +546,7 @@ export function localStructuredStepPrompt(
         ? '\n\nThe user reviews what you hand in before the task goes on, and may send it back.'
         : ''),
   ]
-  const before = earlierText(task, round)
+  const before = earlierText(task, round, options?.resolveAttachment)
   if (before) sections.push(`## Earlier steps\n\n${before}`)
   if (step.reviewOf.length > 0) {
     const names = step.reviewOf.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(', ')
@@ -450,7 +559,7 @@ export function localStructuredStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  const fromUser = userInputText(round)
+  const fromUser = userInputText(round, options?.resolveAttachment)
   if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
@@ -461,12 +570,13 @@ export function localStructuredAgainPrompt(
   task: TaskRecord,
   round: RoundRecord,
   where: { folder: string; branch: string | null },
+  options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}).`,
     localStructuredHowText(step),
-    ...roundContextSections(task, round),
+    ...roundContextSections(task, round, options?.resolveAttachment),
     `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]
   return parts.join('\n\n')
@@ -511,7 +621,8 @@ export function remoteReminderPrompt(step: WorkflowStep, failures: readonly stri
     REMOTE_REPORT_FENCE +
     `\n{\n  "outcome": <one of ${outcomes}>,\n  "note": "Summary of what you did and checked"${docHint}\n}\n` +
     '```\n\n' +
-    `Kettu stops the step for the user if this turn also ends without a valid report.`
+    `If you wait for the user instead, ${ASK_IN_REPLY}: the step then stays open until they ` +
+    `reply. Kettu stops the step for the user if this turn also ends without a valid report.`
   )
 }
 
@@ -525,13 +636,17 @@ export type ParsedRemoteStepReport =
     }
   | { ok: false; reason: 'missing' | 'invalid'; detail: string }
 
+/**
+ * Whether a reply already holds the step's whole report, which then counts although its turn failed
+ * after it. A block that only asks the user is none, and an interactive step ends with the user.
+ */
+export function holdsWholeReport(reply: string | null | undefined, interactive: boolean): boolean {
+  return !interactive && questionIn(reply) === null && parseRemoteStepReport(reply ?? '').ok
+}
+
 /** 从远端会话最新回复中解析最后一个 `kettu-step-report` 结构化回报块。 */
 export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
-  const pattern = /(`{3,})kettu-step-report[ \t]*\r?\n([\s\S]*?)\r?\n\1(?=[ \t]*(?:\r?\n|$))/g
-  let lastBody: string | null = null
-  for (const match of reply.matchAll(pattern)) {
-    lastBody = match[2] ?? null
-  }
+  const lastBody = lastReportBlock(reply)
   if (lastBody === null) {
     return {
       ok: false,
@@ -569,7 +684,7 @@ export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
     if (typeof obj.note !== 'string') {
       return { ok: false, reason: 'invalid', detail: 'note must be a string.' }
     }
-    note = obj.note.slice(0, REPORT_NOTE_CHARS)
+    note = cutText(obj.note, REPORT_NOTE_CHARS)
   }
   let document: { title: string; content: string } | null = null
   if (obj.document !== undefined && obj.document !== null) {
@@ -590,7 +705,7 @@ export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
         detail: 'document requires non-empty title and content strings.',
       }
     }
-    document = { title: title.slice(0, 120), content }
+    document = { title: cutText(title, 120), content }
   }
   let deliverables: StepDeliverable[] | null = null
   if (obj.deliverables !== undefined && obj.deliverables !== null) {

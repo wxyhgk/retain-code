@@ -4,6 +4,7 @@ import type {
   AuthenticationResponseDetails,
   Event as ElectronEvent,
   ProxyConfig,
+  Session,
   WebContents,
 } from 'electron'
 import {
@@ -12,6 +13,16 @@ import {
   type BrowserProxySettings,
   type ProxySettings,
 } from '@shared/settings'
+import { withBypassRules } from './proxy-bypass'
+
+/** Asks Chromium for the system's proxy for an address: its answer is a PAC result. */
+export function systemProxyOf(session: Session): (url: string) => Promise<string | null> {
+  const ready = session.setProxy({ mode: 'system' })
+  return async (url) => {
+    await ready
+    return session.resolveProxy(url)
+  }
+}
 
 /**
  * Local dev-server and loopback hosts that Kettu's built-in browser always reaches directly so
@@ -238,16 +249,18 @@ export function sessionProxy(
   if (proxy.mode !== 'custom') {
     const resolved = resolveEnvironmentSessionProxy(env, platform)
     if (!resolved) return { mode: 'system' }
-    if (relayHosts.length === 0) return resolved
-    return { ...resolved, proxyBypassRules: mergeBypass(resolved.proxyBypassRules) }
+    return withBypassRules({
+      ...resolved,
+      proxyBypassRules: mergeBypass(resolved.proxyBypassRules),
+    })
   }
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
   const url = URL.parse(proxy.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
-  return {
+  return withBypassRules({
     proxyRules: `${url.protocol}//${url.host}`,
     proxyBypassRules: mergeBypass(proxy.noProxy),
-  }
+  })
 }
 
 /**
@@ -266,11 +279,11 @@ export function browserSessionProxy(
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
   const url = URL.parse(effective.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
-  return {
+  return withBypassRules({
     mode: 'fixed_servers',
     proxyRules: `${url.protocol}//${url.host}`,
     proxyBypassRules: browserProxyBypassRules(effective.noProxy),
-  }
+  })
 }
 
 /** Minimal Electron session surface needed to apply proxy settings. */
@@ -514,13 +527,14 @@ function detectUnsupportedSocksAuthFromUrl(url: URL | null): UnsupportedSocksPro
 
 /**
  * 检测自定义代理或环境变量代理中是否包含 SOCKS 内联凭据；
- * Chromium/Electron 会话无法通过 HTTP 407 `login` 回调完成 SOCKS 认证。
+ * `off` 直连模式直接跳过环境变量扫描；Chromium/Electron 会话无法通过 HTTP 407 `login` 回调完成 SOCKS 认证。
  */
 export function detectUnsupportedSocksProxyAuth(
   proxy: ProxySettings,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): UnsupportedSocksProxyAuth | null {
+  if (proxy.mode === 'off') return null
   if (proxy.mode === 'custom') {
     return detectUnsupportedSocksAuthFromUrl(URL.parse(proxy.url.trim()))
   }

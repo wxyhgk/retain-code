@@ -12,19 +12,20 @@ import { AcpConnection, inProcessTransport } from '../acp/connection'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
 import { removeAgyLocalSignIn, writeAgyTokenFile } from './antigravity-token'
+import sessionNew from '../vendor-usage/fixtures/agy-session-new.json'
 import type { LaunchSpec } from '../catalog'
 import { AgentRequestError, type AgentConnection, type AgentInit } from '../connection'
 import { Diagnostics } from '../agent-config/diagnostics'
 import type { ProcessDriver } from '../driver'
 import type { Projects } from '../projects/projects'
 import type { ScratchFolders } from '../projects/scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
 import { EnvironmentService } from '../system/shell-env'
 import { returnedFile, sessionsFile } from '../storage'
-import { agentPartOf } from '../testing/agent-internals'
 import { FakeAppServer, FakeRpcError } from '../testing/fake-app-server'
 import { tempFolder } from '../testing/temp'
-import sessionNew from '../vendor-usage/fixtures/agy-session-new.json'
+import type { SessionEvents } from '../sessions/deps'
+import { internalsOf } from '../testing/internals'
 
 const INIT: AgentInit = {
   protocolVersion: 1,
@@ -51,6 +52,14 @@ const INIT: AgentInit = {
     { id: 'gemini-api-key', name: 'Use Gemini API key', type: 'agent', args: [], env: {} },
   ],
   raw: {},
+}
+
+// The manager's own reads go straight to its limits part, past AgentManager.refreshLimits.
+function limitsSpy(agents: AgentManager) {
+  const { usageLimits } = internalsOf<{
+    usageLimits: Pick<AgentManager, 'refreshLimits'>
+  }>(agents)
+  return vi.spyOn(usageLimits, 'refreshLimits').mockResolvedValue(undefined)
 }
 
 function settings(program: string): HostSettings {
@@ -103,11 +112,22 @@ function running(transport: unknown = {}) {
 /**
  * A manager whose only harness is Antigravity's default agent. Its scratch agy holds a Google
  * sign-in when `holds`, and refuses the session otherwise; signing the running agy in with it
- * hands over a page to open when `opensPage`. The running agy refuses its first session.
+ * hands over a page to open when `opensPage`. The running agy refuses its first session. `keys` are
+ * the keys Kettu keeps for its agents, and `authMethods` what agy declares once it runs.
  */
 async function manager(
   holds: boolean,
-  { opensPage = false, tier }: { opensPage?: boolean; tier?: { name: string; id: string } } = {},
+  {
+    opensPage = false,
+    tier,
+    keys = {},
+    authMethods = INIT.authMethods,
+  }: {
+    opensPage?: boolean
+    tier?: { name: string; id: string }
+    keys?: Record<string, Record<string, string>>
+    authMethods?: AgentInit['authMethods']
+  } = {},
 ) {
   const root = await tempFolder('kettu-agy-sign-in-')
   const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
@@ -121,7 +141,7 @@ async function manager(
   const connection = {
     closed: new Promise<void>(() => {}),
     isClosed: false,
-    initialize: async () => INIT,
+    initialize: async () => ({ ...INIT, authMethods }),
     authenticate: async (
       methodId: string,
       options: { openLink(url: string): void; signal?: AbortSignal },
@@ -188,7 +208,9 @@ async function manager(
     settings: () => settings(program),
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
-    drivers: { acp: driver },
+    drivers: { 'acp-providers': driver },
+    launchEnv: (agentId, env) => ({ ...env, ...keys[agentId] }),
+    envKeyIsSet: (agentId, variable) => typeof keys[agentId]?.[variable] === 'string',
     probeCli: async () => ({ version: '1.5.17' }),
     status: () => {},
     processes: () => {},
@@ -289,9 +311,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(true)
     const { agents, opened, root } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi
-      .spyOn(agentPartOf(agents, 'refreshLimits'), 'refreshLimits')
-      .mockResolvedValue()
+    const limits = limitsSpy(agents)
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
@@ -313,9 +333,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(holds, { opensPage })
     const { agents, checks, opened, root, signIn } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi
-      .spyOn(agentPartOf(agents, 'refreshLimits'), 'refreshLimits')
-      .mockResolvedValue()
+    const limits = limitsSpy(agents)
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
@@ -330,9 +348,14 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
 
   it('checks once for each agy process', async () => {
     const { agents, checks, signIn } = await manager(true)
+    const limits = limitsSpy(agents)
     await agents.ensureReady('antigravity')
+    limits.mockClear()
     agents.authRequired('antigravity')
-    await vi.waitFor(async () => expect(await signIn()).toBe('signed-in'))
+    // The status shows before the check is over, and a refusal until then is ignored. Reading the
+    // limits is the last thing the check does.
+    await vi.waitFor(() => expect(limits).toHaveBeenCalledWith('antigravity', { force: true }))
+    expect(await signIn()).toBe('signed-in')
 
     agents.authRequired('antigravity')
 
@@ -448,7 +471,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
       settings: () => isolatedSettings,
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
-      drivers: { acp: driver },
+      drivers: { 'acp-providers': driver },
       probeCli: async () => ({ version: '1.5.31' }),
       status: () => {},
       processes: () => {},
@@ -523,5 +546,63 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
       for (const conn of activeConns) conn.close()
       await sessions.shutdown()
     }
+  })
+})
+
+describe('the API key of a Google Antigravity that has not run yet (#9870)', () => {
+  const KEY = 'fake-gemini-key'
+  const envMethods = async (agents: AgentManager) =>
+    (await agents.list())
+      .find((status) => status.id === 'antigravity')!
+      .authMethods.filter((method) => method.type === 'env')
+
+  it('can be set before the first start, which signs in with it', async () => {
+    const keys: Record<string, Record<string, string>> = {}
+    const { agents, authenticated, signIn } = await manager(false, { keys })
+    const row = (set: boolean) => [
+      expect.objectContaining({
+        id: 'gemini-api-key',
+        envVars: [{ name: 'GEMINI_API_KEY', optional: false, set }],
+      }),
+    ]
+    expect(await envMethods(agents)).toEqual(row(false))
+
+    keys.antigravity = { GEMINI_API_KEY: KEY }
+    await agents.agentEnvChanged('antigravity')
+    expect(await envMethods(agents)).toEqual(row(true))
+    expect(authenticated).toEqual([])
+
+    await agents.ensureReady('antigravity')
+    expect(authenticated).toEqual(['gemini-api-key'])
+    expect(await signIn()).toBe('signed-in')
+    // What agy declares takes the place of the default, never beside it.
+    expect(await envMethods(agents)).toEqual(row(true))
+    expect(JSON.stringify(await agents.list())).not.toContain(KEY)
+  })
+
+  it('is used after Kettu restarts before that start, over the sign-in remembered', async () => {
+    // As the host starts: what it remembered first, then the keys it is sent.
+    const { agents, authenticated } = await manager(false, {
+      keys: { antigravity: { GEMINI_API_KEY: KEY } },
+    })
+    agents.restore({
+      version: 1,
+      agents: { antigravity: { account: null, limits: [], signIn: 'oauth-personal' } },
+    })
+    await agents.agentEnvChanged('antigravity')
+    expect((await envMethods(agents))[0]?.envVars).toMatchObject([{ set: true }])
+
+    await agents.ensureReady('antigravity')
+    expect(authenticated).toEqual(['gemini-api-key'])
+  })
+
+  it('is not offered once agy declared no such method', async () => {
+    const { agents } = await manager(false, { authMethods: INIT.authMethods.slice(0, 1) })
+    expect(await envMethods(agents)).toHaveLength(1)
+    const { connection } = await agents.ensureReady('antigravity')
+    expect(connection.isClosed).toBe(false)
+    expect(await envMethods(agents)).toEqual([])
+    await agents.stopAll()
+    expect(await envMethods(agents)).toEqual([])
   })
 })

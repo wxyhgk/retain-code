@@ -10,14 +10,17 @@ import {
 import type { UserContent } from '@shared/thread'
 import type { PromptBlock } from '../connection'
 import type { SessionRecord } from '../storage'
+import type { SessionCore } from './core'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { opensWithSlash } from './thread-entries'
-import { hasActiveWorktree } from './records'
+import type { SessionParts } from './parts'
+import { opensWithSlash } from './prompt-queue'
+import { hasActiveWorktree } from './worktree-records'
+import { sanitizeLegacyBotWorkContext } from '../bots/delivery'
 
 export class BotContext {
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
-  private readonly dirtyBotContextSessions = new Set<string>()
+  readonly dirtyBotContextSessions = new Set<string>()
 
   constructor(
     private readonly deps: Pick<
@@ -29,11 +32,28 @@ export class BotContext {
       | 'diagnostics'
       | 'settings'
     >,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<SessionParts, 'botSessions' | 'promptPrefixes'>,
   ) {}
 
-  /** Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire. */
+  /**
+   * Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire.
+   * When the session has not sent any turn yet, also clears its frozen prompt prefix so a
+   * reconnect or reload before turn 1 rebuilds and re-freezes the latest Bot context.
+   */
   markBotContextDirty(sessionId: string): void {
     this.dirtyBotContextSessions.add(sessionId)
+    const live = this.core.live.get(sessionId)
+    const record = live?.record ?? this.core.records.get(sessionId)
+    if (
+      record &&
+      record.origin === 'bot_main' &&
+      !this.parts.botSessions.isNonEmptyBotMain(record) &&
+      this.parts.promptPrefixes.clearPromptPrefix(record) &&
+      this.core.records.get(record.id) === record
+    ) {
+      this.core.saveIndex(record.id)
+    }
   }
 
   /** Whether the session's next prompt has to carry its Bot context again. */
@@ -64,24 +84,39 @@ export class BotContext {
     if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
       return null
     }
-    const read =
-      record.origin === 'bot_main'
-        ? this.deps.botMainContext
-        : record.origin === 'bot_work'
-          ? this.deps.botWorkContext
-          : undefined
-    if (!read) {
-      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
-        ? record.botContext
+    const remoteFallback = (): string | null =>
+      record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? sanitizeLegacyBotWorkContext(record.botContext, {
+            botName: record.bot.botName,
+            botHandle: record.bot.botHandle,
+            branch: record.branch,
+          })
         : null
+    if (record.origin === 'bot_main') {
+      const read = this.deps.botMainContext
+      if (!read) return null
+      const chatId = this.core.live.get(sessionId)?.botChatId
+      try {
+        const text = await read(botId, sessionId, chatId ? { chatId } : undefined)
+        return text && text.trim() ? text : null
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not read Bot context for ${sessionId}: ${(error as Error).message}`,
+        )
+        return null
+      }
+    }
+    if (record.origin !== 'bot_work') return null
+    const read = this.deps.botWorkContext
+    if (!read) {
+      return remoteFallback()
     }
     try {
       const text = await read(botId, sessionId)
       if (text && text.trim()) return text
       // Work a Bot on another computer sent: its home told it how to deliver when it started.
-      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
-        ? record.botContext
-        : null
+      return remoteFallback()
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',

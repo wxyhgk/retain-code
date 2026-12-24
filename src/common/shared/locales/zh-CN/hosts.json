@@ -1,4 +1,16 @@
 {
+  "download": {
+    "notFound": "找不到域名 {{host}}。",
+    "refused": "{{host}} 拒绝了连接。",
+    "reset": "还没有传完，{{host}} 就断开了连接。",
+    "timedOut": "{{host}} 迟迟没有回应。",
+    "certificate": "{{host}} 的证书没有通过验证。",
+    "unreachable": "连不上 {{host}}。",
+    "proxySilent": "代理 {{proxy}} 没有回应，所以连不上 {{host}}。",
+    "proxyFailed": "代理 {{proxy}} 没能连上 {{host}}。",
+    "direct": "{{reason}}没有使用代理。",
+    "viaProxy": "{{reason}}使用了代理 {{proxy}}。"
+  },
   "remote": {
     "connectionEnded": "连接已断开",
     "hostCouldNotAnswer": "这台电脑没能回应",
@@ -7,7 +19,7 @@
     "noNotifications": "这台电脑不发送通知",
     "notPaired": "这台设备已取消配对",
     "uploadUnreadable": "没能读取上传的文件",
-    "mediaBusy": "一个连接同时最多读取 {{max}} 个媒体文件",
+    "mediaBusy": "当前正在读取的文件较多，请稍后重试",
     "fileUnreadable": "没能读取这个文件",
     "noFrame": "这个页面没有打开",
     "reopenArtifact": "请重新打开这个产物再使用。",
@@ -28,6 +40,7 @@
     "streamGivenUp": "那台电脑中止了这次传输",
     "fileShort": "文件变短了，读不满 {{size}} 字节",
     "bytesUnreadable": "没能读取文件内容",
+    "archiveFileGrew": "有文件在打包时增长到了 4 GiB 以上，请重新下载。",
     "sshTooSlow": "ssh：命令耗时太久，已被停止",
     "pageNotFound": "找不到这个页面。",
     "pageUnreadable": "Kettu 读不了这个文件。",
@@ -43,6 +56,8 @@
     "tooMany": "等待处理的终端请求太多",
     "unknownProject": "终端只能在已知项目的文件夹里打开",
     "outsideProject": "终端只能在所属项目的文件夹里打开",
+    "notSignIn": "项目之外只能运行智能体的登录命令",
+    "noHome": "打不开用户主目录",
     "shellExited": "Shell 已退出",
     "noSuchTerminal": "这个会话里没有终端“{{id}}”",
     "terminalGone": "没有终端“{{id}}”",
@@ -55,7 +70,7 @@
       "control": "里面有控制字符",
       "invisible": "里面有不可见字符"
     },
-    "noBracketedPaste": "这个 Shell 不支持括号粘贴，没法把代码的多行一次送进去"
+    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。"
   },
   "devices": {
     "notAllowed": "这台电脑不允许设备使用它的移动设备",
@@ -107,6 +122,7 @@
     "officialRelayRestricted": "赞助中继池与主中继不支持远程桌面视频传输。请改用 P2P 直连、局域网/VPN 直连、优质中继池或自建 kettu-relay。"
   },
   "push": {
+    "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "deviceRequestTitle": "{{device}} 想连接 {{host}}",
     "deviceRequestBody": "打开核对验证码并添加。",
     "deviceJoinedTitle": "{{device}} 已加入 {{host}}",

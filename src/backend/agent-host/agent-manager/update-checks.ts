@@ -13,23 +13,25 @@ import { t } from '../i18n'
 import { QUIT_REASON } from '../system/process-tree'
 import type { AgentUpdatesFile } from '../storage'
 import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
-import { updateJson } from './remembered'
+import type { Harness } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-
-interface UpdateCheck {
-  checked: number
-  /** Why each agent's check failed, in the user's terms. */
-  failures: string[]
-}
+import { updateJson, type UpdateCheck } from './slot'
 
 export class UpdateChecks {
-  private updateCheck: Promise<UpdateCheck> | null = null
-  private updateCheckAll = false
-  private updateAbort: AbortController | null = null
-  private updateTimer: ReturnType<typeof setTimeout> | null = null
-  private updateChecksScheduled = false
+  updateCheck: Promise<UpdateCheck> | null = null
+  updateCheckAll = false
+  updateAbort: AbortController | null = null
+  updateTimer: ReturnType<typeof setTimeout> | null = null
+  updateChecksScheduled = false
+
+  registryReadsScheduled = false
+
+  /** The Registry read the timer started, which turning the checks off stops. */
+  scheduledRead: AbortController | null = null
+
+  /** The user checked by hand since the checks were turned off, so what that found shows. */
+  checkedByHand = false
 
   constructor(
     private readonly deps: Pick<
@@ -39,7 +41,7 @@ export class UpdateChecks {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      'accounts' | 'detection' | 'launch' | 'status' | 'versions'
+      'accounts' | 'detection' | 'installs' | 'launch' | 'status' | 'versions'
     >,
   ) {}
 
@@ -98,7 +100,7 @@ export class UpdateChecks {
   scheduleUpdateChecks(): void {
     if (this.core.stopped) return
     this.updateChecksScheduled = true
-    if (this.updateTimer) return
+    if (this.updateTimer || !this.parts.versions.updateChecksOn()) return
     const harnesses = this.checkable()
     if (harnesses.length === 0) return
     const next = Math.min(...harnesses.map((h) => this.checkDue(h)))
@@ -238,7 +240,8 @@ export class UpdateChecks {
         const due = this.checkable().filter((h) => this.checkDue(h) <= now)
         if (due.length > 0) await this.parts.detection.refreshHarnesses(due, true)
       }
-      if (this.core.stopped) return { checked: 0, failures: [] }
+      if (this.core.stopped || (!all && !this.parts.versions.updateChecksOn()))
+        return { checked: 0, failures: [] }
       const abort = new AbortController()
       this.updateAbort = abort
       const harnesses = this.checkable().filter((h) => all || this.checkDue(h) <= now)
@@ -266,7 +269,7 @@ export class UpdateChecks {
     const npm =
       (detection?.state === 'available' ? detection.adapter?.npm : null) ??
       this.deps.env.nodeProbe().npmPath
-    const env = this.deps.env.agentEnv()
+    const env = await this.parts.installs.network.toolEnv(h.def.id)
     const channel = await this.readClaudeUpdateChannel(h)
     h.cliChannel = channel ?? null
     const source = this.programSource(h, channel)
@@ -318,7 +321,7 @@ export class UpdateChecks {
           parse: source.check.parse,
           timeoutMs: this.core.timings.updateViewMs,
           signal,
-          fetch: this.core.net,
+          fetch: this.parts.installs.network.fetchFor(h.def.id),
         })
       }
       return null
@@ -357,6 +360,7 @@ export class UpdateChecks {
       return null
     } catch (error) {
       const message = (error as Error).message
+      if (signal.aborted) return message
       this.deps.diagnostics.log('warn', `${h.def.name}: the update check failed: ${message}`)
       h.attemptedAt = Date.now()
       this.parts.status.emit(this.core.home(h))
@@ -367,6 +371,10 @@ export class UpdateChecks {
   /** The user's check: resolves with the statuses, or rejects when no harness could be checked. */
   async checkUpdates(): Promise<AgentStatus[]> {
     const { checked, failures } = await this.runUpdateCheck(true)
+    if (!this.checkedByHand && !this.parts.versions.updateChecksOn()) {
+      this.checkedByHand = true
+      for (const slot of this.core.slots.values()) this.parts.status.emit(slot)
+    }
     if (checked === 0) throw new HostError('agent_unavailable', t('agent.update.noNpm'))
     if (failures.length === checked) {
       throw new HostError('agent_error', t('agent.update.checkFailed', { reason: failures[0] }))

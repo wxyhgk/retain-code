@@ -33,6 +33,7 @@ import type { AgentManagerDeps } from './deps'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { readCodexDefaultMode } from '../codex/originator'
 
 export class HarnessSettings {
   constructor(
@@ -40,7 +41,7 @@ export class HarnessSettings {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      'apiKeys' | 'detection' | 'launch' | 'roster' | 'status'
+      'apiKeys' | 'configWatch' | 'detection' | 'launch' | 'roster' | 'status'
     >,
   ) {}
 
@@ -69,13 +70,34 @@ export class HarnessSettings {
 
   /**
    * The permission mode a new session of `agentId` opens with in `cwd` when Settings > Agents sets
-   * none, or null for an unranked harness. For Claude Code this prefers the live connection's SDK
-   * resolution (matching `ClaudeConnection.open`) and falls back to reading its settings files.
+   * none, or null for an unranked harness. For Claude Code and Codex this prefers the live
+   * connection's config resolution and falls back to reading their settings files from disk.
    */
   async defaultMode(agentId: AgentId, cwd: string | null): Promise<string | null> {
     const harness = harnessOf(agentId)
     if (!isRanked(harness)) return null
     if (harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())) return null
+    if (harness === 'codex') {
+      const slot = this.core.slots.get(agentId)
+      if (!slot) return harnessDefaultMode(harness)
+      const live = slot.runtime?.connection
+      if (live?.defaultMode && cwd !== null) {
+        try {
+          return await live.defaultMode(cwd)
+        } catch {
+          // Fall through to reading config.toml from disk.
+        }
+      }
+      try {
+        const env = this.parts.configWatch.openCodeEnv(slot)
+        return await readCodexDefaultMode(env, {
+          platform: this.deps.platform,
+          home: this.parts.configWatch.openCodeHome(env),
+        })
+      } catch {
+        return harnessDefaultMode(harness)
+      }
+    }
     if (harness !== 'claude-code') return harnessDefaultMode(harness)
     const slot = this.core.slots.get(agentId)
     if (!slot) return harnessDefaultMode(harness)

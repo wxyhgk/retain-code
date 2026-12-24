@@ -21,8 +21,8 @@ import {
   checkPick,
   effectiveAutoPool,
 } from '../picks'
-import type { PendingSessionRequest, TaskEngineDeps, WrittenDocument } from './deps'
-import { MAIN, isPickStuck, isReportStuck } from './helpers'
+import type { TaskEngineDeps, WrittenDocument } from './deps'
+import { MAIN } from './helpers'
 import {
   ReportAbortError,
   type ReportDeadline,
@@ -33,9 +33,18 @@ import {
 import { worktreeKey, worktreeWorkDir } from './worktree-paths'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { type PendingSessionRequest, formatAskingRejection, questionOf } from '../ask-user'
+import { isPickStuck, isReportStuck } from '../round-state'
+import { endMergeRefusal } from '../end-merge'
+import { PICK_TOOL } from '../tools'
 
 /** Refused picks in a row before the task waits for the user. */
 export const MAX_PICK_REFUSALS = 3
+
+/** Per-file and total UTF-8 byte caps when embedding coordinator attachments for a remote step. */
+export const REMOTE_ATTACHMENT_MAX_BYTES = 64 * 1024
+
+export const REMOTE_ATTACHMENT_TOTAL_BYTES = 128 * 1024
 
 export interface ReportInput {
   outcome: string | null
@@ -43,6 +52,8 @@ export interface ReportInput {
   artifactId: string | null
   /** Files, by a path absolute or from the step's folder, and links it hands over. */
   deliverables?: StepDeliverable[] | null
+  /** What the step asks the user, in place of a report. */
+  question?: string | null
 }
 
 export interface ReportResult {
@@ -83,23 +94,20 @@ export interface PrecheckedReport {
     left: string[]
     error: string | null
   }
+  outside?: OutsideFiles
 }
 
-function formatPendingRequest(item: PendingSessionRequest): string {
-  const ref = item.entryId ? `${item.id} (${item.entryId})` : item.id
-  const summary = item.summary?.replace(/\s+/g, ' ').trim()
-  if (!summary) return ref
-  const clipped = summary.length > 80 ? `${summary.slice(0, 77)}...` : summary
-  return `${ref}: "${clipped}"`
+/** The files a step changed outside its `allowed_paths`, or why they could not be told. */
+export interface OutsideFiles {
+  files: string[]
+  /** Further files a paired computer counted but did not list. */
+  more?: number
+  error: string | null
 }
 
-function formatAskingRejection(items: readonly PendingSessionRequest[]): string {
-  if (items.length === 0) {
-    return 'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.'
-  }
-  const listed = items.slice(0, 3).map(formatPendingRequest).join('; ')
-  const more = items.length > 3 ? ` (+${items.length - 3} more)` : ''
-  return `A question or request is still waiting for the user (${listed}${more}). End your turn and wait for their reply before calling report_step.`
+export interface RemoteOutsideFiles extends OutsideFiles {
+  /** The paired computer could not be reached. */
+  offline: boolean
 }
 
 export class StepReports {
@@ -190,6 +198,7 @@ export class StepReports {
     input: ReportInput,
     options?: ReportOptions,
   ): Promise<ReportResult> {
+    if (input.question) return this.ask(sessionId, input.question)
     const totalStart = Date.now()
     const deadline = createReportDeadline(options)
     const cancelOnClose = () => deadline.abortByClose()
@@ -297,6 +306,16 @@ export class StepReports {
               error: checked.error,
             }
           }
+
+          if (snapRound.pathBase && !snapRound.merge) {
+            deadline.throwIfAborted('verify_deliverables')
+            const gitStart = Date.now()
+            prechecked.outside = await deadline.race(
+              this.parts.lanes.outsideFiles(snapTask, snapRound, deadline.signal),
+              'verify_deliverables',
+            )
+            metrics.gitVerifyMs += Date.now() - gitStart
+          }
         }
 
         // 阶段 3：带取消/超时感知地进入全局锁，复核轮次一致性并原子提交。
@@ -396,6 +415,30 @@ export class StepReports {
     }
   }
 
+  /** The step waits for the user's answer to `question`, which their reply in its session gives. */
+  ask(sessionId: string, question: string): Promise<ReportResult> {
+    return this.core.locked(() => {
+      const found = this.core.roundOfSession(sessionId)
+      if (!found) throw new HostError('restricted', 'This session does not work on a workflow step')
+      const { task, round } = found
+      const closed = this.closedReportResult(task, round)
+      if (closed && closed.next.kind !== 'pick') return closed
+      const pending = round.asking ? this.pendingForAsking(sessionId, false) : null
+      if (pending?.blocked) {
+        const detail = formatAskingRejection(pending.items)
+        const checks: ReportResult['checks'] = [{ check: 'answered', ok: false, detail }]
+        return { accepted: false, checks, next: { kind: 'retry' }, facts: null }
+      }
+      this.parts.turns.resumeStuck(round, false)
+      this.parts.turns.resumedFromStuck.delete(round.id)
+      round.question = questionOf(question)!
+      round.reminded = false
+      this.core.save(task)
+      this.parts.flow.pump()
+      return { accepted: true, checks: [], next: { kind: 'user' }, facts: null }
+    })
+  }
+
   private pendingForAsking(
     sessionId: string | null,
     remote: boolean,
@@ -439,6 +482,27 @@ export class StepReports {
     const closed = this.closedReportResult(task, round)
     if (closed) return closed
     line('step_open', true)
+    if (round.question) {
+      line('answered', false, formatAskingRejection([]))
+      return refused()
+    }
+    const checkPaths = async (known?: OutsideFiles): Promise<ReportResult | null> => {
+      if (!round.pathBase && !known) return null
+      const outside = known ?? (await this.parts.lanes.outsideFiles(task, round, deadline?.signal))
+      deadline?.throwIfAborted('commit')
+      if (outside.error !== null) {
+        line(
+          'allowed_paths',
+          false,
+          `Could not check the changed files against allowed_paths (${outside.error}). Resolve the Git error and report again.`,
+        )
+        return refused()
+      }
+      if (outside.files.length === 0) return null
+      const listed = this.parts.lanes.stickOutside(task, round, outside)
+      line('allowed_paths', false, `This step changed files outside its allowed_paths: ${listed}.`)
+      return { accepted: false, checks, next: { kind: 'stuck' }, facts: null }
+    }
     if (round.asking) {
       // Reconcile against live pending requests in memory so already-settled or empty-answer
       // questions never deadlock report_step, and include actionable details when a real one blocks.
@@ -579,16 +643,38 @@ export class StepReports {
           `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
         )
       } else if (round.merge.lanes.length > 0) {
-        // The next branch merges now; keep the engine lock until git exits on timeout/cancel.
+        // The step's own changes are told apart before Kettu merges the other branches' into them.
+        const refusal = await checkPaths()
+        if (refusal) return refusal
+        // Verify resolved branches via ancestry and merge any remaining arrival branches.
+        const firstLaneBefore = round.merge.lanes[0]
         const ok = await this.parts.lanes.mergeArrivals(task, round, commitSignal)
+        if (round.pathBase) {
+          // A merge that failed runs again when the step is retried, which records the files anew.
+          if (ok) round.pathBase = await this.parts.lanes.recordPathBase(task, round)
+          else if (round.state === 'stuck') delete round.pathBase
+          this.core.save(task)
+        }
         deadline?.throwIfAborted('commit')
         const left = round.merge as RoundRecord['merge']
-        if (!ok) return refused()
-        if (left && left.conflicts.length > 0) {
+        if (!ok) {
           line(
             'merged',
             false,
-            `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`,
+            left?.error ?? 'Could not merge the parallel branch into this folder.',
+          )
+          return refused()
+        }
+        if (left && (left.conflicts.length > 0 || left.lanes.length > 0)) {
+          const sameBranch = left.lanes[0] === firstLaneBefore
+          line(
+            'merged',
+            false,
+            left.conflicts.length > 0
+              ? sameBranch
+                ? `The merge is not committed yet; these files still conflict: ${left.conflicts.join(', ')}. Resolve and commit it.`
+                : `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`
+              : 'The merge is not complete yet. Resolve and commit it.',
           )
         } else line('merged', true)
       } else line('merged', true)
@@ -617,6 +703,9 @@ export class StepReports {
       }
     }
     if (checks.some((c) => !c.ok) || !outcome) return refused()
+    const pathsRefusal = await checkPaths(hadMerge ? undefined : mode.prechecked?.outside)
+    if (pathsRefusal) return pathsRefusal
+    if (round.pathBase || mode.prechecked?.outside) line('allowed_paths', true)
 
     // Final abort check before mutating task/round state.
     deadline?.throwIfAborted('commit')
@@ -641,6 +730,7 @@ export class StepReports {
     round.reminded = false
     delete round.awaitingUser
     round.outcome = outcome.name
+    if (outcome.end === null) this.parts.flow.dropEnding(task, round)
     round.note = note
     round.document = document
     if (deliverables.length > 0) round.deliverables = deliverables
@@ -682,6 +772,12 @@ export class StepReports {
       }
     }
     const next = await this.parts.flow.afterReport(task, round)
+    if (next.kind === 'retry') {
+      const before = checks.findIndex((c) => c.check === 'merged')
+      if (before >= 0) checks.splice(before, 1)
+      line('merged', false, endMergeRefusal(task, round))
+      return refused()
+    }
     return { accepted: true, checks, next, facts: null }
   }
 
@@ -691,6 +787,11 @@ export class StepReports {
       const found = this.core.roundOfSession(sessionId)
       if (!found) throw new HostError('restricted', 'This session does not work on a workflow step')
       const { task, round } = found
+      const refuse = (detail: string): PickResult => ({
+        accepted: false,
+        checks: [{ step: round.stepId, lines: [{ check: 'step', ok: false, detail }] }],
+        next: { kind: 'retry' },
+      })
       if (
         task.status !== 'running' ||
         task.circuitBreaker?.tripped ||
@@ -699,17 +800,9 @@ export class StepReports {
         !round.picks ||
         !round.by
       ) {
-        return {
-          accepted: false,
-          checks: [
-            {
-              step: round.stepId,
-              lines: [{ check: 'step', ok: false, detail: 'Nothing waits for your pick now.' }],
-            },
-          ],
-          next: { kind: 'retry' },
-        }
+        return refuse('Nothing waits for your pick now.')
       }
+      if (round.question) return refuse(formatAskingRejection([], PICK_TOOL, round.question))
       if (isPickStuck(round)) {
         round.state = 'picking'
         round.stuck = null

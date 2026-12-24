@@ -12,12 +12,17 @@ import { startServer, type StartServer } from './server'
 export const HELD_ENV = { OPENCODE_DISABLE_PROJECT_CONFIG: '1' } as const
 
 export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
-  constructor(context: HostedContext, start: StartServer = startServer) {
+  constructor(
+    context: HostedContext,
+    start: StartServer = startServer,
+    options?: ConstructorParameters<typeof OpenCodeConnection>[2],
+  ) {
     super({
       make: (held) =>
         new OpenCodeConnection(
           held ? { ...context, env: { ...context.env, ...HELD_ENV } } : context,
           start,
+          options,
         ),
       has: (connection, sessionId) => connection.has(sessionId),
     })
@@ -26,6 +31,11 @@ export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
   /** OpenCode's stored sessions, which both servers read alike. */
   get stored(): OpenCodeConnection['stored'] {
     return this.held.stored
+  }
+
+  refreshModels(): Promise<void> {
+    this.invalidateOffers()
+    return Promise.resolve()
   }
 
   /** Drops cached folder offers on every started OpenCode server. */

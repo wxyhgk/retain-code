@@ -4,7 +4,6 @@
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentUpdate } from '@shared/agent-host'
-import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { isExecutableFile } from '../../../common/node/find-command'
 import { formatCommand } from '../../../common/node/quote'
@@ -16,26 +15,23 @@ import {
   programFailure,
   runProgram,
 } from '../install/adapter-install'
-import { selfUpdatePlan, type UpdatePlan, updatePlan } from '../install/binary-install'
+import {
+  selfUpdatePlan,
+  type UpdatePlan,
+  updatePlan,
+  printedFailure,
+} from '../install/binary-install'
 import { HostError, invalidParams } from '../errors'
 import type { TargetRelease } from '../install/harness-versions'
 import { t } from '../i18n'
 import { installManifestBinary, manifestUpdateCommand } from '../install/manifest-binary-update'
 import { uvxFetchArgs } from '../install/uvx-install'
 import type { AgentManagerDeps } from './deps'
-import type { Harness } from './harness'
+import type { Harness } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import { Slot } from './slot'
-
-/** Whether `file` resides inside Claude Code's legacy `~/.claude/local` wrapper directory. */
-function isLegacyClaudeLocalPath(file: string, home: string, platform: Platform): boolean {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const base = p.join(home, '.claude', 'local')
-  const normFile = platform === 'win32' ? file.toLowerCase().replaceAll('\\', '/') : file
-  const normBase = platform === 'win32' ? base.toLowerCase().replaceAll('\\', '/') : base
-  return normFile.startsWith(normBase.endsWith('/') ? normBase : `${normBase}/`)
-}
+import type { Slot } from './slot'
+import { programBroken, isLegacyClaudeLocalPath } from './program'
 
 export class AgentUpdates {
   constructor(
@@ -55,7 +51,9 @@ export class AgentUpdates {
       | 'adapters'
       | 'autoUpdates'
       | 'detection'
+      | 'installs'
       | 'processes'
+      | 'scriptRegions'
       | 'status'
       | 'tasks'
       | 'updateChecks'
@@ -128,7 +126,7 @@ export class AgentUpdates {
       case 'uvx': {
         const { launch } = h.def
         if (launch.kind !== 'uvx') return ''
-        const args = uvxFetchArgs(launch.package, target.version)
+        const args = uvxFetchArgs(launch.package, target.version, launch.with)
         return formatCommand({ command: 'uvx', args }, this.deps.platform)
       }
     }
@@ -177,7 +175,7 @@ export class AgentUpdates {
       npm,
       nodeVersion: adapter.nodeVersion,
       platform,
-      env: this.deps.env.agentEnv(),
+      env: await this.parts.installs.network.toolEnv(harnessId),
       timeoutMs: this.core.timings.installMs,
       signal,
       onOutput,
@@ -213,9 +211,10 @@ export class AgentUpdates {
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.core.timings.installMs
     const wasAvailable = h.detection?.state === 'available'
+    const reinstall = programBroken(h)
     const versionBefore = this.parts.versions.userProgram(h)?.version ?? null
     const verifyAfterUpdate = (): void => {
-      if (wasAvailable && h.detection?.state !== 'available') {
+      if ((wasAvailable || reinstall) && h.detection?.state !== 'available') {
         throw new Error(
           h.detection?.detail ?? t('agent.binaryInstall.incomplete', { agent: h.def.name }),
         )
@@ -260,10 +259,10 @@ export class AgentUpdates {
             spec,
             targetPath,
             platform,
-            env: this.deps.env.agentEnv(),
+            env: await this.parts.installs.network.toolEnv(h.def.id),
             timeoutMs,
             signal,
-            fetch: this.core.net,
+            fetch: this.parts.installs.network.fetchFor(h.def.id),
             onOutput,
           })
           await this.parts.detection.refreshHarnesses([h], true)
@@ -290,14 +289,15 @@ export class AgentUpdates {
           program: run.program,
           args: run.args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
+          env: { ...(await this.parts.installs.network.toolEnv(h.def.id)), ...run.env },
           platform,
           timeoutMs,
           signal,
           onOutput,
         })
         const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
-        const failure = programFailure(name, result, timeoutMs)
+        const failure =
+          programFailure(name, result, timeoutMs) ?? printedFailure(plan, result.output.toString())
         if (failure) throw new Error(failure)
         await this.parts.detection.refreshHarnesses([h], true)
         verifyAfterUpdate()
@@ -353,9 +353,12 @@ export class AgentUpdates {
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
     // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
-    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
+    // The updater of a program another manager installed would put a second copy beside it.
+    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged || h.cliOtherManager) return null
     const mine = this.parts.versions.userProgram(h)
-    if (!mine) return null
+    const reinstall = programBroken(h)
+    // Without a version there is none to keep to a range the harness needs.
+    if (!mine || (reinstall && this.parts.versions.ownRange(h))) return null
     const installs = { ...h.def.installs }
     installs.npm ??= this.parts.detection.programPackage(h) ?? undefined
     const channel = await this.parts.updateChecks.readClaudeUpdateChannel(h)
@@ -398,6 +401,8 @@ export class AgentUpdates {
         }
         return null
       }
+      // pnpm's own store alone does not say which global dir runs it.
+      if (method === 'pnpm' && !global?.dir) return null
       // Within a range, or for a native CLI with version-pinned self-update, pass the exact target
       // version so execution aligns with detection.
       const version = this.parts.versions.ownRange(h)
@@ -405,19 +410,31 @@ export class AgentUpdates {
         : method === 'script' && installs.selfUpdateVersion
           ? pinnedVersion
           : null
-      const plan = await updatePlan(installs, method, {
+      const env = this.deps.env.agentEnv()
+      const scripted =
+        method === 'script'
+          ? await this.parts.scriptRegions.installsFor(installs, mine.path, {
+              platform,
+              env,
+              home: os.homedir(),
+              fetch: this.parts.installs.network.fetchFor(h.def.id),
+            })
+          : installs
+      const plan = await updatePlan(scripted, method, {
         platform,
-        env: this.deps.env.agentEnv(),
+        env,
+        reinstall,
         npm: this.deps.env.nodeProbe().npmPath,
         isExecutable: (file) => isExecutableFile(file, platform),
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
-        globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        globalDir: method === 'npm' ? null : (global?.dir ?? null),
         brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
       })
       if (plan) return plan
     }
+    if (reinstall) return null
     if (method === null) {
       // Standalone CLIs (like `agy`, `codex`, `claude`, `pi`) that live outside a package manager
       // store can self-update in place from custom paths.

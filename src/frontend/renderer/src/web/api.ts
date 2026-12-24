@@ -3,8 +3,10 @@
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
 // page hides it, and a call that comes anyway is refused.
 
+import { PRODUCT_NAME } from '@shared/product'
 import {
-  ATTENTION_SETTING,
+  attentionSetting,
+  attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
   pushedAttention,
@@ -17,6 +19,7 @@ import {
 } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import {
+  REMOTE_DESKTOP_ID,
   encodeRemoteDesktopControlMessage,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -32,8 +35,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
-import { PortRequestError } from '@shared/port-rpc'
+import { formatPortErrorMessage, PortRequestError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
@@ -47,6 +49,7 @@ import { safeName } from '@shared/file-name'
 import { matchLocale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
+import { randomId } from '@shared/random-id'
 import { normalizeDeviceName } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
@@ -54,6 +57,7 @@ import {
   parseJoined,
   type HostAttention,
   type DiagnosticsStatus,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -63,7 +67,11 @@ import {
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
+import { ClipboardBlocked, writeClipboardItem } from '@renderer/lib/clipboard-access'
 import { copyPath } from '@renderer/lib/copy-path'
+import { blobOf } from '@renderer/lib/media-blobs'
+import { copyText } from '@renderer/lib/copy-text'
+import { onFrameKey } from '@renderer/lib/frame-keys'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
@@ -87,7 +95,12 @@ import {
   saveMedia,
   type SaveProgress,
 } from './media'
-import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import {
+  browserNotifications,
+  notifyAttention,
+  notifyTest,
+  type WebNotifyDeps,
+} from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { UNKNOWN_INBOX_DISPLAY, type SettingsFile } from '@shared/settings'
@@ -99,6 +112,7 @@ import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { webReports } from './report'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
+import { createWebUpdateController } from './update-restart'
 
 function unsupported(what: string): Promise<never> {
   const error: LinkError = {
@@ -305,7 +319,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
-    ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+    ...params: HostAdminArgs<M>
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
   /** The artifact a reference names: its id, and the host it is on. */
   const artifactAt = (ref: string): { id: string; link: HostLink; admin: AdminCall } => {
@@ -424,6 +438,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   adminEvent('diagnostics.changed', ({ status }) => {
     void syncWebDiagnostics(status)
   })
+  const webUpdates = createWebUpdateController({
+    admin,
+    onAdminChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+    getHostInfo: () => hostInfo().catch(() => null),
+    getCachedHostInfo: () => useWebHostStore.getState().info,
+    getSelfDeviceId: () =>
+      link.state.kind === 'connected'
+        ? link.state.welcome.device.id
+        : (useWebHostStore.getState().host?.device.id ?? null),
+  })
   const themesApi = webThemes({
     admin,
     onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
@@ -470,15 +494,25 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       context.push?.active === true &&
       pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
     noteTabAttention(attention, { settings: () => currentSettings, inFront })
-    notifyAttention(attention, {
+    const deps: WebNotifyDeps = {
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
-    })
-    if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
+    }
+    if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
+      void import('@renderer/lib/i18n').then(({ i18n }) =>
+        notifyAttention(attention, {
+          ...deps,
+          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
+        }),
+      )
+    } else {
+      notifyAttention(attention, deps)
+    }
+    if (!isPushed && currentSettings.notifications[attentionSetting(attention)]) {
       const scenario = attentionSoundScenario(attention)
       const preset = resolveNotificationSound(currentSettings.notifications, scenario, {
         focused: inFront(),
@@ -492,7 +526,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
-    if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
+    if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }
   }
@@ -521,8 +555,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     app: {
       // Info of the connected host computer; the browser's own bundle version is `clientVersion`.
       getInfo: () => hostInfo(),
+      userAtWindow: async () => false,
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
+      // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.
+      dockIconStatus: async () => 'unsupported',
+      bundleIconStatus: async () => 'unsupported',
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
@@ -543,7 +581,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return () => notices.delete(listener)
       },
       reportInteractive: () => {},
-      onShortcut: never,
+      onShortcut: onFrameKey,
     },
     artifacts: {
       open: (id) => openFrame(link, id),
@@ -614,14 +652,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       refresh: () => admin('sharing.refresh'),
       connect: (token, accountId) => admin('sharing.connect', { token, accountId }),
       remove: () => admin('sharing.remove'),
-      publish: (id, version, target, access) =>
-        admin('sharing.publish', { id, version, target, access }),
+      publish: (id, version, target, access, code) =>
+        admin('sharing.publish', {
+          id,
+          version,
+          target,
+          access,
+          ...(code ? { code } : {}),
+        }),
       update: (id, version) => admin('sharing.update', { id, version }),
-      setAccess: (id, access) => admin('sharing.setAccess', { id, access }),
+      setAccess: (id, access, code) =>
+        admin('sharing.setAccess', { id, access, ...(code ? { code } : {}) }),
+      setCode: (id, code) => admin('sharing.setCode', { id, code }),
       newCode: (id) => admin('sharing.newCode', { id }),
       openLink: (id) => admin('sharing.openLink', { id }),
       visitors: (id) => admin('sharing.visitors', { id }),
       unpublish: (id) => admin('sharing.unpublish', { id }),
+      openPage: (ref) => admin('sharing.openPage', { ref }),
+      stopPage: (ref) => admin('sharing.stopPage', { ref }),
       setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
       onChanged: (listener) => adminEvent('sharing.changed', (event) => listener(event.status)),
     },
@@ -722,9 +770,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return failed
       },
       removeDevice: (id) => admin('remote.removeDevice', { id }),
+      disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
       activity: (id) => admin('remote.activity', { id }),
       reset: () => done(admin('remote.reset')),
       retryDirect: () => done(admin('remote.retryDirect')),
+      // Where another computer listens is only shown here, never changed.
+      listenChoices: () => Promise.resolve([]),
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
@@ -756,6 +807,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         }),
       chooseInboxDir: () => unsupported('open a native folder dialog on the host'),
       openInboxDir: () => unsupported('open the host file manager'),
+      // Only the windows of the receiving computer itself are asked.
+      pendingInboxAsks: () => Promise.resolve([]),
+      answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
       listHostPorts: () => admin('forwards.listPorts').catch(() => []),
       downloadFile: (input) => downloadRemoteFileWeb(linkTo(input.hostId), input, emitWebTransfer),
       downloadArchive: (input) =>
@@ -775,6 +829,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onUserForwardsChanged: (listener) =>
         adminEvent('forwards.changed', (event) => listener(event.status)),
       onInboxChanged: (listener) => adminEvent('inbox.changed', (event) => listener(event.status)),
+      onInboxAsks: () => () => {},
       onTransferEvent: (listener) => {
         webTransferListeners.add(listener)
         return () => {
@@ -828,12 +883,20 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAddresses: () => unsupported('connect to other hosts'),
       setRelayRoute: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
+      disconnect: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),
       measureRelays: () => unsupported('connect to other hosts'),
       updateSsh: () => unsupported('connect to other hosts'),
       changeSsh: () => unsupported('connect to other hosts'),
       reconnect: () => unsupported('connect to other hosts'),
       uninstall: () => unsupported('connect to other hosts'),
+      wslDistros: () => unsupported('connect to other hosts'),
+      addWsl: () => unsupported('connect to other hosts'),
+      updateWsl: () => unsupported('connect to other hosts'),
+      wakeWsl: () => unsupported('connect to other hosts'),
+      disconnectWsl: () => unsupported('connect to other hosts'),
+      setWslStartup: () => unsupported('connect to other hosts'),
+      uninstallWsl: () => unsupported('connect to other hosts'),
       onChanged: never,
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
@@ -862,6 +925,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
       onGlobalStatusChanged: () => () => {},
     },
+    areaCapture: { start: async () => {}, take: async () => null },
     themes: themesApi,
     avatars: {
       load: async (url) => {
@@ -870,7 +934,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return admin('avatars.load', { url }).catch(() => null)
       },
     },
-    loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
+    loginItem: {
+      getStatus: async () => ({
+        available: false,
+        enabled: null,
+        requiresApproval: false,
+        error: null,
+      }),
+    },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {
       // Beside the project opened last, as projects tend to share a folder.
@@ -887,6 +958,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),
+      choosePath: (kind, current = null) => askPath(kind, current),
+      chooseMigrationFolder: (defaultPath = null) => askPath('agentFolder', defaultPath ?? null),
+      chooseMigrationPackage: () => askPath('agentFolder', null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -894,6 +968,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           async (path) =>
             settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path })),
         ),
+      useFoundBinary: async (harnessId, path) => {
+        settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path }))
+      },
       chooseShell: () =>
         askPath('shell', settings.current().terminal.shellPath ?? null, async (path) =>
           settings.takeHost(await admin('settings.setShellPath', { path })),
@@ -912,6 +989,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([zip], { type: 'application/zip' }), name)
         return true
       },
+      exportFile: async (name, content) => {
+        const file = safeName(name, 'export.txt')
+        downloadFile(new Blob([content], { type: 'application/octet-stream' }), file)
+        return true
+      },
       saveBotFile: async () => false,
     },
     // Paired devices can see debug mode and restart normally, but never turn debug mode on.
@@ -923,6 +1005,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       onChanged: (listener) =>
         adminEvent('diagnostics.changed', (event) => listener(event.status.debug)),
+    },
+    // The browser draws this client; Kettu's own graphics belong to the desktop app.
+    graphics: {
+      get: async () => ({ acceleration: true, active: true, crashedLastRun: false }),
+      setAcceleration: () => unsupported('change hardware acceleration'),
+      dismissNotice: async () => {},
+      restart: () => unsupported(`restart ${PRODUCT_NAME}`),
+      reportLoad: () => {},
     },
     report: webReports(admin, {
       diagnosticsStatus: () => readDiagnostics(),
@@ -943,6 +1033,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     shell: {
       showDataFolder: async () => copyPath((await hostInfo()).userDataPath),
       showItem: (path) => copyPath(path),
+      locateItem: (path) => copyPath(path),
       openFile: () => unsupported('open files in another app'),
     },
     // The host's files open in apps on the host, which a browser cannot start.
@@ -956,9 +1047,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       copyImage: async (source) => {
         let blob: Blob
         if (typeof source === 'string') {
-          const response = await fetch(source)
-          if (!response.ok) throw new Error(`Could not read image (${response.status})`)
-          blob = await response.blob()
+          // The page's own policy keeps it from fetching a picture it holds as a blob.
+          const held = blobOf(source)
+          const response = held ? null : await fetch(source)
+          if (response && !response.ok) {
+            throw new Error(`Could not read image (${response.status})`)
+          }
+          blob = held ?? (await response!.blob())
         } else {
           blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], { type: source.mimeType })
         }
@@ -971,18 +1066,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             ClipboardItem.supports('image/svg+xml')
           if (supportsSvg) {
             try {
-              await navigator.clipboard.write([
-                new ClipboardItem({
-                  'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
-                  'text/plain': new Blob([text], { type: 'text/plain' }),
-                }),
-              ])
+              await writeClipboardItem({
+                'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
+                'text/plain': new Blob([text], { type: 'text/plain' }),
+              })
               return
             } catch {
               // Fall back to plain SVG text if the browser refuses the SVG clipboard item.
             }
           }
-          await navigator.clipboard.writeText(text)
+          if (!(await copyText(text))) throw new ClipboardBlocked()
           return
         }
         const pngBlob = mimeType === 'image/png' ? blob : await rasterBlobToPng(blob)
@@ -990,13 +1083,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           pngBlob.type === 'image/png'
             ? pngBlob
             : new Blob([await pngBlob.arrayBuffer()], { type: 'image/png' })
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': itemBlob })])
+        await writeClipboardItem({ 'image/png': itemBlob })
       },
       saveAs: async (source) => {
         if (typeof source === 'string') {
           const saved = await saveMedia(source, saveProgress)
           if (saved !== null) return saved
-          downloadFile(await (await fetch(source)).blob(), '')
+          downloadFile(blobOf(source) ?? (await (await fetch(source)).blob()), '')
         } else {
           const blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], {
             type: source.mimeType,
@@ -1055,17 +1148,18 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: never,
     },
     updates: {
-      getStatus: () => admin('updates.status'),
-      check: () => admin('updates.check'),
-      download: () => done(admin('updates.download')),
-      cancel: () => done(admin('updates.cancel')),
-      restart: () => done(admin('updates.restart')),
+      getStatus: () => webUpdates.getStatus(),
+      check: () => webUpdates.check(),
+      download: () => webUpdates.download(),
+      cancel: () => webUpdates.cancel(),
+      restart: () => webUpdates.restart(),
       runningWork: () =>
         admin('updates.runningWork').catch(() => ({ sessions: [], terminals: [] })),
-      restartConfirmed: () => done(admin('updates.restart')),
-      restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
-      cancelRestartWhenIdle: () => done(admin('updates.cancel')),
+      restartConfirmed: () => webUpdates.restartConfirmed(),
+      restartWhenIdle: () => webUpdates.restartWhenIdle(),
+      cancelRestartWhenIdle: () => webUpdates.cancelRestartWhenIdle(),
       dismiss: () => done(admin('updates.dismiss')),
+      skip: (version) => admin('updates.skip', { version }),
       releaseNotes: (version, options) =>
         admin(
           'updates.releaseNotes',
@@ -1086,7 +1180,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             typeof error === 'object' && error !== null && 'code' in error
               ? String((error as { code?: unknown }).code)
               : ''
-          const msg = error instanceof Error ? error.message : String(error)
+          const msg = formatPortErrorMessage(error)
           if (code === 'unknown_method' || /unknown method/i.test(msg)) {
             const single = await admin(
               'updates.releaseNotes',
@@ -1147,7 +1241,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         cloudEnabled: false,
         status: null,
       }),
-      onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+      onChanged: (listener) => webUpdates.onChanged(listener),
       onBetaChanged: () => () => {},
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
@@ -1159,6 +1253,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
+      startRecovery: async () => null,
+      restart: () => unsupported(`restart ${PRODUCT_NAME}`),
       openSettings: () => unsupported('open System Settings'),
       startAppDrag: async () => false,
     },
@@ -1178,6 +1274,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       hide: async () => {},
       close: async () => {},
       newTab: () => unsupported('show the browser'),
+      openTab: () => unsupported('show the browser'),
+      restoreTab: () => unsupported('show the browser'),
       selectTab: () => unsupported('show the browser'),
       closeTab: () => unsupported('show the browser'),
       revokeTab: () => unsupported('show the browser'),
@@ -1196,6 +1294,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       focusPage: async () => {},
       setDevTools: async () => 'closed',
       setDevToolsBounds: async () => {},
+      setResizing: async () => {},
       consoleErrors: async () => [],
       clearConsoleErrors: async () => {},
       freeze: async () => null,
@@ -1209,6 +1308,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       transfer: async () => false,
       answerAsk: () => unsupported('show the browser'),
       answerOrigin: () => unsupported('show the browser'),
+      answerDialog: () => unsupported('show the browser'),
+      acceptCertError: () => unsupported('show the browser'),
+      revokeCertException: () => unsupported('show the browser'),
       allowedSites: async () => [],
       removeAllowedSite: () => unsupported('show the browser'),
       clearData: () => unsupported('show the browser'),
@@ -1319,6 +1421,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setKey: (providerId, apiKey) =>
         link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
           KettuApi['providers']['setKey']
+        >,
+      confirmKey: (providerId, endpoints) =>
+        link.request('providers.confirmKey', { providerId, endpoints }) as ReturnType<
+          KettuApi['providers']['confirmKey']
         >,
       clearKey: (providerId) =>
         link.request('providers.clearKey', { providerId }) as ReturnType<
@@ -1563,11 +1669,23 @@ function openWebRemoteDesktopBinaryViewer(
   }
 
   void (async () => {
-    const features = link.welcomeFeatures
-    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+    // Yield one microtask so callers registering `onMessage` immediately after
+    // `openBinaryViewer()` always receive synchronous fallback/phase events before `cleanup()`.
+    await Promise.resolve()
+    if (closed) return
+
+    const canFallbackToControlRpc = (): boolean => {
+      if (officialRelayOnly) return false
+      const state = link.state
+      return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
+    }
+    const fallbackRoute = (): RemoteDesktopRouteKind =>
+      dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
+
+    if (canFallbackToControlRpc()) {
       emit({
         type: 'fallback-rpc',
-        routeKind: dataLane.routeKind ?? 'direct',
+        routeKind: fallbackRoute(),
       })
       cleanup()
       return
@@ -1578,7 +1696,7 @@ function openWebRemoteDesktopBinaryViewer(
       phase: officialRelayOnly ? 'p2p' : 'connecting',
     })
 
-    const viewerId = `rd_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`
+    const viewerId = `rd_${randomId().replaceAll('-', '').slice(0, 16)}`
     const controlMeta: Record<string, unknown> = {
       viewerId,
       mode: params?.mode ?? 'control',
@@ -1590,6 +1708,7 @@ function openWebRemoteDesktopBinaryViewer(
         ? { mapPrimaryModifier: params.mapPrimaryModifier }
         : {}),
       ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+      ...(params?.clipboard === true ? { clipboard: true } : {}),
     }
 
     let openedControl: Awaited<ReturnType<WebDataLane['openStream']>>
@@ -1597,7 +1716,7 @@ function openWebRemoteDesktopBinaryViewer(
       openedControl = await dataLane.openStream(
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
         },
         {
@@ -1609,8 +1728,12 @@ function openWebRemoteDesktopBinaryViewer(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
-        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      if (
+        error instanceof PortRequestError &&
+        error.code === 'unavailable' &&
+        canFallbackToControlRpc()
+      ) {
+        emit({ type: 'fallback-rpc', routeKind: fallbackRoute() })
         cleanup()
         return
       }
@@ -1657,7 +1780,7 @@ function openWebRemoteDesktopBinaryViewer(
       const openedVideo = await dataLane.openStream(
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
         },
         {

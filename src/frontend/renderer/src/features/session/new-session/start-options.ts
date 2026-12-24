@@ -2,10 +2,13 @@ import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-hos
 import {
   buildProviderEffortOption,
   decodeProviderModelChoice,
+  isKettuManagedModelChoice,
   providerEffortOptionId,
 } from '@shared/agent-providers'
+import { providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import { shouldFillModelPickerList } from '@shared/model-picker-fill'
 import type { ModelProvider } from '@shared/providers'
 import {
   isSpeedOption,
@@ -162,6 +165,37 @@ export interface StartFlags {
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
+  /** Lowest-precedence fallback values (e.g. same-harness account switch), below remembered/startMode. */
+  fallback?: OptionValues
+}
+
+/**
+ * Extracts compatible `mode` and `thought_level` values from a session's current config to act as
+ * lowest-precedence fallbacks when previewing a switch to another account of the same harness
+ * whose own remembered values and start mode do not specify them.
+ */
+export function sameHarnessSwitchFallback(
+  fromAgentId: AgentId | null | undefined,
+  toAgentId: AgentId | null | undefined,
+  sourceConfig: readonly ConfigOption[] | null | undefined,
+  options?: { allowMode?: (mode: string) => boolean },
+): OptionValues | undefined {
+  if (!fromAgentId || !toAgentId || fromAgentId === toAgentId) return undefined
+  if (harnessOf(fromAgentId) !== harnessOf(toAgentId)) return undefined
+  if (!sourceConfig || sourceConfig.length === 0) return undefined
+  const fallback: OptionValues = {}
+  for (const option of sourceConfig) {
+    if (option.category === 'thought_level' && typeof option.value === 'string') {
+      fallback[option.id] = option.value
+    } else if (
+      option.category === 'mode' &&
+      typeof option.value === 'string' &&
+      (options?.allowMode ? options.allowMode(option.value) : true)
+    ) {
+      fallback[option.id] = option.value
+    }
+  }
+  return Object.keys(fallback).length > 0 ? fallback : undefined
 }
 
 /** The mode option the agent's start mode is set on, and that mode, when it offers it. */
@@ -184,7 +218,7 @@ function startModeOf(entry: AgentOptions): { optionId: string; value: string } |
 export function startConfig(
   entry: AgentOptions,
   picks: OptionValues = {},
-  { startMode = false, inheritedMode = null }: StartFlags = {},
+  { startMode = false, inheritedMode = null, fallback }: StartFlags = {},
 ): ConfigOption[] {
   const start = startMode ? startModeOf(entry) : null
   const inherited = startMode ? inheritedMode : null
@@ -199,7 +233,13 @@ export function startConfig(
     const remembered = isRememberedCategory(option.category, { startMode })
       ? entry.remembered[option.id]
       : undefined
-    return heldBy(option, remembered) ?? option.value
+    const rememberedHeld = heldBy(option, remembered)
+    if (rememberedHeld !== null) return rememberedHeld
+    const fallbackRaw =
+      fallback !== undefined && isRememberedCategory(option.category, { startMode })
+        ? fallback[option.id]
+        : undefined
+    return heldBy(option, fallbackRaw) ?? option.value
   }
   const speedValueOf = (option: ConfigOption): string | boolean => {
     const pick = speedValueForOption(option, picks)
@@ -249,6 +289,26 @@ export function startConfig(
     resolved.splice(insertAt, 0, { ...addedSpeed, value: speedValueOf(addedSpeed) })
   }
   return resolved
+}
+
+/**
+ * The prepared session's options with the agent's own models. One that runs on a model provider can
+ * list nothing but the model Kettu gave its process, as Kimi Code's does, so the cached models stand
+ * in for it and stay in the menu.
+ */
+export function withOwnModels(
+  config: readonly ConfigOption[],
+  entry: AgentOptions | undefined,
+): readonly ConfigOption[] {
+  const own = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
+  if (!own?.choices?.some((choice) => !isKettuManagedModelChoice(choice))) return config
+  return config.map((option) =>
+    option.category === 'model' &&
+    option.choices?.length &&
+    option.choices.every(isKettuManagedModelChoice)
+      ? own
+      : option,
+  )
 }
 
 /**
@@ -408,7 +468,7 @@ export function startValues(
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
   const config = flags.prepared
     ? preparedConfig(
-        flags.prepared,
+        withOwnModels(flags.prepared, entry),
         entry?.levels ?? {},
         picks,
         entry?.noLevels,
@@ -540,8 +600,17 @@ export function resolveProviderChoiceEffortLabel(
   const decoded = decodeProviderModelChoice(modelValue)
   if (!decoded) return null
   const provider = providers.find((p) => p.id === decoded.providerId)
-  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
-  const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
+  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? {
+    id: decoded.modelId,
+  }
+  const harnessId = harnessOf(agentId)
+  const levels = providerStartLevels(
+    harnessId,
+    { providerId: decoded.providerId, model: decoded.modelId },
+    provider,
+    undefined,
+  )
+  const opt = buildProviderEffortOption(harnessId, modelMeta, effortValue, levels)
   return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
 }
 
@@ -638,7 +707,9 @@ export function menuGroups(
       const items: string[] = []
       if (official) {
         const orderedMore = moreInOrder(official.more)
-        const promoted = Math.min(Math.max(0, extraCount), orderedMore.length)
+        const promoted = shouldFillModelPickerList({ hasFavorites: official.hasFavorites })
+          ? Math.min(Math.max(0, extraCount), orderedMore.length)
+          : 0
         const visibleMain =
           promoted > 0 ? [...official.main, ...orderedMore.slice(0, promoted)] : official.main
         const remainingMore = promoted > 0 ? orderedMore.slice(promoted) : orderedMore

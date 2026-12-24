@@ -5,30 +5,42 @@ import type { AgentId } from '@shared/thread'
 import type { SessionTaskRef, StepPick, StuckReason } from '@shared/workflow'
 import { stepOf } from '../graph'
 import type { RoundRecord, TaskRecord } from '../model'
-import { parseRemoteStepReport, reminderPrompt, remoteReminderPrompt } from '../prompts'
+import {
+  parseRemoteStepReport,
+  reminderPrompt,
+  remoteReminderPrompt,
+  holdsWholeReport,
+} from '../prompts'
 import { LIVE, WORKING } from '../views'
-import type { StepLimit, TaskEngineDeps } from './deps'
-import { isInteractiveStep, isPickStuck, isReportStuck, samePick } from './helpers'
+import type { StepLimit, TaskEngineDeps, TaskSessionHooks } from './deps'
 import type { PrecheckedReport } from './reports'
 import { worktreeWorkDir } from './worktree-paths'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import {
+  isInteractiveStep,
+  isPickStuck,
+  isReportStuck,
+  samePick,
+  isPathsStuck,
+} from '../round-state'
+import { takeAnswer, questionIn } from '../ask-user'
 
 export class StepTurns {
   /**
    * Rounds whose non-user turn ended while an unanswered question/request was open, so the usual
    * reminder or stuck handling was paused until the user replies or dismisses the question.
    */
-  private readonly pausedByQuestion = new Set<string>()
+  readonly pausedByQuestion = new Set<string>()
+
+  /** Rounds whose running turn took the user's answer to what they asked. */
+  readonly answering = new Set<string>()
   /**
    * Rounds that were stuck waiting for a report or picks and were reopened by a user turn in
    * their step session. If that user turn ends without advancing the round, it returns to its
    * prior stuck state instead of lingering in an idle working/picking state.
    */
-  private readonly resumedFromStuck = new Map<
-    string,
-    { reason: StuckReason; detail: string | null }
-  >()
+  readonly resumedFromStuck = new Map<string, { reason: StuckReason; detail: string | null }>()
   private readonly deferredChecks = new Set<NodeJS.Immediate>()
 
   constructor(
@@ -87,6 +99,7 @@ export class StepTurns {
       const found = this.core.roundOfSession(sessionId)
       if (!found || found.task.status !== 'running') return
       const { task, round } = found
+      if (turn.byUser) this.answered(task, round)
       if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
       if (this.resumeStuck(round, turn.byUser)) {
         delete round.awaitingUser
@@ -109,8 +122,22 @@ export class StepTurns {
     })
   }
 
-  private resumeStuck(round: RoundRecord, byUser: boolean): boolean {
-    if (isReportStuck(round)) {
+  userJoined(sessionId: string): void {
+    void this.core.locked(() => {
+      const found = this.core.roundOfSession(sessionId)
+      if (found?.task.status === 'running') this.answered(found.task, found.round)
+    })
+  }
+
+  /** The user replied to what the step asked, so the turn with the reply owes a report. */
+  private answered(task: TaskRecord, round: RoundRecord): void {
+    if (!takeAnswer(round)) return
+    if (!isInteractiveStep(task, round.stepId)) this.answering.add(round.id)
+    this.core.save(task)
+  }
+
+  resumeStuck(round: RoundRecord, byUser: boolean): boolean {
+    if (isReportStuck(round) || (byUser && isPathsStuck(round))) {
       const prev = round.stuck!
       round.state = 'working'
       round.stuck = null
@@ -167,6 +194,10 @@ export class StepTurns {
         if (!found) return
         const { task, round } = found
         if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+        if (round.question || this.answering.has(round.id)) {
+          this.ownTurnEnded(sessionId, turn)
+          return
+        }
         const prior = this.resumedFromStuck.get(round.id)
         if (task.status !== 'running' || (round.state !== 'working' && round.state !== 'picking')) {
           this.resumedFromStuck.delete(round.id)
@@ -234,68 +265,83 @@ export class StepTurns {
       })
       return
     }
-    void this.core.locked(() => {
-      const found = this.core.roundOfSession(sessionId)
-      if (!found) return
-      const { task, round } = found
-      if (task.status !== 'running') return
-      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
-      if (round.state !== 'working' && round.state !== 'picking') return
-      if (turn.cancelled) {
-        // 用户或外部主动取消步骤会话回合时，不再自动发送 reminder 重启会话，直接收敛为 stuck 供重试或切模型接管。
-        this.pausedByQuestion.delete(round.id)
-        this.resumedFromStuck.delete(round.id)
-        this.parts.flow.stick(round, round.state === 'picking' ? 'no_pick' : 'no_report', null)
-        this.core.save(task)
-        this.parts.flow.pump()
-        return
-      }
-      const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
-      if (interactiveWorking && turn.error) {
-        // 交互式步骤出现异常报错/崩溃时直接收敛为 stuck，保留错误详情且不误当正常等待用户态。
-        this.pausedByQuestion.delete(round.id)
-        this.resumedFromStuck.delete(round.id)
-        this.parts.flow.stick(round, 'no_report', turn.error)
-        this.core.save(task)
-        this.parts.flow.pump()
-        return
-      }
-      if (round.asking) {
-        // The step ended its turn to wait for the user's answer on a non-blocking question.
-        delete round.awaitingUser
-        this.pausedByQuestion.add(round.id)
-        return
-      }
+    void this.core.locked(() => this.ownTurnEnded(sessionId, turn))
+  }
+
+  /** The end of a turn that owes a report: the agent's own, or one that took the user's answer. */
+  private ownTurnEnded(
+    sessionId: string,
+    turn: Parameters<TaskSessionHooks['turnEnded']>[1],
+  ): void {
+    const found = this.core.roundOfSession(sessionId)
+    if (!found) return
+    const { task, round } = found
+    if (task.status !== 'running') return
+    if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+    if (round.state !== 'working' && round.state !== 'picking') return
+    this.answering.delete(round.id)
+    if (round.question) {
       this.pausedByQuestion.delete(round.id)
-      const structured = round.structuredReport === true || turn.structuredReport === true
-      if (structured && round.state === 'working') {
-        round.structuredReport = true
-        if (interactiveWorking) {
-          const parsed = parseRemoteStepReport(turn.output ?? '')
-          if (!parsed.ok && parsed.reason === 'missing') {
-            round.awaitingUser = true
-            round.reminded = false
-            this.core.save(task)
-            this.parts.flow.pump()
-            return
-          }
-        }
-        void this.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
-        return
-      }
-      if (turn.output && turn.output.trim().length >= 12) {
-        this.parts.titles.maybeGenerateStepTitle(task, round, turn.output)
-      }
+      this.resumedFromStuck.delete(round.id)
+      return
+    }
+    if (turn.cancelled) {
+      // 用户或外部主动取消步骤会话回合时，不再自动发送 reminder 重启会话，直接收敛为 stuck 供重试或切模型接管。
+      this.pausedByQuestion.delete(round.id)
+      this.resumedFromStuck.delete(round.id)
+      this.parts.flow.stick(round, round.state === 'picking' ? 'no_pick' : 'no_report', null)
+      this.core.save(task)
+      this.parts.flow.pump()
+      return
+    }
+    const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
+    const structured = round.structuredReport === true || turn.structuredReport === true
+    const reported =
+      structured && round.state === 'working' && holdsWholeReport(turn.output, interactiveWorking)
+    if (turn.error && !reported) {
+      // The model call failed, so the agent did not forget to report: no reminder is sent or used
+      // up, and the step waits for Retry with the error itself.
+      this.pausedByQuestion.delete(round.id)
+      this.resumedFromStuck.delete(round.id)
+      this.parts.flow.stick(round, round.state === 'picking' ? 'no_pick' : 'no_report', turn.error)
+      this.core.save(task)
+      this.parts.flow.pump()
+      return
+    }
+    if (round.asking) {
+      // The step ended its turn to wait for the user's answer on a non-blocking question.
+      delete round.awaitingUser
+      this.pausedByQuestion.add(round.id)
+      return
+    }
+    this.pausedByQuestion.delete(round.id)
+    if (structured && round.state === 'working') {
+      round.structuredReport = true
       if (interactiveWorking) {
-        // 交互式步骤正常结束回合而未调 report_step：保持会话存活进入等待用户多轮对话态，不追促也不标 stuck。
-        round.awaitingUser = true
-        round.reminded = false
-        this.core.save(task)
-        this.parts.flow.pump()
-        return
+        const parsed = parseRemoteStepReport(turn.output ?? '')
+        if (!parsed.ok && parsed.reason === 'missing') {
+          round.awaitingUser = true
+          round.reminded = false
+          this.core.save(task)
+          this.parts.flow.pump()
+          return
+        }
       }
-      this.finishUnreportedTurn(task, round, sessionId)
-    })
+      void this.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+      return
+    }
+    if (turn.output && turn.output.trim().length >= 12) {
+      this.parts.titles.maybeGenerateStepTitle(task, round, turn.output)
+    }
+    if (interactiveWorking) {
+      // 交互式步骤正常结束回合而未调 report_step：保持会话存活进入等待用户多轮对话态，不追促也不标 stuck。
+      round.awaitingUser = true
+      round.reminded = false
+      this.core.save(task)
+      this.parts.flow.pump()
+      return
+    }
+    this.finishUnreportedTurn(task, round, sessionId)
   }
 
   /** Parses and validates a fenced `kettu-step-report` reply for a local step without Kettu MCP. */
@@ -319,6 +365,11 @@ export class StepTurns {
     })
     if (!initial) return
 
+    const question = questionIn(output)
+    if (question) {
+      await this.parts.reports.ask(sessionId, question)
+      return
+    }
     const parsed = parseRemoteStepReport(output)
     let prebuiltDocument: RoundRecord['document'] = null
     let documentError: string | null = null
@@ -405,7 +456,7 @@ export class StepTurns {
           prechecked: precheckedDeliverables ? { deliverables: precheckedDeliverables } : undefined,
         },
       )
-      if (!reportResult.accepted) {
+      if (!reportResult.accepted && reportResult.next.kind !== 'stuck') {
         const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
         sendStructuredReminder(failures, failures.join('; ') || null)
       }
@@ -414,6 +465,7 @@ export class StepTurns {
 
   private finishUnreportedTurn(task: TaskRecord, round: RoundRecord, sessionId: string): void {
     const picking = round.state === 'picking'
+    if (round.question) return
     if (!round.reminded) {
       round.reminded = true
       this.core.save(task)
@@ -453,7 +505,7 @@ export class StepTurns {
    * by that same turn ending without its report is held instead. False when it cannot be.
    */
   private hold(round: RoundRecord, limit: StepLimit): boolean {
-    if (!round.by) return false
+    if (!round.by || round.question) return false
     const stuckByTurn =
       round.state === 'stuck' &&
       (round.stuck?.reason === 'no_report' || round.stuck?.reason === 'no_pick')
@@ -466,7 +518,15 @@ export class StepTurns {
     this.resumedFromStuck.delete(round.id)
     delete round.awaitingUser
     round.reminded = false
-    round.limited = { kind: 'limit', agentId: round.by.agentId, resetsAt: limit.continuesAt }
+    round.limited = {
+      kind: 'limit',
+      agentId: round.by.agentId,
+      resetsAt: limit.continuesAt,
+      ...(limit.continuePaused ? { continuePaused: { ...limit.continuePaused } } : {}),
+      ...(limit.continuePaused && typeof limit.limitResetsAt === 'number'
+        ? { limitResetsAt: limit.limitResetsAt }
+        : {}),
+    }
     return true
   }
 

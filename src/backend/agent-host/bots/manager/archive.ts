@@ -9,10 +9,11 @@ import {
 } from '@shared/bots'
 import { HostError, notFound } from '../../errors'
 import { t } from '../../i18n'
-import { deliveryAfterAction } from '../delivery'
+import { deliveryAfterAction, isMissingWorktreeOrRepoError } from '../delivery'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
+import { isUnseenFailure } from '../unseen-failures'
 
 export class BotArchive {
   /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
@@ -27,8 +28,10 @@ export class BotArchive {
       | 'chats'
       | 'clocks'
       | 'deliveries'
+      | 'failures'
       | 'folderReports'
       | 'handoffState'
+      | 'handoffs'
       | 'lifecycle'
       | 'queries'
       | 'queue'
@@ -48,6 +51,7 @@ export class BotArchive {
     await this.parts.lifecycle.load()
     const bot = this.core.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    await this.core.requests.recallUnarchived(botId)
     let archived = 0
     const now = this.core.now()
     for (const req of this.core.requests.values()) {
@@ -88,6 +92,7 @@ export class BotArchive {
   /** Archives a single Bot work request and its underlying session. */
   async archiveRequest(requestId: string): Promise<BotRequest> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall([requestId])
     const req = this.core.requests.get(requestId)
     if (!req) throw notFound(`Bot request ${requestId} not found`)
     if (req.sessionId) {
@@ -105,12 +110,14 @@ export class BotArchive {
     }
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
     this.parts.workState.forgetTurns(req.id)
+    const hadChildOutcomes = this.parts.handoffs.requestChildHandoffs.delete(req.id)
     this.parts.reports.dropPendingReport(req.botId, req.id)
     delete req.cutAt
     delete req.reconnectedAt
     req.archivedAt = this.core.now()
     req.updatedAt = this.core.now()
     await this.parts.records.persistRequests()
+    if (hadChildOutcomes) await this.parts.handoffState.persistHandoffs()
     this.parts.views.emitRequest(req)
     const bot = this.core.bots.get(req.botId)
     if (bot) await this.parts.views.emitBotChanged(bot)
@@ -130,6 +137,7 @@ export class BotArchive {
    */
   async archiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall(requestIds)
     const now = this.core.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
@@ -145,6 +153,7 @@ export class BotArchive {
         req.status === 'approval_timeout'
       if (!dismissible) continue
       req.archivedAt = now
+      this.parts.failures.dismiss(req)
       req.updatedAt = now
       this.parts.reports.dropPendingReport(req.botId, req.id)
       updated.push(req)
@@ -175,15 +184,17 @@ export class BotArchive {
   }
 
   /**
-   * 一站式停止并彻底清理 Bot 任务：撤销挂起审批、停止残余工作会话、强制清理未交付的临时工作树与分支，
+   * 一站式停止并彻底清理 Bot 任务：撤销挂起审批、停止残余工作会话、清理未交付且没有未保存工作的临时工作树与分支，
    * 并将其移出当前任务清单；已完成且非待决策的交付只移出清单，不误删已合并改动。
    */
   async cleanupRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall(requestIds)
     const now = this.core.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
     const seen = new Set<string>()
+    let clearedChildOutcomes = false
 
     for (const id of requestIds) {
       if (seen.has(id)) continue
@@ -197,6 +208,7 @@ export class BotArchive {
       if (deliveredClean) {
         if (req.archivedAt !== null) continue
         req.archivedAt = now
+        this.parts.failures.dismiss(req)
         req.updatedAt = now
         if (req.targetHostId === null && req.sessionId) {
           this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
@@ -222,6 +234,7 @@ export class BotArchive {
       }
       this.parts.approvals.dropHeldAnswer(req.id)
       this.parts.workState.forgetTurns(req.id)
+      if (this.parts.handoffs.requestChildHandoffs.delete(req.id)) clearedChildOutcomes = true
       this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
       delete req.cutAt
       delete req.reconnectedAt
@@ -231,6 +244,7 @@ export class BotArchive {
       delete req.waitingUserSince
       delete req.askedAt
       this.parts.clocks.syncClock(req)
+      this.parts.clocks.clearWorkStallMonitor(req.id)
       this.parts.reports.dropPendingReport(req.botId, req.id)
 
       const chatSessionId = bot ? this.parts.chats.chatSessionOfRequest(bot, req) : null
@@ -262,16 +276,19 @@ export class BotArchive {
           }
         }
 
-        // 强制清理未合并/未交付的临时工作树与临时分支，避免烂尾 worktree 残留占盘。
+        // 清理未交付的临时工作树与临时分支，避免残留占盘；仍有未提交改动或未推送提交的保留并在会话里说明。
         const shouldDiscardWorktree =
           this.parts.deliveries.requestHasWorktree(req) &&
           (!req.delivery ||
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
         let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'
         if (shouldDiscardWorktree) {
+          if (wasActive) this.parts.workState.lastWorkTurnEndedAt.delete(req.id)
           wtResult = await this.parts.deliveries
-            .removeWorkWorktree(req, 'discarded')
-            .catch(() => 'kept' as const)
+            .removeWorkWorktree(req, 'merged', { explain: true })
+            .catch((error) =>
+              isMissingWorktreeOrRepoError(error) ? ('gone' as const) : ('kept' as const),
+            )
         }
         if (req.delivery && botDeliveryWaits(req.delivery) && req.delivery.choice !== 'discard') {
           const discarded = deliveryAfterAction(req.delivery, 'discard')
@@ -305,6 +322,7 @@ export class BotArchive {
       }
 
       req.archivedAt = now
+      this.parts.failures.dismiss(req)
       req.updatedAt = now
       updated.push(req)
       affectedBots.add(req.botId)
@@ -318,6 +336,7 @@ export class BotArchive {
 
     if (updated.length > 0) {
       await this.parts.records.persistRequests()
+      if (clearedChildOutcomes) await this.parts.handoffState.persistHandoffs()
       for (const botId of affectedBots) {
         const bot = this.core.bots.get(botId)
         if (bot) await this.parts.views.emitBotChanged(bot)
@@ -332,6 +351,7 @@ export class BotArchive {
   /** Restores previously dismissed Bot requests back into the Tasks panel (undo). */
   async unarchiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall(requestIds)
     const now = this.core.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
@@ -361,14 +381,21 @@ export class BotArchive {
   private forgetRequestState(req: BotRequest): boolean {
     this.parts.approvals.dropHeldAnswer(req.id)
     this.parts.workState.forgetTurns(req.id)
+    this.parts.handoffs.requestChildHandoffs.delete(req.id)
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
     this.parts.resumes.forgetQueuedResume(req.id)
     this.parts.clocks.dropClock(req.id)
+    this.parts.clocks.clearWorkStallMonitor(req.id)
     this.parts.reports.dropPendingReport(req.botId, req.id)
-    this.parts.stops.forgetSuppressedDelivery(req.id)
-    this.parts.folderReports.forget(req.id)
-    this.parts.workState.forgetReply(req.id)
-    this.parts.deliveries.forgetCleaning(req.id)
+    this.parts.stops.suppressedDeliveries.delete(req.id)
+    this.parts.folderReports.folderReported.delete(req.id)
+    this.parts.workState.readingWorkReply.delete(req.id)
+    this.parts.deliveries.deliveryCleaning.delete(req.id)
+    this.parts.deliveries.finishingRequests.delete(req.id)
+    this.parts.deliveries.reportingRequests.delete(req.id)
+    this.parts.deliveries.autoArchivingWork.delete(req.id)
+    this.parts.deliveries.cleanedUndeliveredWorktrees.delete(req.id)
+    this.parts.workState.lastWorkTurnEndedAt.delete(req.id)
     this.core.requests.delete(req.id)
     return releasedStartupSlot
   }
@@ -383,6 +410,7 @@ export class BotArchive {
     requestIds: readonly string[],
   ): Promise<{ deletedRequestIds: string[]; deletedSessionIds: string[] }> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recallFamily(requestIds)
     const seeds: BotRequest[] = []
     const seen = new Set<string>()
     for (const id of requestIds) {
@@ -542,7 +570,7 @@ export class BotArchive {
   /**
    * Synchronizes work record cleanup after a finished work session is deleted directly (e.g. from
    * Settings > Archived sessions), removing linked ended `BotRequest` entries so no orphan dead
-   * links remain.
+   * links remain. A failure the user has not seen stays, without its session.
    */
   async removeEndedRequestsForSession(
     hostId: string | null,
@@ -553,14 +581,29 @@ export class BotArchive {
     if (hostId === null && this.deletingWorkSessions.has(sessionId)) return []
     if (!this.core.loaded) await this.parts.lifecycle.load()
     if (this.core.disposed) return []
+    await this.core.requests.recallSession(sessionId)
+    await this.core.requests.recallFamily(
+      [...this.core.requests.values()].filter((r) => r.sessionId === sessionId).map((r) => r.id),
+    )
+    if (this.core.disposed) return []
 
     const toDelete = new Map<string, BotRequest>()
+    const unseen: BotRequest[] = []
     for (const req of this.core.requests.values()) {
       if (excludeIds?.has(req.id)) continue
       if (req.targetHostId !== hostId || req.sessionId !== sessionId) continue
+      if (isUnseenFailure(req)) {
+        unseen.push(req)
+        continue
+      }
       if (canDeleteBotRequest(req) || Boolean(req.supersededBy)) {
         toDelete.set(req.id, req)
       }
+    }
+    if (unseen.length > 0) {
+      for (const req of unseen) req.sessionId = null
+      await this.parts.records.persistRequests()
+      for (const req of unseen) this.parts.views.emitRequest(req)
     }
     if (toDelete.size === 0) return []
 

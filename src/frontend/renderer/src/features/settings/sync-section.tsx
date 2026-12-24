@@ -11,7 +11,10 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { isWeb } from '@renderer/lib/platform'
+import { Bar } from '@renderer/components/ui/bar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { errorMessage } from '@renderer/lib/host'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
   buildSyncBackendOptions,
@@ -19,10 +22,14 @@ import {
   describeAgeBucket,
   formatKeyFingerprint,
   formatQuotaSummary,
+  isConfiguredSyncBackendAvailable,
   isOwnRelaySyncBackendId,
+  isSyncMasterKeyExistsError,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
+  OFFICIAL_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
+  resolveSyncMasterStatusRowView,
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
@@ -39,6 +46,7 @@ import {
   SettingSelect,
   SettingSwitch,
 } from './controls'
+import { syncConflictTitle } from './sync-labels'
 
 function openSyncPluginsInMarketplace(): void {
   closeSettings()
@@ -125,6 +133,7 @@ export function SyncMasterStatusRow() {
   const actionError = useConfigSyncStore((s) => s.actionError)
   const syncNow = useConfigSyncStore((s) => s.syncNow)
   const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+  const openKey = useSyncDialogStore((s) => s.openKey)
   const now = useNow()
 
   if (!state) return null
@@ -141,16 +150,41 @@ export function SyncMasterStatusRow() {
             ? t('sync.age.daysAgo', { count: bucket.count })
             : t('sync.status.neverSynced')
 
-  const isSyncing = state.status === 'syncing' || busy === 'sync-now'
-  const isError = state.status === 'error'
-  const dotTone = isError ? 'danger' : isSyncing ? 'info' : state.enabled ? 'ok' : undefined
-  const statusHeadline = isError
-    ? t('sync.status.error', { message: state.error ?? '' })
-    : isSyncing
-      ? t('sync.status.syncing')
-      : state.relayPushEnabled
-        ? t('sync.status.syncedWithRelay', { age: ageText })
-        : t('sync.status.syncedCloudOnly', { age: ageText })
+  const rowView = resolveSyncMasterStatusRowView(state, { busy })
+  const dotTone = rowView.dotTone === 'muted' ? undefined : rowView.dotTone
+  const keyMismatch = rowView.headline === 'error' && state.errorCode === 'key_mismatch'
+  const statusHeadline =
+    rowView.headline === 'error'
+      ? keyMismatch
+        ? t('sync.status.keyMismatch')
+        : state.lastSyncAt === null
+          ? t('sync.status.error', { message: state.error ?? '' })
+          : t('sync.status.withLastSync', {
+              headline: t('sync.status.error', { message: state.error ?? '' }),
+              age: ageText,
+            })
+      : rowView.headline === 'generation_mismatch'
+        ? t('sync.status.generationMismatch')
+        : rowView.headline === 'syncing'
+          ? t('sync.status.syncing')
+          : rowView.headline === 'paused'
+            ? t('sync.status.paused')
+            : rowView.headline === 'synced_with_relay'
+              ? t('sync.status.syncedWithRelay', { age: ageText })
+              : t('sync.status.syncedCloudOnly', { age: ageText })
+
+  const syncNowButton = (
+    <SetButton
+      variant="secondary"
+      size="sm"
+      loading={rowView.isSyncing}
+      disabled={rowView.syncNowDisabled}
+      icon={<Icon icon={RefreshIcon} size={14} />}
+      onClick={() => void syncNow().catch(() => {})}
+    >
+      {t('sync.status.syncNow')}
+    </SetButton>
+  )
 
   return (
     <div className="ui-sg-row">
@@ -160,7 +194,7 @@ export function SyncMasterStatusRow() {
           {state.plan === 'pro' && <Pill className="ks-badge-pro">{t('sync.badges.pro')}</Pill>}
         </b>
         <small>
-          <span className="ks-meta-line">
+          <span className="ks-meta-line ks-meta-line--status">
             <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />
             <span>{statusHeadline}</span>
           </span>
@@ -169,19 +203,31 @@ export function SyncMasterStatusRow() {
       <span className="ui-sg-control">
         <ControlError error={actionError} />
         <span className="ks-inline-actions">
-          <SetButton
-            variant="secondary"
-            size="sm"
-            loading={isSyncing}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow().catch(() => {})}
-          >
-            {t('sync.status.syncNow')}
-          </SetButton>
+          {keyMismatch && (
+            <SetButton
+              variant="primary"
+              size="sm"
+              icon={<Icon icon={Key01Icon} size={14} />}
+              onClick={() => (isWeb ? openKey('handoff', 'receive') : openKey('restore'))}
+            >
+              {t('sync.status.replaceKey')}
+            </SetButton>
+          )}
+          {rowView.syncNowDisabledReason === 'paused' ? (
+            <Tooltip>
+              {/* A disabled button receives no pointer events, so a wrapper holds the tooltip. */}
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                {syncNowButton}
+              </TooltipTrigger>
+              <TooltipContent>{t('sync.status.syncNowPausedHint')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            syncNowButton
+          )}
           <SettingSwitch
             label={t('sync.status.masterName')}
             checked={state.enabled}
-            disabled={busy === 'set-enabled'}
+            disabled={rowView.masterSwitchDisabled}
             onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
@@ -211,16 +257,7 @@ export function SyncQuotaRow() {
       </span>
       <span className="ui-sg-control">
         <div className="ks-storage-bar">
-          <div
-            className="ks-storage-track"
-            role="progressbar"
-            aria-label={t('sync.status.quotaName')}
-            aria-valuenow={percent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div className="ks-storage-fill" style={{ width: `${percent}%` }} />
-          </div>
+          <Bar className="ks-storage-track" value={percent} label={t('sync.status.quotaName')} />
           <span className="k-fact">{summary}</span>
         </div>
       </span>
@@ -281,8 +318,8 @@ export function SyncPendingConflictsRow() {
         </b>
         <small>
           {t('sync.pending.conflictSummary', {
-            title: first.title,
-            remote: first.remoteDeviceName,
+            title: syncConflictTitle(t, first),
+            remote: first.remoteDeviceName || t('sync.pending.unnamedComputer'),
           })}
         </small>
       </span>
@@ -373,7 +410,7 @@ export function SyncMasterKeyRow() {
           >
             {t('sync.crypto.viewRecovery')}
           </SetButton>
-          <SetButton variant="ghost" size="sm" onClick={() => openKey('handoff')}>
+          <SetButton variant="ghost" size="sm" onClick={() => openKey('handoff', 'send')}>
             {t('sync.crypto.transferToNew')}
           </SetButton>
         </span>
@@ -476,6 +513,11 @@ export function SyncBackendRow() {
   const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
   const usingPlugin = isUsingPluginSyncBackend(state)
   const usingOwnRelay = isUsingOwnRelaySyncBackend(state)
+  const backendAvailable = isConfiguredSyncBackendAvailable(state)
+  const missingPluginBackend =
+    !backendAvailable &&
+    state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
+    !isOwnRelaySyncBackendId(state.backendId)
   const ownRelayBackends = state.availableBackends.filter((item) => item.kind === 'own-relay')
   const selectedOwnRelayBackend = isOwnRelaySyncBackendId(state.backendId)
     ? (ownRelayBackends.find((item) => item.id === state.backendId) ?? ownRelayBackends[0] ?? null)
@@ -510,17 +552,22 @@ export function SyncBackendRow() {
                 )}
               </Pill>
             )}
+            {missingPluginBackend && (
+              <Pill className="ks-badge-warn">{t('sync.backend.pluginUnavailableBadge')}</Pill>
+            )}
           </b>
           <small>
             {selectedOwnRelayUnavailable
               ? selectedOwnRelayUnavailable
-              : usingOwnRelay
-                ? t('sync.backend.ownRelayStorageDescStateful', {
-                    relay: selectedOwnRelayBackend?.name ?? t('sync.backend.ownRelayOption'),
-                  })
-                : usingPlugin
-                  ? t('sync.backend.pluginStorageDesc')
-                  : t('sync.backend.storageDesc')}
+              : missingPluginBackend
+                ? t('sync.backend.pluginUnavailableDesc')
+                : usingOwnRelay
+                  ? t('sync.backend.ownRelayStorageDescStateful', {
+                      relay: selectedOwnRelayBackend?.name ?? t('sync.backend.ownRelayOption'),
+                    })
+                  : usingPlugin
+                    ? t('sync.backend.pluginStorageDesc')
+                    : t('sync.backend.storageDesc')}
           </small>
         </span>
         <span className="ui-sg-control">
@@ -528,7 +575,7 @@ export function SyncBackendRow() {
             <SettingSelect
               label={t('sync.backend.storageName')}
               value={activeValue}
-              placeholder={t('sync.free.selectPluginBackend')}
+              placeholder={t('sync.backend.selectBackendPlaceholder')}
               disabled={busy === 'set-backend'}
               options={options}
               onChange={(next) => void setBackend(next).catch(() => {})}
@@ -549,11 +596,14 @@ export function SyncBackendRow() {
   )
 }
 
-/** 在线设备中继热推开关行。 */
+/** Live relay hot-push acceleration toggle row for active sync backends. */
 export function SyncRelayPushRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) =>
+    s.actionErrorFor === 'relay-push' ? s.actionError : null,
+  )
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
   if (!state) return null
 
@@ -564,6 +614,7 @@ export function SyncRelayPushRow() {
         <small>{t('sync.backend.relayPushDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <ControlError error={actionError} />
         <SettingSwitch
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
@@ -578,7 +629,9 @@ export function SyncRelayPushRow() {
 /** 危险操作 —— 重置云端加密库行。 */
 export function SyncResetVaultRow() {
   const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
   const openReset = useSyncDialogStore((s) => s.openReset)
+  const backendAvailable = state ? isConfiguredSyncBackendAvailable(state) : true
 
   return (
     <div className="ui-sg-row">
@@ -587,7 +640,9 @@ export function SyncResetVaultRow() {
         <small>{t('sync.danger.resetDesc')}</small>
       </span>
       <span className="ui-sg-control">
-        <DangerButton onClick={openReset}>{t('sync.danger.resetButton')}</DangerButton>
+        <DangerButton disabled={!backendAvailable} onClick={openReset}>
+          {t('sync.danger.resetButton')}
+        </DangerButton>
       </span>
     </div>
   )
@@ -596,17 +651,22 @@ export function SyncResetVaultRow() {
 /** Pro 首次引导主卡片（三动作按钮 + 双栏同步边界清单）。 */
 export function SyncOnboardingHeroCard() {
   const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) => s.actionError)
   const enableFresh = useConfigSyncStore((s) => s.enableFresh)
   const openKey = useSyncDialogStore((s) => s.openKey)
+  const backendAvailable = state ? isConfiguredSyncBackendAvailable(state) : true
 
   const handleEnableFresh = async () => {
     try {
       await enableFresh()
       openKey('recovery')
-    } catch {
-      // 错误信息已写入 actionError
+    } catch (error) {
+      if (isSyncMasterKeyExistsError(error)) {
+        toast(t('sync.onboarding.masterKeyExistsToast'), undefined, { tone: 'info' })
+      }
+      // Other errors are stored in actionError and rendered inline.
     }
   }
 
@@ -628,6 +688,7 @@ export function SyncOnboardingHeroCard() {
               variant="primary"
               size="md"
               loading={busy === 'enable-fresh'}
+              disabled={!backendAvailable || busy === 'enable-fresh'}
               icon={<Icon icon={Key01Icon} size={14} />}
               onClick={() => void handleEnableFresh()}
             >
@@ -637,13 +698,19 @@ export function SyncOnboardingHeroCard() {
           <SetButton
             variant={isWeb ? 'primary' : 'secondary'}
             size="md"
+            disabled={!backendAvailable}
             icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
-            onClick={() => openKey('handoff')}
+            onClick={() => openKey('handoff', 'receive')}
           >
             {t('sync.onboarding.handoffFromPeer')}
           </SetButton>
           {!isWeb && (
-            <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
+            <SetButton
+              variant="ghost"
+              size="md"
+              disabled={!backendAvailable}
+              onClick={() => openKey('restore')}
+            >
               {t('sync.onboarding.restoreWithCode')}
             </SetButton>
           )}
@@ -678,6 +745,8 @@ export function SyncOnboardingHeroCard() {
 /** 未登录态引导卡片：引导登录免费启用官方 E2EE 云同步（Free 1 GB / Pro 20 GB），或直接切换自建 Relay / 第三方插件后端。 */
 export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
+  // A self-hosted web client has no account of its own: the host signs in.
+  const canSignIn = !isWeb || isHosted
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) =>
@@ -707,9 +776,11 @@ export function SyncFreeHeroCard() {
           </div>
         </div>
         <div className="ks-onboard__actions">
-          <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
-            {t('sync.free.signInAction')}
-          </SetButton>
+          {canSignIn && (
+            <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
+              {t('sync.free.signInAction')}
+            </SetButton>
+          )}
           {ownRelayBackend && (
             <SetButton
               variant="secondary"
@@ -725,49 +796,21 @@ export function SyncFreeHeroCard() {
                 : t('sync.free.useOwnRelay')}
             </SetButton>
           )}
-          {ownRelayBackend?.disabled && (
+          <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
+            {t('sync.free.browsePlugins')}
+          </SetButton>
+          {(!ownRelayBackend || ownRelayBackend.disabled) && (
             <SetButton variant="ghost" size="md" onClick={() => openSettings('remote')}>
               {t('sync.backend.manageRelay')}
             </SetButton>
           )}
-          <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
-            {t('sync.free.browsePlugins')}
-          </SetButton>
         </div>
+        {!canSignIn && <p className="ks-onboard__desc">{t('account.signInOnHost')}</p>}
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}
         <ControlError error={actionError} wrap />
       </div>
-    </div>
-  )
-}
-
-/** Free / 未登录态下立即可用的免费在线中继同步行。 */
-export function SyncFreeRelayRow() {
-  const { t } = useTranslation('settings')
-  const state = useConfigSyncStore((s) => s.state)
-  const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'relay-push' ? s.actionError : null,
-  )
-  const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
-
-  return (
-    <div className="ui-sg-row">
-      <span className="ui-sg-label">
-        <b>{t('sync.free.relaySyncName')}</b>
-        <small>{t('sync.free.relaySyncDesc')}</small>
-      </span>
-      <span className="ui-sg-control">
-        <ControlError error={actionError} />
-        <SettingSwitch
-          label={t('sync.free.relaySyncName')}
-          checked={state?.relayPushEnabled ?? true}
-          disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
-        />
-      </span>
     </div>
   )
 }
@@ -855,7 +898,7 @@ export function SyncRemoteBotBackupsRow() {
         tone: 'success',
       })
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), undefined, {
+      toast(errorMessage(error), undefined, {
         tone: 'warning',
       })
     }

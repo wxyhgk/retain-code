@@ -44,9 +44,11 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { guideBlock } from '../guide/guide'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
 import { pathKey } from '../../../common/node/paths'
+import { paced, ReplayGate } from '../replay-pace'
 import {
   addTokenTotals,
   toolEntryId,
@@ -69,6 +71,7 @@ import {
   type AgentInfo,
   type CommandInfo,
   type EventData,
+  reportsBackground,
   type EventType,
   type FormAnswer,
   type FormFieldInfo,
@@ -82,6 +85,7 @@ import {
   type SkillInfo,
   type StructuredError,
 } from './protocol'
+import { unsafeSavedPattern } from './saved-patterns'
 import {
   ServerError,
   locationQuery,
@@ -168,6 +172,8 @@ interface Session {
   stopping: boolean
   /** A prompt is on its way to OpenCode, which has not answered for it yet. */
   sending: boolean
+  /** Aborts an in-flight `send()` when `forget()` or `close()` settles the session early. */
+  abortSend: ((error: Error) => void) | null
   /** Opened for Kettu itself: no thread shows it. */
   hidden: boolean
   /** Never made on the server: it only lists a folder's options. */
@@ -190,6 +196,8 @@ interface Session {
   eventEpoch: number
   /** 运行中收到的尚未收到 `session.inbox.delivered` 的入队项 ID。 */
   midTurnInbox: Set<string>
+  /** The inbox items not yet delivered that report the end of background work. */
+  reports: Set<string>
   /** 已结束但尚未在父会话观测到对应 `<subagent>` 入队的子代理 ID。 */
   awaitingSubagents: Set<string>
   /** 先于子代理结束事件到达父会话的 `<subagent>` 入队子代理 ID（容忍乱序）。 */
@@ -410,7 +418,7 @@ export function formQuestions(form: FormInfo): PendingQuestion[] | null {
 
 /** The question card's answers as the form's: each answered field by its key. */
 export function questionAnswer(form: FormInfo, answer: PermissionAnswer): FormAnswer | null {
-  if (answer === 'cancelled' || 'values' in answer) return null
+  if (answer === 'cancelled' || 'values' in answer || 'unsupported' in answer) return null
   const result: FormAnswer = {}
   if ('optionId' in answer) {
     const first = form.fields[0]
@@ -532,6 +540,15 @@ function latestIdle(
   return null
 }
 
+function abortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const error = new Error(
+    typeof signal.reason === 'string' && signal.reason !== '' ? signal.reason : 'Aborted',
+  )
+  error.name = 'AbortError'
+  return error
+}
+
 function backgroundRunning(running: boolean): MapperOutput {
   return { patches: [], effects: [{ kind: 'backgroundRunning', running, listed: false }] }
 }
@@ -559,6 +576,9 @@ export class OpenCodeConnection implements AgentConnection {
   private server: RunningServer | null = null
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
+  private readonly gate = new ReplayGate((error) =>
+    this.hooks.log('error', `OpenCode event held by a replay: ${(error as Error).message}`),
+  )
   private readonly pending = new Map<string, Deferred[]>()
   private readonly unregistered = new Set<string>()
   private pendingCount = 0
@@ -569,13 +589,15 @@ export class OpenCodeConnection implements AgentConnection {
   private readonly offerRetryMs: number
   private readonly handoffMs: number
   private readonly exitDrainMs: number
+  private readonly streamWaitMs: number
   /** The MCP servers each folder has on this server, by name, as the configuration last put. */
   private readonly mounted = new Map<string, Map<string, string>>()
   private readonly stream = new AbortController()
   private streamRead: Promise<void> | null = null
   /** Settles once the event stream is open; a new one waits while it is down. */
-  private up: Promise<void>
+  private up!: Promise<void>
   private streamIsUp: () => void = () => {}
+  private streamDown: (error: Error) => void = () => {}
   private streamed = false
   /** When the stream's latest event came: what ended before it, the stream has delivered. */
   private seenAt = 0
@@ -586,13 +608,28 @@ export class OpenCodeConnection implements AgentConnection {
   constructor(
     private readonly context: HostedContext,
     private readonly start: StartServer = startServer,
-    options: { offerRetryMs?: number; handoffMs?: number; exitDrainMs?: number } = {},
+    options: {
+      offerRetryMs?: number
+      handoffMs?: number
+      exitDrainMs?: number
+      streamWaitMs?: number
+    } = {},
   ) {
     this.offerRetryMs = options.offerRetryMs ?? OFFER_RETRY_MS
     this.handoffMs = options.handoffMs ?? SUBAGENT_HANDOFF_MS
     this.exitDrainMs = options.exitDrainMs ?? EXIT_DRAIN_MS
+    this.streamWaitMs = options.streamWaitMs ?? STREAM_WAIT_MS
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
-    this.up = new Promise((resolve) => (this.streamIsUp = resolve))
+    this.resetStreamUp()
+  }
+
+  private resetStreamUp(): void {
+    this.up = new Promise<void>((resolve, reject) => {
+      this.streamIsUp = resolve
+      this.streamDown = reject
+    })
+    // Avoid unhandled rejections when close() settles `this.up` with no active waiter.
+    this.up.catch(() => {})
   }
 
   private get platform(): Platform {
@@ -654,17 +691,13 @@ export class OpenCodeConnection implements AgentConnection {
     if (this.done) return
     this.done = true
     this.exiting = true
+    const closed = new AgentRequestError('closed', 'OpenCode stopped')
     this.stream.abort()
+    this.streamDown(closed)
     for (const timer of this.refreshing.values()) clearTimeout(timer)
     this.refreshing.clear()
-    for (const session of this.sessions.values()) {
-      this.clearHandoff(session, false)
-      this.withdraw(session, 'OpenCode stopped')
-      const closed = new AgentRequestError('closed', 'OpenCode stopped')
-      session.pendingPrompt?.reject(closed)
-      session.pendingPrompt = null
-      session.turn?.reject(closed)
-      session.turn = null
+    for (const session of [...this.sessions.values()]) {
+      this.settleSession(session, 'OpenCode stopped', closed)
     }
     this.mounted.clear()
     this.server?.stop()
@@ -679,7 +712,7 @@ export class OpenCodeConnection implements AgentConnection {
     if (this.done) return
     this.exiting = true
     const reading = this.streamRead
-    if (reading && this.exitDrainMs > 0) {
+    if (this.streamed && reading && this.exitDrainMs > 0) {
       let timer: ReturnType<typeof setTimeout> | null = null
       const limit = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, this.exitDrainMs)
@@ -691,40 +724,115 @@ export class OpenCodeConnection implements AgentConnection {
     this.close()
   }
 
+  private waitForStart(
+    starting: Promise<RunningServer>,
+    signal?: AbortSignal,
+  ): Promise<RunningServer> {
+    if (this.done) return Promise.reject(new AgentRequestError('closed', 'OpenCode stopped'))
+    if (signal?.aborted) return Promise.reject(abortError(signal))
+    let onClose: (() => void) | null = null
+    const closed = new Promise<never>((_, reject) => {
+      onClose = () => reject(new AgentRequestError('closed', 'OpenCode stopped'))
+      if (this.stream.signal.aborted) onClose()
+      else this.stream.signal.addEventListener('abort', onClose, { once: true })
+    })
+    closed.catch(() => {})
+    let onAbort: (() => void) | null = null
+    const aborted = signal
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => reject(abortError(signal))
+          if (signal.aborted) onAbort()
+          else signal.addEventListener('abort', onAbort, { once: true })
+        })
+      : null
+    aborted?.catch(() => {})
+    const racers: Promise<RunningServer>[] = []
+    if (aborted) racers.push(aborted)
+    racers.push(starting, closed)
+    return Promise.race(racers).finally(() => {
+      if (onClose) this.stream.signal.removeEventListener('abort', onClose)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    })
+  }
+
   async initialize(_appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
-    const server = await this.start(this.context, signal)
-    if (this.done) {
-      server.stop()
-      throw new AgentRequestError('closed', 'OpenCode stopped')
+    if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
+    if (signal?.aborted) {
+      this.close()
+      throw abortError(signal)
     }
-    this.server = server
-    void server.exited.then(() => void this.onServerExited())
-    void this.listen()
-    // Nothing is sent before the stream is open, since it replays nothing.
-    await this.up
-    return {
-      name: 'OpenCode',
-      version: server.version,
-      capabilities: {
-        loadSession: true,
-        listSessions: true,
-        resumeSession: true,
-        closeSession: true,
-        deleteSession: true,
-        forkSession: true,
-        forkAtMessage: true,
-        ownTitles: 'sent',
-        logout: false,
-        steering: true,
-        rewind: true,
-        rewindFiles: true,
-        mcpHttp: true,
-        mcpSse: false,
-        mcpStdio: true,
-        prompt: { image: true, audio: false, embeddedContext: true },
-      },
-      authMethods: [],
-      raw: { version: server.version },
+    let startFailed = false
+    let serverExited = false
+    const startAbort = new AbortController()
+    const onSignalAbort = (): void => startAbort.abort(signal?.reason)
+    const onCloseAbort = (): void => {
+      if (!startFailed && !serverExited) {
+        startAbort.abort(new AgentRequestError('closed', 'OpenCode stopped'))
+      }
+    }
+    signal?.addEventListener('abort', onSignalAbort, { once: true })
+    this.stream.signal.addEventListener('abort', onCloseAbort, { once: true })
+    try {
+      const starting = this.start(this.context, startAbort.signal)
+      void starting.then(
+        (lateServer) => {
+          if (this.done && this.server !== lateServer) lateServer.stop()
+        },
+        () => {
+          startFailed = true
+        },
+      )
+      const server = await this.waitForStart(starting, signal)
+      if (this.done || signal?.aborted) {
+        server.stop()
+        this.close()
+        if (signal?.aborted) throw abortError(signal)
+        throw new AgentRequestError('closed', 'OpenCode stopped')
+      }
+      this.server = server
+      void server.exited.then(() => {
+        serverExited = true
+        void this.onServerExited()
+      })
+      void this.listen()
+      // Nothing is sent before the stream is open, since it replays nothing.
+      await this.streaming(undefined, signal)
+      if (this.done || this.exiting || signal?.aborted) {
+        this.close()
+        if (signal?.aborted) throw abortError(signal)
+        throw new AgentRequestError('closed', 'OpenCode stopped')
+      }
+      return {
+        name: 'OpenCode',
+        version: server.version,
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: true,
+          forkAtMessage: true,
+          ownTitles: 'sent',
+          logout: false,
+          steering: true,
+          rewind: true,
+          rewindFiles: true,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: { version: server.version },
+      }
+    } catch (error) {
+      this.close()
+      if (signal?.aborted) throw abortError(signal)
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', onSignalAbort)
+      this.stream.signal.removeEventListener('abort', onCloseAbort)
     }
   }
 
@@ -1071,6 +1179,7 @@ export class OpenCodeConnection implements AgentConnection {
       running: false,
       stopping: false,
       sending: false,
+      abortSend: null,
       hidden: options.hidden !== undefined,
       listed: false,
       requests: new Map(),
@@ -1082,6 +1191,7 @@ export class OpenCodeConnection implements AgentConnection {
       counted: new Set(),
       eventEpoch: 0,
       midTurnInbox: new Set(),
+      reports: new Set(),
       awaitingSubagents: new Set(),
       reportedSubagents: new Set(),
       handoff: false,
@@ -1190,6 +1300,22 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
+  /** Switches a session to the model named by its Kettu-managed provider launch. */
+  private async applyProviderModel(session: Session, options: SessionOptions): Promise<void> {
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (!providerModel?.providerID || !providerModel.id) return
+    try {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel })
+      session.chosen = { ...session.chosen, model: { ...providerModel } }
+    } catch (error) {
+      if (this.done) throw error
+      this.hooks.log(
+        'warn',
+        `OpenCode did not switch session ${session.id} to ${modelValue(providerModel)}: ${(error as Error).message}`,
+      )
+    }
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     if (options.hidden === 'options') {
       // The lists answer without a session, so none is made only to read them.
@@ -1203,13 +1329,7 @@ export class OpenCodeConnection implements AgentConnection {
     })
     const session = this.open(made.data.id, cwd, options, null)
     this.choose(session, made.data)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
-      )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
+    await this.applyProviderModel(session, options)
     return { sessionId: session.id, config: await this.attach(session, options, true) }
   }
 
@@ -1220,6 +1340,9 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions,
   ): Promise<Session> {
     const info = await this.call<{ data: SessionInfo }>('GET', `/api/session/${sessionId}`)
+    if (options.folderMoved && !this.sameFolder(info.data.location.directory, cwd)) {
+      await this.call('POST', `/api/session/${sessionId}/move`, { directory: cwd })
+    }
     const session = this.open(sessionId, cwd, options, null)
     session.hidden = options.hidden !== undefined
     this.choose(session, info.data)
@@ -1232,13 +1355,7 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
-      )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
+    await this.applyProviderModel(session, options)
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -1250,16 +1367,21 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
+    await this.applyProviderModel(session, options)
+    const history = await this.messages(sessionId)
+    await this.gate.run(sessionId, async () => {
+      this.gate.seal(sessionId)
+      await paced(
+        history,
+        (message) => void this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx)),
+        {
+          signal: options.signal,
+          check: () => {
+            if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
+          },
+        },
       )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
-    for (const message of await this.messages(sessionId)) {
-      this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx))
-    }
+    })
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -1353,6 +1475,7 @@ export class OpenCodeConnection implements AgentConnection {
     }
     const session = this.open(fork.id, cwd, options, null)
     this.choose(session, fork)
+    await this.applyProviderModel(session, options)
     return { sessionId: fork.id, config: await this.attach(session, options, false) }
   }
 
@@ -1441,27 +1564,51 @@ export class OpenCodeConnection implements AgentConnection {
   async closeSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (!session) return
-    if (session.running && !session.listed) {
-      await this.api.request('POST', `/api/session/${sessionId}/interrupt`).catch(() => {})
+    try {
+      if (session.running && !session.listed) {
+        await this.api.request('POST', `/api/session/${sessionId}/interrupt`).catch(() => {})
+      }
+    } finally {
+      if (this.sessions.get(sessionId) === session) this.forget(sessionId)
     }
-    this.forget(sessionId)
+  }
+
+  private settleSession(session: Session, reason: string, error: Error): void {
+    this.clearHandoff(session, false)
+    this.withdraw(session, reason)
+    session.running = false
+    session.stopping = false
+    session.collected = null
+    session.collectActivity = null
+    session.midTurnInbox.clear()
+    session.awaitingSubagents.clear()
+    session.reportedSubagents.clear()
+    const pending = session.pendingPrompt
+    session.pendingPrompt = null
+    const abortSend = session.abortSend
+    session.abortSend = null
+    const turn = session.turn
+    session.turn = null
+    pending?.reject(error)
+    turn?.reject(error)
+    abortSend?.(error)
   }
 
   private forget(sessionId: string): void {
     const session = this.sessions.get(sessionId)
     if (!session) return
-    this.clearHandoff(session, false)
-    this.withdraw(session, 'The session closed')
-    session.pendingPrompt?.reject(
-      new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }), NOT_FOUND),
+    const gone = new AgentRequestError(
+      'agent_error',
+      t('agentRun.noSession', { id: sessionId }),
+      NOT_FOUND,
     )
-    session.pendingPrompt = null
     if (session.parentId) {
       const root = this.sessions.get(this.rootOf(session.id))
       root?.awaitingSubagents.delete(session.id)
       root?.reportedSubagents.delete(session.id)
     }
     this.sessions.delete(sessionId)
+    this.settleSession(session, 'The session closed', gone)
     this.dropPending(sessionId)
     for (const child of [...this.sessions.values()]) {
       if (child.parentId === sessionId) this.forget(child.id)
@@ -1469,7 +1616,14 @@ export class OpenCodeConnection implements AgentConnection {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await this.call('DELETE', `/api/session/${sessionId}`)
+    try {
+      await this.call('DELETE', `/api/session/${sessionId}`)
+    } catch (error) {
+      if (error instanceof AgentRequestError && error.code === NOT_FOUND) {
+        this.forget(sessionId)
+      }
+      throw error
+    }
     this.forget(sessionId)
   }
 
@@ -1629,6 +1783,7 @@ export class OpenCodeConnection implements AgentConnection {
     if (session.turn && !session.turn.own) {
       throw new AgentRequestError('agent_error', 'A turn is already running')
     }
+    let turn!: Turn
     const result = new Promise<PromptResult>((resolve, reject) => {
       const running = session.turn
       if (running) {
@@ -1636,19 +1791,39 @@ export class OpenCodeConnection implements AgentConnection {
         running.own = false
         running.resolve = resolve
         running.reject = reject
+        turn = running
         this.deliver(sessionId, agentTurn('joined'))
       } else {
-        session.turn = this.turn(resolve, reject, false)
+        turn = this.turn(resolve, reject, false)
+        session.turn = turn
       }
     })
-    const turn = session.turn!
+    // Avoid unhandled rejections if forget(), close(), or an early failure settles `result`
+    // while `send()` is still in flight or fails.
+    result.catch(() => {})
+    if (this.done || this.sessions.get(sessionId) !== session || session.turn !== turn) {
+      return result
+    }
     if (session.handoff) this.clearHandoff(session)
     session.stopping = false
     let sent: Sent
+    let sendAbortedBySettle = false
+    let abortSend!: (error: Error) => void
+    const sendAborted = new Promise<never>((_, reject) => {
+      abortSend = (error: Error) => {
+        sendAbortedBySettle = true
+        reject(error)
+      }
+    })
+    sendAborted.catch(() => {})
+    session.abortSend = abortSend
     session.sending = true
     try {
-      sent = await this.send(session, prompt, null)
+      const sending = this.send(session, prompt, null)
+      sending.catch(() => {})
+      sent = await Promise.race([sending, sendAborted])
     } catch (error) {
+      if (sendAbortedBySettle) return result
       if (session.turn === turn && !session.running) {
         const cancelled = session.stopping
         session.turn = null
@@ -1660,7 +1835,9 @@ export class OpenCodeConnection implements AgentConnection {
       throw error
     } finally {
       session.sending = false
+      if (session.abortSend === abortSend) session.abortSend = null
     }
+    if (this.done || this.sessions.get(sessionId) !== session) return result
     if (sent.ref) heard?.(sent.ref)
     if (sent.answer !== null && !session.hidden) {
       const answer = sent.answer
@@ -1705,6 +1882,7 @@ export class OpenCodeConnection implements AgentConnection {
     delivery: 'steer' | null,
   ): Promise<Sent> {
     const input = await promptInput(prompt)
+    if (this.done || this.sessions.get(session.id) !== session) return CANCELLED
     if (delivery === null && session.stopping) return CANCELLED
     const route = `/api/session/${session.id}`
     const command = input.files.length === 0 ? parseCommand(input.text) : null
@@ -1715,6 +1893,7 @@ export class OpenCodeConnection implements AgentConnection {
     let offer: Offer | null = null
     if (command || (!session.hidden && input.text.includes('/'))) {
       offer = await this.offer(session.cwd)
+      if (this.done || this.sessions.get(session.id) !== session) return CANCELLED
       if (delivery === null && session.stopping) return CANCELLED
     }
     if (command && offer && offer.commands.some((item) => item.name === command.name)) {
@@ -1726,13 +1905,14 @@ export class OpenCodeConnection implements AgentConnection {
       if (offer.skills.some((skill) => skill.id === command.name)) {
         offer = await this.offer(session.cwd, true).catch(() => offer)
       }
+      if (this.done || this.sessions.get(session.id) !== session) return CANCELLED
       if (delivery === null && session.stopping) return CANCELLED
     }
     let skills =
       !session.hidden && offer ? mentionedSkillIds(input.text, offer.skills, offer.commands) : []
     const ahead = session.ahead
     session.ahead = null
-    const text = ahead ? `<kettu-guide>\n${ahead}\n</kettu-guide>\n\n${input.text}` : input.text
+    const text = ahead ? `${guideBlock(ahead)}\n\n${input.text}` : input.text
     const body = (
       files: PromptFile[],
       said: string,
@@ -1763,6 +1943,10 @@ export class OpenCodeConnection implements AgentConnection {
     let droppedLinked = false
     let refreshedSkills = false
     for (;;) {
+      if (this.done || this.sessions.get(session.id) !== session) {
+        session.ahead = ahead
+        return CANCELLED
+      }
       if (delivery === null && session.stopping) {
         session.ahead = ahead
         return CANCELLED
@@ -1827,7 +2011,9 @@ export class OpenCodeConnection implements AgentConnection {
       if (tag === 'CommandNotFoundError') return null
       if (!retried && skills.length > 0 && tag === 'SkillNotFoundError') {
         const fresh = await this.offer(session.cwd, true).catch(() => null)
-        if (session.stopping) return CANCELLED
+        if (this.done || this.sessions.get(session.id) !== session || session.stopping) {
+          return CANCELLED
+        }
         const next = fresh ? mentionedSkillIds(command.text, fresh.skills, fresh.commands) : []
         const kept =
           next.length === skills.length && next.every((id, index) => id === skills[index])
@@ -1837,6 +2023,7 @@ export class OpenCodeConnection implements AgentConnection {
       }
       throw error
     }
+    if (this.done || this.sessions.get(session.id) !== session) return CANCELLED
     return (await this.runsNothing(session)) ? { turn: false, answer: null } : TURN
   }
 
@@ -1910,8 +2097,8 @@ export class OpenCodeConnection implements AgentConnection {
     if (prompt.every((block) => block.type === 'text') && parseCommand(text)) {
       return 'promptRequired'
     }
-    await this.send(session, prompt, 'steer')
-    return 'injected'
+    const sent = await this.send(session, prompt, 'steer')
+    return sent.cancelled ? 'promptRequired' : 'injected'
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -2029,20 +2216,61 @@ export class OpenCodeConnection implements AgentConnection {
 
   // The event stream.
 
-  private streaming(settled?: Promise<void>): Promise<void> {
+  private streaming(settled?: Promise<void>, signal?: AbortSignal): Promise<void> {
     if (this.done) return Promise.reject(new AgentRequestError('closed', 'OpenCode stopped'))
+    if (signal?.aborted) return Promise.reject(abortError(signal))
     let timer: ReturnType<typeof setTimeout> | null = null
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(
         () => reject(new AgentRequestError('agent_error', t('opencode.noEvents'))),
-        STREAM_WAIT_MS,
+        this.streamWaitMs,
       )
       timer.unref?.()
     })
-    const racers: Promise<void>[] = [this.up, late]
+    late.catch(() => {})
+    let onClose: (() => void) | null = null
+    const closed = new Promise<never>((_, reject) => {
+      onClose = () => reject(new AgentRequestError('closed', 'OpenCode stopped'))
+      if (this.stream.signal.aborted) onClose()
+      else this.stream.signal.addEventListener('abort', onClose, { once: true })
+    })
+    closed.catch(() => {})
+    let onAbort: (() => void) | null = null
+    const aborted = signal
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => reject(abortError(signal))
+          if (signal.aborted) onAbort()
+          else signal.addEventListener('abort', onAbort, { once: true })
+        })
+      : null
+    aborted?.catch(() => {})
+    const racers: Promise<void>[] = []
+    if (aborted) racers.push(aborted)
+    racers.push(this.up, closed, late)
     if (settled) racers.push(settled)
-    return Promise.race(racers).finally(() => {
-      if (timer) clearTimeout(timer)
+    return Promise.race(racers)
+      .then(() => {
+        if (signal?.aborted) throw abortError(signal)
+        if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
+      })
+      .finally(() => {
+        if (timer) clearTimeout(timer)
+        if (onClose) this.stream.signal.removeEventListener('abort', onClose)
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      })
+  }
+
+  private sleepStream(ms: number): Promise<void> {
+    if (this.done || this.exiting || this.stream.signal.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.stream.signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      timer.unref?.()
+      this.stream.signal.addEventListener('abort', done, { once: true })
     })
   }
 
@@ -2050,21 +2278,33 @@ export class OpenCodeConnection implements AgentConnection {
     let attempt = 0
     while (!this.done && !this.exiting) {
       let opened = false
-      const reading = this.api.events((event) => {
-        const seenAt = this.seenAt
-        this.seenAt = Date.now()
-        if (event.type === 'server.connected') {
-          opened = true
-          attempt = 0
-          this.connected(seenAt)
-          return
+      let reading: Promise<void>
+      try {
+        reading = this.api.events((event) => {
+          if (this.done) return
+          const seenAt = this.seenAt
+          this.seenAt = Date.now()
+          if (event.type === 'server.connected') {
+            opened = true
+            attempt = 0
+            this.connected(seenAt)
+            return
+          }
+          try {
+            this.onEvent(event)
+          } catch (error) {
+            this.hooks.log('error', `OpenCode event ${event.type}: ${(error as Error).message}`)
+          }
+        }, this.stream.signal)
+      } catch (error) {
+        if (!this.done && !this.exiting) {
+          this.hooks.log('warn', `OpenCode's event stream dropped: ${(error as Error).message}`)
         }
-        try {
-          this.onEvent(event)
-        } catch (error) {
-          this.hooks.log('error', `OpenCode event ${event.type}: ${(error as Error).message}`)
-        }
-      }, this.stream.signal)
+        if (this.done || this.exiting) return
+        const wait = RECONNECT_MS[Math.min(attempt++, RECONNECT_MS.length - 1)]!
+        await this.sleepStream(wait)
+        continue
+      }
       this.streamRead = reading
       try {
         await reading
@@ -2076,14 +2316,15 @@ export class OpenCodeConnection implements AgentConnection {
         if (this.streamRead === reading) this.streamRead = null
       }
       if (this.done || this.exiting) return
-      if (opened) this.up = new Promise((resolve) => (this.streamIsUp = resolve))
+      if (opened) this.resetStreamUp()
       const wait = RECONNECT_MS[Math.min(attempt++, RECONNECT_MS.length - 1)]!
-      await new Promise((resolve) => setTimeout(resolve, wait))
+      await this.sleepStream(wait)
     }
   }
 
   /** The stream is open. One that opened before dropped after the event that came at `seenAt`. */
   private connected(seenAt: number): void {
+    if (this.done) return
     const again = this.streamed
     this.streamed = true
     this.streamIsUp()
@@ -2119,7 +2360,9 @@ export class OpenCodeConnection implements AgentConnection {
         this.api.request<{ data?: Record<string, unknown> }>('GET', '/api/session/active'),
         readInbox(),
       ])
-      if (!this.sessions.has(session.id)) return
+      const replayed = this.gate.released(this.rootOf(session.id))
+      if (replayed) await replayed
+      if (this.done || this.sessions.get(session.id) !== session) return
       const turn = session.turn
       if (!session.hidden) {
         // Only what was not whole when the stream was last heard: the thread has the rest, some
@@ -2191,6 +2434,7 @@ export class OpenCodeConnection implements AgentConnection {
         this.api.request<{ data?: PermissionRequestInfo[] }>('GET', `${route}/permission`),
         this.api.request<{ data?: FormInfo[] }>('GET', `${route}/form`),
       ])
+      if (this.done || this.sessions.get(session.id) !== session) return
       for (const request of permissions?.data ?? []) {
         if (!session.requests.has(request.id)) this.detached(this.ask(session, request))
       }
@@ -2220,6 +2464,13 @@ export class OpenCodeConnection implements AgentConnection {
     }
     const sessionId = sessionOf(event)
     if (!sessionId) return
+    const created = event.type === 'session.created' ? event.data : undefined
+    const parent = (created as EventData['session.created'] | undefined)?.parentID
+    const handle = (): void => this.onSessionEvent(sessionId, event)
+    if (!this.gate.keep(this.rootOf(parent ?? sessionId), handle)) handle()
+  }
+
+  private onSessionEvent(sessionId: string, event: ServerEvent): void {
     const data = <K extends EventType>(): EventData[K] => (event.data ?? {}) as EventData[K]
     if (event.type === 'session.created') this.created(data<'session.created'>())
     const session = this.sessions.get(sessionId)
@@ -2234,6 +2485,12 @@ export class OpenCodeConnection implements AgentConnection {
         session.eventEpoch++
         const { inboxID } = data<'session.inbox.delivered'>()
         if (typeof inboxID === 'string') session.midTurnInbox.delete(inboxID)
+        if (session.reports.delete(inboxID)) {
+          this.deliver(session.id, {
+            patches: [],
+            effects: [{ kind: 'roundResumed', background: true }],
+          })
+        }
         return
       }
       case 'session.execution.started':
@@ -2397,6 +2654,9 @@ export class OpenCodeConnection implements AgentConnection {
    */
   private enqueued(session: Session, data: EventData['session.inbox.enqueued']): void {
     if (session.parentId || session.hidden) return
+    if (reportsBackground(data.item?.type, data.item?.payload?.metadata)) {
+      session.reports.add(data.inboxID)
+    }
     const childId = data.item?.payload?.metadata?.childID
     if (typeof childId === 'string' && childId !== '') {
       if (session.awaitingSubagents.has(childId)) {
@@ -2450,7 +2710,7 @@ export class OpenCodeConnection implements AgentConnection {
 
   /** 交接窗口超时后向服务端核验 `/inbox` 与 `/active`，有待处理项则补唤醒，确无后续则安全释放保活。 */
   private async settleHandoff(session: Session): Promise<void> {
-    if (this.done || !this.sessions.has(session.id) || !session.handoff) return
+    if (this.done || this.sessions.get(session.id) !== session || !session.handoff) return
     if (session.running || session.turn) {
       this.clearHandoff(session)
       return
@@ -2467,7 +2727,7 @@ export class OpenCodeConnection implements AgentConnection {
       ])
       if (
         this.done ||
-        !this.sessions.has(session.id) ||
+        this.sessions.get(session.id) !== session ||
         session.eventEpoch !== epochBefore ||
         !session.handoff
       ) {
@@ -2656,7 +2916,7 @@ export class OpenCodeConnection implements AgentConnection {
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
-      ...(saved.length > 0
+      ...(saved.length > 0 && !saved.some((pattern) => unsafeSavedPattern(request.action, pattern))
         ? [
             {
               id: OPTION.always,
@@ -2684,6 +2944,7 @@ export class OpenCodeConnection implements AgentConnection {
     } finally {
       if (session.requests.get(request.id) === abort) session.requests.delete(request.id)
     }
+    if (abort.signal.aborted || this.done || this.sessions.get(session.id) !== session) return
     const picked = optionAnswer(answer)
     const decision =
       picked === 'cancelled' || picked.optionId === OPTION.reject
@@ -2761,6 +3022,7 @@ export class OpenCodeConnection implements AgentConnection {
     } finally {
       if (session.requests.get(form.id) === abort) session.requests.delete(form.id)
     }
+    if (abort.signal.aborted || this.done || this.sessions.get(session.id) !== session) return
     let given: FormAnswer | null
     if (questions) given = questionAnswer(form, answer)
     else if (answer !== 'cancelled' && 'values' in answer) given = answer.values

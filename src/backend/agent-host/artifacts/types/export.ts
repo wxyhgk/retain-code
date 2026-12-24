@@ -1,9 +1,15 @@
 // Exports of typed artifacts made on the host: a document to Word and Markdown, a deck to
-// PowerPoint, a workbook to Excel and one of its sheets to CSV. A deck's and a workbook's PDF is
-// printed by a client that renders its viewer.
+// PowerPoint, a workbook to Excel and one of its sheets to CSV, a diagram's page to SVG and Mermaid. A deck's and a workbook's PDF is
+// printed by a client that renders its viewer, and a diagram's PNG drawn by one.
 
 import { isImagePath } from '@shared/artifact-document'
-import { parseSheetResults, parseWorkbook, sheetCsv, withResults } from '@shared/artifact-sheet'
+import {
+  shownSheetIndex,
+  parseSheetResults,
+  parseWorkbook,
+  withResults,
+} from '@shared/artifact-sheet'
+import { csvCells, csvOver, sheetCsv } from '@shared/sheet-csv'
 import { parseDeck } from '@shared/artifact-slides'
 import {
   type ArtifactExportFormat,
@@ -12,6 +18,9 @@ import {
   type ExportedFile,
   isExportFormat,
 } from '@shared/artifact-types'
+import { parseDiagram } from '@shared/diagram/format'
+import { writeMermaid } from '@shared/diagram/mermaid-write'
+import { diagramSvg } from '@shared/diagram/svg'
 import type { ArtifactStore, FoundVersion } from '../store'
 
 /** An export this host cannot make: of a plain artifact, or to a format the type has not. */
@@ -24,7 +33,7 @@ export class ExportError extends Error {
 
 /** The formats the host converts to itself. */
 export function exportsOnHost(format: ArtifactExportFormat): boolean {
-  return format !== 'pdf'
+  return format !== 'pdf' && format !== 'png'
 }
 
 /**
@@ -35,7 +44,10 @@ export async function exportVersion(
   store: ArtifactStore,
   found: FoundVersion,
   format: ArtifactExportFormat,
-  /** For CSV, the sheet to write, from 0; the first when left out or past the last. */
+  /**
+   * For CSV, the sheet to write, from 0; one that shows when it is hidden or past the last. For a
+   * diagram, the page.
+   */
   sheet = 0,
   /**
    * For a workbook, its formula cells' results as a viewer worked them out, since the host has no
@@ -81,14 +93,42 @@ export async function exportVersion(
       const worked = results === undefined ? null : parseSheetResults(results, parsed.book)
       const book = worked ? withResults(parsed.book, worked) : parsed.book
       if (format === 'csv') {
-        const shown = book.sheets[sheet] ?? book.sheets[0]!
+        const shown = book.sheets[shownSheetIndex(book.sheets, book.sheets[sheet] ? sheet : 0)]!
         // A BOM tells Excel the file is UTF-8.
         return [{ path: name, bytes: Buffer.from(`\uFEFF${sheetCsv(book, shown)}`, 'utf8') }]
       }
       const { workbookXlsx } = await import('./xlsx')
       return [{ path: name, bytes: await workbookXlsx(title, book) }]
     }
+    case 'svg':
+    case 'mmd': {
+      const parsed = parseDiagram(text)
+      if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
+      const page = parsed.diagram.pages[sheet] ?? parsed.diagram.pages[0]!
+      const made = format === 'svg' ? diagramSvg(page).svg : writeMermaid(page)
+      return [{ path: name, bytes: Buffer.from(made, 'utf8') }]
+    }
     default:
       throw new ExportError(`${format} is not made on the host`)
   }
+}
+
+/**
+ * The version as the file it was opened from is written back. A CSV holds its hidden rows too, and
+ * keeps how `file`, the one it goes over, writes what is still the same.
+ */
+export async function savedVersion(
+  store: ArtifactStore,
+  found: FoundVersion,
+  format: ArtifactExportFormat,
+  file: Uint8Array | null,
+): Promise<Uint8Array> {
+  const entry = found.files.find((each) => each.path === CONTENT_ENTRIES.sheet)
+  if (format !== 'csv' || !file || !entry) {
+    return (await exportVersion(store, found, format))[0]!.bytes
+  }
+  const parsed = parseWorkbook((await store.bytes(found, entry)).toString('utf8'))
+  if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
+  const was = new TextDecoder('utf-8', { ignoreBOM: true }).decode(file)
+  return Buffer.from(csvOver(was, csvCells(parsed.book, parsed.book.sheets[0]!)), 'utf8')
 }

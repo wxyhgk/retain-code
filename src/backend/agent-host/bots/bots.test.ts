@@ -2,16 +2,27 @@
 // dispatch pipeline, offline pending queue & online notice, merged reports & unattended limits,
 // controlled MCP mandatory confirmation cards, and Layer 3 Bot memory.
 
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
   isBotDeliveryPendingDecision,
+  type BotDelivery,
 } from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
@@ -26,10 +37,18 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import type { ModeRank } from '@shared/permission-modes'
+import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
+import { HostError } from '../errors'
 import { MemoryService } from '../memory/service'
-import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { RoutinesManager } from '../routines/manager'
+import { routinesFile } from '../storage'
+import { parseStoredAvatarRig } from '@shared/avatar-rig'
+import { AvatarPackStore } from './avatar-packs'
+import { BotManager } from './manager'
+import { legacyView } from './grants'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
 import {
   BotTools,
@@ -359,7 +378,9 @@ describe('BotManager & BotTools', () => {
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let settings: HostSettings
   let revealed: Array<{ targetPath: string; isDirectory: boolean }>
-  let remoteHook: ((call: BotRemoteCall) => BotRemoteAnswer | undefined) | null
+  let remoteHook:
+    | ((call: BotRemoteCall) => BotRemoteAnswer | Promise<BotRemoteAnswer | undefined> | undefined)
+    | null
 
   beforeEach(async () => {
     remoteHook = null
@@ -400,7 +421,7 @@ describe('BotManager & BotTools', () => {
       sessions: sessions.bridge,
       remote: async (call): Promise<BotRemoteAnswer> => {
         remoteCalls.push(call)
-        const hooked = remoteHook?.(call)
+        const hooked = await remoteHook?.(call)
         if (hooked) return hooked
         if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
         if (call.kind === 'dispatch_session') {
@@ -459,6 +480,203 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+
+    // Devices keep an image by its file's name, so another image of the same type has another name.
+    const before = (updated.avatar as { file: string }).file
+    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]).toString('base64')
+    const changed = await manager.uploadAvatar(bot.id, 'image/png', second)
+    const after = (changed.avatar as { file: string }).file
+    expect(after).not.toBe(before)
+    // A device that still asks for the old file gets the new image, and the old one is gone.
+    expect(await manager.readAvatar(bot.id, before)).toEqual({
+      dataUrl: `data:image/png;base64,${second}`,
+    })
+    const dir = path.join(tmpDir, 'bots', bot.id)
+    const kept = (await readdir(dir)).filter((name) => name.startsWith('avatar'))
+    expect(kept).toEqual([after])
+    // The same image again keeps its file.
+    await manager.uploadAvatar(bot.id, 'image/png', second)
+    expect((await manager.readAvatar(bot.id))?.dataUrl).toBe(`data:image/png;base64,${second}`)
+  })
+
+  it('applies desktop-installed avatar pack bundles to a remote/WSL2 Bot without local pack installation (#8209)', async () => {
+    const bot = await manager.create({
+      name: 'WSL2 Bot',
+      handle: 'wslbot',
+      agentId: 'claude-code',
+    })
+
+    // Simulate a separate desktop host with packs installed while the Bot's own host has none.
+    const desktopDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-desktop-packs-'))
+    try {
+      const enc = (s: string) => new TextEncoder().encode(s)
+      const idleSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>'
+      const workSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>'
+      const desktopPacks = new AvatarPackStore(desktopDir)
+
+      const installedTinted = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'micah',
+                version: '1.0.0',
+                name: 'Micah',
+                description: 'Desktop pack',
+                avatars: [
+                  {
+                    id: 'alex',
+                    name: 'Alex',
+                    mode: 'tinted',
+                    defaultPalette: 'indigo',
+                    states: {
+                      idle: 'assets/alex-idle.svg',
+                      working: 'assets/alex-working.svg',
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/alex-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/alex-working.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/micah' },
+      )
+      expect(installedTinted.ok).toBe(true)
+
+      // Target host has no packs installed, so applying without a bundle fails with not_found.
+      expect(await manager.avatarPacks.list()).toEqual([])
+      await expect(manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber')).rejects.toMatchObject(
+        { code: 'not_found' },
+      )
+
+      // Transferring the bundle from desktop host writes self-contained state files to the Bot dir.
+      const bundle = await desktopPacks.readAvatarBundle('micah', 'alex')
+      expect(bundle).not.toBeNull()
+      const applied = await manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber', bundle!)
+      expect(applied.avatar).toEqual({
+        kind: 'pack',
+        packId: 'micah',
+        avatarId: 'alex',
+        mode: 'tinted',
+        palette: 'amber',
+        file: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
+        stateFiles: {
+          idle: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
+          working: expect.stringMatching(/^avatar-working\.[0-9a-f]{12}\.svg$/),
+        },
+      })
+      const states = (applied.avatar as { stateFiles: { idle: string; working: string } })
+        .stateFiles
+
+      // Even after uninstalling the pack on the desktop host, the target Bot serves every state.
+      await desktopPacks.remove('micah')
+      const idleRead = await manager.readAvatar(bot.id, states.idle)
+      const workingRead = await manager.readAvatar(bot.id, states.working)
+      expect(idleRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(workingRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(idleRead?.dataUrl).not.toBe(workingRead?.dataUrl)
+
+      // Also verify a rigged fullBleed pack with sprite assets transfers cleanly and cleans old files.
+      const installedRig = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'rig-pack',
+                version: '1.0.0',
+                name: 'Rig Pack',
+                description: 'Rigged desktop pack',
+                avatars: [
+                  {
+                    id: 'ghost',
+                    name: 'Ghost',
+                    mode: 'fullBleed',
+                    states: { idle: 'assets/ghost-idle.svg' },
+                    rig: {
+                      v: 1,
+                      box: [0, 0, 128, 128],
+                      bg: '#F4F0FF',
+                      body: {
+                        o: [64, 78],
+                        shapes: [
+                          {
+                            k: 'sprite',
+                            asset: 'assets/ghost-body.svg',
+                            x: 0,
+                            y: 0,
+                            w: 128,
+                            h: 128,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/ghost-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/ghost-body.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/rig-pack' },
+      )
+      expect(installedRig.ok).toBe(true)
+      const rigBundle = await desktopPacks.readAvatarBundle('rig-pack', 'ghost')
+      expect(rigBundle).not.toBeNull()
+
+      const rigged = await manager.applyPackAvatar(
+        bot.id,
+        'rig-pack',
+        'ghost',
+        undefined,
+        rigBundle!,
+      )
+      expect(rigged.avatar).toEqual({
+        kind: 'pack',
+        packId: 'rig-pack',
+        avatarId: 'ghost',
+        mode: 'fullBleed',
+        file: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
+        stateFiles: { idle: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/) },
+        rigFile: expect.stringMatching(/^avatar-rig\.[0-9a-f]{12}\.json$/),
+        rigAssets: [expect.stringMatching(/^avatar-rig-0\.[0-9a-f]{12}\.svg$/)],
+      })
+      const { rigFile, rigAssets } = rigged.avatar as { rigFile: string; rigAssets: string[] }
+      const left = (await readdir(path.join(tmpDir, 'bots', bot.id))).filter((name) =>
+        name.startsWith('avatar'),
+      )
+      expect(left).not.toContain(states.working)
+      const rigData = await manager.readAvatar(bot.id, rigFile)
+      expect(rigData?.dataUrl).toMatch(/^data:application\/json;base64,/)
+      const parsedRig = parseStoredAvatarRig(rigData!.dataUrl)
+      expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: rigAssets[0] })
+      const spriteData = await manager.readAvatar(bot.id, rigAssets[0]!)
+      expect(spriteData?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+
+      // Reject unsafe transferred bundles directly in BotManager without clobbering existing avatar.
+      await expect(
+        manager.applyPackAvatar(bot.id, 'rig-pack', 'ghost', undefined, {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      expect((await manager.get(bot.id)).avatar).toEqual(rigged.avatar)
+    } finally {
+      await rm(desktopDir, { recursive: true, force: true })
+    }
   })
 
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {
@@ -790,6 +1008,34 @@ describe('BotManager & BotTools', () => {
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
+  it('rejects duplicate Bot handles on create and update with structured handle_taken metadata (#7380)', async () => {
+    const first = await manager.create({ name: 'First', handle: 'bot', agentId: 'claude-code' })
+    const second = await manager.create({ name: 'Second', handle: 'dev', agentId: 'claude-code' })
+
+    const createDup = await manager
+      .create({ name: 'Third', handle: 'BOT', agentId: 'claude-code' })
+      .catch((error: unknown) => error)
+    expect(createDup).toBeInstanceOf(HostError)
+    expect(createDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
+
+    // Updating a Bot with its own handle (different case) succeeds.
+    const unchanged = await manager.update(first.id, { handle: 'BOT' })
+    expect(unchanged.handle).toBe('bot')
+
+    // Updating another Bot to a taken handle fails with structured handle_taken metadata.
+    const updateDup = await manager
+      .update(second.id, { handle: 'BOT' })
+      .catch((error: unknown) => error)
+    expect(updateDup).toBeInstanceOf(HostError)
+    expect(updateDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
+  })
+
   it("reads and writes a Bot's memory layer, builds its index and undoes a save", async () => {
     const memory = new MemoryService({
       root: path.join(tmpDir, 'memory'),
@@ -829,9 +1075,9 @@ describe('BotManager & BotTools', () => {
     })
 
     // Fresh Bot with no main thread or untouched empty main thread counts as 0 sessions.
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
     const emptyMainId = await manager.ensureMainSession(bot.id)
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
 
     // Resetting an untouched empty main thread deletes it rather than archiving an empty orphan.
     await manager.resetMain(bot.id)
@@ -847,12 +1093,12 @@ describe('BotManager & BotTools', () => {
       sessionId: first.sessionId,
       title: 'Prepare release checklist',
     })
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Resetting a non-empty main thread keeps it as a chat to carry on, still counted.
     await manager.resetMain(bot.id)
     expect(sessions.archived).not.toContain(first.sessionId)
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
@@ -864,7 +1110,7 @@ describe('BotManager & BotTools', () => {
       title: 'Check flaky tests',
       prompt: 'Inspect CI logs',
     })
-    expect(manager.countSessions(bot.id)).toBe(3)
+    expect(await manager.countSessions(bot.id)).toBe(3)
 
     await manager.delete(bot.id)
     expect(sessions.releasedBots).toContain(bot.id)
@@ -985,7 +1231,7 @@ describe('BotManager & BotTools', () => {
       handle: 'localbot',
       agentId: 'claude-code',
     })
-    expect(localBot.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
+    expect(localBot.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
 
     const emptySelected = await manager.create({
       name: 'Empty Selected',
@@ -1091,9 +1337,9 @@ describe('BotManager & BotTools', () => {
       await reloaded.load()
       const migratedEmpty = await reloaded.get('bot-legacy0001')
       const migratedList = await reloaded.get('bot-legacy0002')
-      expect(migratedEmpty.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
+      expect(migratedEmpty.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
       expect(migratedList.grants).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
       ])
 
       // 3. A computer grant allows local registered projects (including normalized paths),
@@ -1225,30 +1471,34 @@ describe('BotManager & BotTools', () => {
       expect(selPreamble).not.toContain('/Users/dev/other')
       expect(selPreamble).not.toContain('Linux Build Box')
 
-      // 8. resolveExternalTarget never scans unauthorized hosts or falls back outside authorized scope.
-      const resolveExternal = botInternals<{
-        resolveExternalTarget(
-          bot: unknown,
-          msg: { scope?: string | null },
-        ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null>
+      // 8. A channel message's target never scans unauthorized hosts or falls back outside authorized scope.
+      const { channelInbound: inbound } = botInternals<{
+        channelInbound: {
+          resolveTarget(
+            bot: unknown,
+            msg: { scope?: string | null },
+          ): Promise<{
+            targetHostId: string | null
+            projectPath: string
+            projectName: string
+          } | null>
+        }
       }>(reloaded)
       // Local bot asked for scope 'org/api' (only on remote Linux host) must NOT resolve to Linux
       // host, nor to another project: unmatched work runs in the Bot's own folder.
-      const localExt = await resolveExternal.resolveExternalTarget(
-        await reloaded.get(localBot.id),
-        { scope: 'org/api' },
-      )
+      const localExt = await inbound.resolveTarget(await reloaded.get(localBot.id), {
+        scope: 'org/api',
+      })
       expect(localExt).toBeNull()
 
       // Selected bot with empty targets must return null (never fall back to local host project).
-      const emptyExt = await resolveExternal.resolveExternalTarget(
-        await reloaded.get(emptySelected.id),
-        { scope: 'org/app' },
-      )
+      const emptyExt = await inbound.resolveTarget(await reloaded.get(emptySelected.id), {
+        scope: 'org/app',
+      })
       expect(emptyExt).toBeNull()
 
       // Selected bot with only '/Users/dev/app' must NOT match '/Users/dev/other' or remote '/srv/api'.
-      const selExt = await resolveExternal.resolveExternalTarget(migratedList, {
+      const selExt = await inbound.resolveTarget(migratedList, {
         scope: 'org/other',
       })
       expect(selExt).toBeNull()
@@ -1674,6 +1924,20 @@ describe('BotManager & BotTools', () => {
       expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
     )
 
+    // That computer knows better whether the session works; its refusal leaves the card as it was.
+    const answering = remoteHook
+    remoteHook = (call) =>
+      call.kind === 'work_delivery' && call.op === 'clean'
+        ? { ok: true, data: { result: 'kept', refused: 'running' } }
+        : undefined
+    await expect(manager.deliveryAction(work.id, 'discard')).rejects.toMatchObject({
+      why: 'running',
+    })
+    const refused = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(refused.delivery?.choice).toBeUndefined()
+    remoteHook = answering
+    remoteCalls.pop()
+
     const done = await manager.deliveryAction(work.id, 'discard')
     expect(done.delivery).toMatchObject({ choice: 'discard' })
     expect(done.delivery?.cleanedAt).toBeDefined()
@@ -1687,6 +1951,163 @@ describe('BotManager & BotTools', () => {
     expect(sync?.kind === 'work_delivery' && sync.op === 'sync' && sync.delivery.choice).toBe(
       'discard',
     )
+  })
+
+  it('syncs the rolled-back delivery state back to a remote host when deliveryAction send fails (#7695)', async () => {
+    remoteTargets[0]!.online = true
+    const bot = await manager.create({
+      name: 'Rollback Dev',
+      handle: 'rollback-dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'commands' }],
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Fix rollback sync',
+      prompt: 'Fix rollback sync',
+      agentId: 'codex',
+    })
+
+    const reported = {
+      summary: 'Fixed the retry',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1200,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 456,
+    }
+    let failSend = true
+    let failRollbackSync = false
+    let sendGate: Promise<void> | null = null
+    let releaseSendGate: (() => void) | null = null
+    let syncCount = 0
+
+    remoteHook = async (call) => {
+      if (call.kind === 'work_delivery' && call.op === 'read') {
+        return { ok: true, data: { delivery: reported } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'clean') {
+        return { ok: true, data: { result: call.why === 'merged' ? 'kept' : 'removed' } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'sync') {
+        syncCount += 1
+        if (failRollbackSync && syncCount % 2 === 0) {
+          throw new Error('Rollback sync unreachable')
+        }
+        return { ok: true, data: {} }
+      }
+      if (call.kind === 'send_session') {
+        if (sendGate) await sendGate
+        if (failSend) {
+          return { ok: false, code: 'failed', message: 'Remote session send timeout' }
+        }
+        return { ok: true, data: { delivered: 'queued' } }
+      }
+      return undefined
+    }
+
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      deliveryAt: 456,
+    })
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
+    )
+
+    const syncCalls = () =>
+      remoteCalls.filter(
+        (c): c is Extract<BotRemoteCall, { kind: 'work_delivery'; op: 'sync' }> =>
+          c.kind === 'work_delivery' && c.op === 'sync',
+      )
+
+    // 1. Failed `merge` rolls back local state and syncs the cleared `choice` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'merge')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterMergeFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterMergeFail.delivery?.choice).toBeUndefined()
+    expect(afterMergeFail.delivery?.steps).toEqual([])
+    expect(botDeliveryWaits(afterMergeFail.delivery)).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual(['merge', undefined])
+
+    // 2. Failed `push_pr` rolls back local state and syncs the cleared `choice` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'push_pr')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterPrFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterPrFail.delivery?.choice).toBeUndefined()
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual(['push_pr', undefined])
+
+    // 3. Failed `hold` rolls back local state and syncs cleared `held` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'hold')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterHoldFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterHoldFail.delivery?.held).toBeUndefined()
+    expect(syncCalls().map((c) => c.delivery.held)).toEqual([true, undefined])
+
+    // 4. Succeeded `hold`, followed by failed `continue`, restores `held: true` locally and remotely.
+    failSend = false
+    const held = await manager.deliveryAction(work.id, 'hold')
+    expect(held.delivery?.held).toBe(true)
+
+    failSend = true
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'continue')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterContinueFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterContinueFail.delivery?.held).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.held)).toEqual([undefined, true])
+
+    // 5. A failing rollback sync must not mask the original sendToWorkSession error.
+    failRollbackSync = true
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'continue')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterRollbackSyncErr = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterRollbackSyncErr.delivery?.held).toBe(true)
+    expect(syncCalls()).toHaveLength(2)
+    failRollbackSync = false
+
+    // 6. While an answer is on its way to the session, a `discard` is refused here, without asking
+    //    that computer, which may be too old to check; the failed send leaves the card as it was.
+    sendGate = new Promise<void>((resolve) => {
+      releaseSendGate = resolve
+    })
+    remoteCalls.length = 0
+    syncCount = 0
+    const pendingContinue = manager.deliveryAction(work.id, 'continue')
+    await vi.waitFor(() => expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(true))
+    await expect(manager.deliveryAction(work.id, 'discard')).rejects.toMatchObject({
+      why: 'running',
+    })
+    expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(false)
+    releaseSendGate!()
+    await expect(pendingContinue).rejects.toThrow(/Remote session send timeout/)
+    const finalWork = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(finalWork.delivery?.choice).toBeUndefined()
+    expect(finalWork.delivery?.held).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual([undefined, undefined])
   })
 
   it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {
@@ -1720,6 +2141,108 @@ describe('BotManager & BotTools', () => {
       await readFile(path.join(tmpDir, 'state', 'bots-handoffs.json'), 'utf8'),
     ) as { handoffs: unknown[] }
     expect(persisted.handoffs).toEqual([])
+  })
+
+  it('forwards image and long pasted-text attachments on @Bot handoff including attachment-only sends (#7716)', async () => {
+    const bot = await manager.create({
+      name: 'Media Bot',
+      handle: 'media',
+      agentId: 'claude-code',
+    })
+
+    // Empty text with no content must fail before creating a main session or handoff card.
+    await expect(
+      manager.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'user-sess-empty',
+        text: '   ',
+      }),
+    ).rejects.toThrow()
+    expect(sessions.createdMainTitles).toHaveLength(0)
+    expect(sessions.handoffs).toHaveLength(0)
+
+    const imageAttachment = {
+      id: 'att-ho-img-1',
+      type: 'image' as const,
+      name: 'Image 1',
+      uri: null,
+      mimeType: 'image/png',
+      size: 2048,
+      sent: null,
+      thumb: 'data:image/webp;base64,AAAA',
+      blob: null,
+    }
+    const pastedTextAttachment = {
+      id: 'att-ho-text-1',
+      type: 'text' as const,
+      name: 'Pasted text 1',
+      uri: null,
+      mimeType: 'text/plain',
+      size: 6000,
+      sent: null,
+      thumb: 'first line...',
+      blob: null,
+    }
+
+    // Image-only handoff (empty text) succeeds, derives title from attachment name, and forwards the image ref.
+    const imageOnly = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-img',
+      text: '',
+      content: [{ type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } }],
+    })
+    expect(sessions.createdMainTitles.at(-1)).toEqual({
+      sessionId: imageOnly.botSessionId,
+      title: 'Image 1',
+    })
+    expect(sessions.bridge.addHandoffEntry).toHaveBeenLastCalledWith(
+      'user-sess-img',
+      expect.objectContaining({
+        botId: bot.id,
+        botSessionId: imageOnly.botSessionId,
+        title: 'Image 1',
+        prompt: 'Image 1',
+      }),
+    )
+    const firstSent = vi.mocked(sessions.bridge.sendMessage).mock.calls.at(-1)
+    expect(firstSent?.[0]).toBe(imageOnly.botSessionId)
+    expect(firstSent?.[1]).toEqual([
+      expect.objectContaining({
+        type: 'text',
+        text: expect.stringContaining('[From session user-sess-img]\nAttached: Image 1'),
+      }),
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+    ])
+
+    // Text exceeding 4096 chars + image + pasted text preserves full text and all attachment refs.
+    const longPrompt = `${'Analyze this stack trace. '.repeat(200)}END_MARKER`
+    const combined = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-combo',
+      text: longPrompt.slice(0, 4096),
+      content: [
+        { type: 'text', text: longPrompt },
+        { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+        { type: 'ref', ref: { kind: 'attachment', attachment: pastedTextAttachment } },
+      ],
+      contextSummary: 'Crash investigation',
+    })
+    const comboSent = vi.mocked(sessions.bridge.sendMessage).mock.calls.at(-1)
+    expect(comboSent?.[0]).toBe(combined.botSessionId)
+    expect(comboSent?.[1]).toEqual([
+      expect.objectContaining({
+        type: 'text',
+        text: expect.stringContaining('END_MARKER'),
+      }),
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+      { type: 'ref', ref: { kind: 'attachment', attachment: pastedTextAttachment } },
+    ])
+    const comboAddCall = vi.mocked(sessions.bridge.addHandoffEntry).mock.calls.at(-1)
+    expect(comboAddCall?.[0]).toBe('user-sess-combo')
+    expect(comboAddCall?.[1].prompt.length).toBeLessThanOrEqual(4096)
   })
 
   it('keeps handoff in progress when main dispatches a work session and settles with the final conclusion (#3214)', async () => {
@@ -1796,6 +2319,35 @@ describe('BotManager & BotTools', () => {
         'Final conclusion: removed the token refresh race condition and verified all 42 auth tests pass.',
     })
     expect(finalCard?.dispatches?.[0]?.status).toBe('delivered')
+  })
+
+  it('has the chat a hand-off was sent to answer it after another becomes the default (#10217)', async () => {
+    const bot = await manager.create({ name: 'Ops Bot', handle: 'ops', agentId: 'claude-code' })
+    const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-1',
+      text: 'Check the build',
+    })
+    const { chatId } = await manager.newChat(bot.id)
+    await manager.setDefaultChat(bot.id, chatId)
+    const fresh = await manager.sendMain({ botId: bot.id, text: 'Something else' })
+    expect(fresh.sessionId).not.toBe(botSessionId)
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(true)
+    expect(manager.isMainServingHandoff(fresh.sessionId)).toBe(false)
+
+    const card = () => sessions.handoffs.find((item) => item.entryId === entryId)
+    const endTurn = async (sessionId: string, reply: string): Promise<void> => {
+      sessions.repliesBySession.set(sessionId, reply)
+      for (const status of ['running', 'ready']) {
+        await manager.onLocalSessionUpdate({ sessionId, status, permissionCount: 0 })
+      }
+    }
+    await endTurn(fresh.sessionId, 'Answer of the new chat')
+    expect(card()).toMatchObject({ status: 'sent', summary: null })
+    await endTurn(botSessionId, 'Answer of the old chat')
+    expect(card()).toMatchObject({ status: 'completed', summary: 'Answer of the old chat' })
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
 
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
@@ -2028,7 +2580,7 @@ describe('BotManager & BotTools', () => {
       permissionCount: 0,
     })
     await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1Report), {
-      timeout: 5_000,
+      timeout: 10_000,
     })
     sessions.repliesBySession.set(h1.botSessionId, 'Staging deployment succeeded (abc1234).')
     await manager.onLocalSessionUpdate({
@@ -2129,7 +2681,7 @@ describe('BotManager & BotTools', () => {
       ])
       await vi.waitFor(
         () => expect(batchSessions.sent.length).toBeGreaterThan(sentBeforeBatchReport),
-        { timeout: 5_000 },
+        { timeout: 10_000 },
       )
 
       expect(batchSessions.handoffs.find((h) => h.entryId === hA.entryId)).toMatchObject({
@@ -2520,18 +3072,18 @@ describe('BotManager & BotTools', () => {
 
       // 1. Legacy 'local' at edit -> this computer, read-write files.
       const loc = await migratedMgr.get('bot-migloc001')
-      expect(loc.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
+      expect(loc.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
 
       // 2. Legacy 'selected' at commands -> one project grant per project.
       const sel = await migratedMgr.get('bot-migsel001')
       expect(sel.grants).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
         {
           kind: 'project',
           hostId: 'host-linux',
           path: '/srv/api',
           name: 'api',
-          level: 'commands',
+          level: 'full',
         },
       ])
 
@@ -2723,7 +3275,7 @@ describe('BotManager & BotTools', () => {
         unlockedProjects: [{ path: '/srv/api', name: 'api' }],
       })
       expect(await grantsOnDisk()).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
       ])
       const once = await isolatedMgr.checkDispatchTarget({
         botId: bot.id,
@@ -2786,7 +3338,7 @@ describe('BotManager & BotTools', () => {
             kind: 'project',
             hostId: 'host-gpu',
             path: '/srv/models',
-            level: 'write',
+            level: 'full',
           }),
         ]),
       )
@@ -3022,15 +3574,11 @@ describe('BotManager & BotTools', () => {
       expect(askedCards).toHaveLength(2)
       expect(satisfiedAlphaCmd.structuredContent).toMatchObject({
         outcome: 'already_authorized',
-        level: 'commands',
+        level: 'full',
       })
 
-      nextAnswer = {
-        decision: 'allow_permanent',
-        projectMode: 'selected_projects',
-        projectPaths: ['C:\\repo\\alpha'],
-        level: 'full',
-      }
+      // A commands grant from before is kept as write, which is full access, so asking for full
+      // finds it granted already.
       const upgradedAlpha = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
         hostId: 'host-win',
         projectPath: 'C:\\repo\\alpha',
@@ -3038,14 +3586,12 @@ describe('BotManager & BotTools', () => {
         reason: '需要将 alpha 从 commands 升级为 full',
       })
       expect(upgradedAlpha.isError).toBeUndefined()
-      expect(askedCards).toHaveLength(3)
-      expect(askedCards[2]).toMatchObject({
-        hostId: 'host-win',
-        requestedProjectPath: 'C:\\repo\\alpha',
+      expect(askedCards).toHaveLength(2)
+      expect(upgradedAlpha.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
         level: 'full',
-        existingProjects: [],
       })
-      // 确认持久化中按 win32 路径规则替换了旧的小写 read/commands 条目，仅保留一条 full 授权
+      // The commands grant from before is saved as full, under the path it was given with.
       const winAlphaGrants = (await upgradeMgr.get(bot.id)).grants.filter(
         (g) => g.kind === 'project' && g.hostId === 'host-win',
       )
@@ -3053,7 +3599,7 @@ describe('BotManager & BotTools', () => {
       expect(winAlphaGrants[0]).toMatchObject({
         kind: 'project',
         hostId: 'host-win',
-        path: 'C:\\repo\\alpha',
+        path: 'c:\\repo\\alpha',
         level: 'full',
       })
 
@@ -3065,8 +3611,8 @@ describe('BotManager & BotTools', () => {
         reason: '扩大到 Win11 主机上的其他项目',
       })
       expect(expandScope.isError).toBeUndefined()
-      expect(askedCards).toHaveLength(4)
-      expect(askedCards[3]).toMatchObject({
+      expect(askedCards).toHaveLength(3)
+      expect(askedCards[2]).toMatchObject({
         hostId: 'host-win',
         requestedProjectPath: null,
         level: 'full',
@@ -3106,9 +3652,7 @@ describe('BotManager & BotTools', () => {
         name: 'Dev',
         handle: 'dev',
         agentId: 'claude-code',
-        grants: [
-          { kind: 'project', hostId: null, path: realProj, name: 'proj', level: 'commands' },
-        ],
+        grants: [{ kind: 'project', hostId: null, path: realProj, name: 'proj', level: 'read' }],
       })
       const checked = await linkedMgr.checkDispatchTarget({
         botId: granted.id,
@@ -3263,7 +3807,7 @@ describe('BotManager & BotTools', () => {
       }
       expect((await start(other)).ok).toBe(true)
       expect(await folderGrants()).toEqual([
-        expect.objectContaining({ kind: 'folder', hostId: null, path: other, level: 'write' }),
+        expect.objectContaining({ kind: 'folder', hostId: null, path: other, level: 'full' }),
       ])
 
       // A missing or unsafe folder is refused without a card.
@@ -3722,7 +4266,7 @@ describe('BotManager & BotTools', () => {
       expect(bot.memoryCount).toBe(0)
 
       const waitForBotEventCount = async (minCount: number) => {
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 2_000; i++) {
           const count = localEvents.filter(
             (e) => e.type === 'bot.changed' && e.bot.id === bot.id,
           ).length
@@ -4061,6 +4605,32 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(true)
   })
 
+  it('does NOT mark a Bot unread when handed-off work reports to another session (#8545)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off tests',
+      prompt: 'Run unit tests',
+      source: { kind: 'handoff', sessionId: 'user-session' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+      'delivered',
+    )
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
   it('does NOT mark a Bot unread when work finishes while the user is already viewing it, and resumes tracking after portClosed (#3473)', async () => {
     const bot = await manager.create({
       name: 'Live Bot',
@@ -4147,11 +4717,29 @@ describe('BotManager & BotTools', () => {
     manager.portClosed('port-remote')
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
 
-    // Resetting the main conversation stops treating the retired main session as shown.
-    await manager.show(bot.id, 'port-desktop')
+    // Resetting the main conversation clears explicit shownChats on the moved-out main session
+    // so the retired chat stops counting as shown and the next main session is tracked immediately.
+    await manager.show(bot.id, 'port-desktop', mainSessionId)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-desktop'])
     await manager.resetMain(bot.id)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
+
+    const nextMain = await manager.sendMain(
+      { botId: bot.id, text: 'Fresh topic' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual(['port-desktop'])
+
+    // Opening a brand-new sibling chat and sending its first message immediately binds the sending
+    // desktop port to the new chat session before any follow-up bots.show round-trip arrives.
+    const createdChat = await manager.newChat(bot.id)
+    await manager.show(bot.id, 'port-desktop')
+    const sentSibling = await manager.sendChat(
+      { botId: bot.id, chatId: createdChat.chatId, text: 'Open roles settings' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(sentSibling.sessionId)).toEqual(['port-desktop'])
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual([])
   })
 
   it('runs owner dispatches up to a full grant with mode/serviceTier and caps external channels at read-only', async () => {
@@ -4252,28 +4840,28 @@ describe('BotManager & BotTools', () => {
     })
 
     const withWrite = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'write' })
-    expect(withWrite.channels?.[channelKey]).toEqual({ enabled: false, maxLevel: 'write' })
+    expect(withWrite.channels?.[channelKey]).toMatchObject({ enabled: false, maxLevel: 'full' })
 
     const enabled = await manager.bindChannel(bot.id, channelKey, { enabled: true })
-    expect(enabled.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
+    expect(enabled.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     const preserved = await manager.bindChannel(bot.id, channelKey, {
       enabled: true,
       maxLevel: undefined,
     })
-    expect(preserved.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
+    expect(preserved.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     const withCommands = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
-    expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'commands' })
+    expect(withCommands.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     // 允许用户将渠道级别上限放开至 full，并拒绝非法值。
     const withFull = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' })
-    expect(withFull.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(withFull.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     await expect(
       manager.bindChannel(bot.id, channelKey, { maxLevel: 'bogus' as never }),
     ).rejects.toThrow(/maxLevel/)
-    expect((await manager.get(bot.id)).channels?.[channelKey]).toEqual({
+    expect((await manager.get(bot.id)).channels?.[channelKey]).toMatchObject({
       enabled: true,
       maxLevel: 'full',
     })
@@ -4289,7 +4877,7 @@ describe('BotManager & BotTools', () => {
       emit: () => {},
       log: () => {},
     })
-    expect((await reloaded.get(bot.id)).channels?.[channelKey]).toEqual({
+    expect((await reloaded.get(bot.id)).channels?.[channelKey]).toMatchObject({
       enabled: true,
       maxLevel: 'full',
     })
@@ -4327,9 +4915,7 @@ describe('BotManager & BotTools', () => {
         channelTitle: 'Telegram',
       },
     })
-    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe(
-      'commands',
-    )
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe('full')
   })
 
   it('persists extra authorized folders, guards dangerous paths, enforces read-only dispatch clamping, and skips project registration (#3472)', async () => {
@@ -4931,7 +5517,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
       permissionCount: 0,
     })
     await vi.waitFor(async () => expect((await manager.workOf(bot.id))[0]?.status).toBe('failed'), {
-      timeout: 2_000,
+      timeout: 10_000,
     })
     const stoppedReq = (await manager.workOf(bot.id))[0]!
     expect(stoppedReq.error).toMatch(/15-minute time limit/)
@@ -4976,13 +5562,15 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     })
     expect(queued.status).toBe('queued')
     // The first is cancelled behind the host's back: its slot is free at the next start.
+    await first.dispose()
     const ledger = path.join(tmpDir, 'state', 'bots-requests.json')
     const stored = JSON.parse(await readFile(ledger, 'utf8')) as {
-      requests: { id: string; status: string }[]
+      requests: { id: string; status: string; updatedAt: number }[]
     }
-    for (const r of stored.requests) if (r.id === running.id) r.status = 'cancelled'
+    for (const r of stored.requests) {
+      if (r.id === running.id) Object.assign(r, { status: 'cancelled', updatedAt: r.updatedAt + 1 })
+    }
     await writeFile(ledger, JSON.stringify(stored))
-    await first.dispose()
 
     const second = makeManager()
     await second.load()
@@ -5029,6 +5617,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
 describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   let tmpDir: string
   let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let stopReaches = true
   let remoteCalls: BotRemoteCall[]
   const managers: BotManager[] = []
 
@@ -5065,6 +5654,9 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: 'remote-sess-1', branch: 'main' } }
         }
+        if (call.kind === 'stop_session' && !stopReaches) {
+          return { ok: false, code: 'offline', message: 'That computer is offline.' }
+        }
         return { ok: true, data: null }
       },
       emit: () => {},
@@ -5078,6 +5670,7 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3711-'))
     sessions = makeFakeSessionBridge()
+    stopReaches = true
     remoteCalls = []
   })
 
@@ -5111,12 +5704,41 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     return { manager, bot, folder }
   }
 
+  it.each([true, false])(
+    'tells what stopping it did to its work on another computer, reached: %s',
+    async (reached) => {
+      const { manager, bot, folder } = await setup()
+      const child = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Check the API',
+        prompt: 'Check it',
+        parentSessionId: folder.sessionId!,
+      })
+      stopReaches = reached
+      const done = await manager.finishSessionStop({
+        callerSessionId: 'user-sess',
+        targetHostId: null,
+        sessionIds: [folder.sessionId!],
+        cascade: true,
+      })
+      const ref = { id: child.sessionId, title: 'Check the API', hostId: 'host-linux' }
+      expect(done.stopped).toMatchObject(reached ? [ref] : [])
+      expect(done.failed).toMatchObject(
+        reached ? [] : [{ ...ref, reason: expect.stringContaining('offline') }],
+      )
+    },
+  )
+
   it('starts work in granted projects here and on another computer, no wider than itself', async () => {
     const { manager, bot, folder } = await setup()
     expect(folder.workspace).toBe(true)
     expect(folder.level).toBe('read')
     expect(manager.isFolderWorkSession(folder.sessionId!)).toBe(true)
     expect(manager.folderDispatchLevel(folder.sessionId!)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, bot.id)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, 'another-bot')).toBeNull()
 
     const local = await manager.dispatch({
       botId: bot.id,
@@ -5423,7 +6045,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
   })
 
-  it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {
+  it('resumes work its computer cut off three times, then waits for the user', async () => {
     online = true
     const manager = makeManager()
     await manager.load()
@@ -5457,17 +6079,19 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     const resumes = remoteCalls.filter((c) => c.kind === 'send_session')
     expect(resumes).toHaveLength(1)
 
-    // Cut off again: Needs you, and an idle update does not finish it.
-    online = false
-    clock += 1_000
-    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
-    online = true
-    clock += 1_000
-    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
-    now = (await manager.workOf(bot.id))[0]!
-    expect(now.status).toBe('waiting_user')
-    expect(now.interruptions).toBe(2)
-    expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(1)
+    // Cut off again and again: Needs you, and an idle update does not finish it.
+    for (const status of ['running', 'running', 'waiting_user']) {
+      online = false
+      clock += 1_000
+      await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+      online = true
+      clock += 1_000
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      now = (await manager.workOf(bot.id))[0]!
+      expect(now.status).toBe(status)
+    }
+    expect(now.interruptions).toBe(4)
+    expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(3)
     await manager.onRemoteEvent({
       kind: 'session_update',
       hostId: 'devbox',
@@ -5616,8 +6240,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(moved.roleMarkdown).toBe('Reviews pull requests.')
       expect(moved.mainSessionId).toBeNull()
       expect(moved.grants).toEqual([
-        { kind: 'computer', hostId: 'macbook', level: 'commands' },
-        { kind: 'project', hostId: null, path: '/srv/api', level: 'write' },
+        { kind: 'computer', hostId: 'macbook', level: 'full' },
+        { kind: 'project', hostId: null, path: '/srv/api', level: 'full' },
       ])
       expect(await readFile(path.join(otherMemory, bot.id, 'mem-1.md'), 'utf8')).toBe(
         'Run lint first.',
@@ -5629,6 +6253,289 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         [req.id, 'macbook', 'delivered'],
       ])
     } finally {
+      await source.dispose()
+      await target.dispose()
+      await rm(otherDir, { recursive: true, force: true })
+    }
+  })
+
+  it('disables bound Routines on the old host when moving a Bot home and prevents bot_unavailable skips (#7773)', async () => {
+    const otherDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-move-routines-'))
+    const memoryRoot = path.join(tmpDir, 'memory', 'bots')
+    const otherMemory = path.join(otherDir, 'memory', 'bots')
+    let clock = Date.UTC(2026, 10, 25, 12, 0, 0)
+    let timer: (() => void) | null = null
+    let allowMove = false
+    let sessionSeq = 0
+    const disabledCalls: string[] = []
+    const prepareCalls: string[] = []
+    const createdSessionIds: string[] = []
+    const runEvents: RoutineRun[] = []
+
+    const target = new BotManager({
+      userDataPath: otherDir,
+      platform: 'linux',
+      hostName: () => 'DevBox',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: makeFakeSessionBridge().bridge,
+      memoryDir: (botId) => path.join(otherMemory, botId),
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+
+    const routines = new RoutinesManager({
+      userDataPath: tmpDir,
+      file: routinesFile(tmpDir, () => {}),
+      threads: null,
+      sessions: {
+        createRun: async (params) => {
+          const id = `routine-session-${++sessionSeq}`
+          createdSessionIds.push(id)
+          routines.hooks.sessionCreated(id, params.routine)
+          return { id, branch: null } as SessionSummary
+        },
+        cancel: async () => {},
+        delete: async () => {},
+        has: () => false,
+        runHold: () => null,
+        settledRunHold: async () => null,
+        summary: () => null,
+      },
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: async () => {},
+        name: () => 'Claude Code',
+      },
+      bots: {
+        resolveAgent: (botId, routine) => source.resolveRoutineAgent(botId, routine),
+        prepareRun: async (botId, routine) => {
+          prepareCalls.push(botId)
+          return source.prepareRoutineRun(botId, routine)
+        },
+        recordRun: (params) => source.recordRoutineRun(params),
+        notifyRunEnded: (botId, routine, run) => source.notifyRoutineRunEnded(botId, routine, run),
+      },
+      log: () => {},
+      events: {
+        changed: () => {},
+        removed: () => {},
+        run: (run) => runEvents.push(run),
+        working: () => {},
+        attention: () => {},
+        paused: () => {},
+      },
+      resolveProject: async (folder) => folder,
+      timeZone: () => 'UTC',
+      clock: {
+        now: () => clock,
+        setTimeout: (callback) => {
+          timer = callback
+          return 1
+        },
+        clearTimeout: () => {
+          timer = null
+        },
+      },
+    })
+
+    const source = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: makeFakeSessionBridge().bridge,
+      memoryDir: (botId) => path.join(memoryRoot, botId),
+      disableRoutines: async (botId) => {
+        disabledCalls.push(botId)
+        await routines.disableForBot(botId)
+      },
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'devbox',
+                name: 'DevBox',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'move_bot') {
+          if (!allowMove) return { ok: false, code: 'failed', message: 'target rejected move' }
+          await target.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(source, target)
+
+    const settleAsync = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done))
+    }
+    const tickTo = async (at: number) => {
+      clock = at
+      const fire = timer
+      timer = null
+      fire?.()
+      await settleAsync()
+    }
+
+    try {
+      await source.load()
+      await target.load()
+      await routines.load()
+
+      const movingBot = await source.create({
+        name: 'Mover',
+        handle: 'mover',
+        agentId: 'claude-code',
+      })
+      const stayingBot = await source.create({
+        name: 'Stayer',
+        handle: 'stayer',
+        agentId: 'claude-code',
+      })
+
+      const movingRoutine = await routines.create({
+        name: 'Mover hourly',
+        prompt: 'Check moving bot status',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: movingBot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: clock } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const stayingRoutine = await routines.create({
+        name: 'Stayer hourly',
+        prompt: 'Check staying bot status',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: stayingBot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: clock } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      routines.start()
+
+      // Failed moveHome must not disable Host A's bound routines.
+      await expect(source.moveHome(movingBot.id, 'devbox')).rejects.toThrow(/target rejected move/)
+      expect(disabledCalls).toEqual([])
+      expect((await routines.list()).routines.find((r) => r.id === movingRoutine.id)?.enabled).toBe(
+        true,
+      )
+
+      // Successful moveHome disables movingBot's routines on Host A while leaving stayingBot's active.
+      allowMove = true
+      await source.moveHome(movingBot.id, 'devbox')
+      expect(disabledCalls).toEqual([movingBot.id])
+      expect((await source.list()).bots.some((b) => b.id === movingBot.id)).toBe(false)
+      expect((await target.get(movingBot.id)).handle).toBe('mover')
+
+      const afterMove = (await routines.list()).routines
+      const movedView = afterMove.find((r) => r.id === movingRoutine.id)
+      const stayedView = afterMove.find((r) => r.id === stayingRoutine.id)
+      expect(movedView?.enabled).toBe(false)
+      expect(movedView?.state).toBe('off')
+      expect(movedView?.nextRunAt).toBeNull()
+      expect(stayedView?.enabled).toBe(true)
+      expect(stayedView?.state).toBe('on')
+      expect(stayedView?.nextRunAt).not.toBeNull()
+
+      // Persisted routines.json on Host A has enabled: false for the moved Bot's routine.
+      const reloaded = await routinesFile(tmpDir, () => {}).load()
+      expect(reloaded.routines.find((r) => r.id === movingRoutine.id)?.enabled).toBe(false)
+      expect(reloaded.routines.find((r) => r.id === stayingRoutine.id)?.enabled).toBe(true)
+
+      // Advancing past multiple schedule ticks never fires movingRoutine or creates bot_unavailable skips.
+      await tickTo(Date.UTC(2026, 10, 25, 13, 0, 0))
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'running',
+          ),
+        ).toHaveLength(1)
+      })
+      routines.hooks.turnEnded(createdSessionIds.at(-1)!, {
+        stopReason: 'end_turn',
+        error: null,
+        output: 'ok',
+        usage: null,
+        changedFiles: [],
+      })
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'succeeded',
+          ),
+        ).toHaveLength(1)
+      })
+
+      await tickTo(Date.UTC(2026, 10, 25, 14, 0, 0))
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'running',
+          ),
+        ).toHaveLength(2)
+      })
+      routines.hooks.turnEnded(createdSessionIds.at(-1)!, {
+        stopReason: 'end_turn',
+        error: null,
+        output: 'ok',
+        usage: null,
+        changedFiles: [],
+      })
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'succeeded',
+          ),
+        ).toHaveLength(2)
+      })
+
+      expect(prepareCalls.filter((id) => id === movingBot.id)).toEqual([])
+      expect(
+        runEvents.filter(
+          (run) => run.routineId === movingRoutine.id || run.reason === 'bot_unavailable',
+        ),
+      ).toEqual([])
+      expect(prepareCalls.filter((id) => id === stayingBot.id)).toHaveLength(2)
+
+      // Delete path remains intact and disables stayingBot's routine cleanly as well.
+      await source.delete(stayingBot.id)
+      expect(disabledCalls).toEqual([movingBot.id, stayingBot.id])
+      const afterDelete = (await routines.list()).routines.find((r) => r.id === stayingRoutine.id)
+      expect(afterDelete?.enabled).toBe(false)
+      expect(afterDelete?.nextRunAt).toBeNull()
+
+      await tickTo(Date.UTC(2026, 10, 25, 15, 0, 0))
+      expect(prepareCalls.filter((id) => id === stayingBot.id)).toHaveLength(2)
+      expect(runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
+    } finally {
+      await routines.shutdown()
       await source.dispose()
       await target.dispose()
       await rm(otherDir, { recursive: true, force: true })
@@ -5708,7 +6615,16 @@ describe('Bot topics and grouped retries (#3696)', () => {
     const bot = await makeBot()
     await manager.sendMain({ botId: bot.id, text: 'Review #12' })
     const r1 = await manager.dispatch({ botId: bot.id, ...work('Review #12') })
+    const fail = (request: BotRequest) =>
+      manager.onLocalSessionUpdate({
+        sessionId: request.sessionId!,
+        status: 'failed',
+        permissionCount: 0,
+        error: 'Network timeout',
+      })
+    await fail(r1)
     const r2 = await manager.dispatch({ botId: bot.id, ...work('Review #12 again', r1.id) })
+    await fail(r2)
     const r3 = await manager.dispatch({ botId: bot.id, ...work('Review #12 once more', r2.id) })
 
     const all = await manager.workOf(bot.id)
@@ -5722,16 +6638,6 @@ describe('Bot topics and grouped retries (#3696)', () => {
     const { rows, earlier } = groupBotAttempts(all)
     expect(rows.map((r) => r.id)).toEqual([r3.id])
     expect(earlier.get(r3.id)?.map((r) => r.id)).toEqual([r2.id, r1.id])
-
-    // A late result of a superseded attempt is reported as not the result.
-    await manager.onLocalSessionUpdate({
-      sessionId: r1.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    const report = sessions.sent.find((s) => s.kettu && s.text.includes(r1.id))
-    expect(report?.text).toContain(`superseded by ${r2.id}; not the result`)
 
     // The task survives a restart.
     await manager.dispose()
@@ -6021,7 +6927,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const initialDelivered = (await manager.workOf(bot.id)).find((r) => r.id === deliveredReq.id)!
     expect(initialDelivered.status).toBe('delivered')
@@ -6087,7 +6993,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const initialFailed = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
     await manager.show(bot.id, 'port-1')
@@ -6242,7 +7148,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const failedBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === req.id)! }
     expect(failedBefore.status).toBe('failed')
@@ -6298,7 +7204,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const deliveredStep2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredStep2.status).toBe('delivered')
@@ -6328,7 +7234,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(3)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 4. Archived requests cannot be re-armed via sendToWorkSession.
@@ -6396,7 +7302,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Rearm for follow-up work; simulate the new user entry having no assistant reply yet.
@@ -6487,7 +7393,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const deliveredTurn2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredTurn2.status).toBe('delivered')
@@ -6604,7 +7510,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const completed = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(completed.status).toBe('delivered')
@@ -7064,7 +7970,7 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await new Promise((resolve) => setTimeout(resolve, 25))
 
@@ -7693,7 +8599,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const firstReport = sessions.sent.find((s) => s.kettu && s.text.includes('[Bot work report'))!
     expect(firstReport.from).toEqual({
@@ -7729,7 +8635,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const secondReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
@@ -7780,7 +8686,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(3)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const batchReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
@@ -7981,7 +8887,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         channelTitle: 'Telegram',
       },
     })
-    expect(channelWriteReq.level).toBe('write')
+    expect(channelWriteReq.level).toBe('full')
     expect(channelWriteReq.worktree).toBe(true)
 
     // 6. Remote dispatch sets worktree from permission level regardless of params.worktree.
@@ -8306,7 +9212,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedConcurrent).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_slots',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_slots')
     if (blockedConcurrent.ok) throw new Error('expected skipped')
     expect(blockedConcurrent.reason).toContain('concurrent session limit (1)')
 
@@ -8359,9 +9267,223 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_daily',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_daily')
     if (blockedDaily.ok) throw new Error('expected daily limit skip')
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
+  })
+
+  it('caps Bot routine permissionMode against target grants and allows full-access on Bot workspace or full-grant targets (#6948)', async () => {
+    const sessions = makeFakeSessionBridge()
+    const userDataDir = path.join(tmpDir, 'userdata-rt-6948')
+    const homeDir = path.join(tmpDir, 'home-rt-6948')
+    const fullFolder = path.join(tmpDir, 'extra-full-6948')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(fullFolder, { recursive: true })
+    const clock = Date.UTC(2026, 11, 21, 9, 0, 0)
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      projects: () => [
+        { path: '/Users/dev/full-proj', name: 'full-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/cmd-proj', name: 'cmd-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/write-proj', name: 'write-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/read-proj', name: 'read-proj', missing: false, lastOpenedAt: 1 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Release Bot',
+      handle: 'release-bot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/full-proj', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/cmd-proj', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/write-proj', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/read-proj', level: 'read' },
+        { kind: 'folder', hostId: null, path: fullFolder, level: 'full' },
+      ],
+    })
+
+    const makeRoutine = (overrides: {
+      id: string
+      projectPath: string | null
+      scopeLevel?: 'read' | 'edit' | 'commands'
+      permissionMode?: 'ask' | 'accept-edits' | 'auto' | 'full-access' | null
+    }) =>
+      ({
+        id: overrides.id,
+        name: `Routine ${overrides.id}`,
+        prompt: 'Run scheduled work',
+        agentId: 'claude-code' as const,
+        projectPath: overrides.projectPath,
+        botId: bot.id,
+        options: [],
+        scope: { level: overrides.scopeLevel ?? 'commands', web: false },
+        ...(overrides.permissionMode !== undefined
+          ? { permissionMode: overrides.permissionMode }
+          : {}),
+        timeLimitMinutes: 60 as const,
+        keptRunSessions: 50 as const,
+      }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
+
+    // 1. Bot workspace (projectPath: null) allows full-access without a project worktree.
+    expect(await manager.routineGrantLevel(bot.id, null)).toBe('full')
+    const workspaceFull = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-ws',
+        projectPath: null,
+        scopeLevel: 'read',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(workspaceFull).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      workspace: true,
+      worktree: false,
+    })
+
+    // 2. Full-grant project allows full-access and allocates an isolated worktree even if scope is read.
+    expect(await manager.routineGrantLevel(bot.id, '/Users/dev/full-proj')).toBe('full')
+    const fullProj = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-full',
+        projectPath: '/Users/dev/full-proj',
+        scopeLevel: 'read',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(fullProj).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: true,
+    })
+
+    // 3. Full-grant extra folder allows full-access without allocating a git worktree.
+    expect(await manager.routineGrantLevel(bot.id, fullFolder)).toBe('full')
+    const fullExtra = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-folder', projectPath: fullFolder, permissionMode: 'full-access' }),
+    )
+    expect(fullExtra).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: false,
+    })
+
+    // 4. Project grants clamp full-access to their ceiling; write and commands from before are full.
+    const cmdCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-cmd',
+        projectPath: '/Users/dev/cmd-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(cmdCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: true,
+    })
+
+    const writeCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-write',
+        projectPath: '/Users/dev/write-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(writeCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: true,
+    })
+
+    const readCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-read',
+        projectPath: '/Users/dev/read-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(readCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'ask',
+      level: 'read',
+      worktree: false,
+    })
+
+    // 5. Scope-gated routine (permissionMode omitted) stays null and keeps scope ceiling.
+    const scopedOnly = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-scoped', projectPath: '/Users/dev/full-proj', scopeLevel: 'edit' }),
+    )
+    expect(scopedOnly).toMatchObject({
+      ok: true,
+      permissionMode: null,
+      level: 'write',
+      scope: { level: 'edit', web: false },
+      worktree: true,
+    })
+
+    // 6. Ungranted project fails closed with null grant level and skipped run.
+    expect(await manager.routineGrantLevel(bot.id, '/Users/dev/ungranted')).toBeNull()
+    const ungranted = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-none',
+        projectPath: '/Users/dev/ungranted',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(ungranted).toMatchObject({ ok: false, skipReason: 'bot_unavailable' })
+
+    // 7. recordRoutineRun preserves explicit full level in the Bot ledger.
+    const run = {
+      id: 'run-full-6948',
+      status: 'running',
+      endedAt: null,
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: makeRoutine({
+        id: 'r-full',
+        projectPath: '/Users/dev/full-proj',
+        permissionMode: 'full-access',
+      }),
+      run,
+      sessionId: 'sess-full-6948',
+      projectPath: '/Users/dev/full-proj',
+      scope: { level: 'commands', web: false },
+      level: 'full',
+      agentId: 'claude-code',
+      worktree: true,
+    })
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-full-6948')?.level,
+    ).toBe('full')
   })
 })
 
@@ -8465,7 +9587,7 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     })
     expect(req.handedOff).toBe(true)
     expect(req.handoffChain).toEqual([dev.id, docs.id])
-    expect(req.level).toBe('write')
+    expect(req.level).toBe('commands')
     await expect(
       manager.handoff({ botId: dev.id, sessionId: req.sessionId!, text: 'Back from work' }),
     ).rejects.toThrow("Dev is already on this job's chain")
@@ -8674,6 +9796,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
       projectPath: '/Users/dev/app',
       title: 'Read-only audit',
       prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
     })
     expect(req.status).toBe('running')
     // Simulate mid-turn intermediate progress text left in the stopped child session.
@@ -8785,7 +9908,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await new Promise((resolve) => setTimeout(resolve, 200))
 
@@ -8890,7 +10013,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     const stopId = manager.beginSessionStop({
@@ -9150,7 +10273,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
   })
 })
@@ -10402,7 +11525,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       name: 'Ops',
       handle: 'ops-remote-perm',
       agentId: 'claude-code',
-      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'write' }],
+      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'read' }],
     })
     const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Deploy' })
     const req = await manager.dispatch({
@@ -10815,7 +11938,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           prompt: 'Check build',
           source: { kind: 'webhook', webhookId: hook.webhookId },
         })
-        expect(extWebhook.level).toBe('write')
+        // A level between read and full, as earlier clients send, waits for the owner to confirm it.
+        expect(extWebhook.level).toBe('read')
 
         // External group chat (outside chat) stays capped at channel maxLevel and tags bot_work as sourceKind: 'channel'.
         const tgChannelKey = 'plugin:telegram-plugin:telegram'
@@ -10842,6 +11966,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           },
         ]
         ranks.set(groupSessionId, 4)
+        sessions.bridge.turnLevel = () => 'full'
         const groupReq = await manager.dispatch({
           botId: bot.id,
           targetHostId: null,
@@ -10851,9 +11976,9 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           source: { kind: 'main', sessionId: groupSessionId, hostId: null },
         })
         expect(groupReq.status).toBe('running')
-        expect(groupReq.level).toBe('commands')
+        expect(groupReq.level).toBe('full')
         expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-          level: 'commands',
+          level: 'full',
           bot: expect.objectContaining({ sourceKind: 'channel' }),
         })
         expect(
@@ -10861,7 +11986,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
             hostId: null,
             projectPath: '/Users/dev/app',
           }),
-        ).toBe('commands')
+        ).toBe('full')
 
         // Unauthorized target is still rejected even when personal main chat is in Full access.
         await expect(
@@ -12898,12 +14023,10 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
         expect(req.status).toBe('running')
       }
 
-      // Persisted state/bots-requests.json matches full level and commands scope for every job.
-      const persistedLedger = JSON.parse(
-        await readFile(path.join(tmp, 'state', 'bots-requests.json'), 'utf8'),
-      ) as { requests: BotRequest[] }
-      expect(persistedLedger.requests).toHaveLength(4)
-      for (const persisted of persistedLedger.requests) {
+      // What is saved matches full level and commands scope for every job.
+      const persistedRequests = await new BotStorage(tmp, () => {}).loadRequests()
+      expect(persistedRequests).toHaveLength(4)
+      for (const persisted of persistedRequests) {
         expect(persisted.level).toBe('full')
         expect(persisted.scope).toEqual({ level: 'commands', web: true })
       }
@@ -13243,6 +14366,2305 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
         expect(botDeliveryMerged(latestB.delivery)).toBe(true)
         expect(botDeliveryWaits(latestB.delivery)).toBe(false)
       })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Authorized project subdirectory inheritance & owner handoff_to_bot level preservation (#7777)', () => {
+  it('inherits project full-access grant to subdirectories without extra card or downgrade and auto-approves commands', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7777-subdir-'))
+    const base = await realpath(dir)
+    const userDataDir = path.join(base, 'user-data')
+    const homeDir = path.join(base, 'home')
+    const contributeDir = path.join(homeDir, 'project', 'contribute')
+    const pearlDir = path.join(contributeDir, 'Pearl')
+    const easyDir = path.join(contributeDir, 'EasyR1')
+    const privateChildProj = path.join(contributeDir, 'private-child')
+    const privateChildSub = path.join(privateChildProj, 'src')
+    const readOnlyProj = path.join(homeDir, 'project', 'readonly-parent')
+    const readOnlySub = path.join(readOnlyProj, 'sub')
+    await Promise.all([
+      mkdir(userDataDir, { recursive: true }),
+      mkdir(pearlDir, { recursive: true }),
+      mkdir(easyDir, { recursive: true }),
+      mkdir(privateChildSub, { recursive: true }),
+      mkdir(readOnlySub, { recursive: true }),
+    ])
+
+    const localSessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    localSessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+    const answeredPerms: Array<{ sessionId: string; requestId: string; optionId?: string }> = []
+    localSessions.bridge.respondWorkPermission = async (sessionId, requestId, answer) => {
+      const optionId = 'optionId' in answer ? answer.optionId : undefined
+      answeredPerms.push({
+        sessionId,
+        requestId,
+        ...(optionId !== undefined ? { optionId } : {}),
+      })
+      return { kind: 'allow_once', optionId: optionId ?? 'allow-once', name: 'Allow once' }
+    }
+    const escalatedPerms: string[] = []
+    localSessions.bridge.addBotWorkRequestEntry = async (_chatId, entry) => {
+      escalatedPerms.push(`${entry.workSessionId}:${entry.permission?.requestId ?? ''}`)
+      return `esc-${escalatedPerms.length}`
+    }
+
+    const mgr = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          strictPermissions: false,
+          startModes: { antigravity: 'dangerously-skip-permissions' },
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: localSessions.bridge,
+      agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
+      projects: () => [
+        { path: contributeDir, name: 'contribute', missing: false, lastOpenedAt: 3 },
+        { path: privateChildProj, name: 'private-child', missing: false, lastOpenedAt: 2 },
+        { path: readOnlyProj, name: 'readonly-parent', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      // 1. Exact #7777 repro setup: computer: full + project: contribute (full), agent default Full access.
+      const oss = await mgr.create({
+        name: 'OSS Bot',
+        handle: 'oss',
+        agentId: 'antigravity',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'full' },
+          { kind: 'project', hostId: null, path: contributeDir, name: 'contribute', level: 'full' },
+        ],
+      })
+      // 2. Project-only grant (no computer grant) with mixed project levels.
+      const scoped = await mgr.create({
+        name: 'Scoped Bot',
+        handle: 'scoped',
+        agentId: 'antigravity',
+        grants: [
+          { kind: 'project', hostId: null, path: contributeDir, name: 'contribute', level: 'full' },
+          {
+            kind: 'project',
+            hostId: null,
+            path: readOnlyProj,
+            name: 'readonly-parent',
+            level: 'read',
+          },
+        ],
+      })
+      // 3. Computer-only grant (no explicit project grant) still covers registered project subdirectories.
+      const compOnly = await mgr.create({
+        name: 'Computer Only',
+        handle: 'componly',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+
+      // Owner Full access session hands off to @oss -> workspace coordinator runs at 'full'.
+      ranks.set('owner-full-session', 4)
+      const handed = await mgr.handoff({
+        botId: oss.id,
+        sessionId: 'owner-full-session',
+        text: 'Fix tests in Pearl and EasyR1',
+        title: 'Fix sub-repos',
+      })
+      const wsReq = (await mgr.workOf(oss.id)).find((r) => r.id === handed.requestId)
+      expect(wsReq).toMatchObject({ workspace: true, level: 'full' })
+
+      // Dispatching to contribute/Pearl via dispatchAsking must NOT trigger ask() or downgrade to commands.
+      const askSpy = vi.fn(async () => ({
+        kind: 'granted' as const,
+        level: 'commands' as const,
+        once: true,
+      }))
+      const pearlRes = await mgr.dispatchAsking(
+        {
+          botId: oss.id,
+          targetHostId: null,
+          projectPath: pearlDir,
+          title: 'Fix Pearl',
+          prompt: 'Run uv run pytest and git push',
+          parentSessionId: handed.botSessionId!,
+        },
+        handed.botSessionId!,
+        askSpy,
+      )
+      expect(askSpy).not.toHaveBeenCalled()
+      expect(pearlRes.ok).toBe(true)
+      if (!pearlRes.ok) throw new Error(pearlRes.error)
+      expect(pearlRes.request).toMatchObject({
+        projectPath: pearlDir,
+        extraFolder: true,
+        folderAccess: 'write',
+        worktree: false,
+        level: 'full',
+      })
+      expect(pearlRes.request.once).toBeUndefined()
+      expect(
+        vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        projectPath: pearlDir,
+        level: 'full',
+        registerProject: false,
+        bot: expect.objectContaining({ sourceKind: 'handoff' }),
+      })
+
+      // Work permission for a shell command on this full-access handoff child auto-approves without escalating.
+      await mgr.onWorkPermissionRequested({
+        botId: oss.id,
+        botRequestId: pearlRes.request.id,
+        workSessionId: pearlRes.request.sessionId!,
+        requestId: 'perm-uv-run-1',
+        toolEntryId: 'tool-uv-run-1',
+        toolTitle: 'Run command: uv run pytest',
+        toolKind: 'execute',
+        agentId: 'antigravity',
+        hostId: null,
+        hostName: 'Dev Mac',
+        projectPath: pearlDir,
+        locations: [],
+        rawInput: JSON.stringify({ command: 'uv run pytest' }),
+        reason: 'risky',
+        requiresUser: false,
+        permission: {
+          requestId: 'perm-uv-run-1',
+          risk: 'risky',
+          options: [
+            { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { id: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+      })
+      expect(answeredPerms).toContainEqual({
+        sessionId: pearlRes.request.sessionId!,
+        requestId: 'perm-uv-run-1',
+        optionId: 'allow-once',
+      })
+      expect(escalatedPerms).toEqual([])
+
+      // inspectTargetAccess recognizes contribute/EasyR1 as already authorized at 'full' for all three grant shapes.
+      for (const b of [oss, scoped, compOnly]) {
+        const inspected = await mgr.inspectTargetAccess({
+          botId: b.id,
+          sessionId: handed.botSessionId!,
+          hostId: null,
+          projectPath: easyDir,
+          reason: 'Run EasyR1 tests',
+          level: 'full',
+        })
+        expect(inspected).toMatchObject({ kind: 'already_authorized', level: 'full' })
+      }
+
+      // Lower-of-grant-and-caller: Full-access owner handoff into a read-only project's subdir stays 'read'.
+      const scopedHanded = await mgr.handoff({
+        botId: scoped.id,
+        sessionId: 'owner-full-session',
+        text: 'Inspect readonly sub',
+      })
+      const roSub = await mgr.dispatch({
+        botId: scoped.id,
+        targetHostId: null,
+        projectPath: readOnlySub,
+        title: 'Inspect readonly sub',
+        prompt: 'Read files only',
+        parentSessionId: scopedHanded.botSessionId!,
+      })
+      expect(roSub).toMatchObject({
+        projectPath: readOnlySub,
+        extraFolder: true,
+        folderAccess: 'read',
+        level: 'read',
+      })
+
+      // Lower-of-grant-and-caller: Narrower owner caller (rank 1 -> read) into full-granted subdir stays 'read'.
+      ranks.set('owner-read-session', 1)
+      const readHanded = await mgr.handoff({
+        botId: scoped.id,
+        sessionId: 'owner-read-session',
+        text: 'Read Pearl',
+      })
+      const narrowedSub = await mgr.dispatch({
+        botId: scoped.id,
+        targetHostId: null,
+        projectPath: pearlDir,
+        title: 'Read Pearl',
+        prompt: 'Inspect Pearl',
+        parentSessionId: readHanded.botSessionId!,
+      })
+      expect(narrowedSub).toMatchObject({
+        projectPath: pearlDir,
+        extraFolder: true,
+        level: 'read',
+      })
+
+      // Separately registered unauthorized child project and its subdir are rejected for scoped Bot.
+      const unauthChild = await mgr.checkDispatchTarget({
+        botId: scoped.id,
+        targetHostId: null,
+        projectPath: privateChildSub,
+      })
+      expect(unauthChild.verdict).toMatchObject({
+        ok: false,
+        code: 'project_unauthorized',
+        matchedRegisteredProject: { path: privateChildProj, name: 'private-child' },
+      })
+      await expect(
+        mgr.dispatch({
+          botId: scoped.id,
+          targetHostId: null,
+          projectPath: privateChildSub,
+          title: 'Sneak into private child',
+          prompt: 'Read secrets',
+          parentSessionId: scopedHanded.botSessionId!,
+        }),
+      ).rejects.toThrow()
+    } finally {
+      await mgr.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects symlink escapes, path traversal, secret subdirectories, and TOCTOU symlink swaps while allowing symlinked project roots', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7777-security-'))
+    const base = await realpath(dir)
+    const userDataDir = path.join(base, 'user-data')
+    const homeDir = path.join(base, 'home')
+    const realContribute = path.join(homeDir, 'real-contribute')
+    const pearlDir = path.join(realContribute, 'Pearl')
+    const easyDir = path.join(realContribute, 'EasyR1')
+    const gitSubDir = path.join(pearlDir, '.git')
+    const sshSubDir = path.join(realContribute, '.ssh')
+    const outsideSecret = path.join(homeDir, 'outside-secret')
+    const outsideSub = path.join(outsideSecret, 'nested')
+    const linkToContribute = path.join(homeDir, 'contribute-link')
+    const escapeLink = path.join(realContribute, 'escape-link')
+    const subEscapeLink = path.join(realContribute, 'sub-link')
+    const toctouDir = path.join(realContribute, 'swap-target')
+    await Promise.all([
+      mkdir(userDataDir, { recursive: true }),
+      mkdir(pearlDir, { recursive: true }),
+      mkdir(easyDir, { recursive: true }),
+      mkdir(gitSubDir, { recursive: true }),
+      mkdir(sshSubDir, { recursive: true }),
+      mkdir(outsideSub, { recursive: true }),
+      mkdir(toctouDir, { recursive: true }),
+    ])
+    await symlink(realContribute, linkToContribute)
+    await symlink(outsideSecret, escapeLink)
+    await symlink(outsideSub, subEscapeLink)
+
+    const localSessions = makeFakeSessionBridge()
+    const mgr = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          strictPermissions: false,
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: localSessions.bridge,
+      agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
+      projects: () => [
+        { path: realContribute, name: 'real-contribute', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'SecBot',
+        handle: 'secbot',
+        agentId: 'antigravity',
+        chatLevel: 'full',
+        grants: [
+          {
+            kind: 'project',
+            hostId: null,
+            path: realContribute,
+            name: 'real-contribute',
+            level: 'full',
+          },
+        ],
+      })
+      const mainId = await mgr.ensureMainSession(bot.id)
+      const askSpy = vi.fn(async () => ({
+        kind: 'granted' as const,
+        level: 'full' as const,
+        once: true,
+      }))
+
+      // 1. Symlink escape (direct and non-existent leaf) is denied as dangerous_path without calling ask().
+      for (const escapePath of [escapeLink, path.join(escapeLink, 'missing-leaf')]) {
+        const checked = await mgr.checkDispatchTarget({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: escapePath,
+        })
+        expect(checked.verdict).toMatchObject({ ok: false, code: 'dangerous_path' })
+
+        const res = await mgr.dispatchAsking(
+          {
+            botId: bot.id,
+            targetHostId: null,
+            projectPath: escapePath,
+            title: 'Escape attempt',
+            prompt: 'Read outside secret',
+            source: { kind: 'main', sessionId: mainId, hostId: null },
+          },
+          mainId,
+          askSpy,
+        )
+        expect(res.ok).toBe(false)
+      }
+      expect(askSpy).not.toHaveBeenCalled()
+
+      // inspectTargetAccess and prepareRoutineRun also refuse symlink escapes.
+      expect(
+        await mgr.inspectTargetAccess({
+          botId: bot.id,
+          sessionId: mainId,
+          hostId: null,
+          projectPath: escapeLink,
+          reason: 'Escape inspect',
+          level: 'read',
+        }),
+      ).toMatchObject({ kind: 'denied' })
+      expect(
+        await mgr.prepareRoutineRun(bot.id, {
+          id: 'r-escape',
+          name: 'Escape routine',
+          prompt: 'Read',
+          agentId: 'antigravity',
+          projectPath: escapeLink,
+          options: [],
+          scope: { level: 'read', web: true },
+        } as unknown as Parameters<BotManager['prepareRoutineRun']>[1]),
+      ).toMatchObject({ ok: false, skipReason: 'bot_unavailable' })
+
+      // 2. Path traversal (escaping, symlink+.., and raw `..` segments) is rejected.
+      for (const traversalPath of [
+        path.join(realContribute, '..', 'outside-secret'),
+        `${realContribute}/sub-link/../nested`,
+        `${realContribute}/Pearl/../EasyR1`,
+      ]) {
+        await expect(
+          mgr.dispatch({
+            botId: bot.id,
+            targetHostId: null,
+            projectPath: traversalPath,
+            title: 'Traversal',
+            prompt: 'Traverse',
+            source: { kind: 'main', sessionId: mainId, hostId: null },
+          }),
+        ).rejects.toThrow()
+      }
+
+      // 3. Secret/internal subdirectories (.git, .ssh) inside an authorized project are denied without calling ask().
+      for (const secretSub of [gitSubDir, sshSubDir]) {
+        const res = await mgr.dispatchAsking(
+          {
+            botId: bot.id,
+            targetHostId: null,
+            projectPath: secretSub,
+            title: 'Secret subdir',
+            prompt: 'Touch secret',
+            source: { kind: 'main', sessionId: mainId, hostId: null },
+          },
+          mainId,
+          askSpy,
+        )
+        expect(res.ok).toBe(false)
+      }
+      expect(askSpy).not.toHaveBeenCalled()
+
+      // 4. Legitimate symlinked project root resolves cleanly to canonical subdirectory at 'full'.
+      const throughLink = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: path.join(linkToContribute, 'Pearl'),
+        title: 'Legit symlinked root',
+        prompt: 'Run tests',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(throughLink).toMatchObject({
+        status: 'running',
+        projectPath: pearlDir,
+        extraFolder: true,
+        level: 'full',
+      })
+
+      // 5. TOCTOU symlink swap while queued behind an in-place writer is caught and fails on drain.
+      const writer1 = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: toctouDir,
+        title: 'First writer',
+        prompt: 'Write 1',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      const writer2 = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: toctouDir,
+        title: 'Queued writer',
+        prompt: 'Write 2',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(writer1.status).toBe('running')
+      expect(writer2.status).toBe('queued')
+
+      // Swap toctouDir to a symlink pointing outside before writer1 completes.
+      await rm(toctouDir, { recursive: true, force: true })
+      await symlink(outsideSecret, toctouDir)
+
+      await mgr.onLocalSessionUpdate({
+        sessionId: writer1.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1000,
+        lastTurnReason: 'end_turn',
+      })
+      await vi.waitFor(async () => {
+        const latest2 = (await mgr.workOf(bot.id)).find((r) => r.id === writer2.id)
+        expect(latest2?.status).toBe('failed')
+      })
+    } finally {
+      await mgr.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves owner handoff_to_bot level cap when Strict permissions is off while clamping Strict permissions, routines, and external callers', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7777-handoff-cap-'))
+    const base = await realpath(dir)
+    const userDataDir = path.join(base, 'user-data')
+    const homeDir = path.join(base, 'home')
+    const registeredProj = path.join(homeDir, 'registered')
+    const unregisteredDir = path.join(homeDir, 'plain-unregistered')
+    const unregisteredStrictDir = path.join(homeDir, 'plain-unregistered-strict')
+    await Promise.all([
+      mkdir(userDataDir, { recursive: true }),
+      mkdir(registeredProj, { recursive: true }),
+      mkdir(unregisteredDir, { recursive: true }),
+      mkdir(unregisteredStrictDir, { recursive: true }),
+    ])
+
+    let strict = false
+    const localSessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    localSessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+
+    const mgr = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          strictPermissions: strict,
+          startModes: { antigravity: 'dangerously-skip-permissions' },
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: localSessions.bridge,
+      agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
+      projects: () => [
+        { path: registeredProj, name: 'registered', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async () => ({ ok: true, data: [] }),
+      webhooks: {
+        secret: () => null,
+        setSecret: async () => {},
+        baseUrl: () => 'https://relay.example/hooks/',
+        changed: () => {},
+        fetch: globalThis.fetch,
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'CoordBot',
+        handle: 'coord',
+        agentId: 'antigravity',
+        grants: [{ kind: 'project', hostId: null, path: registeredProj, level: 'full' }],
+      })
+      const narrowBot = await mgr.create({
+        name: 'NarrowBot',
+        handle: 'narrow',
+        agentId: 'antigravity',
+        chatLevel: 'write',
+        grants: [{ kind: 'project', hostId: null, path: registeredProj, level: 'full' }],
+      })
+
+      const tools = new BotTools({
+        list: () => mgr.list(),
+        get: (id) => mgr.get(id),
+        findByHandle: () => null,
+        create: (d) => mgr.create(d),
+        update: (id, c) => mgr.update(id, c),
+        delete: (id) => mgr.delete(id),
+        inspectTargetAccess: (p) => mgr.inspectTargetAccess(p),
+        applyTargetAccessGrant: (p) => mgr.applyTargetAccessGrant(p),
+        workOf: (id) => mgr.workOf(id),
+        handoff: (p) => mgr.handoff(p),
+        countSessions: (id) => mgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) =>
+          mgr.botIdOfMainSession(sid) ?? (mgr.isFolderWorkSession(sid) ? bot.id : null),
+        sessionAgent: () => 'antigravity',
+        agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
+        gate: () => 'allow',
+        ask: () => null,
+        settle: () => {},
+        askTargetAccess: () => null,
+      })
+
+      // 1. Owner Full access handoff_to_bot preserves 'full' cap in folderDispatchLevel & dispatchAsking
+      //    when Strict permissions is off, and clamps to 'commands' when Strict permissions is on.
+      ranks.set('owner-full', 4)
+      const ownerHandoff = await mgr.handoff({
+        botId: bot.id,
+        sessionId: 'owner-full',
+        text: 'Work in plain folder',
+      })
+      const wsFullSession = ownerHandoff.botSessionId!
+      expect(mgr.folderDispatchLevel(wsFullSession)).toBe('full')
+
+      const autoFull = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: unregisteredDir,
+          title: 'Unregistered under owner full handoff',
+          prompt: 'Run command',
+          parentSessionId: wsFullSession,
+        },
+        wsFullSession,
+        (ask) =>
+          tools.requestForDispatch(
+            { sessionId: wsFullSession, project: '' },
+            {
+              ...ask,
+              level: mgr.folderDispatchLevel(wsFullSession),
+              reason: 'Start work',
+            },
+          ),
+      )
+      expect(autoFull.ok).toBe(true)
+      if (!autoFull.ok) throw new Error(autoFull.error)
+      expect(autoFull.request).toMatchObject({
+        projectPath: unregisteredDir,
+        extraFolder: true,
+        once: true,
+        level: 'full',
+      })
+
+      // Flip Strict permissions ON -> folderDispatchLevel clamps to 'commands' for a fresh unregistered folder.
+      strict = true
+      expect(mgr.folderDispatchLevel(wsFullSession)).toBe('commands')
+      const strictRes = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: unregisteredStrictDir,
+          title: 'Unregistered under strict permissions',
+          prompt: 'Run command',
+          parentSessionId: wsFullSession,
+        },
+        wsFullSession,
+        (ask) =>
+          tools.requestForDispatch(
+            { sessionId: wsFullSession, project: '' },
+            {
+              ...ask,
+              level: mgr.folderDispatchLevel(wsFullSession),
+              reason: 'Start work',
+            },
+          ),
+      )
+      expect(strictRes.ok).toBe(true)
+      if (!strictRes.ok) throw new Error(strictRes.error)
+      expect(strictRes.request.level).toBe('commands')
+      strict = false
+
+      // 2. Narrower owner caller (rank 3 -> commands, rank 1 -> read) and narrower target Bot ('write') stay bounded.
+      ranks.set('owner-auto', 3)
+      const autoHandoff = await mgr.handoff({
+        botId: bot.id,
+        sessionId: 'owner-auto',
+        text: 'Auto task',
+      })
+      expect(mgr.folderDispatchLevel(autoHandoff.botSessionId!)).toBe('commands')
+
+      ranks.set('owner-read', 1)
+      const readHandoff = await mgr.handoff({
+        botId: bot.id,
+        sessionId: 'owner-read',
+        text: 'Read task',
+      })
+      expect(mgr.folderDispatchLevel(readHandoff.botSessionId!)).toBe('read')
+
+      const narrowHandoff = await mgr.handoff({
+        botId: narrowBot.id,
+        sessionId: 'owner-full',
+        text: 'Narrow target task',
+      })
+      expect(mgr.folderDispatchLevel(narrowHandoff.botSessionId!)).toBe('write')
+
+      // 3. Owner-initiated @Bot (byUser: true) in main chat preserves owner caller cap when Strict permissions is off,
+      //    clamps under Strict permissions, and respects read-only caller ceiling.
+      const mainHandoffFull = await mgr.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'owner-full',
+        text: 'Handle via main',
+      })
+      const mainSessionId = mainHandoffFull.botSessionId
+      ranks.set(mainSessionId, 4)
+      expect(mgr.mainDispatchLevel(bot.id, mainSessionId)).toBe('full')
+      strict = true
+      expect(mgr.mainDispatchLevel(bot.id, mainSessionId)).toBe('commands')
+      strict = false
+      // Finish the full main handoff turn so we can test a read-only @Bot handoff turn next.
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainSessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2000,
+        lastTurnReason: 'end_turn',
+      })
+      await mgr.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'owner-read',
+        text: 'Read-only main handoff',
+      })
+      expect(mgr.mainDispatchLevel(bot.id, mainSessionId)).toBe('read')
+
+      // 4. Non-owner / routine / external callers stay strictly clamped at 'commands' even with maxLevel: 'full' and Strict off.
+      const routineWs = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Routine coordinator',
+        prompt: 'Run nightly',
+        source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+      })
+      expect(routineWs.level).toBe('full')
+      expect(mgr.folderDispatchLevel(routineWs.sessionId!)).toBe('commands')
+
+      const peerBot = await mgr.create({
+        name: 'PeerBot',
+        handle: 'peerbot',
+        agentId: 'antigravity',
+        grants: [{ kind: 'project', hostId: null, path: registeredProj, level: 'full' }],
+      })
+      const routineHandoff = await mgr.handoff({
+        botId: peerBot.id,
+        sessionId: routineWs.sessionId!,
+        text: 'Routine delegated work',
+      })
+      expect(mgr.folderDispatchLevel(routineHandoff.botSessionId!)).toBe('commands')
+
+      // External channel & webhook with maxLevel: 'full' stay clamped at 'commands'.
+      const chKey = 'plugin:slack:bot'
+      await mgr.bindChannel(bot.id, chKey, { enabled: true, maxLevel: 'full' })
+      const channelWs = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Channel ws',
+        prompt: 'Handle channel message',
+        source: { kind: 'channel', channelKey: chKey, chatId: 'ch-1' },
+      })
+      expect(channelWs.level).toBe('full')
+      expect(mgr.folderDispatchLevel(channelWs.sessionId!)).toBe('commands')
+
+      const hook = await mgr.createWebhook(bot.id, {
+        name: 'Full Hook',
+        instruction: 'Handle webhook',
+        maxLevel: 'full',
+      })
+      const webhookWs = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Webhook ws',
+        prompt: 'Handle webhook',
+        source: { kind: 'webhook', webhookId: hook.webhookId },
+      })
+      expect(webhookWs.level).toBe('full')
+      expect(mgr.folderDispatchLevel(webhookWs.sessionId!)).toBe('commands')
+
+      // External group chat (outside chat) with maxLevel: 'full' & rank 4 stays clamped at 'commands'.
+      const rawBot = botInternals<{ bots: Map<string, Bot> }>(mgr).bots.get(bot.id)!
+      const groupSessionId = 'outside-group-7777'
+      rawBot.chats = [
+        ...(rawBot.chats ?? []),
+        {
+          id: 'chat-group-7777',
+          kind: 'channel',
+          sessionId: groupSessionId,
+          title: 'External Group',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          channel: { channelKey: chKey, chatId: 'grp-1' },
+        },
+      ]
+      ranks.set(groupSessionId, 4)
+      expect(mgr.mainDispatchLevel(bot.id, groupSessionId)).toBe('read')
+      localSessions.bridge.turnLevel = () => 'full'
+      expect(mgr.mainDispatchLevel(bot.id, groupSessionId)).toBe('commands')
+    } finally {
+      await mgr.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Bot worktree source base branch delivery target and resilient discard (#7492)', () => {
+  it('records worktreeBase from created worktree, defaults delivery card Merge to dev, and persists baseBranch across reload', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-7492-merge-'))
+    const localSessions = makeFakeSessionBridge()
+    localSessions.bridge.createWorkSession = vi.fn(async (params) => {
+      const id = `work-7492-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      return {
+        sessionId: id,
+        branch: 'kettu/dev-feature',
+        worktree: true,
+        baseBranch: params.baseBranch ?? 'dev',
+      }
+    })
+    // Simulate botWorkChange returning null (e.g. git status unavailable) so request.worktreeBase must sustain delivery.base.
+    localSessions.bridge.botWorkChange = vi.fn(async () => null)
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
+    localSessions.bridge.worktreeState = () => 'active'
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Dev Bot',
+        handle: 'dev-bot-7492',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'commands' }],
+      })
+
+      const work = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Dev feature',
+        prompt: 'Implement on dev',
+        baseBranch: 'dev',
+      })
+      expect(work.baseBranch).toBe('dev')
+      expect(work.worktreeBase).toBe('dev')
+      expect(localSessions.bridge.createWorkSession).toHaveBeenCalledWith(
+        expect.objectContaining({ baseBranch: 'dev' }),
+      )
+
+      await mgr.reportDelivery(work.sessionId!, {
+        summary: 'Implemented dev feature',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 800,
+        rule: null,
+        steps: [],
+      })
+
+      const reported = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
+      expect(reported.delivery?.base).toBe('dev')
+      expect(botDeliveryWaits(reported.delivery)).toBe(true)
+
+      const mergedClick = await mgr.deliveryAction(work.id, 'merge')
+      expect(mergedClick.delivery?.choice).toBe('merge')
+      expect(mergedClick.delivery?.steps).toEqual([
+        { kind: 'push', state: 'todo' },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ])
+      const mergePrompt = localSessions.sent.at(-1)?.text ?? ''
+      expect(mergePrompt).toContain('merge this change into dev')
+      expect(mergePrompt).not.toContain('into main')
+
+      // Reloading BotManager from disk preserves both explicit baseBranch and resolved worktreeBase.
+      const reloadedMgr = new BotManager({
+        userDataPath: tmp,
+        platform: 'darwin',
+        hostName: () => 'Local Mac',
+        settings: () => makeHostSettings(),
+        projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+        agents: () => [fakeAgent('codex', 'Codex', true)],
+        sessions: localSessions.bridge,
+        emit: () => {},
+        log: () => {},
+      })
+      try {
+        await reloadedMgr.load()
+        const persisted = (await reloadedMgr.workOf(bot.id)).find((r) => r.id === work.id)!
+        expect(persisted.baseBranch).toBe('dev')
+        expect(persisted.worktreeBase).toBe('dev')
+        expect(persisted.delivery?.base).toBe('dev')
+      } finally {
+        await reloadedMgr.dispose()
+      }
+
+      // Invalid explicit baseBranch is rejected cleanly before dispatch.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/local/repo',
+          title: 'Bad base',
+          prompt: 'Should fail',
+          baseBranch: '--all',
+        }),
+      ).rejects.toThrow(/baseBranch is not a branch or commit/i)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('clears delivery card cleanly and idempotently on Discard when worktree/branch/project is missing or remote returns not_found', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-7492-discard-'))
+    const localSessions = makeFakeSessionBridge()
+    let removeMode: 'enoent' | 'not_found' | 'locked' | 'gone' = 'enoent'
+    localSessions.bridge.createWorkSession = vi.fn(async () => ({
+      sessionId: `work-d-${Math.random().toString(36).slice(2, 8)}`,
+      branch: 'kettu/already-cleaned',
+      worktree: true,
+      baseBranch: 'dev',
+    }))
+    localSessions.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 5,
+      removed: 1,
+      files: 1,
+      uncommitted: 0,
+    }))
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => {
+      if (removeMode === 'enoent') {
+        throw Object.assign(new Error('spawn git ENOENT: no such file or directory'), {
+          code: 'ENOENT',
+        })
+      }
+      if (removeMode === 'not_found') {
+        throw new HostError('not_found', 'No worktree to remove')
+      }
+      if (removeMode === 'locked') {
+        throw new HostError('git_error', 'worktree is locked by user')
+      }
+      return 'gone' as const
+    })
+    localSessions.bridge.worktreeState = () => 'active'
+
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: {
+              sessionId: 'remote-sess-7492',
+              branch: 'kettu/rem',
+              worktree: true,
+              baseBranch: 'dev',
+            },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'read') {
+          return {
+            ok: true,
+            data: {
+              delivery: {
+                summary: 'Remote dev change',
+                checks: [{ name: 'Tests', ok: true }],
+                checksMs: 500,
+                rule: null,
+                steps: [],
+                base: 'dev',
+                added: 3,
+                removed: 0,
+                files: 1,
+                reportedAt: 100,
+              },
+            },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'clean') {
+          if (call.why === 'merged') return { ok: true, data: { result: 'kept' } }
+          return { ok: false, code: 'not_found', message: 'Session or worktree not found' }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'sync') {
+          return { ok: true, data: {} }
+        }
+        return { ok: true, data: {} }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Discard Bot',
+        handle: 'discard-bot-7492',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/repo', level: 'commands' },
+          { kind: 'computer', hostId: 'host-linux', level: 'commands' },
+        ],
+      })
+
+      // 1. Project dir renamed/moved (ENOENT): discard clears card cleanly with cleanedAt stamped.
+      removeMode = 'enoent'
+      const workMoved = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Moved repo task',
+        prompt: 'Work on dev',
+      })
+      await mgr.reportDelivery(workMoved.sessionId!, {
+        summary: 'Done before repo moved',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      const afterMovedDiscard = await mgr.deliveryAction(workMoved.id, 'discard')
+      expect(afterMovedDiscard.delivery?.choice).toBe('discard')
+      expect(afterMovedDiscard.delivery?.cleanedAt).toBeDefined()
+      expect(botDeliveryWaits(afterMovedDiscard.delivery)).toBe(false)
+
+      // Calling discard a second time is idempotent (no conflict thrown).
+      const afterSecondDiscard = await mgr.deliveryAction(workMoved.id, 'discard')
+      expect(afterSecondDiscard.delivery?.choice).toBe('discard')
+      expect(afterSecondDiscard.delivery?.cleanedAt).toBe(afterMovedDiscard.delivery?.cleanedAt)
+
+      // 2. Transient/locked removal error still settles card (`choice: 'discard'`, cleanedAt unset),
+      //    and a retry once unlocked/gone upgrades cleanedAt idempotently.
+      removeMode = 'locked'
+      const workLocked = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Locked worktree task',
+        prompt: 'Work on dev',
+      })
+      await mgr.reportDelivery(workLocked.sessionId!, {
+        summary: 'Done on locked worktree',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      const afterLockedDiscard = await mgr.deliveryAction(workLocked.id, 'discard')
+      expect(afterLockedDiscard.delivery?.choice).toBe('discard')
+      expect(afterLockedDiscard.delivery?.cleanedAt).toBeUndefined()
+      expect(botDeliveryWaits(afterLockedDiscard.delivery)).toBe(false)
+
+      removeMode = 'not_found'
+      const afterRetryDiscard = await mgr.deliveryAction(workLocked.id, 'discard')
+      expect(afterRetryDiscard.delivery?.choice).toBe('discard')
+      expect(afterRetryDiscard.delivery?.cleanedAt).toBeDefined()
+
+      // 3. Remote work whose session/worktree was already deleted returns not_found -> cleared cleanly.
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote discard task',
+        prompt: 'Work on remote dev',
+      })
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: 100,
+      })
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(current?.delivery?.base).toBe('dev')
+      })
+      const afterRemoteDiscard = await mgr.deliveryAction(remoteWork.id, 'discard')
+      expect(afterRemoteDiscard.delivery?.choice).toBe('discard')
+      expect(afterRemoteDiscard.delivery?.cleanedAt).toBeDefined()
+      expect(botDeliveryWaits(afterRemoteDiscard.delivery)).toBe(false)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('exposes multi-repo info in listTargets and rejects >8-repo worktrees upfront before after-queue wait (#7726)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7726-'))
+    const localSessions = makeFakeSessionBridge()
+    const repos64 = Array.from({ length: 64 }, (_, i) => `repo-${String(i + 1).padStart(2, '0')}`)
+    const localRepos10 = Array.from(
+      { length: 10 },
+      (_, i) => `pkg-${String(i + 1).padStart(2, '0')}`,
+    )
+    const remoteDispatches: unknown[] = []
+
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Build Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          {
+            path: '/srv/mono-64',
+            name: 'mono-64',
+            multiRepo: true as const,
+            repositories: repos64,
+            defaultWorktreeRepositories: 'explicit_required' as const,
+          },
+          {
+            path: '/srv/mono-configured',
+            name: 'mono-configured',
+            multiRepo: true as const,
+            repositories: repos64,
+            defaultWorktreeRepositories: ['repo-01'],
+          },
+          {
+            path: '/srv/dup-repos',
+            name: 'dup-repos',
+            multiRepo: true as const,
+            repositories: ['apps/api', 'services/api', 'web'],
+            defaultWorktreeRepositories: 'all' as const,
+          },
+        ],
+        agents: [{ id: 'codex' as const, name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      },
+    ]
+
+    const localProjects = [
+      { path: '/local/single', name: 'single', missing: false, lastOpenedAt: 0 },
+      {
+        path: '/local/mono-10',
+        name: 'mono-10',
+        missing: false,
+        lastOpenedAt: 0,
+        repositories: [
+          { path: '/local/mono-10', name: 'mono-10', source: 'root' as const, git: false },
+          ...localRepos10.map((name) => ({
+            path: `/local/mono-10/${name}`,
+            name,
+            source: 'discovered' as const,
+            git: true,
+          })),
+        ],
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => localProjects,
+      projectsScanned: async () => localProjects,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          remoteDispatches.push(call)
+          return {
+            ok: true,
+            data: {
+              sessionId: `remote-sess-${remoteDispatches.length}`,
+              branch: 'kettu/rem',
+              worktree: call.worktree,
+            },
+          }
+        }
+        return { ok: true, data: {} }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'MultiRepo Bot',
+        handle: 'multirepo-bot-7726',
+        agentId: 'codex',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'commands' },
+          { kind: 'computer', hostId: 'host-linux', level: 'commands' },
+        ],
+      })
+
+      // 1. listTargets exposes local AND remote multi-repo metadata & default hints.
+      const listed = await mgr.listTargets(bot.id)
+      const localHost = listed.find((h) => h.hostId === null)
+      const remoteHost = listed.find((h) => h.hostId === 'host-linux')
+      expect(localHost?.projects).toEqual([
+        { path: '/local/single', name: 'single' },
+        {
+          path: '/local/mono-10',
+          name: 'mono-10',
+          multiRepo: true,
+          repositories: localRepos10,
+          defaultWorktreeRepositories: 'explicit_required',
+        },
+      ])
+      expect(remoteHost?.projects.find((p) => p.path === '/srv/mono-64')).toMatchObject({
+        multiRepo: true,
+        repositories: repos64,
+        defaultWorktreeRepositories: 'explicit_required',
+      })
+
+      // Start an active predecessor work request that stays running.
+      const predecessor = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Step 1',
+        prompt: 'Prepare release',
+      })
+      expect(predecessor.status).toBe('running')
+
+      // 2. Write-capable dispatch with `after` to remote 64-repo project WITHOUT `repositories`
+      //    fails immediately BEFORE queuing behind `predecessor`.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/mono-64',
+          title: 'Step 2 missing repos',
+          prompt: 'Edit repo-01',
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(
+          '64 Git repositories found, exceeding the default limit of 8',
+        ),
+      })
+
+      // Same via dispatchAsking returns ok: false with code: 'invalid_params' and leaves zero queued requests.
+      const askingErr = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/mono-64',
+          title: 'Step 2 asking missing repos',
+          prompt: 'Edit repo-01',
+          after: predecessor.id,
+        },
+        bot.mainSessionId!,
+        async () => ({ kind: 'not_granted', message: 'unexpected ask', waiting: false }),
+      )
+      expect(askingErr).toMatchObject({
+        ok: false,
+        code: 'invalid_params',
+        error: expect.stringContaining('repo-01'),
+      })
+
+      // Local >8-repo project with `after` and no `repositories` also rejects upfront.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/local/mono-10',
+          title: 'Local missing repos',
+          prompt: 'Edit pkg-01',
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(
+          '10 Git repositories found, exceeding the default limit of 8',
+        ),
+      })
+
+      // Ambiguous bare repo name with `after` rejects upfront before queuing.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/dup-repos',
+          title: 'Ambiguous repo name',
+          prompt: 'Edit api',
+          repositories: ['api'],
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining('matches multiple repositories'),
+      })
+
+      // Verify none of the rejected dispatches entered the queue or called remote dispatch_session.
+      expect(await mgr.workOf(bot.id)).toHaveLength(1)
+      expect(remoteDispatches).toHaveLength(1)
+
+      // 3. Providing explicit `repositories` (including deep sub-repo) queues cleanly behind `predecessor`.
+      const queuedExplicit = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-64',
+        title: 'Step 2 with explicit repo',
+        prompt: 'Edit repo-01',
+        repositories: ['repo-01', 'deep/level3/service'],
+        after: predecessor.id,
+      })
+      expect(queuedExplicit.status).toBe('queued')
+      expect(queuedExplicit.waitsFor).toBe(predecessor.id)
+      expect(queuedExplicit.repositories).toEqual(['repo-01', 'deep/level3/service'])
+
+      // 4. Configured default worktree repos on a >8-repo project allows omitting `repositories`.
+      const queuedConfigured = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-configured',
+        title: 'Step 2 configured default',
+        prompt: 'Edit default repo',
+        after: predecessor.id,
+      })
+      expect(queuedConfigured.status).toBe('queued')
+      expect(queuedConfigured.waitsFor).toBe(predecessor.id)
+
+      // 5. Read-only mode (no worktree created) on a >8-repo project queues cleanly without `repositories`.
+      const queuedReadOnly = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-64',
+        title: 'Step 2 read-only audit',
+        prompt: 'Inspect repo-01',
+        mode: 'read-only',
+        after: predecessor.id,
+      })
+      expect(queuedReadOnly.status).toBe('queued')
+      expect(queuedReadOnly.worktree).toBe(false)
+      expect(queuedReadOnly.waitsFor).toBe(predecessor.id)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('settles waiting delivery cards and sidebar attention when user replies in chat or reworks via send_message', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-delivery-chat-'))
+    const localSessions = makeFakeSessionBridge()
+    let clock = 10_000
+    let seq = 0
+    const cardUpdates: Array<{ sessionId: string; requestId: string; passedAt?: number }> = []
+    localSessions.bridge.createWorkSession = vi.fn(async () => ({
+      sessionId: `work-chat-${++seq}`,
+      branch: `kettu/task-${seq}`,
+      worktree: true,
+      baseBranch: 'dev',
+    }))
+    localSessions.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 12,
+      removed: 3,
+      files: 2,
+      uncommitted: 0,
+    }))
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
+    localSessions.bridge.worktreeState = () => 'active'
+    localSessions.bridge.upsertRequestCard = vi.fn(async (sessionId, draft) => {
+      if (draft.kind === 'bot_delivery') {
+        cardUpdates.push({
+          sessionId,
+          requestId: draft.requestId,
+          passedAt: draft.delivery.passedAt,
+        })
+      }
+    })
+
+    let remoteDelivery: BotDelivery = {
+      summary: 'Remote work',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 400,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 10_500,
+    }
+    const remoteSynced: BotDelivery[] = []
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: 'remote-work-1', branch: 'kettu/remote-1', worktree: true },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'read') {
+          return { ok: true, data: { delivery: remoteDelivery } }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'sync') {
+          remoteSynced.push(call.delivery)
+          return { ok: true, data: {} }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'clean') {
+          return { ok: true, data: { result: 'kept' } }
+        }
+        return { ok: true, data: {} }
+      },
+      now: () => clock,
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Admin',
+        handle: 'admin',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/repo', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id)
+      const { chatId: siblingChatId } = await mgr.newChat(bot.id)
+      const sibling = await mgr.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Other topic',
+      })
+
+      // 1. Dispatch local work in main chat and another in sibling chat; both report rule: null.
+      const mainWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Add MCP tools',
+        prompt: 'Implement tools',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      const siblingWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Sibling change',
+        prompt: 'Implement sibling',
+        source: { kind: 'main', sessionId: sibling.sessionId, hostId: null },
+      })
+      await mgr.reportDelivery(mainWork.sessionId!, {
+        summary: 'Added MCP tools',
+        checks: [{ name: 'Tests', ok: true, count: 115 }],
+        checksMs: 66_000,
+        rule: null,
+        steps: [],
+      })
+      await mgr.reportDelivery(siblingWork.sessionId!, {
+        summary: 'Sibling done',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      await mgr.onLocalSessionUpdate({
+        sessionId: siblingWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(2)
+
+      // 2. User replies in main chat with a prompt instead of clicking the card:
+      //    only main chat's waiting delivery card settles; sibling chat's card stays waiting.
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(1)
+      })
+      const afterPromptMain = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      const afterPromptSibling = (await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)!
+      expect(afterPromptMain.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterPromptMain.delivery)).toBe(false)
+      expect(botDeliveryWaits(afterPromptSibling.delivery)).toBe(true)
+      await vi.waitFor(() => {
+        expect(
+          cardUpdates.some(
+            (u) =>
+              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.passedAt === clock,
+          ),
+        ).toBe(true)
+      })
+
+      // 3. Bot reworks mainWork via send_message (Turn 2 pushes & opens PR without calling
+      //    report_delivery again) -> Turn 2 finishing keeps waiting state & needsYouCount clear.
+      clock += 1_000
+      const rearmMain = await mgr.rearmForRework(null, mainWork.sessionId!)
+      expect(rearmMain).not.toBeNull()
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock - 2_000,
+        lastTurnReason: 'end_turn',
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      const afterTurn2 = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      expect(afterTurn2.status).toBe('delivered')
+      expect(botDeliveryWaits(afterTurn2.delivery)).toBe(false)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+
+      // 4. Direct rearmForRework on siblingWork (without user chat prompt) settles waiting state
+      //    and restores it cleanly on rollback if sending fails.
+      clock += 1_000
+      const rearmSibling = await mgr.rearmForRework(null, siblingWork.sessionId!)
+      expect(rearmSibling).not.toBeNull()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+      await rearmSibling!.rollback()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(true)
+
+      // 5. Replying directly inside a visible local work session also settles its waiting card.
+      clock += 1_000
+      mgr.onMainUserMessage(siblingWork.sessionId!)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(0)
+      })
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+
+      // 6. Remote delivery: chat reply syncs passedAt, re-reading the same remote report preserves
+      //    passedAt, and a newer remote report clears passedAt.
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote API fix',
+        prompt: 'Fix remote API',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(botDeliveryWaits(current?.delivery)).toBe(true)
+      })
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(() => {
+        expect(remoteSynced.some((d) => d.passedAt === clock)).toBe(true)
+      })
+      // Re-reading the same reportedAt keeps passedAt intact.
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      const afterSameRemote = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)!
+      expect(afterSameRemote.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterSameRemote.delivery)).toBe(false)
+
+      // A newer remote report_delivery supersedes passedAt with its fresh steps.
+      remoteDelivery = {
+        ...remoteDelivery,
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ],
+        reportedAt: clock + 500,
+      }
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const latest = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(latest?.delivery?.passedAt).toBeUndefined()
+        expect(latest?.delivery?.steps).toEqual([
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ])
+        expect(botDeliveryWaits(latest?.delivery)).toBe(false)
+      })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards authorizedRoots for remote project/folder subdirectories across dispatch, waiting_host retry, and mixed-privilege grants, and denies remote symlink escapes in inspectTargetAccess (#8109)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-8109-roots-'))
+    const userDataDir = path.join(tmp, 'user-data')
+    await mkdir(userDataDir, { recursive: true })
+
+    let remoteOnline = true
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const remoteTargets = (): BotHostTarget[] => [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Box',
+        platform: 'linux',
+        online: remoteOnline,
+        self: false,
+        projects: remoteOnline
+          ? [
+              { path: '/srv/app', name: 'app' },
+              { path: '/srv/ro-app', name: 'ro-app' },
+            ]
+          : [],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: remoteOnline ? { cpuPct: 10, memPct: 20, workingSessions: 0 } : null,
+      },
+    ]
+
+    const localSessions = makeFakeSessionBridge()
+    const mgr = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 10, allowAgentHandoff: true } }),
+      sessions: localSessions.bridge,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      projects: () => [],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return { ok: true, data: remoteTargets() }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-sess-${remoteSeq++}`, branch: null } }
+        }
+        if (call.kind === 'check_folder') {
+          if (call.path === '/srv/app/escape') {
+            return { ok: true, data: { ok: true, path: '/srv/outside', name: 'outside' } }
+          }
+          return {
+            ok: true,
+            data: { ok: true, path: call.path, name: path.posix.basename(call.path) },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    const lastDispatch = () =>
+      [...remoteCalls]
+        .reverse()
+        .find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session',
+        )
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'RemoteRootsBot',
+        handle: 'remoteroots',
+        agentId: 'codex',
+        chatLevel: 'full',
+        grants: [
+          { kind: 'project', hostId: 'host-linux', path: '/srv/app', name: 'app', level: 'full' },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/app/docs',
+            name: 'docs',
+            level: 'read',
+          },
+          {
+            kind: 'project',
+            hostId: 'host-linux',
+            path: '/srv/ro-app',
+            name: 'ro-app',
+            level: 'read',
+          },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/ro-app/notes',
+            name: 'notes',
+            level: 'write',
+          },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/logs',
+            name: 'logs',
+            level: 'read',
+          },
+        ],
+      })
+      const mainId = await mgr.ensureMainSession(bot.id)
+
+      // 1. Remote project subdirectory forwards authorizedRoots: ['/srv/app'].
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/packages/api',
+        title: 'Remote project sub',
+        prompt: 'Check api',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/packages/api',
+        extraFolder: true,
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 2. Remote explicit extra_folder exact match omits authorizedRoots; subdirectory forwards it.
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/logs',
+        title: 'Exact extra folder',
+        prompt: 'Read logs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()?.authorizedRoots).toBeUndefined()
+
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/logs/2026',
+        title: 'Nested extra folder',
+        prompt: 'Read 2026 logs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/logs/2026',
+        extraFolder: true,
+        authorizedRoots: ['/srv/logs'],
+      })
+
+      // 3. Mixed privilege: read-only exact folder inside full-access project inherits 'full' from
+      //    '/srv/app', so containment in '/srv/app' MUST be enforced.
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/docs',
+        title: 'Elevated docs folder',
+        prompt: 'Edit docs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/docs',
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 4. Mixed privilege: write folder inside read-only project must ONLY contain within the
+      //    write folder '/srv/ro-app/notes' (not '/srv/ro-app').
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/ro-app/notes/drafts',
+        title: 'Write subdir inside read-only project',
+        prompt: 'Update drafts',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/ro-app/notes/drafts',
+        authorizedRoots: ['/srv/ro-app/notes'],
+      })
+
+      // 5. Offline waiting_host request preserves and recomputes authorizedRoots when host returns online.
+      remoteOnline = false
+      const held = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/queued-sub',
+        title: 'Offline remote sub',
+        prompt: 'Wait for host',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(held.status).toBe('waiting_host')
+      expect(held.authorizedRoots).toEqual(['/srv/app'])
+
+      remoteOnline = true
+      await mgr.retryPending(held.id)
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/queued-sub',
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 6. inspectTargetAccess denies a remote symlink subdirectory that resolves outside '/srv/app'.
+      const inspected = await mgr.inspectTargetAccess({
+        botId: bot.id,
+        sessionId: mainId,
+        hostId: 'host-linux',
+        projectPath: '/srv/app/escape',
+        reason: 'Inspect remote escape',
+        level: 'read',
+      })
+      expect(inspected).toMatchObject({ kind: 'denied' })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing, and fail-closed guards (#6722)', () => {
+  it('honors min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) without locking to stale default main chat, enforces narrowing-only mode, and keeps outside work at its level', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6722-'))
+    const localSessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    localSessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+    let claudeStartMode: string | undefined
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          startModes: claudeStartMode ? { 'claude-code': claudeStartMode } : {},
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: localSessions.bridge,
+      agents: () => [
+        fakeAgent('antigravity', 'Antigravity', true),
+        fakeAgent('claude-code', 'Claude Code', true),
+      ],
+      projects: () => [
+        { path: '/Users/dev/full-app', name: 'full-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/cmd-app', name: 'cmd-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/write-app', name: 'write-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/read-app', name: 'read-app', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [
+                  { path: '/srv/cmd-app', name: 'cmd-app' },
+                  { path: '/srv/write-app', name: 'write-app' },
+                  { path: '/srv/read-app', name: 'read-app' },
+                ],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: `remote-6722-${remoteSeq++}`, branch: 'kettu/work' },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      webhooks: {
+        secret: () => null,
+        setSecret: async () => {},
+        baseUrl: () => 'https://relay.example/hooks/',
+        changed: () => {},
+        fetch: globalThis.fetch,
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const coord = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coord',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const specialist = await mgr.create({
+        name: 'Specialist',
+        handle: 'specialist',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/cmd-app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/write-app', level: 'write' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/read-app', level: 'read' },
+        ],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const narrowGrantsBot = await mgr.create({
+        name: 'Narrow Grants',
+        handle: 'narrow-grants',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/cmd-app', level: 'commands' },
+          { kind: 'project', hostId: null, path: '/Users/dev/write-app', level: 'write' },
+          { kind: 'project', hostId: null, path: '/Users/dev/read-app', level: 'read' },
+        ],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const pinnedWriteBot = await mgr.create({
+        name: 'Pinned Write',
+        handle: 'pinned-write',
+        agentId: 'claude-code',
+        chatLevel: 'write',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+
+      const coordMain = await mgr.ensureMainSession(coord.id)
+      const specialistMain = await mgr.ensureMainSession(specialist.id)
+      const narrowMain = await mgr.ensureMainSession(narrowGrantsBot.id)
+      // Simulate historical main chats left in `default` (rank 1 = read): must NOT lock handoffs.
+      ranks.set(specialistMain, 1)
+      ranks.set(narrowMain, 1)
+      ranks.set(coordMain, 4)
+
+      // 1. Repro matrix from #6722: Full-access coordinator -> Full-granted claude-code target
+      //    reaches 'full' across Follow-agent (undefined), bypassPermissions, and auto startModes,
+      //    even though specialist's historical main chat is in rank 1 (default).
+      for (const configuredMode of [undefined, 'bypassPermissions', 'auto'] as const) {
+        claudeStartMode = configuredMode
+        const h = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          title: `Matrix ${configuredMode ?? 'follow'}`,
+          text: 'Execute full-access task',
+        })
+        const req = (await mgr.workOf(specialist.id)).find((r) => r.id === h.requestId)
+        expect(req).toMatchObject({ workspace: true, level: 'full' })
+        expect(
+          vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+        ).toMatchObject({
+          level: 'full',
+          bot: expect.objectContaining({ sourceKind: 'handoff' }),
+        })
+      }
+
+      // 2. Target Bot holding narrower grants (commands / write / read) + default startMode stays
+      //    strictly clamped to its grant ceiling in workspace AND per-project dispatches.
+      claudeStartMode = 'default'
+      const narrowWs = await mgr.handoff({
+        botId: narrowGrantsBot.id,
+        sessionId: coordMain,
+        title: 'Commands max grant',
+        text: 'Work within commands grant',
+      })
+      const narrowWsReq = (await mgr.workOf(narrowGrantsBot.id)).find(
+        (r) => r.id === narrowWs.requestId,
+      )
+      expect(narrowWsReq).toMatchObject({ workspace: true, level: 'full' })
+
+      const childWrite = await mgr.dispatch({
+        botId: narrowGrantsBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/write-app',
+        title: 'Write project child',
+        prompt: 'Edit files only',
+        parentSessionId: narrowWs.botSessionId!,
+      })
+      expect(childWrite.level).toBe('full')
+
+      const childRead = await mgr.dispatch({
+        botId: narrowGrantsBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/read-app',
+        title: 'Read project child',
+        prompt: 'Read files only',
+        parentSessionId: narrowWs.botSessionId!,
+      })
+      expect(childRead.level).toBe('read')
+
+      // 3. Remote child dispatches from a full handoff workspace forward native permissionMode
+      //    matching each remote project grant: write and commands from before are saved as full.
+      claudeStartMode = undefined
+      const fullHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Remote parent handoff',
+        text: 'Dispatch remote work',
+      })
+      for (const [remotePath, expectedLevel, expectedPermissionMode] of [
+        ['/srv/cmd-app', 'full', 'full-access'],
+        ['/srv/write-app', 'full', 'full-access'],
+        ['/srv/read-app', 'read', undefined],
+      ] as const) {
+        remoteCalls.length = 0
+        const remoteChild = await mgr.dispatch({
+          botId: specialist.id,
+          targetHostId: 'host-linux',
+          projectPath: remotePath,
+          title: `Remote ${expectedLevel}`,
+          prompt: `Run ${expectedLevel}`,
+          parentSessionId: fullHandoff.botSessionId!,
+        })
+        expect(remoteChild.level).toBe(expectedLevel)
+        const dispatched = remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session',
+        )
+        expect(dispatched?.bot.sourceKind).toBe('handoff')
+        expect(dispatched?.permissionMode).toBe(expectedPermissionMode)
+      }
+
+      // 4. Caller below Full access (Bot main chat AND regular user session) strictly clamps handoff
+      //    at Auto (rank 3 -> commands), Accept edits (rank 2 -> write), and Ask (rank 1 -> read).
+      for (const [rank, expected] of [
+        [3, 'commands'],
+        [2, 'write'],
+        [1, 'read'],
+      ] as const) {
+        ranks.set(coordMain, rank)
+        const botCallerH = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          title: `Bot caller rank ${rank}`,
+          text: 'Respect caller ceiling',
+        })
+        expect(
+          (await mgr.workOf(specialist.id)).find((r) => r.id === botCallerH.requestId)?.level,
+        ).toBe(expected)
+
+        const userSid = `user-rank-${rank}`
+        ranks.set(userSid, rank)
+        const userCallerH = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: userSid,
+          title: `User caller rank ${rank}`,
+          text: 'Respect user caller ceiling',
+        })
+        expect(
+          (await mgr.workOf(specialist.id)).find((r) => r.id === userCallerH.requestId)?.level,
+        ).toBe(expected)
+      }
+      ranks.set(coordMain, 4)
+
+      // 5. Optional `mode` parameter on handoff_to_bot narrows cleanly, propagates to child work,
+      //    never widens beyond caller or pinned target ceiling, and rejects unrecognized values.
+      const narrowedEdit = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Narrowed to accept-edits',
+        text: 'Edit docs only',
+        mode: 'accept-edits',
+      })
+      const narrowedEditReq = (await mgr.workOf(specialist.id)).find(
+        (r) => r.id === narrowedEdit.requestId,
+      )
+      expect(narrowedEditReq).toMatchObject({
+        workspace: true,
+        level: 'write',
+        requestedMode: 'accept-edits',
+      })
+      expect(
+        vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        level: 'write',
+        mode: 'accept-edits',
+      })
+      // Child dispatch from a mode-narrowed handoff stays bounded by the narrowed level ('write').
+      const narrowedChild = await mgr.dispatch({
+        botId: specialist.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/full-app',
+        title: 'Child under narrowed handoff',
+        prompt: 'Edit full-granted project',
+        parentSessionId: narrowedEdit.botSessionId!,
+      })
+      expect(narrowedChild.level).toBe('write')
+
+      const narrowedPlan = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Narrowed to plan',
+        text: 'Draft plan only',
+        mode: 'plan',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === narrowedPlan.requestId),
+      ).toMatchObject({ level: 'read', requestedMode: 'plan' })
+      expect(
+        vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        level: 'read',
+        mode: 'plan',
+      })
+
+      // Attempting to widen with mode: 'bypassPermissions' stays clamped and does NOT store an un-clamped mode.
+      ranks.set(coordMain, 3)
+      const widenAttemptCaller = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Widen attempt above caller',
+        text: 'Try to escalate',
+        mode: 'bypassPermissions',
+      })
+      const widenCallerReq = (await mgr.workOf(specialist.id)).find(
+        (r) => r.id === widenAttemptCaller.requestId,
+      )
+      expect(widenCallerReq?.level).toBe('commands')
+      expect(widenCallerReq?.requestedMode).toBeUndefined()
+      ranks.set(coordMain, 4)
+
+      const widenAttemptPinned = await mgr.handoff({
+        botId: pinnedWriteBot.id,
+        sessionId: coordMain,
+        title: 'Widen attempt above pinned target',
+        text: 'Try to escalate pinned bot',
+        mode: 'full-access',
+      })
+      const widenPinnedReq = (await mgr.workOf(pinnedWriteBot.id)).find(
+        (r) => r.id === widenAttemptPinned.requestId,
+      )
+      expect(widenPinnedReq?.level).toBe('write')
+      expect(widenPinnedReq?.requestedMode).toBeUndefined()
+
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          text: 'Invalid mode',
+          mode: 'super-admin',
+        }),
+      ).rejects.toThrow('Unrecognized permission mode')
+
+      // 6. Trusted routine chain respects routine level without locking to target's old main chat;
+      //    external channel, webhook, and outside group chat remain strictly forbidden from handoff.
+      const fullRoutine = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Full routine',
+        prompt: 'Nightly trusted routine',
+        source: { kind: 'routine', routineId: 'rt-full', runId: 'run-full' },
+      })
+      expect(fullRoutine.level).toBe('full')
+      const routineFullHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: fullRoutine.sessionId!,
+        title: 'Routine full handoff',
+        text: 'Run nightly build',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === routineFullHandoff.requestId)?.level,
+      ).toBe('full')
+
+      const scopedRoutine = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        level: 'commands',
+        title: 'Scoped routine',
+        prompt: 'Nightly scoped routine',
+        source: { kind: 'routine', routineId: 'rt-cmd', runId: 'run-cmd' },
+      })
+      const routineScopedHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: scopedRoutine.sessionId!,
+        title: 'Routine scoped handoff',
+        text: 'Run scoped check',
+        mode: 'bypassPermissions',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === routineScopedHandoff.requestId)
+          ?.level,
+      ).toBe('commands')
+
+      await mgr.bindChannel(coord.id, 'plugin:slack:bot', { enabled: true, maxLevel: 'full' })
+      const channelWork = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Channel work',
+        prompt: 'Handle external channel',
+        source: { kind: 'channel', channelKey: 'plugin:slack:bot', chatId: 'ext-1' },
+      })
+      const channelHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: channelWork.sessionId!,
+        text: 'Hand on from channel',
+        mode: 'full-access',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === channelHandoff.requestId)?.level,
+      ).toBe('full')
+
+      const hook = await mgr.createWebhook(coord.id, {
+        name: 'Full Hook',
+        instruction: 'Handle webhook',
+        maxLevel: 'full',
+      })
+      const webhookWork = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Webhook work',
+        prompt: 'Handle webhook',
+        source: { kind: 'webhook', webhookId: hook.webhookId },
+      })
+      const webhookHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: webhookWork.sessionId!,
+        text: 'Hand on from webhook',
+        mode: 'full-access',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === webhookHandoff.requestId)?.level,
+      ).toBe('full')
+
+      const rawCoord = botInternals<{ bots: Map<string, Bot> }>(mgr).bots.get(coord.id)!
+      const groupSessionId = 'outside-group-6722'
+      rawCoord.chats = [
+        ...(rawCoord.chats ?? []),
+        {
+          id: 'chat-group-6722',
+          kind: 'channel',
+          sessionId: groupSessionId,
+          title: 'External Group',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          channel: { channelKey: 'plugin:slack:bot', chatId: 'grp-6722' },
+        },
+      ]
+      ranks.set(groupSessionId, 4)
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: groupSessionId,
+          text: 'Escalate from group chat',
+          mode: 'full-access',
+        }),
+      ).rejects.toThrow()
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

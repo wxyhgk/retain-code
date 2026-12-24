@@ -5,8 +5,13 @@ import {
   classifyCollapsedFolderSession,
   classifyCollapsedFolderTask,
   collectCollapsedFolderStatus,
+  collectSidebarCollapsibleScope,
   collectVisibleSidebarOrder,
+  hasAnyCollapsedSidebarGroup,
+  hasAnyOpenSidebarGroup,
   resolveParentRowExpansion,
+  setSidebarGroupsCollapsed,
+  toggleSidebarGroupCollapse,
   type CollapsedSessionNode,
   type CollapsedSidebarRow,
   type VisibleOrderHostEntry,
@@ -344,12 +349,36 @@ describe('collectCollapsedFolderStatus', () => {
       },
     })
   })
+
+  it('deduplicates duplicate session nodes by summary id when combining pinned and project trees', () => {
+    const runningPinned = makeNode({
+      id: 'global-pin-running',
+      status: 'running',
+      phase: 'writing',
+      pinnedAt: 100,
+    })
+    const unreadOther = makeNode({
+      id: 'other-unread',
+      status: 'ready',
+      attention: 'unread',
+    })
+
+    const status = collectCollapsedFolderStatus([runningPinned, runningPinned, unreadOther])
+    expect(status).toMatchObject({
+      kind: 'running',
+      hasWaiting: false,
+      hasRunning: true,
+      counts: {
+        running: 1,
+        unread: 1,
+      },
+    })
+  })
 })
 
 describe('collectVisibleSidebarOrder (visibleOrder)', () => {
   function runOrder(params: {
     view: VisibleOrderView
-    needsYou?: readonly CollapsedSidebarRow[]
     pinnedFolders?: readonly VisibleOrderPinnedFolder<Project>[]
     pinnedRows?: readonly CollapsedSidebarRow[]
     pinnedRowsByHost?: Readonly<Record<string, readonly CollapsedSidebarRow[]>>
@@ -361,7 +390,6 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     return collectVisibleSidebarOrder<Project, CollapsedSessionNode, CollapsedSidebarRow>(
       params.view,
       {
-        needsYouRows: () => params.needsYou ?? [],
         pinnedFolders: () => params.pinnedFolders ?? [],
         pinnedRows: (hostId) =>
           hostId === undefined
@@ -531,36 +559,23 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
       }),
     ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
 
-    // With globalPins enabled in multi-host view, pins collect into the top-level Pinned group
-    // above host sections: folding a host keeps its pins visible, while folding Pinned hides them.
+    // The Flat arrangement has no host headings: every host's pins sit together above the
+    // projects, and a fold a host heading kept from By computer hides nothing.
     expect(
       runOrder({
         ...sources,
         view: {
           main: { kind: 'launch' },
           hosts: [null, REMOTE_HOST_ID],
-          globalPins: true,
+          flat: true,
           collapsedProjects: { [hostGroupKey(REMOTE_HOST_ID)]: true },
           expandedParents: {},
         },
       }),
-    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
-
-    expect(
-      runOrder({
-        ...sources,
-        view: {
-          main: { kind: 'launch' },
-          hosts: [null, REMOTE_HOST_ID],
-          globalPins: true,
-          collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true },
-          expandedParents: {},
-        },
-      }),
-    ).toEqual(['local-run', 'remote-run'])
+    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run', 'remote-run'])
   })
 
-  it('flattens expanded sub-sessions and workflow tasks in open projects and deduplicates Needs you', () => {
+  it('flattens expanded sub-sessions and workflow tasks in open projects', () => {
     const project = makeProject({ path: '/work/a' })
     const parentNode = makeNode(
       { id: 'parent', status: 'ready' },
@@ -590,7 +605,6 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
         collapsedProjects: {},
         expandedParents: { parent: true, 'task-1': true },
       },
-      needsYou: [sessionRow(parentNode)],
       hostEntries: { '': [{ kind: 'project', key: '/work/a', project }] },
       byProject: { '/work/a': [sessionRow(parentNode), taskRow(task, originNode)] },
     })
@@ -671,5 +685,173 @@ describe('resolveParentRowExpansion', () => {
         swarmActive: true,
       }),
     ).toEqual({ expanded: false, shouldLatch: false })
+  })
+})
+
+describe('toggleSidebarGroupCollapse', () => {
+  it('clears allRowsShown[key] when folding a project so reopening returns to 5 rows', () => {
+    const patch = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: { '/work/other': true },
+        allRowsShown: { '/work/alpha': true, '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+
+    expect(patch).toEqual({
+      collapsedProjects: { '/work/other': true, '/work/alpha': true },
+      allRowsShown: { '/work/beta': true },
+    })
+  })
+
+  it('omits allRowsShown when folding a group without expanded rows or when reopening', () => {
+    const foldWithoutExpanded = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: {},
+        allRowsShown: { '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+    expect(foldWithoutExpanded).toEqual({
+      collapsedProjects: { '/work/alpha': true },
+    })
+    expect('allRowsShown' in foldWithoutExpanded).toBe(false)
+
+    const reopen = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: { '/work/alpha': true },
+        allRowsShown: { '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+    expect(reopen).toEqual({ collapsedProjects: {} })
+    expect('allRowsShown' in reopen).toBe(false)
+  })
+})
+
+describe('sidebar collapse/expand all groups helpers', () => {
+  it('collects projects, custom groups, Pinned, and No project while separating nested folders', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const noProj = noProjectGroupKey(null)
+    const scope = collectSidebarCollapsibleScope({
+      projectKeys: ['/work/pinned', '/work/grouped', '/work/ungrouped'],
+      customGroupKeys: [groupKey],
+      nestedProjectKeys: new Set(['/work/pinned', '/work/grouped']),
+      pinnedGroupKey: SIDEBAR_PINNED_GROUP,
+      noProjectGroupKey: noProj,
+      noProjectNestedInPinned: false,
+    })
+
+    expect(scope.allKeys).toEqual([
+      SIDEBAR_PINNED_GROUP,
+      groupKey,
+      noProj,
+      '/work/pinned',
+      '/work/grouped',
+      '/work/ungrouped',
+    ])
+    expect(scope.topLevelKeys).toEqual([SIDEBAR_PINNED_GROUP, groupKey, noProj, '/work/ungrouped'])
+  })
+
+  it('tracks open/collapsed state accurately across collapsed containers and mixed states', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const scope = collectSidebarCollapsibleScope({
+      projectKeys: ['/work/grouped', '/work/ungrouped'],
+      customGroupKeys: [groupKey],
+      nestedProjectKeys: new Set(['/work/grouped']),
+      pinnedGroupKey: SIDEBAR_PINNED_GROUP,
+      noProjectGroupKey: null,
+    })
+
+    // All top-level containers collapsed even though a nested project key is not explicitly marked.
+    const allTopCollapsed: Record<string, true> = {
+      [SIDEBAR_PINNED_GROUP]: true,
+      [groupKey]: true,
+      '/work/ungrouped': true,
+    }
+    expect(hasAnyOpenSidebarGroup(allTopCollapsed, scope)).toBe(false)
+    expect(hasAnyCollapsedSidebarGroup(allTopCollapsed, scope)).toBe(true)
+
+    // Mixed state: custom group is open while its child project is collapsed.
+    const mixed: Record<string, true> = {
+      [SIDEBAR_PINNED_GROUP]: true,
+      '/work/grouped': true,
+      '/work/ungrouped': true,
+    }
+    expect(hasAnyOpenSidebarGroup(mixed, scope)).toBe(true)
+    expect(hasAnyCollapsedSidebarGroup(mixed, scope)).toBe(true)
+
+    // Everything expanded.
+    expect(hasAnyOpenSidebarGroup({}, scope)).toBe(true)
+    expect(hasAnyCollapsedSidebarGroup({}, scope)).toBe(false)
+  })
+
+  it('collapses and expands all visible keys in scope while preserving Bots and other hosts', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const noProj = noProjectGroupKey(null)
+    const botsKey = 'bots:local'
+    const remoteProject = onRemoteHost('/remote/app')
+    const keys = [SIDEBAR_PINNED_GROUP, groupKey, noProj, '/work/a', '/work/b']
+
+    const collapsedPatch = setSidebarGroupsCollapsed(
+      {
+        collapsedProjects: { [botsKey]: true },
+        allRowsShown: { '/work/a': true, [remoteProject]: true },
+      },
+      keys,
+      true,
+    )
+    expect(collapsedPatch).toEqual({
+      collapsedProjects: {
+        [botsKey]: true,
+        [SIDEBAR_PINNED_GROUP]: true,
+        [groupKey]: true,
+        [noProj]: true,
+        '/work/a': true,
+        '/work/b': true,
+      },
+      allRowsShown: { [remoteProject]: true },
+    })
+
+    // Collapsing again when already collapsed and allRowsShown cleared is a no-op.
+    expect(
+      setSidebarGroupsCollapsed(
+        {
+          collapsedProjects: collapsedPatch!.collapsedProjects,
+          allRowsShown: collapsedPatch!.allRowsShown!,
+        },
+        keys,
+        true,
+      ),
+    ).toBeNull()
+
+    // Expanding removes only this scope's keys and keeps Bots and remote host state untouched.
+    const expandedPatch = setSidebarGroupsCollapsed(
+      {
+        collapsedProjects: {
+          ...collapsedPatch!.collapsedProjects,
+          [remoteProject]: true,
+        },
+        allRowsShown: {},
+      },
+      keys,
+      false,
+    )
+    expect(expandedPatch).toEqual({
+      collapsedProjects: {
+        [botsKey]: true,
+        [remoteProject]: true,
+      },
+    })
+    expect('allRowsShown' in expandedPatch!).toBe(false)
+
+    // Expanding an already expanded scope is a no-op.
+    expect(
+      setSidebarGroupsCollapsed(
+        { collapsedProjects: expandedPatch!.collapsedProjects, allRowsShown: {} },
+        keys,
+        false,
+      ),
+    ).toBeNull()
   })
 })

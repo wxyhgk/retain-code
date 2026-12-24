@@ -16,29 +16,41 @@ import { agentEntryBefore } from '../artifacts/entries'
 import { ProtocolConversionError } from '../bridge'
 import { carriedContext, type CarriedContext } from '../turns/carried-context'
 import type { AgentConnection, PromptBlock } from '../connection'
-import { HostError, invalidParams, notFound } from '../errors'
+import { HostError, invalidParams, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
 import { roleBlock } from '../roles/format'
 import type { FoundRole } from '../roles/service'
-import { modelOf, newTurnScope } from '../session-updates'
-import type { EarlierAgent, PendingCarry } from '../storage'
-import { forkCarryNoticeId, turnsBefore } from './carry'
+import { newTurnScope } from '../session-updates'
+import type { EarlierAgent, PendingCarry, SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { chosenConfig, joinNeeds, kettuAhead, sessionRole } from './option-values'
-import { canSend } from './records'
-import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { reconcileThoughtLevelForModelSwitch } from '@shared/effort'
+import { forkCarryNoticeId, turnsBefore } from './fork-values'
+import { joinNeeds, kettuAhead, sessionRole } from './session-values'
+import { canSend } from './agent-tasks'
+import { busyError } from './notices'
+import type { SessionManager } from '../sessions'
+import type { RetrySwitchAgentParams } from '@shared/agent-host'
+import type { ModeRank } from '@shared/permission-modes'
+import { providerName, type SwitchTarget, carriedProvider } from './provider-line'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
 
 export class SessionSwitching {
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
 
+  /** Called once no archive, close or delete of the session is under way any more. */
+  private readonly teardownWaiters = new Map<string, (() => void)[]>()
+
+  /** Sessions being archived without their sub-sessions, which stay in the list. */
+  readonly leavingSubSessions = new Set<string>()
+
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
+      | 'agentProviders'
       | 'agents'
       | 'commands'
       | 'diagnostics'
@@ -58,6 +70,7 @@ export class SessionSwitching {
       | 'checkpoints'
       | 'compact'
       | 'config'
+      | 'connection'
       | 'context'
       | 'interSession'
       | 'limits'
@@ -66,13 +79,16 @@ export class SessionSwitching {
       | 'prompts'
       | 'providers'
       | 'queue'
+      | 'refresh'
       | 'release'
       | 'removal'
+      | 'replays'
       | 'reports'
       | 'rewind'
-      | 'sideChat'
+      | 'sideQuestions'
       | 'startOptions'
       | 'suggestions'
+      | 'userActions'
       | 'worktrees'
     >,
   ) {}
@@ -243,57 +259,28 @@ export class SessionSwitching {
                   live.id,
                   effortOpt.id,
                   pendingModel.effort.value,
-                  { remember: pendingModel.effort.remember, fromPendingSwitch: true },
+                  {
+                    remember: pendingModel.effort.remember,
+                    fromPendingSwitch: true,
+                  },
                 )
               }
             }
           } else {
             // Connection detached (e.g. provider switch or process exit): update local config for next attach.
-            const previousConfig = this.restoreBaseThoughtLevel(
-              live.thread.session.config,
-              pendingModel.baseThoughtLevel,
-            )
-            const updatedConfig = previousConfig.map((item): ConfigOption => {
-              if (item.id !== pendingModel.optionId) return item
-              const rest = { ...item, value: pendingModel.value }
-              delete rest.pending
-              return rest
-            })
-            const nextConfig = this.reconcileConfigForModel(
-              live.record.agentId,
-              updatedConfig,
+            this.parts.config.setOptionLocally(
+              live,
+              option,
               pendingModel.value,
+              pendingModel.remember,
               {
-                previousConfig,
-                preferKnown: true,
+                previousConfig: this.restoreBaseThoughtLevel(
+                  live.thread.session.config,
+                  pendingModel.baseThoughtLevel,
+                ),
                 pickedEffort: pendingModel.effort?.value ?? null,
               },
-            ).config
-            const modelBefore = modelOf(previousConfig)
-            const modelAfter = modelOf(nextConfig)
-            const modelChanged =
-              modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
-            if (modelChanged) {
-              live.contextRevision++
-              live.contextOverflowCompactTried = false
-              live.contextOverflowNoticeShown = false
-            }
-            const syncedProvider =
-              option.category === 'model'
-                ? this.parts.providers.syncProviderModelFromConfig(live, nextConfig)
-                : null
-            this.core.update(live, {
-              config: nextConfig,
-              ...(syncedProvider ? { provider: syncedProvider } : {}),
-              ...(modelChanged
-                ? { context: { key: '', breakdown: null, loading: false, error: null } }
-                : {}),
-            })
-            if (live.saved) this.core.persist(live)
-            this.core.touch(live.id)
-            if (pendingModel.remember && this.parts.config.shouldRememberOption(live, option)) {
-              this.deps.options?.chose(live.record.agentId, option, pendingModel.value, nextConfig)
-            }
+            )
           }
         }
       } catch (error) {
@@ -325,6 +312,7 @@ export class SessionSwitching {
         }
       } finally {
         if (live.applyingPendingSwitch === run) live.applyingPendingSwitch = null
+        this.parts.refresh.restartSoon(live)
       }
       if (succeeded && !live.closing && this.core.live.get(live.id) === live && !live.turn) {
         afterApply?.()
@@ -351,14 +339,57 @@ export class SessionSwitching {
 
   enterTeardown(sessionId: string): () => void {
     this.teardownPending.set(sessionId, (this.teardownPending.get(sessionId) ?? 0) + 1)
+    void this.parts.replays.stop([sessionId])
     let released = false
     return () => {
       if (released) return
       released = true
       const next = (this.teardownPending.get(sessionId) ?? 0) - 1
-      if (next <= 0) this.teardownPending.delete(sessionId)
-      else this.teardownPending.set(sessionId, next)
+      if (next > 0) {
+        this.teardownPending.set(sessionId, next)
+        return
+      }
+      this.teardownPending.delete(sessionId)
+      const waiters = this.teardownWaiters.get(sessionId) ?? []
+      this.teardownWaiters.delete(sessionId)
+      for (const wake of waiters) wake()
     }
+  }
+
+  /** The session, or the ancestor whose teardown takes it along, being archived, closed or deleted. */
+  teardownOver(sessionId: string): string | null {
+    const seen = new Set<string>()
+    let id: string | null = sessionId
+    while (id !== null && !seen.has(id)) {
+      if (this.isTeardownPending(id) && !this.staysBehind(id, seen)) return id
+      seen.add(id)
+      id = (this.core.live.get(id)?.record ?? this.core.records.get(id))?.parentId ?? null
+    }
+    return null
+  }
+
+  /** Whether the only teardown of `ancestorId` leaves the sub-session among `path` in the list. */
+  private staysBehind(ancestorId: string, path: ReadonlySet<string>): boolean {
+    return (
+      this.leavingSubSessions.has(ancestorId) &&
+      this.teardownPending.get(ancestorId) === 1 &&
+      this.parts.removal.listedSubSessions(ancestorId).some((child) => path.has(child.id))
+    )
+  }
+
+  /** Refuses a message to a session on its way out, which would be lost with it. */
+  refuseIfClosing(sessionId: string): void {
+    if (this.teardownOver(sessionId) === null) return
+    const status = this.core.live.get(sessionId)?.thread.session.status ?? 'closed'
+    throw new HostError('busy', t('session.closing'), { status, reason: SESSION_CLOSING })
+  }
+
+  teardownEnd(sessionId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const waiters = this.teardownWaiters.get(sessionId)
+      if (waiters) waiters.push(resolve)
+      else this.teardownWaiters.set(sessionId, [resolve])
+    })
   }
 
   isTeardownPending(sessionId: string): boolean {
@@ -462,17 +493,12 @@ export class SessionSwitching {
    * current agent lets its own session go, and the new one starts a session of its own, or resumes
    * the one it had, given the conversation it has not seen.
    */
-  async switchAgent(
-    params: {
-      sessionId: string
-      agentId: AgentId
-      content: UserContent[]
-      options?: Record<string, string | boolean>
-      provider?: SessionProviderView | null
-      role?: string | null
-      summarize?: boolean
-      language?: string
-    },
+  switchAgent(...args: Parameters<SessionManager['switchAgentNow']>): Promise<void> {
+    return this.parts.userActions.during(args[0].sessionId, () => this.switchAgentNow(...args))
+  }
+
+  async switchAgentNow(
+    params: RetrySwitchAgentParams & { sessionId: string; content: UserContent[] },
     portId?: string,
     device?: FromDevice,
   ): Promise<void> {
@@ -487,7 +513,7 @@ export class SessionSwitching {
     this.parts.reports.resumeReports(sessionId)
     this.parts.limits.endRelayChain(sessionId)
     const hydrated = this.parts.prompts.hydrate(params.content)
-    const live = await this.parts.release.revive(sessionId)
+    const live = await this.parts.release.reviveForSend(sessionId)
     if (live.closing || live.removing || this.core.live.get(sessionId) !== live) {
       throw busyError(live.thread.session.status)
     }
@@ -502,10 +528,11 @@ export class SessionSwitching {
       params.role,
     )
     const { status } = live.thread.session
+    const provider = this.providerFor(live.record, params)
     const providerChanged =
-      params.provider !== undefined &&
-      ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
-        (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
+      provider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (provider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (provider?.model ?? null))
     const switching =
       live.record.agentId !== agentId ||
       Boolean(live.record.carry) ||
@@ -519,7 +546,7 @@ export class SessionSwitching {
       live.opening ||
       live.turn ||
       this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId) ||
+      this.teardownOver(sessionId) !== null ||
       this.parts.compact.blockingWaitingCount(live) > 0
     ) {
       throw busyError(status)
@@ -544,7 +571,7 @@ export class SessionSwitching {
           agentId,
           params.options ?? {},
           params.summarize === true,
-          params.provider,
+          provider,
           activeHandoff,
           roleTransition,
         )
@@ -588,7 +615,9 @@ export class SessionSwitching {
     provider?: SessionProviderView | null,
     handoff?: { token: symbol; generation: number },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
+    maxRank?: ModeRank,
   ): Promise<void> {
+    this.parts.botSessions.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
     if (ownsLock) {
@@ -621,12 +650,20 @@ export class SessionSwitching {
       const isProviderHandoff = provider !== undefined
       const isRoleHandoff = roleTransition !== undefined
       const prevConfig = live.thread.session.config
+      const prevRecordConfig = record.config
       const prevConfigValues: Record<string, string | boolean> =
         from === agentId && provider === undefined
           ? prevConfig.length > 0
             ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
-            : { ...(record.config ?? {}) }
+            : { ...(prevRecordConfig ?? {}) }
           : {}
+      const fallbackValues = this.parts.connection.sameHarnessTakeoverFallback(
+        live,
+        from,
+        agentId,
+        prevConfig,
+        prevRecordConfig,
+      )
       let effectiveValues: Record<string, string | boolean> =
         from === agentId && provider === undefined
           ? { ...prevConfigValues, ...values }
@@ -638,12 +675,19 @@ export class SessionSwitching {
       if (live.connection !== null) {
         throw busyError(live.thread.session.status)
       }
+      // Ensure any prior agent's MCP grant is revoked even when the session was already released,
+      // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
+      this.deps.mcp?.detached(live.id)
+      live.agyMcpNoticeAgentId = null
       live.failure = null
       delete record.carried
+      delete record.codexStuckCompactionModel
+      live.codexLastCompletedModel = null
       delete record.noRewind
       delete record.noForkRewind
       delete record.cancelledLimit
       this.parts.limits.clearContinue(live.id)
+      this.parts.limits.nonLimitFailedTurns.delete(live.id)
       // A takeover whose turn never went keeps its line in the thread, now for this agent.
       const pending = record.carry
       const entryId =
@@ -754,6 +798,7 @@ export class SessionSwitching {
         delete record.systemPromptSentTo
       }
       this.parts.promptPrefixes.clearPromptPrefix(record)
+      delete record.outsideTail
       record.agentId = agentId
       if (roleTransition?.kind === 'set') {
         record.role = sessionRole(roleTransition.role)
@@ -771,6 +816,10 @@ export class SessionSwitching {
           if (keptTools) record.commandTools = keptTools
         }
       }
+      const runsOn =
+        record.provider || nextProvider
+          ? { provider: providerName(this.deps.agentProviders, nextProvider) }
+          : {}
       if (nextProvider) {
         record.provider = nextProvider
         delete record.explicitOfficial
@@ -786,6 +835,8 @@ export class SessionSwitching {
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
         ...(Object.keys(effectiveValues).length > 0 ? { values: effectiveValues } : {}),
+        ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
+        ...(maxRank !== undefined ? { maxRank } : {}),
       }
       // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
       const title = record.customTitle ?? live.thread.session.title
@@ -812,6 +863,7 @@ export class SessionSwitching {
                 summarize,
                 roleTitle,
                 clearedRoleTitle,
+                ...runsOn,
               },
             }
           : {
@@ -826,6 +878,7 @@ export class SessionSwitching {
                 ...(summarize ? { summarize: true } : {}),
                 ...(roleTitle !== undefined ? { roleTitle } : {}),
                 ...(clearedRoleTitle !== undefined ? { clearedRoleTitle } : {}),
+                ...runsOn,
                 after: agentEntryBefore(live.thread),
               },
             },
@@ -837,6 +890,7 @@ export class SessionSwitching {
       live.compactedSinceBaseline = false
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       live.lastBreakdown = null
       delete live.record.cache
       this.core.update(live, {
@@ -844,7 +898,7 @@ export class SessionSwitching {
         acpSessionId: record.acpSessionId,
         role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
-        config: chosenConfig(cached, effectiveValues),
+        config: this.parts.connection.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
         // The totals stay the session's; the context is the new agent's, unknown until it reports.
         usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
@@ -867,7 +921,7 @@ export class SessionSwitching {
           ? {
               sideChat: {
                 ...live.thread.session.sideChat,
-                route: this.parts.sideChat.sideRouteOf(agentId),
+                route: this.parts.sideQuestions.sideRouteOf(agentId),
               },
             }
           : {}),
@@ -892,6 +946,12 @@ export class SessionSwitching {
         }
       }
     }
+  }
+
+  /** The provider a switch names, or else the session's own when the other agent can use it. */
+  providerFor(record: SessionRecord, to: Pick<RetrySwitchAgentParams, SwitchTarget>) {
+    const modelIds = this.parts.providers.modelOptionIdsOf(to.agentId)
+    return carriedProvider(this.deps.agentProviders, record, to, modelIds)
   }
 
   /** Resolves a protocol conversion failure from either a thrown error or a recorded sidecar event. */
@@ -937,7 +997,7 @@ export class SessionSwitching {
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
-  async letGo(live: Live): Promise<void> {
+  async letGo(live: Live, restarting = false): Promise<void> {
     const attachAbort = live.attachAbort
     if (attachAbort && !attachAbort.signal.aborted) {
       live.attachAbort = null
@@ -945,6 +1005,9 @@ export class SessionSwitching {
     }
     if (live.attaching) {
       await live.attaching.catch(() => {})
+    }
+    if (live.proactiveCompact) {
+      await this.parts.compact.abortProactiveCompact(live)
     }
     const { connection } = live
     const agentId = live.connectionAgentId ?? live.record.agentId
@@ -956,6 +1019,7 @@ export class SessionSwitching {
     live.agentTurn = false
     live.agyPoisonedProcess = false
     live.agyCompletedSubagentIds.clear()
+    this.parts.refresh.clearRestartHint(live)
     if (!connection) {
       live.connectionAgentId = null
       this.parts.providers.releaseLiveBridgeLease(live)
@@ -969,15 +1033,64 @@ export class SessionSwitching {
     const runtime = this.deps.agents.runtime(agentId)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
-        await connection.closeSession(acpSessionId).catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `session/close failed for ${live.id}: ${(error as Error).message}`,
-          )
-        })
+        const timedOut = restarting
+          ? await this.parts.refresh
+              .closeForRestart(live, connection, acpSessionId)
+              .then(() => false)
+          : await this.closeSessionBounded(live, connection, acpSessionId)
+        if (timedOut) {
+          void this.deps.agents
+            .probeUnresponsive?.(agentId, `closeSession timed out for ${live.id}`)
+            ?.catch(() => {})
+        }
+      }
+      if (this.parts.release.usesTailBaseline(harnessOf(live.record.agentId))) {
+        await this.parts.release.noteOutsideTail(live.record)
       }
     } finally {
       this.parts.providers.releaseLiveBridgeLease(live)
+    }
+  }
+
+  /**
+   * Awaits `connection.closeSession()` up to `closeSessionTimeoutMs` so an unresponsive shared
+   * process never traps `live.detaching` in `session held: detach`. Returns `true` on timeout.
+   */
+  private async closeSessionBounded(
+    live: Live,
+    connection: AgentConnection,
+    acpSessionId: string,
+  ): Promise<boolean> {
+    const closing = connection.closeSession(acpSessionId).then(
+      () => false,
+      (error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `session/close failed for ${live.id}: ${(error as Error).message}`,
+        )
+        return false
+      },
+    )
+    const timeoutMs = this.core.timings.closeSessionTimeoutMs
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return closing
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      const timedOut = await Promise.race([
+        closing,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(true), timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+      if (timedOut) {
+        this.deps.diagnostics.log(
+          'warn',
+          `session/close timed out after ${timeoutMs}ms for ${live.id}`,
+        )
+      }
+      return timedOut
+    } finally {
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -1006,6 +1119,7 @@ export class SessionSwitching {
       agentName: (id) => this.deps.agents.name(id),
       fromTurn: carry.fromTurn,
       summarize: carry.summarize === true,
+      historyTool: !this.deps.mcp?.builtinsOff?.(live.id),
     })
   }
 
@@ -1048,6 +1162,7 @@ export class SessionSwitching {
         ])
       }
     }
+    this.parts.config.rememberTakeover(live, carry)
     delete record.carry
     // An edit from this message gives the conversation to the agent again with the next one.
     if (entryId) record.carried = { entryId, carry }

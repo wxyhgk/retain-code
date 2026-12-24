@@ -22,6 +22,7 @@ import type { Connect } from '../dial'
 import type { HostStore } from '../hosts'
 import type { SshProgram, SshRun, SshSetupReport } from '../ssh'
 import type { NetworkInterfaceInfo } from 'node:os'
+import type { WslProgram, WslPidListener, WslRun } from '../wsl'
 
 /**
  * A relay region that a connection joined through says it drains; `leave` closes that connection,
@@ -105,8 +106,8 @@ export interface RelayClient {
    * take no other; null while it is signed in to no Kettu account.
    */
   token(): string | null
-  /** Opens a socket to a relay, through the pin of a region at an IP address. */
-  openSocket(url: string, pin?: string): WebSocket
+  /** Opens a socket to a relay, through the pin of a region at an IP address; `own` as below. */
+  openSocket(url: string, pin?: string, own?: boolean): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
   regions?: ClientRegions
   /** An official relay refused the active credential (4401); `token` is the credential refused. */
@@ -114,9 +115,15 @@ export interface RelayClient {
   /**
    * Reads JSON from a relay's URL, with the relay/access token as a bearer token when given and
    * optional certificate pin for verified IP-based regions; rejects when the relay cannot be
-   * reached. Without it the account's hosts cannot be listed.
+   * reached. Without it the account's hosts cannot be listed. `own` says the owner runs the relay,
+   * which is then reached without a proxy.
    */
-  fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
+  fetchJson?(
+    url: string,
+    token?: string,
+    pin?: string,
+    own?: boolean,
+  ): Promise<{ status: number; body: unknown }>
   /** Legacy single enabled self-hosted relay for host discovery. */
   ownRelay?(): { url: string; pin: string | null; key: string } | null
   /** All enabled self-hosted relays (each with its own isolated key) for multi-relay host discovery. */
@@ -137,6 +144,8 @@ export interface HostClientOptions {
   client: Hello['client']
   /** 是否在 hello 能力位里声明支持内置浏览器调用；缺省为 true，无头 daemon 设为 false。 */
   browser?: boolean
+  /** Reads the releases an install over SSH or in WSL checks; the platform's when absent. */
+  fetch?: typeof fetch
   /** This computer's name, which pairing suggests. */
   name(): string
   /**
@@ -151,7 +160,7 @@ export interface HostClientOptions {
   accountKey?(): Uint8Array | null
   /** How often the account's hosts are looked through for new ones, null for never. */
   accountPairMs?: number | null
-  /** A port to main for a welcomed host's session, or null when there is none. */
+  /** A port to main for a welcomed host's session; null when there is none yet, and asked again. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
   dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
@@ -192,11 +201,34 @@ export interface HostClientOptions {
   sshTimeoutMs?: number
   /** The ssh to run; the system's by default. */
   ssh?: SshProgram
+  /** The wsl.exe to run on Windows; `%SystemRoot%\System32\wsl.exe` by default. */
+  wsl?: WslProgram
+  /** How long a WSL bridge dial may wait for a finished handshake. */
+  wslTimeoutMs?: number
+  /** How long stopping a WSL keepalive waits for its child tree to exit before continuing. */
+  wslKeepaliveStopTimeoutMs?: number
+  /** Interval (ms) between WSL cold-start port probes while a newly started daemon boots. */
+  wslProbeIntervalMs?: number
+  /** Maximum additional WSL cold-start port probes before falling back to retry backoff. */
+  wslColdStartProbes?: number
+  /** Reports spawned/exited `wsl.exe` PIDs to Main for crash-orphan cleanup. */
+  onWslPid?: WslPidListener
+  /** Optional override for local-download + WSL-pipe install fallback. */
+  relayWslInstall?: (params: {
+    distro: string
+    version: string
+    system: SshSetupReport['system']
+    noService?: boolean
+    checksums?: string
+    signal: AbortSignal
+  }) => Promise<WslRun | null>
   /**
    * The script that installs the daemon's `version`; the release's own by default, which carries
    * the checksums of its packages as verified against the release key. Rejects when none could be.
    */
   installScript?: (version: string, signal: AbortSignal) => Promise<string>
+  /** The hosts the user disconnected before this process restarted, which stay so. */
+  disconnected?: readonly string[]
   /**
    * Optional override for the local-download + SSH-pipe fallback used when remote `install.sh`
    * cannot reach download sources directly.

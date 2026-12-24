@@ -15,32 +15,26 @@ import type { AgentConnection } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionManagerDeps } from './deps'
-import type { Live, Turn, TurnCancelTrace } from './live'
-import { callsRunningOn } from './thread-entries'
+import { type Live, type Turn, type TurnCancelTrace, elapsedCancelMs } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-function elapsedCancelMs(start: number, end: number): number {
-  return Math.max(0, Math.round(end - start))
-}
-
-/** 构造默认的请求智能体取消后台定时任务的指令文案。 */
-function defaultCancelTaskPrompt(task: BackgroundTaskView): string {
-  const detail = task.command && task.command !== task.title ? ` (${task.command})` : ''
-  return `Please cancel the scheduled background task "${task.title}"${detail}.`
-}
+import { callsRunningOn, defaultCancelTaskPrompt } from './agent-tasks'
+import type { SessionRecord } from '../storage'
 
 export class SessionCancel {
   constructor(
-    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'diagnostics'>,
+    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'diagnostics' | 'turnStopped'>,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
+      | 'compact'
       | 'create'
       | 'failures'
       | 'permissions'
       | 'recovery'
+      | 'removal'
+      | 'replays'
       | 'subagents'
       | 'switching'
       | 'turns'
@@ -83,6 +77,17 @@ export class SessionCancel {
     )
   }
 
+  /** Lets go of a session whose replay was stopped, so its next open restores it whole. */
+  async letGoReplayed(record: SessionRecord): Promise<void> {
+    await this.parts.removal.settled(record.id)
+    if (this.core.has(record.id)) {
+      await this.parts.removal.closeAll(
+        [...this.core.descendants(record.id, 'subagent'), record],
+        true,
+      )
+    }
+  }
+
   async cancel(sessionId: string): Promise<void> {
     const live = this.core.live.get(sessionId)
     // Nothing runs in a session that is not live.
@@ -105,12 +110,47 @@ export class SessionCancel {
       this.core.touch(live.id)
       return
     }
+    if (live.proactiveCompact) {
+      await this.parts.compact.abortProactiveCompact(live)
+    }
     const turn = live.turn
-    if (!turn || turn.ended || turn.cancelRequested) {
+    if (!turn || turn.ended) {
+      if (this.parts.replays.stop([sessionId])) return this.letGoReplayed(live.record)
       if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
+      // Settle out-of-turn blocking requests (such as Codex/Antigravity plan approval cards asked
+      // after the planning turn finished) so Stop returns the session cleanly to ready.
+      const hadBlockingWait =
+        this.parts.compact.blockingWaitingCount(live) > 0 ||
+        live.thread.session.status === 'awaiting_permission'
+      if (hadBlockingWait) {
+        this.parts.permissions.clearPermissions(live, 'cancelled', true)
+      }
+      if (live.agentTurn && live.connection && live.record.acpSessionId) {
+        await live.connection.cancel(live.record.acpSessionId).catch((error: unknown) => {
+          throw agentError(error)
+        })
+        this.core.touch(live.id)
+        return
+      }
+      if (hadBlockingWait) {
+        this.core.persist(live)
+        this.core.touch(live.id)
+      }
+      return
+    }
+    if (turn.cancelRequested) {
+      if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
+      if (this.parts.compact.blockingWaitingCount(live) > 0) {
+        this.parts.permissions.clearPermissions(live, 'cancelled', true)
+        if (live.thread.session.status === 'awaiting_permission') {
+          this.core.update(live, { status: 'running' })
+        }
+        this.core.touch(live.id)
+      }
       return
     }
     turn.cancelRequested = true
+    this.deps.turnStopped?.(live.id)
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
       dispatchedAt: null,
@@ -124,16 +164,25 @@ export class SessionCancel {
     this.parts.waits.disarmSilentStall(turn)
     this.parts.waits.disarmModelWait(turn)
     if (live.thread.session.modelWait) this.parts.waits.setModelWait(live, null)
+    if (live.thread.session.thinkingTokens != null) this.core.update(live, { thinkingTokens: null })
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.parts.recovery.syncRunningSnapshot()
     if (!live.connection || turn.promptDispatched === false) {
       // Still attaching or preparing the prompt: abort any in-flight attach and end the turn
-      // immediately so an idle adapter never receives a late prompt after Stop.
+      // immediately so an idle adapter never receives a late prompt after Stop. Leave any
+      // in-flight `applyRewind` connect untouched so the pending rewind cut still settles cleanly.
       cancelTrace.dispatchOutcome = !live.connection ? 'no_connection' : 'before_prompt'
-      const abort = live.attachAbort
-      live.attachAbort = null
-      live.attaching = null
-      if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
+      if (!live.rewinding) {
+        const abort = live.attachAbort
+        live.attachAbort = null
+        live.attaching = null
+        if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
+      }
+      if (!live.connection) {
+        void this.deps.agents
+          .probeUnresponsive?.(live.record.agentId, `cancel before attach for ${live.id}`)
+          ?.catch(() => {})
+      }
       this.parts.turns.endTurn(live, turn, 'cancelled', null)
       return
     }
@@ -174,6 +223,9 @@ export class SessionCancel {
         // The agent may still report the stopped prompt's usage long after the turn is over.
         live.unansweredCancel = turn
       }
+      void this.deps.agents
+        .probeUnresponsive?.(live.record.agentId, `cancel timed out for ${live.id}`)
+        ?.catch(() => {})
       this.parts.turns.endTurn(live, turn, 'cancelled', null)
     }, this.core.timings.cancelFallbackMs)
     const cancelling = live.connection.cancel(live.record.acpSessionId).then(() => {
@@ -234,6 +286,7 @@ export class SessionCancel {
     live.background = false
     live.backgroundListed = false
     live.scheduled = 0
+    live.scheduledRecurring = 0
     if (live.thread.session.background?.length || live.thread.session.waitingBackground) {
       this.core.update(live, {
         ...(live.thread.session.background?.length ? { background: [] } : {}),

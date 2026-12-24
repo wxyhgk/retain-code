@@ -12,8 +12,9 @@ import { generateKeyPair } from '@shared/remote/noise'
 import { rm } from 'node:fs/promises'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
-import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
+import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from './json-file'
 import { createLogger } from './log'
+import { noteUnread } from './unread-files'
 
 const log = createLogger('remote-identity')
 
@@ -105,6 +106,8 @@ async function loadKey(
 ): Promise<RemoteIdentity> {
   const path = join(userDataPath, 'remote', name)
   const read = await readJsonFile(path)
+  // It is tried again when next asked for; a new one in its place would lose the one in the file.
+  if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
   if (read.kind === 'missing') return keep(path, await newKey(kind), cipher)
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
@@ -235,6 +238,8 @@ export async function loadAccessKeys(
 ): Promise<Record<string, string>> {
   const path = join(userDataPath, 'remote', ACCESS_KEY_FILE)
   const read = await readJsonFile(path)
+  // It is tried again when next asked for; a new one in its place would lose the one in the file.
+  if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
   if (read.kind === 'missing') return {}
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
@@ -358,4 +363,98 @@ export async function saveAccessKey(
     return
   }
   await setAccessKeyFor(userDataPath, cipher, 'default', key)
+}
+
+/**
+ * Holds self-hosted relay access keys in memory alongside unreadable-state tracking so a startup
+ * keychain/DPAPI decryption failure degrades to an unavailable sync scope instead of an empty map,
+ * and recovers automatically once decryption succeeds again.
+ */
+export class OwnRelayAccessKeysStore {
+  private keys: Record<string, string>
+  private unreadable: boolean
+  private mutationSeq = 0
+  private reloadInFlight: Promise<Record<string, string>> | null = null
+
+  private constructor(
+    private readonly userDataPath: string,
+    private readonly cipher: IdentityCipher,
+    keys: Record<string, string>,
+    unreadable: boolean,
+  ) {
+    this.keys = keys
+    this.unreadable = unreadable
+  }
+
+  static async load(
+    userDataPath: string,
+    cipher: IdentityCipher,
+    onError?: (error: unknown) => void,
+  ): Promise<OwnRelayAccessKeysStore> {
+    try {
+      const keys = await loadAccessKeys(userDataPath, cipher)
+      return new OwnRelayAccessKeysStore(userDataPath, cipher, keys, false)
+    } catch (error) {
+      onError?.(error)
+      const store = new OwnRelayAccessKeysStore(userDataPath, cipher, {}, true)
+      if (error instanceof UnreadFileError) {
+        noteUnread(join(userDataPath, 'remote', ACCESS_KEY_FILE), async () => {
+          await store.readForSync()
+          return true
+        })
+      }
+      return store
+    }
+  }
+
+  /** Current in-memory snapshot for runtime callers (empty while unreadable). */
+  current(): Readonly<Record<string, string>> {
+    return this.keys
+  }
+
+  /** True when the last load failed to read or decrypt `remote/relay-access-key.json`. */
+  isUnreadable(): boolean {
+    return this.unreadable
+  }
+
+  /**
+   * Reads keys for config sync. When previously unreadable, retries `loadAccessKeys()` so sync
+   * either stays guarded by `secrets.ownRelay` (on throw) or resumes automatically once OS
+   * keychain/DPAPI decryption recovers.
+   */
+  async readForSync(
+    onRecovered?: (keys: Readonly<Record<string, string>>) => void,
+  ): Promise<Record<string, string>> {
+    if (this.unreadable) {
+      const startSeq = this.mutationSeq
+      if (!this.reloadInFlight) {
+        this.reloadInFlight = loadAccessKeys(this.userDataPath, this.cipher).finally(() => {
+          this.reloadInFlight = null
+        })
+      }
+      const reloaded = await this.reloadInFlight
+      if (this.unreadable && this.mutationSeq === startSeq) {
+        this.keys = reloaded
+        this.unreadable = false
+        onRecovered?.(reloaded)
+      }
+    }
+    return { ...this.keys }
+  }
+
+  async set(id: string, key: string): Promise<Record<string, string>> {
+    const next = await setAccessKeyFor(this.userDataPath, this.cipher, id, key)
+    this.mutationSeq += 1
+    this.keys = next
+    this.unreadable = false
+    return { ...next }
+  }
+
+  async delete(id: string): Promise<Record<string, string>> {
+    const next = await deleteAccessKeyFor(this.userDataPath, this.cipher, id)
+    this.mutationSeq += 1
+    this.keys = next
+    this.unreadable = false
+    return { ...next }
+  }
 }

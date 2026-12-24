@@ -38,6 +38,7 @@ import { HostStores } from './stores'
 import { HostSurfaces } from './surfaces'
 import { HostWeb } from './web'
 import { HostWorkflows } from './workflows'
+import type { ProjectFolderMove, ProjectFolderChangeResult } from '@shared/project-move'
 
 export interface HostParts {
   readonly activity: HostActivity
@@ -84,9 +85,13 @@ export type HandlersOf<K extends string> = Pick<Handlers, Extract<keyof Handlers
  * of them depend on. Every part exists before any service is built, so a service that reaches
  * another part early finds it, its service not yet set, as before.
  */
-export function createHostParts(options: HostOptions): { core: HostCore; parts: HostParts } {
-  const parts = {} as HostParts
-  const core = new HostCore(options)
+export function createHostParts(
+  options: HostOptions,
+  moves: readonly ProjectFolderMove[] = [],
+  lastFolderChange: ProjectFolderChangeResult | null = null,
+): { core: HostCore; parts: HostParts } {
+  const parts = {} as { -readonly [K in keyof HostParts]: HostParts[K] }
+  const core = new HostCore(options, moves)
   const built: HostParts = {
     activity: new HostActivity(options, core, parts),
     agents: new HostAgents(options, core, parts),
@@ -101,7 +106,7 @@ export function createHostParts(options: HostOptions): { core: HostCore; parts: 
     fileAccess: new HostFileAccess(options, core, parts),
     files: new HostFiles(options, core, parts),
     git: new HostGit(options, core, parts),
-    lifecycle: new HostLifecycle(options, core, parts),
+    lifecycle: new HostLifecycle(options, core, parts, lastFolderChange),
     lightTasks: new HostLightTasks(options, core, parts),
     machine: new HostMachine(options, core, parts),
     market: new HostMarket(options, core, parts),

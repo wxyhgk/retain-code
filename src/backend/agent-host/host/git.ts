@@ -12,18 +12,22 @@ import { isInRepository } from '../projects/project-repositories'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import type { ProjectRecord } from '../storage'
 
 export class HostGit {
   private _star!: GitHubStar
   private _git!: GitServiceApi | null
-  private gitUnsubscribe: (() => void)[] = []
+  gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
   private readonly _gitRetains = new GitRetains()
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'activity' | 'files' | 'lightTasks' | 'workflows'>,
+    private readonly parts: Pick<
+      HostParts,
+      'activity' | 'files' | 'lightTasks' | 'plugins' | 'workflows'
+    >,
   ) {}
 
   get star(): GitHubStar {
@@ -67,16 +71,17 @@ export class HostGit {
   private wireGit(git: GitServiceApi): void {
     git.setBackgroundFetch(this.core.settings.git.backgroundFetch)
     this.gitUnsubscribe = [
-      git.onChanged((status) =>
-        this.sendToRetainers(status.projectPath, { type: 'git.changed', status }),
-      ),
+      git.onChanged((status) => {
+        this.sendToRetainers(status.projectPath, { type: 'git.changed', status })
+        this.parts.plugins.pluginDomains.gitChanged(status)
+      }),
       git.onPullRequest((projectPath, pr) => {
         this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr })
         if (pr) this.parts.workflows.autofix.enqueueEvaluate(pr)
       }),
       git.onTools((tools) => {
         this.core.broadcast({ type: 'git.tools', tools })
-        this._star.recheck()
+        this.star.recheck()
       }),
       git.onBranchPullRequests((projectPath) =>
         this.core.sessions.pullRequestsChanged(projectPath),
@@ -99,7 +104,7 @@ export class HostGit {
     this.core.hub.send(this._gitRetains.ports(pathKey(projectPath, this.options.platform)), event)
   }
 
-  private requireGit(): GitServiceApi {
+  requireGit(): GitServiceApi {
     if (!this._git) throw new HostError('git_error', t('git.notReady'))
     return this._git
   }
@@ -125,6 +130,15 @@ export class HostGit {
     return this.gitCall((g) => run(g, canonical))
   }
 
+  async dropProject(record: ProjectRecord): Promise<void> {
+    const owned = (record.folders ?? []).filter(
+      (folder) => this.core.projects.find(folder) === record,
+    )
+    await this.parts.workflows.autofix.removeProject(record.path, owned)
+    this.core.projects.remove(record)
+    this.options.send({ type: 'host:media-revoke', sessionId: null })
+  }
+
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
   async gitProject(projectPath: string): Promise<string> {
     this.requireGit()
@@ -139,8 +153,9 @@ export class HostGit {
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktree(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
-        sessions.assertUserWritable(sessionId)
-        return this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected))
+        this.core.sessions.assertUserWritable(sessionId)
+        this.core.sessions.assertNotExternalWorktree(sessionId)
+        return this.gitCall(() => this.core.sessions.removeWorktree(sessionId, branch, expected))
       },
       'worktrees.retrySetup': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
@@ -152,9 +167,14 @@ export class HostGit {
       },
       'worktrees.setupLog': ({ sessionId, from }) => sessions.worktreeSetupLog(sessionId, from),
       'worktrees.addRepository': ({ sessionId, repositoryPath, base }) => {
-        sessions.assertUserWritable(sessionId)
+        this.core.sessions.assertUserWritable(sessionId)
+        this.core.sessions.assertNotExternalWorktree(sessionId)
         return this.gitCall(async () => {
-          const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
+          const worktree = await this.core.sessions.addWorktreeRepository(
+            sessionId,
+            repositoryPath,
+            base,
+          )
           this.parts.activity.sendFolders()
           return worktree
         })
@@ -239,7 +259,9 @@ export class HostGit {
       'git.incoming': ({ projectPath, from }) =>
         this.gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
       'git.fileDiff': ({ projectPath, path, oldPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.fileDiff(p, path, oldPath, ref)),
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.fileDiff(p, path, oldPath, ref, (file) => this.parts.files.encodingChoice(p, file)),
+        ),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>
@@ -250,8 +272,8 @@ export class HostGit {
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
-      'git.discardChanges': ({ projectPath, paths }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, paths)),
+      'git.discardChanges': ({ projectPath, paths, entries }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
       'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),
       'git.stashPush': ({ projectPath, message, includeUntracked }) =>
         this.gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
@@ -287,6 +309,14 @@ export class HostGit {
       },
       'star.dismiss': () => this._star.dismiss(),
       'star.opened': () => this._star.opened(),
+      'git.mergeOptions': ({ projectPath, url }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.mergeOptions(p, url)),
+      'git.mergePullRequest': ({ projectPath, ...request }, { portId }) => {
+        if (!this.core.hub.isUserPort(portId)) {
+          throw new HostError('forbidden', t('git.merge.notUser'))
+        }
+        return this.gitProjectCall(projectPath, (g, p) => g.mergePullRequest(p, request))
+      },
     }
   }
 

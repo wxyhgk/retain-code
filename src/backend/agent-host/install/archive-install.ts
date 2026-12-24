@@ -40,7 +40,8 @@ import {
 import type { Env } from '../../../common/node/find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from '../i18n'
-import { proxyFetch } from '../system/proxy-fetch'
+import { DownloadError, downloadError, downloadFailure } from '../download-failure'
+import { fetchThrough, type Fetch } from '../network'
 
 const MIB = 1024 * 1024
 /** How many bytes a download grows between two progress lines. */
@@ -85,6 +86,8 @@ export interface ArchiveInstallOptions {
   platform: Platform
   /** The agents' environment, whose proxy variables the download takes, as npm and git do. */
   env: Env
+  /** The host's fetch; by default through the proxy `env` names. */
+  fetch?: Fetch
   timeoutMs: number
   signal?: AbortSignal
   onOutput?(text: string): void
@@ -1621,12 +1624,15 @@ async function download(
   )
   let response: Response
   try {
-    response = await proxyFetch(() => options.env, options.platform)(options.url, {
-      signal,
-      redirect: 'follow',
-    })
+    response = await (options.fetch ?? fetchThrough(() => options.env, options.platform))(
+      options.url,
+      {
+        signal,
+        redirect: 'follow',
+      },
+    )
   } catch (error) {
-    throw downloadFailure(options, timeout, error)
+    throw failedDownload(options, timeout, error)
   }
   if (!response.ok || !response.body) {
     void response.body?.cancel()
@@ -1651,7 +1657,7 @@ async function download(
   try {
     await pipeline(source, createWriteStream(file, { mode: 0o600 }))
   } catch (error) {
-    throw downloadFailure(options, timeout, error)
+    throw failedDownload(options, timeout, error, response)
   }
   const sha256 = hash.digest('hex')
   const expected = options.sha256?.toLowerCase()
@@ -1662,14 +1668,15 @@ async function download(
 }
 
 /** Why a download stopped: the user cancelled it, it ran past the limit, or the network failed. */
-function downloadFailure(
+function failedDownload(
   options: ArchiveInstallOptions,
   timeout: AbortSignal,
   error: unknown,
+  answer?: Response,
 ): Error {
   if (options.signal?.aborted) return new Error(t('agent.installStopped'))
   if (timeout.aborted) {
-    return new Error(
+    return new DownloadError(
       t('agent.binaryInstall.downloadTimedOut', {
         name: downloadName(options.url),
         seconds: formatSeconds(options.timeoutMs),
@@ -1677,8 +1684,11 @@ function downloadFailure(
     )
   }
   const name = downloadName(options.url)
-  return new Error(
-    t('agent.binaryInstall.downloadError', { name, reason: (error as Error).message }),
+  const failure = downloadFailure(error, options.url, answer)
+  return downloadError(
+    t('agent.binaryInstall.downloadError', { name, reason: failure.message }),
+    failure,
+    error,
   )
 }
 

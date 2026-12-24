@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { createImeCompositionGuard, resolvePlanCardNoteKey } from '@shared/ime-guard'
 import { foldBulk } from '@shared/search-fold'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -19,6 +20,8 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -64,10 +67,7 @@ function PlanBody({
 }) {
   const { t } = useTranslation('session')
   const copy = () => {
-    navigator.clipboard
-      .writeText(markdown)
-      .then(() => toast(t('planCard.copied')))
-      .catch(() => toast(t('planCard.copyFailed')))
+    void copyOrTell(markdown, () => toast(t('planCard.copied')))
   }
   const body = <Markdown markdown={markdown} className="markdown-compact" />
   return (
@@ -134,6 +134,7 @@ export function PlanCard({
   agentName,
   className,
   respondSessionId,
+  allowStop = true,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -141,6 +142,7 @@ export function PlanCard({
   agentName: string
   className?: string
   respondSessionId?: string
+  allowStop?: boolean
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
@@ -156,6 +158,7 @@ export function PlanCard({
     () => (choices.find((o) => o.preferred) ?? choices[0])?.id ?? '',
   )
   const [note, setNote] = useState('')
+  const [noteIme] = useState(createImeCompositionGuard)
   const findReveal = useFindReveal(sessionId, entry.id)
   const revealNonce = findReveal?.nonce ?? 0
   const shouldShowFullPlan = (words: readonly string[]): boolean => {
@@ -202,6 +205,15 @@ export function PlanCard({
     if (!(await answer(option?.id))) throw new Error('not sent')
   }
   const keepPlanning = () => void answer(keepOption?.id, keepOption?.note ? note.trim() : '')
+  const stopPlan = () => {
+    if (!allowStop || away || answering !== null) return
+    const focused = containsActiveElement(root.current)
+    void send('__stop__', () => host('sessions.cancel', { sessionId: targetSessionId })).then(
+      (sent) => {
+        if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+      },
+    )
+  }
 
   return (
     <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -220,11 +232,13 @@ export function PlanCard({
             label={t('question.asksYou')}
             approveLabel={modes.length > 0 ? t('planCard.startBuilding') : t('planCard.implement')}
             denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
+            editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
             shortcuts
             status="pending"
             onApprove={approve}
             onDeny={keepPlanning}
+            onEdit={allowStop ? stopPlan : undefined}
             preview={
               <div className="ks-plan__preview">
                 {plan.previous && (
@@ -275,24 +289,21 @@ export function PlanCard({
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
                     aria-label={keepOption.name}
                     onChange={(event) => setNote(event.target.value)}
+                    onBlur={() => noteIme.reset()}
+                    onCompositionStart={() => noteIme.onCompositionStart()}
+                    onCompositionEnd={() => noteIme.onCompositionEnd()}
                     onKeyDown={(event) => {
-                      // Esc leaves the field rather than sending a half-written note.
-                      if (event.key === 'Escape') {
+                      const action = resolvePlanCardNoteKey(event, { imeGuard: noteIme })
+                      if (action === 'blur') {
+                        // Esc leaves the field rather than sending a half-written note.
                         event.stopPropagation()
                         event.currentTarget.blur()
                         return
                       }
-                      if (
-                        event.key !== 'Enter' ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.nativeEvent.isComposing ||
-                        event.keyCode === 229
-                      ) {
-                        return
+                      if (action === 'submit') {
+                        event.preventDefault()
+                        if (note.trim()) keepPlanning()
                       }
-                      event.preventDefault()
-                      if (note.trim()) keepPlanning()
                     }}
                   />
                 )}

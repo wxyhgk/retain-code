@@ -1,516 +1,501 @@
-// Sessions: listing, creating, reading, searching, organizing and removing them.
+// Checks what the session calls take: imports, option values, answers and prompts.
 
 import {
-  isSessionPinScope,
-  MAX_ARCHIVED_LIST_LIMIT,
-  THOUGHT_TRANSLATE_MAX_CHARS,
-  type HostParams,
-  type SessionPinScope,
-} from '@shared/agent-host'
-import { isBotSessionRef } from '@shared/bots'
-import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
-import { githubReferenceOf } from '@shared/git'
-import type { Platform } from '@shared/platform'
-import { isPermissionScope } from '@shared/routines'
-import type { RemoteStarterRef } from '@shared/host-dispatch'
-import { parseFromSession, type FromSession } from '@shared/thread'
+  MAX_IMPORT_REPLICA_TEXT_CHARS,
+  MAX_IMPORT_REPLICA_TURNS,
+  type ImportReplicaPayload,
+  type ImportReplicaTurn,
+} from '@shared/session-import'
+import type { HostParams, SideChatImageInput } from '@shared/agent-host'
+import { parseBotChannelKey } from '@shared/plugin-bot-channels'
+import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
+import { STEP_ALLOWED_PATH_CHARS, normalizeStepAllowedPath } from '@shared/workflow'
+import {
+  ATTACHMENT_LIMIT,
+  IMAGE_BYTES,
+  MODEL_IMAGE_TYPES,
+  PROMPT_BYTES,
+  SIDE_IMAGE_LIMIT,
+  THUMB_CHARS,
+  sentBytes,
+} from '@shared/attachments'
+import type { ContentRef, FormValues, QuestionAnswer, UserContent } from '@shared/thread'
+import { FORM_FIELDS, FORM_KEY_CHARS } from '../turns/elicitation'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
-import { checkWorktreeBranch } from '../worktrees/names'
-import { validateOptionalSessionProvider } from '../providers/agent-validate'
+import { PLUGIN_ID } from '@shared/plugins'
+import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import {
-  ACP_ID_CHARS,
-  HASH,
-  ID_CHARS,
-  STAKED_SESSIONS,
   TEXT_CHARS,
-  absolutePath,
-  agentId,
-  baseRef,
-  configValues,
-  fields,
-  flag,
-  languageTag,
-  libraryServerId,
-  none,
-  optionalFlag,
-  optionalLanguageTag,
-  optionalString,
-  position,
-  promptContent,
-  repositoryPaths,
-  sessionId,
-  shortcuts,
+  ID_CHARS,
+  type Fields,
   string,
-  type Validators,
-} from './shared'
+  fields,
+  position,
+  isRecord,
+  sessionId,
+  PATH_CHARS,
+  optionalString,
+} from './fields'
 
-// A remote Bot work session's delivery note: the role file and a few lines around it.
-const BOT_CONTEXT_CHARS = 24_000
-
-// Sessions with a draft, which the one-time removal keeps.
-const KEPT_SESSIONS = 10_000
-
-// The panes a split view shows at most, which a window reports as in front.
-const SHOWN_SESSIONS = 9
-
-// What a search of the conversations takes: a few words.
-const SEARCH_QUERY_CHARS = 200
-
-// A request's byte ranges; a request holds a few dozen lines at most.
-const RAW_HANDLE_CHARS = 16_384
-
-/** `sessions.create`'s new worktree: where it is cut from, branch name, and selected repositories. */
-function worktreeRequest(
-  value: unknown,
-  platform: Platform,
-): { base: string; branch?: string; repositories?: string[] } {
-  const o = fields(value)
-  const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
-  const repositories =
-    o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
+export function validateImportReplica(value: unknown): ImportReplicaPayload {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidParams('replica must be an object')
+  }
+  const o = value as Record<string, unknown>
+  if (!Array.isArray(o.turns) || o.turns.length > MAX_IMPORT_REPLICA_TURNS) {
+    throw invalidParams(
+      `replica.turns must be an array of at most ${MAX_IMPORT_REPLICA_TURNS} items`,
+    )
+  }
+  const turns: ImportReplicaTurn[] = o.turns.map((raw, index) => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw invalidParams(`replica.turns[${index}] must be an object`)
+    }
+    const item = raw as Record<string, unknown>
+    if (item.role !== 'user' && item.role !== 'assistant') {
+      throw invalidParams(`replica.turns[${index}].role must be user or assistant`)
+    }
+    if (
+      typeof item.text !== 'string' ||
+      item.text.includes('\0') ||
+      item.text.length > MAX_IMPORT_REPLICA_TEXT_CHARS
+    ) {
+      throw invalidParams(
+        `replica.turns[${index}].text must be a string of at most ${MAX_IMPORT_REPLICA_TEXT_CHARS} characters`,
+      )
+    }
+    let at: number | undefined
+    if (item.at !== undefined) {
+      if (typeof item.at !== 'number' || !Number.isFinite(item.at) || item.at < 0) {
+        throw invalidParams(`replica.turns[${index}].at must be a non-negative number`)
+      }
+      at = Math.trunc(item.at)
+    }
+    return {
+      role: item.role,
+      text: item.text,
+      ...(at !== undefined ? { at } : {}),
+    }
+  })
+  let title: string | null | undefined
+  if (o.title !== undefined) {
+    if (o.title === null) title = null
+    else if (
+      typeof o.title === 'string' &&
+      !o.title.includes('\0') &&
+      o.title.length <= TEXT_CHARS
+    ) {
+      title = o.title
+    } else {
+      throw invalidParams(
+        `replica.title must be null or a string of at most ${TEXT_CHARS} characters`,
+      )
+    }
+  }
+  let model: string | null | undefined
+  if (o.model !== undefined) {
+    if (o.model === null) model = null
+    else if (typeof o.model === 'string' && !o.model.includes('\0') && o.model.length <= ID_CHARS) {
+      model = o.model
+    } else {
+      throw invalidParams(
+        `replica.model must be null or a string of at most ${ID_CHARS} characters`,
+      )
+    }
+  }
+  let createdAt: number | undefined
+  if (o.createdAt !== undefined) {
+    if (typeof o.createdAt !== 'number' || !Number.isFinite(o.createdAt) || o.createdAt < 0) {
+      throw invalidParams('replica.createdAt must be a non-negative number')
+    }
+    createdAt = Math.trunc(o.createdAt)
+  }
+  let updatedAt: number | undefined
+  if (o.updatedAt !== undefined) {
+    if (typeof o.updatedAt !== 'number' || !Number.isFinite(o.updatedAt) || o.updatedAt < 0) {
+      throw invalidParams('replica.updatedAt must be a non-negative number')
+    }
+    updatedAt = Math.trunc(o.updatedAt)
+  }
   return {
-    base: baseRef(o, 'base'),
-    ...(branch === undefined ? {} : { branch }),
-    ...(repositories === undefined ? {} : { repositories }),
+    turns,
+    ...(title !== undefined ? { title } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
   }
 }
 
-export function sessionsValidators(platform: Platform) {
-  const { session } = shortcuts(platform)
-  return {
-    'sessions.list': (params) => {
-      const o = params === undefined || params === null ? {} : fields(params)
-      const result: HostParams<'sessions.list'> = {}
-      if (o.projectPath !== undefined) {
-        result.projectPath = absolutePath(o, 'projectPath', platform)
+// A terminal tab's name as a message carries it: its process title or the name the user gave.
+const TERMINAL_NAME_CHARS = 256
+
+const SIDE_IMAGE_NAME_CHARS = 256
+
+const SIDE_IMAGE_MAX_BASE64 = sentBytes(IMAGE_BYTES)
+
+const PROMPT_ITEMS = 1_000
+
+export function botChannelKeyField(o: Fields): string {
+  const channelKey = string(o, 'channelKey', 160)
+  if (!parseBotChannelKey(channelKey)) {
+    throw invalidParams('channelKey must be a plugin Bot channel key')
+  }
+  return channelKey
+}
+
+/** Optional usage drill-down filter: allows '' (unknown model / no project), rejects NUL. */
+export function optionalUsageFilterValue(o: Fields, key: string, max: number): string | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw invalidParams(`${key} must be a string`)
+  if (value.length > max) throw invalidParams(t('validate.tooLong', { key, max }))
+  if (value.includes('\0')) throw invalidParams(`${key} must not contain a NUL character`)
+  return value
+}
+
+export function terminalTarget(o: Fields): McpTerminalTarget {
+  const value = string(o, 'target', ID_CHARS)
+  if (!isTerminalTarget(value)) throw invalidParams('target is not an agent or an app')
+  return value
+}
+
+const CONFIG_VALUES = 64
+
+/** Config values by option id, as `sessions.setConfigOption` takes them one at a time. */
+export function configValues(value: unknown): Record<string, string | boolean> {
+  const o = fields(value)
+  const entries = Object.entries(o)
+  if (entries.length > CONFIG_VALUES)
+    throw invalidParams(`options holds more than ${CONFIG_VALUES}`)
+  const values: Record<string, string | boolean> = {}
+  for (const [id, v] of entries) {
+    if (id.length === 0 || id.length > ID_CHARS) throw invalidParams('An option id is too long')
+    if (
+      typeof v === 'boolean' ||
+      (typeof v === 'string' && v.length > 0 && v.length <= TEXT_CHARS)
+    ) {
+      values[id] = v
+    } else {
+      throw invalidParams(`options.${id} must be 1 to ${TEXT_CHARS} characters or a boolean`)
+    }
+  }
+  return values
+}
+
+// An ask holds a few questions; Codex's schema sets no bound, so this is generous.
+const ASK_QUESTIONS = 20
+
+const ASK_CHOICES = 100
+
+const ANSWER_CHARS = 10_000
+
+/** The answers to an ask's questions; their fit to the questions is checked where those are known. */
+function questionAnswers(value: unknown): QuestionAnswer[] {
+  if (!Array.isArray(value) || value.length > ASK_QUESTIONS) {
+    throw invalidParams(`answers must be an array of at most ${ASK_QUESTIONS} answers`)
+  }
+  return value.map((item: unknown, index) => {
+    const at = `answers[${index}]`
+    const o = fields(item)
+    const { choices, text } = o
+    if (!Array.isArray(choices) || choices.length > ASK_CHOICES) {
+      throw invalidParams(`${at}.choices must be an array of at most ${ASK_CHOICES} choices`)
+    }
+    if (text !== undefined && (typeof text !== 'string' || text.length > ANSWER_CHARS)) {
+      throw invalidParams(`${at}.text must be a string of at most ${ANSWER_CHARS} characters`)
+    }
+    return {
+      question: position(o, 'question'),
+      choices: choices.map((choice: unknown) => position({ choice }, 'choice')),
+      ...(text === undefined ? {} : { text }),
+    }
+  })
+}
+
+const NOTE_CHARS = 4_000
+
+const FORM_TEXT_CHARS = 10_000
+
+const FORM_LIST_ITEMS = 100
+
+const FORM_LIST_ITEM_CHARS = 1_000
+
+/** A note sent with an option, such as what to change in a plan; empty means none. */
+function noteText(value: unknown): string {
+  if (typeof value !== 'string' || value.length > NOTE_CHARS) {
+    throw invalidParams(`note must be a string of at most ${NOTE_CHARS} characters`)
+  }
+  return value
+}
+
+/** A form's values by field key; their fit to the form is checked where the form is known. */
+function formValues(value: unknown): FormValues {
+  if (!isRecord(value)) throw invalidParams('values must be an object')
+  const entries = Object.entries(value)
+  if (entries.length > FORM_FIELDS) {
+    throw invalidParams(`values holds more than ${FORM_FIELDS} fields`)
+  }
+  return Object.fromEntries(
+    entries.map(([key, v]): [string, FormValues[string]] => {
+      if (key.length === 0 || key.length > FORM_KEY_CHARS) {
+        throw invalidParams(`A field key must be 1 to ${FORM_KEY_CHARS} characters`)
       }
-      if (o.since !== undefined) {
-        if (typeof o.since !== 'number' || !Number.isSafeInteger(o.since) || o.since < 0) {
-          throw invalidParams('since must be a non-negative safe integer')
+      const at = `values.${key}`
+      if (typeof v === 'string') {
+        if (v.length > FORM_TEXT_CHARS) {
+          throw invalidParams(`${at} is longer than ${FORM_TEXT_CHARS} characters`)
         }
-        result.since = o.since
+        return [key, v]
       }
-      const excludeArchived = optionalFlag(o, 'excludeArchived')
-      if (excludeArchived !== undefined) result.excludeArchived = excludeArchived
-      return result
-    },
-    'sessions.listArchived': (params) => {
-      const o = params === undefined || params === null ? {} : fields(params)
-      const result: HostParams<'sessions.listArchived'> = {}
-      if (o.cursor !== undefined) {
-        const cursor = string(o, 'cursor', ID_CHARS + 32)
-        const sep = cursor.indexOf(':')
-        const tsPart = sep > 0 ? cursor.slice(0, sep) : ''
-        const idPart = sep > 0 ? cursor.slice(sep + 1) : ''
-        if (
-          sep <= 0 ||
-          !/^\d{1,16}$/.test(tsPart) ||
-          idPart.length === 0 ||
-          idPart.length > ID_CHARS ||
-          idPart.includes('\0')
-        ) {
-          throw invalidParams('cursor is invalid')
-        }
-        result.cursor = cursor
+      if (typeof v === 'boolean') return [key, v]
+      if (typeof v === 'number') {
+        if (!Number.isFinite(v)) throw invalidParams(`${at} must be a finite number`)
+        return [key, v]
       }
-      if (o.limit !== undefined) {
-        if (
-          typeof o.limit !== 'number' ||
-          !Number.isSafeInteger(o.limit) ||
-          o.limit < 1 ||
-          o.limit > MAX_ARCHIVED_LIST_LIMIT
-        ) {
-          throw invalidParams(`limit must be an integer between 1 and ${MAX_ARCHIVED_LIST_LIMIT}`)
-        }
-        result.limit = o.limit
-      }
-      if (o.projectPath !== undefined) {
-        result.projectPath =
-          o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
-      }
-      if (o.agentId !== undefined) {
-        result.agentId = agentId(o)
-      }
-      if (o.query !== undefined) {
-        if (typeof o.query !== 'string') throw invalidParams('query must be a string')
-        if (o.query.includes('\0')) throw invalidParams('query cannot contain NUL')
-        if (o.query.length > SEARCH_QUERY_CHARS) {
-          throw invalidParams(t('validate.tooLong', { key: 'query', max: SEARCH_QUERY_CHARS }))
-        }
-        if (o.query.length > 0) result.query = o.query
-      }
-      const includeDescendants = optionalFlag(o, 'includeDescendants')
-      if (includeDescendants !== undefined) result.includeDescendants = includeDescendants
-      return result
-    },
-    'sessions.archivedStats': none,
-    'sessions.summary': (params) => {
-      const o = fields(params)
-      const includeFamily = optionalFlag(o, 'includeFamily')
-      return {
-        sessionId: sessionId(o),
-        ...(includeFamily !== undefined ? { includeFamily } : {}),
-      }
-    },
-    'sessions.create': (params) => {
-      const o = fields(params)
-      const parentId = optionalString(o, 'parentId', ID_CHARS)
-      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
-      const role = optionalString(o, 'role', ID_CHARS)
-      const title = optionalString(o, 'title', 160)
-      const language = optionalLanguageTag(o)
-      const options = o.options === undefined ? undefined : configValues(o.options)
-      const provider = validateOptionalSessionProvider(o.provider)
-      let scope: import('@shared/routines').PermissionScope | undefined
-      if (o.scope !== undefined) {
-        if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
-        scope = { level: o.scope.level, web: o.scope.web }
-      }
-      let permissionMode: WorkflowPermissionMode | null | undefined
-      if (o.permissionMode !== undefined) {
-        if (o.permissionMode === null) {
-          permissionMode = null
-        } else if (isWorkflowPermissionMode(o.permissionMode)) {
-          permissionMode = o.permissionMode
-        } else {
-          throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
-        }
-      }
-      let bot: import('@shared/bots').BotSessionRef | undefined
-      if (o.bot !== undefined) {
-        if (!isBotSessionRef(o.bot) || o.bot.role !== 'work') {
-          throw invalidParams('bot must be a valid Bot work session reference')
-        }
-        if (parentId !== undefined) {
-          throw invalidParams('Bot work sessions cannot specify parentId')
-        }
-        bot = {
-          botId: o.bot.botId,
-          role: 'work',
-          ...(o.bot.requestId !== undefined ? { requestId: o.bot.requestId } : {}),
-          ...(o.bot.homeHostId !== undefined ? { homeHostId: o.bot.homeHostId } : {}),
-          ...(o.bot.botName !== undefined ? { botName: o.bot.botName } : {}),
-          ...(o.bot.botHandle !== undefined ? { botHandle: o.bot.botHandle } : {}),
-          ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
-          ...(o.bot.visibility !== undefined ? { visibility: o.bot.visibility } : {}),
-        }
-      }
-      let from: FromSession | undefined
-      if (o.from !== undefined) {
-        const parsed = parseFromSession(o.from)
-        if (!parsed) throw invalidParams('from must be a valid session origin')
-        from = parsed
-      }
-      let remoteStartedBy: RemoteStarterRef | undefined
-      if (o.remoteStartedBy !== undefined) {
-        const ref = fields(o.remoteStartedBy)
-        const refHostId = string(ref, 'hostId', ID_CHARS)
-        const refSessionId = string(ref, 'sessionId', ID_CHARS)
-        const refHostName = optionalString(ref, 'hostName', 256)
-        remoteStartedBy = {
-          hostId: refHostId,
-          sessionId: refSessionId,
-          ...(refHostName !== undefined ? { hostName: refHostName } : {}),
-        }
-      }
-      const registerProject = optionalFlag(o, 'registerProject')
-      // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
-      const botContext =
-        bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
-      return {
-        agentId: agentId(o),
-        // null: no project, so the host makes a scratch folder.
-        projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
-        ...(parentId !== undefined ? { parentId } : {}),
-        ...(options !== undefined ? { options } : {}),
-        ...(provider !== undefined ? { provider } : {}),
-        ...(o.prompt !== undefined ? { prompt: promptContent(o.prompt) } : {}),
-        ...(preparedId !== undefined ? { preparedId } : {}),
-        ...(role !== undefined ? { role } : {}),
-        ...(title !== undefined ? { title } : {}),
-        ...(language !== undefined ? { language } : {}),
-        ...(scope !== undefined ? { scope } : {}),
-        ...(permissionMode !== undefined ? { permissionMode } : {}),
-        ...(bot !== undefined ? { bot } : {}),
-        ...(botContext ? { botContext } : {}),
-        ...(registerProject !== undefined ? { registerProject } : {}),
-        ...(from !== undefined ? { from } : {}),
-        ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
-        ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
-      }
-    },
-    'sessions.prepare': (params) => {
-      const o = fields(params)
-      const parentId = optionalString(o, 'parentId', ID_CHARS)
-      const options = o.options === undefined ? undefined : configValues(o.options)
-      const provider = validateOptionalSessionProvider(o.provider)
-      if (o.replace !== undefined && typeof o.replace !== 'boolean') {
-        throw invalidParams('replace must be a boolean')
-      }
-      return {
-        agentId: agentId(o),
-        projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
-        ...(parentId !== undefined ? { parentId } : {}),
-        ...(options !== undefined ? { options } : {}),
-        ...(provider !== undefined ? { provider } : {}),
-        ...(o.replace === true ? { replace: true } : {}),
-      }
-    },
-    'sessions.discard': (params) => ({ sessionId: sessionId(fields(params)) }),
-    'sessions.import': (params) => {
-      const o = fields(params)
-      return {
-        agentId: agentId(o),
-        projectPath: absolutePath(o, 'projectPath', platform),
-        acpSessionId: string(o, 'acpSessionId', ACP_ID_CHARS),
-        ...(o.fork === true ? { fork: true } : {}),
-      }
-    },
-    'sessions.open': session,
-    'sessions.snapshot': (params) => {
-      const o = fields(params)
-      return {
-        sessionId: sessionId(o),
-        ...(o.from === undefined ? {} : { from: position(o, 'from') }),
-      }
-    },
-    'sessions.page': (params) => {
-      const o = fields(params)
-      return {
-        sessionId: sessionId(o),
-        before: position(o, 'before'),
-        ...(o.from === undefined ? {} : { from: position(o, 'from') }),
-      }
-    },
-    'sessions.pageWindow': (params) => {
-      const o = fields(params)
-      const before = position(o, 'before')
-      const from = o.from === undefined ? undefined : position(o, 'from')
-      const entryId = o.entryId === undefined ? undefined : string(o, 'entryId', ACP_ID_CHARS)
-      if (from === undefined && entryId === undefined) {
-        throw invalidParams('from or entryId is required')
-      }
-      const alignTurn = optionalFlag(o, 'alignTurn')
-      return {
-        sessionId: sessionId(o),
-        before,
-        ...(from === undefined ? {} : { from }),
-        ...(entryId === undefined ? {} : { entryId }),
-        ...(alignTurn === undefined ? {} : { alignTurn }),
-      }
-    },
-    'sessions.entry': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
-    },
-    'sessions.requests': session,
-    'sessions.outline': session,
-    'sessions.modelRequests': (params) => {
-      const o = fields(params)
-      // A byte offset into a session file, or OpenCode's base64url cursor.
-      const before = optionalString(o, 'before', 1024)
-      if (before !== undefined && !/^[A-Za-z0-9_-]+$/.test(before))
-        throw invalidParams('before must be a position a page gave')
-      return { sessionId: sessionId(o), ...(before === undefined ? {} : { before }) }
-    },
-    'sessions.modelRequestsOverview': session,
-    'sessions.modelRequestRaw': (params) => {
-      const o = fields(params)
-      const raw = string(o, 'raw', RAW_HANDLE_CHARS)
       if (
-        raw !== 'system' &&
-        !/^\d+-\d+(,\d+-\d+)*$/.test(raw) &&
-        !/^msg_[A-Za-z0-9_]+(,msg_[A-Za-z0-9_]+)*$/.test(raw)
+        Array.isArray(v) &&
+        v.length <= FORM_LIST_ITEMS &&
+        v.every((item) => typeof item === 'string' && item.length <= FORM_LIST_ITEM_CHARS)
       ) {
-        throw invalidParams('raw must name records of a page')
+        return [key, [...(v as string[])]]
       }
-      const full = optionalFlag(o, 'full')
-      return { sessionId: sessionId(o), raw, ...(full === undefined ? {} : { full }) }
-    },
-    'sessions.search': (params) => {
-      const o = fields(params)
-      const includeArchived = optionalFlag(o, 'includeArchived')
+      throw invalidParams(
+        `${at} must be text, a number, true or false, or a list of at most ${FORM_LIST_ITEMS} texts of at most ${FORM_LIST_ITEM_CHARS} characters`,
+      )
+    }),
+  )
+}
+
+export function stepAllowedPaths(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) {
+    throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+  }
+  if (value.length > max) {
+    throw invalidParams(`allowedPaths may have at most ${max} entries`)
+  }
+  const normalized: string[] = []
+  value.forEach((item, index) => {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean === null) {
+      throw invalidParams(
+        `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+      )
+    }
+    if (!normalized.includes(clean)) normalized.push(clean)
+  })
+  return normalized
+}
+
+export function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
+  const o = fields(params)
+  const base = { sessionId: sessionId(o), requestId: string(o, 'requestId', ID_CHARS) }
+  const given = [o.optionId, o.answers, o.values].filter((value) => value !== undefined)
+  if (given.length !== 1) throw invalidParams('Give one of optionId, answers and values')
+  if (o.note !== undefined && o.optionId === undefined) {
+    throw invalidParams('note goes only with optionId')
+  }
+  if (o.optionId !== undefined) {
+    return {
+      ...base,
+      optionId: string(o, 'optionId', ID_CHARS),
+      ...(o.note === undefined ? {} : { note: noteText(o.note) }),
+    }
+  }
+  return o.answers !== undefined
+    ? { ...base, answers: questionAnswers(o.answers) }
+    : { ...base, values: formValues(o.values) }
+}
+
+const IMAGE_MIME = /^image\/[a-z0-9][a-z0-9.+-]*$/i
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: number } {
+  const o = fields(value)
+  switch (o.kind) {
+    case 'image': {
+      const mimeType = string(o, 'mimeType', ID_CHARS)
+      if (!IMAGE_MIME.test(mimeType)) throw invalidParams(`${at}: ${mimeType} is not an image type`)
+      const data = o.data
+      if (typeof data !== 'string' || data.length === 0 || !BASE64.test(data)) {
+        throw invalidParams(`${at}: image data must be base64`)
+      }
+      return { ref: { kind: 'image', mimeType, data }, bytes: data.length }
+    }
+    case 'link': {
+      const uri = string(o, 'uri', PATH_CHARS)
+      const name = string(o, 'name', TEXT_CHARS)
+      return { ref: { kind: 'link', uri, name }, bytes: uri.length + name.length }
+    }
+    case 'terminal': {
+      const terminalId = string(o, 'terminalId', ID_CHARS)
+      const name = string(o, 'name', TERMINAL_NAME_CHARS)
+      return { ref: { kind: 'terminal', terminalId, name }, bytes: terminalId.length + name.length }
+    }
+    case 'page': {
+      const tabId = string(o, 'tabId', ID_CHARS)
+      const name = string(o, 'name', TEXT_CHARS)
+      return { ref: { kind: 'page', tabId, name }, bytes: tabId.length + name.length }
+    }
+    case 'device': {
+      const deviceId = string(o, 'deviceId', ID_CHARS)
+      const name = string(o, 'name', TERMINAL_NAME_CHARS)
+      return { ref: { kind: 'device', deviceId, name }, bytes: deviceId.length + name.length }
+    }
+    case 'plugin': {
+      const pluginId = string(o, 'pluginId', ID_CHARS)
+      const source = string(o, 'source', ID_CHARS)
+      if (!PLUGIN_ID.test(pluginId) || !PLUGIN_REF_ID.test(source)) {
+        throw invalidParams(`${at}: pluginId and source must name a mention source`)
+      }
+      const item = string(o, 'item', PLUGIN_REF_LIMITS.itemId)
+      const word = string(o, 'word', PLUGIN_REF_LIMITS.itemWord)
+      if (/\s/.test(word)) throw invalidParams(`${at}: word must not hold white space`)
+      const name = string(o, 'name', PLUGIN_REF_LIMITS.itemTitle)
       return {
-        query: string(o, 'query', SEARCH_QUERY_CHARS),
-        ...(includeArchived === undefined ? {} : { includeArchived }),
+        ref: { kind: 'plugin', pluginId, source, item, word, name },
+        bytes: item.length + word.length + name.length,
       }
-    },
-    'sessions.find': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), query: string(o, 'query', SEARCH_QUERY_CHARS) }
-    },
-    'sessions.outputs': session,
-    'sessions.outlineTitles': session,
-    'sessions.translateThought': (params) => {
-      const o = fields(params)
-      const text = string(o, 'text', THOUGHT_TRANSLATE_MAX_CHARS)
-      if (text.trim() === '') throw invalidParams(t('validate.empty', { key: 'text' }))
-      const language = languageTag(o)
-      return {
-        sessionId: sessionId(o),
-        entryId: string(o, 'entryId', ACP_ID_CHARS),
-        text,
-        language,
+    }
+    case 'attachment': {
+      // Only the id counts: the host takes everything else from its own record.
+      const id = string(fields(o.attachment), 'id', ID_CHARS)
+      return { ref: { kind: 'attachment', attachment: attachmentStub(id) }, bytes: 0 }
+    }
+    default:
+      throw invalidParams(
+        `${at}: a prompt can carry images, links, terminals, tabs, devices, plugin items and attachments only`,
+      )
+  }
+}
+
+/** An attachment ref holding only its id, until the host fills it in from its record. */
+export function attachmentStub(
+  id: string,
+): Extract<ContentRef, { kind: 'attachment' }>['attachment'] {
+  return {
+    id,
+    type: 'image',
+    name: '',
+    uri: null,
+    mimeType: null,
+    size: null,
+    sent: null,
+    thumb: null,
+    blob: null,
+  }
+}
+
+export const HASH = /^[0-9a-f]{64}$/
+
+const THUMB = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/
+
+/** Validates optional image attachments on `sessions.sideAsk`. */
+export function sideImages(value: unknown): { images?: SideChatImageInput[]; bytes: number } {
+  if (value === undefined) return { bytes: 0 }
+  if (!Array.isArray(value)) throw invalidParams('images must be an array')
+  if (value.length > SIDE_IMAGE_LIMIT) {
+    throw invalidParams(`images can hold at most ${SIDE_IMAGE_LIMIT} items`)
+  }
+  if (value.length === 0) return { bytes: 0 }
+  const out: SideChatImageInput[] = []
+  let totalBytes = 0
+  value.forEach((item: unknown, index) => {
+    const at = `images[${index}]`
+    const img = fields(item)
+    const mimeType = string(img, 'mimeType', ID_CHARS).toLowerCase()
+    if (!MODEL_IMAGE_TYPES.includes(mimeType)) {
+      throw invalidParams(`${at}: unsupported image type ${mimeType}`)
+    }
+    const name = optionalString(img, 'name', SIDE_IMAGE_NAME_CHARS)
+    const thumb = img.thumb === undefined ? undefined : thumbnail(img)
+    const hasData = img.data !== undefined
+    const hasBlob = img.blob !== undefined
+    if (hasData === hasBlob) {
+      throw invalidParams(`${at}: image must include either data or blob`)
+    }
+    if (hasData) {
+      const data = img.data
+      if (typeof data !== 'string' || data.length === 0 || !BASE64.test(data)) {
+        throw invalidParams(`${at}: image data must be base64`)
       }
-    },
-    'sessions.watch': session,
-    'sessions.unwatch': session,
-    'sessions.show': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
+      const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+      const decodedBytes = Math.floor((data.length * 3) / 4) - padding
+      if (data.length > SIDE_IMAGE_MAX_BASE64 || decodedBytes <= 0 || decodedBytes > IMAGE_BYTES) {
+        throw invalidParams(`${at}: image is larger than ${IMAGE_BYTES} bytes`)
       }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
+      totalBytes += data.length
+      out.push({
+        mimeType,
+        data,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    } else {
+      const blob = string(img, 'blob', 64)
+      if (!HASH.test(blob)) {
+        throw invalidParams(`${at}: blob must be a sha256 hex digest`)
       }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
+      out.push({
+        blob,
+        mimeType,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    }
+  })
+  return { images: out, bytes: totalBytes }
+}
+
+/** A thumbnail the renderer made: an image data URL, or null. */
+export function thumbnail(o: Fields): string | null {
+  if (o.thumb === null) return null
+  const thumb = string(o, 'thumb', THUMB_CHARS)
+  if (!THUMB.test(thumb)) throw invalidParams('thumb must be an image data URL')
+  return thumb
+}
+
+/** Prompt content: texts, images and links, at most 10 MB in all, and not empty. */
+export function promptContent(value: unknown): UserContent[] {
+  if (!Array.isArray(value)) throw invalidParams('content must be an array')
+  if (value.length > PROMPT_ITEMS)
+    throw invalidParams(t('validate.promptItems', { max: PROMPT_ITEMS }))
+  const out: UserContent[] = []
+  let bytes = 0
+  let attachments = 0
+  let mentions = 0
+  let substance = false
+  value.forEach((item: unknown, index) => {
+    const at = `content[${index}]`
+    const o = fields(item)
+    if (o.type === 'text') {
+      if (typeof o.text !== 'string') throw invalidParams(`${at}.text must be a string`)
+      bytes += Buffer.byteLength(o.text, 'utf8')
+      if (o.text.trim() !== '') substance = true
+      out.push({ type: 'text', text: o.text })
+    } else if (o.type === 'ref') {
+      const { ref, bytes: size } = contentRef(o.ref, at)
+      bytes += size
+      if (ref.kind === 'attachment' && ++attachments > ATTACHMENT_LIMIT) {
+        throw invalidParams(t('validate.promptAttachments', { max: ATTACHMENT_LIMIT }))
       }
-    },
-    'sessions.elsewhere': none,
-    'sessions.usages': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > STAKED_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${STAKED_SESSIONS}`)
+      if (ref.kind === 'plugin' && ++mentions > PLUGIN_REF_LIMITS.perMessage) {
+        throw invalidParams(t('validate.promptMentions', { max: PLUGIN_REF_LIMITS.perMessage }))
       }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-      }
-    },
-    'sessions.idleRelease': none,
-    'sessions.dismissNotice': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
-    },
-    'sessions.context': session,
-    'sessions.contextEstimates': session,
-    'sessions.blob': (params) => {
-      const o = fields(params)
-      const hash = string(o, 'hash', 64)
-      if (!HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
-      return { sessionId: sessionId(o), hash }
-    },
-    'sessions.setConfigOption': (params) => {
-      const o = fields(params)
-      const value = o.value
-      if (typeof value !== 'boolean' && typeof value !== 'string') {
-        throw invalidParams('value must be a string or a boolean')
-      }
-      if (typeof value === 'string' && (value.length === 0 || value.length > TEXT_CHARS)) {
-        throw invalidParams(`value must be 1 to ${TEXT_CHARS} characters`)
-      }
-      return { sessionId: sessionId(o), optionId: string(o, 'optionId', ID_CHARS), value }
-    },
-    'sessions.refreshModels': session,
-    'sessions.applyMcp': session,
-    'sessions.mcpServers': session,
-    'sessions.mcpServer': (params) => {
-      const o = fields(params)
-      const action = o.action
-      if (action !== 'reconnect' && action !== 'off' && action !== 'on') {
-        throw invalidParams('action must be reconnect, off or on')
-      }
-      return { sessionId: sessionId(o), serverId: libraryServerId(o), action }
-    },
-    'sessions.rename': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
-    },
-    'sessions.regenerateTitle': (params) => {
-      const o = fields(params)
-      const language = optionalLanguageTag(o)
-      return { sessionId: sessionId(o), ...(language === undefined ? {} : { language }) }
-    },
-    'sessions.close': session,
-    'sessions.pin': (params) => {
-      const o = fields(params)
-      const pinned = flag(o, 'pinned')
-      let scope: SessionPinScope | undefined
-      if (o.scope !== undefined) {
-        if (!isSessionPinScope(o.scope)) {
-          throw invalidParams('scope must be global or project')
-        }
-        scope = o.scope
-      }
-      return {
-        sessionId: sessionId(o),
-        pinned,
-        ...(scope === undefined ? {} : { scope }),
-      }
-    },
-    'sessions.archive': (params) => {
-      const o = fields(params)
-      const subSessions = optionalFlag(o, 'subSessions')
-      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
-    },
-    'sessions.archiveCompletedSubsessions': (params) => {
-      const o = fields(params)
-      const includeFailed = optionalFlag(o, 'includeFailed')
-      let excludeIds: string[] | undefined
-      if (o.excludeIds !== undefined) {
-        if (!Array.isArray(o.excludeIds) || o.excludeIds.length > 50) {
-          throw invalidParams('excludeIds must be an array of at most 50 session ids')
-        }
-        excludeIds = o.excludeIds.map((item) => {
-          if (typeof item !== 'string' || item.trim() === '' || item.length > 200) {
-            throw invalidParams('excludeIds entries must be non-empty session ids')
-          }
-          return item.trim()
-        })
-      }
-      return {
-        sessionId: sessionId(o),
-        ...(includeFailed === undefined ? {} : { includeFailed }),
-        ...(excludeIds === undefined ? {} : { excludeIds }),
-      }
-    },
-    'sessions.unarchive': session,
-    'sessions.markUnread': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), unread: flag(o, 'unread') }
-    },
-    'sessions.dismissReference': (params) => {
-      const o = fields(params)
-      const url = string(o, 'url', 500)
-      const ref = githubReferenceOf(url)
-      if (!ref) throw invalidParams('url is not a GitHub reference')
-      return { sessionId: sessionId(o), url: ref.url }
-    },
-    'sessions.delete': session,
-    'sessions.takeReturned': (params) => {
-      const o = fields(params)
-      if (o.sessionId === undefined) return {}
-      return { sessionId: o.sessionId === null ? null : sessionId(o) }
-    },
-    'sessions.removeEmpty': (params) => {
-      const keep = fields(params).keep
-      if (!Array.isArray(keep) || keep.length > KEPT_SESSIONS) {
-        throw invalidParams(`keep must be an array of at most ${KEPT_SESSIONS} session ids`)
-      }
-      return {
-        keep: keep.map((id: unknown, index) => {
-          if (typeof id !== 'string' || id.length === 0 || id.length > ID_CHARS) {
-            throw invalidParams(`keep[${index}] must be a session id`)
-          }
-          return id
-        }),
-      }
-    },
-    'sessions.removeAll': none,
-    'sessions.setProvider': (params) => {
-      const o = fields(params)
-      const provider = validateOptionalSessionProvider(o.provider)
-      if (provider === undefined) throw invalidParams('provider must be an object or null')
-      const sameProtocol = optionalFlag(o, 'sameProtocol')
-      return {
-        sessionId: sessionId(o),
-        provider,
-        ...(sameProtocol !== undefined ? { sameProtocol } : {}),
-      }
-    },
-  } satisfies Partial<Validators>
+      substance = true
+      out.push({ type: 'ref', ref })
+    } else {
+      throw invalidParams(`${at}.type must be text or ref`)
+    }
+    if (bytes > PROMPT_BYTES) throw invalidParams(t('validate.promptTooLarge'))
+  })
+  if (!substance) throw invalidParams(t('validate.promptEmpty'))
+  return out
+}
+
+export function optionalSwitchRole(o: Record<string, unknown>): string | null | undefined {
+  if (o.role === undefined) return undefined
+  if (o.role === null) return null
+  return string(o, 'role', ID_CHARS)
 }

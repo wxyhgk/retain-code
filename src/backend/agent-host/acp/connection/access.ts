@@ -4,7 +4,7 @@
 import { methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption, PendingConfig } from '@shared/thread'
 import { agentEntryBefore } from '../../artifacts/entries'
-import { AgentRequestError, type SessionOptions } from '../../connection'
+import { AgentRequestError, type SessionOptions, type AgentInit } from '../../connection'
 import { t } from '../../i18n'
 import { addEntry, type MapperOutput } from '../../session-updates'
 import {
@@ -54,11 +54,17 @@ export function withModeValue(config: readonly ConfigOption[], mode: string): Co
 
 export class AgyAccessModes {
   /** agy 会话的托管模式与完全访问状态（按 sessionId 索引）。 */
-  private readonly agyAccess = new Map<string, AgyAccess>()
+  readonly agyAccess = new Map<string, AgyAccess>()
   /** agy offers full access, once `initialize` has answered. */
-  private fullAccess = false
+  fullAccess = false
   /** CodeBuddy's session router advertised `--no-session-persistence` for hidden option probes. */
-  private codebuddyNoPersist = false
+  codebuddyNoPersist = false
+
+  /** Session removal capabilities captured at `initialize`, reused on deferred router updates. */
+  initCapabilities: Pick<AgentInit['capabilities'], 'closeSession' | 'deleteSession'> | null = null
+
+  /** Latest authoritative `_kettu/router_capabilities` payload from the session router, if any. */
+  routerCapabilitiesMeta: Record<string, unknown> | null = null
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -405,7 +411,7 @@ export class AgyAccessModes {
           access.full = before.full
           access.managedAuto = before.managedAuto
           access.rawMode = before.rawMode
-          access.config = before.config
+          access.config = this.formatAgyConfig(before.config, before)
         } finally {
           access.switching = null
         }
@@ -549,19 +555,9 @@ export class AgyAccessModes {
     return this.fullAccess
   }
 
-  /** Notes whether agy offers full access, once `initialize` answers. */
-  learnFullAccess(offered: boolean): void {
-    this.fullAccess = offered
-  }
-
   /** Whether a hidden session opens without being kept on disk. */
   get hidesWithoutPersisting(): boolean {
     return this.codebuddyNoPersist
-  }
-
-  /** Notes whether CodeBuddy can leave a session unsaved, once `initialize` answers. */
-  learnNoPersist(offered: boolean): void {
-    this.codebuddyNoPersist = offered
   }
 
   /** Drops the switch a session Kettu let go of still waited for. */

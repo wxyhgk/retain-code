@@ -4,10 +4,10 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Caller } from '../artifacts/tools'
 import { HISTORY_TOOL } from '../turns/carried-context'
 import { args } from './args'
-import { LIST_TARGETS_TOOL } from './definitions'
 import { SessionToolError } from './errors'
 import type { SessionToolParts } from './parts'
-import { failure } from './results'
+import { LIST_TARGETS_TOOL } from './schema'
+import { failure } from './text'
 
 export class ToolCalls {
   constructor(
@@ -33,7 +33,7 @@ export class ToolCalls {
         args(input, [])
         return this.parts.agentLists.listTargets(caller)
       case 'list_agents':
-        return this.parts.agentLists.listAgents(caller, args(input, ['agent', 'host']))
+        return this.parts.agentLists.listAgents(caller, args(input, ['agent', 'host', 'limits']))
       case 'list_sessions':
         return this.parts.reads.list(
           caller,
@@ -68,6 +68,7 @@ export class ToolCalls {
             'project',
             'worktree',
             'repositories',
+            'baseBranch',
             'title',
             'agent',
             'model',
@@ -76,6 +77,7 @@ export class ToolCalls {
             'mode',
             'role',
             'report',
+            'detach',
             'replaces',
             'retry_of',
             'after',
@@ -84,6 +86,22 @@ export class ToolCalls {
         )
       case 'send_message':
         return this.parts.sends.send(caller, args(input, ['id', 'host', 'text', 'report', 'now']))
+      case 'switch_session_agent':
+        return this.parts.sends.switchAgent(
+          caller,
+          args(input, [
+            'id',
+            'host',
+            'agent',
+            'model',
+            'effort',
+            'service_tier',
+            'mode',
+            'summarize',
+            'text',
+            'report',
+          ]),
+        )
       case 'stop_session':
         return this.parts.stops.stop(caller, args(input, ['id', 'host', 'cascade']))
       case HISTORY_TOOL:

@@ -171,7 +171,7 @@ export function DrivenDeck({
   asksRef: RefObject<(ask: DeckAsk) => void>
 }) {
   const { t } = useTranslation('viewers')
-  const source = useSource(config, state.version)
+  const source = useSource(config, state.version, state.client)
   const deck = useMemo(() => deckOf(source.loaded?.text), [source.loaded?.text])
   const version = source.loaded?.version ?? config.version
   const count = deck?.slides.length ?? 0
@@ -233,19 +233,30 @@ export function DrivenDeck({
       state: next,
       version: saved,
       undo: run.current.before !== null,
+      held: run.current.pending.size > 0,
       ...(kept !== undefined && { kept }),
     })
   }, [])
 
   // A save asked for while one ran, once it is done.
-  const againRef = useRef<(options?: { urgent?: boolean; silent?: boolean }) => Promise<void>>(
-    async () => {},
-  )
+  const againRef = useRef<
+    (options?: { urgent?: boolean; silent?: boolean; retry?: boolean }) => Promise<void>
+  >(async () => {})
   const save = useCallback(
-    async (options: { urgent?: boolean; silent?: boolean } = {}): Promise<void> => {
+    async (
+      options: { urgent?: boolean; silent?: boolean; retry?: boolean } = {},
+    ): Promise<void> => {
       const now = run.current
       clearTimeout(now.timer)
-      if (now.pending.size === 0) return
+      if (now.pending.size === 0) {
+        if (
+          options.retry &&
+          (now.state === 'failed' || now.state === 'conflict' || now.state === 'refused')
+        ) {
+          tell(now.state)
+        }
+        return
+      }
       if (now.busy) {
         now.again = true
         return
@@ -507,7 +518,7 @@ export function DrivenDeck({
       else if (ask.do === 'edit') {
         // Only the latest version, in Edit, takes a change.
         if (mode === 'edit' && sourceRef.current.head === version) void onEdit(ask.edit)
-      } else void save()
+      } else void save({ retry: true })
     }
   }, [asksRef, undo, save, typed, onEdit, mode, version])
 
@@ -582,7 +593,11 @@ export function DrivenDeck({
     const at = writing ? textHolding(next, index, writing.from) : null
     if (!at || !writing) return [next, null] as const
     const was = valueAt(next, at) as string
-    next = withText(next, at, was.replace(writing.from, writing.to))
+    next = withText(
+      next,
+      at,
+      was.replace(writing.from, () => writing.to),
+    )
     let kept = 0
     while (kept < writing.from.length && writing.from[kept] === writing.to[kept]) kept++
     return [next, { path: at, words: writing.to, kept }] as const

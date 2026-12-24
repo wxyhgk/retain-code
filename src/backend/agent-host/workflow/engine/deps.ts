@@ -2,7 +2,7 @@
 // hosts) and what a step's session tells it.
 
 import { stat } from 'node:fs/promises'
-import type { SessionSummary } from '@shared/agent-host'
+import type { SessionSummary, KettuRole, ContinuePausedInfo } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { AgentId, SessionProviderView } from '@shared/thread'
@@ -13,6 +13,7 @@ import type {
   TaskSummary,
   TaskView,
   WorkflowDefaultStepAgent,
+  StepInputAttachment,
 } from '@shared/workflow'
 import type { LogFn, WorktreeRecord } from '../../storage'
 import type { TaskGit } from '../git'
@@ -20,6 +21,9 @@ import type { WorkflowLibrary } from '../library'
 import type { TaskRecord } from '../model'
 import type { RoleHint, WorkflowAgent } from '../picks'
 import type { ResolveAgentInboxOptions } from '../../inbox/store'
+import type { PendingSessionRequest } from '../ask-user'
+import type { TaskWorktreeRemoval } from '../branch-worktrees'
+import type { MaterializedStepAttachment } from '../../files/attachments'
 
 /** What the engine asks of the session manager for a step's session. */
 export interface TaskStepStart {
@@ -40,6 +44,8 @@ export interface TaskStepStart {
   task: SessionTaskRef
   /** The step's role, by its reference; its session is given the role's instructions. */
   role?: string
+  /** Optional relative file/folder allowlist constraining edits inside this step session. */
+  allowedPaths?: string[]
 }
 
 /** How a Kettu-originated prompt to a step session was handled. */
@@ -48,22 +54,15 @@ export type StepSendDelivery = 'sent' | 'steered' | 'queued' | 'dropped'
 export interface StepSendOptions {
   /** Wake an active turn blocked only in an interruptible wait (such as clock.sleep). */
   wakeInterruptible?: boolean
+  /**
+   * Called as a queued prompt leaves the queue; the agent gets the prompt once it resolves, and
+   * not when it rejects. Called again when the prompt went back to the queue meanwhile.
+   */
+  beforeDelivery?: () => Promise<void>
   /** Called once a queued prompt is actually delivered (sent or steered) into the session. */
   onDelivered?: () => void
   /** Called if a queued prompt is dropped or removed before delivery. */
   onDropped?: () => void
-}
-
-/** Summary of a live pending user request blocking a workflow step session. */
-export interface PendingSessionRequest {
-  /** Pending request id (e.g. `p1`), or entry id when no request id is exposed. */
-  id: string
-  /** Tool entry id in the session thread, when available. */
-  entryId?: string
-  /** Short human-readable question or tool title for diagnostics. */
-  summary?: string
-  /** True when the request is a non-blocking async question card. */
-  nonBlocking?: boolean
 }
 
 export interface TaskSessions {
@@ -96,18 +95,18 @@ export interface TaskSessions {
   /** Updates structured workflow step metadata (dynamic title, task title, round) on the session. */
   updateTaskMeta?(
     sessionId: string,
-    patch: Partial<Pick<SessionTaskRef, 'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'>>,
+    patch: Partial<
+      Pick<SessionTaskRef, 'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'>
+    >,
   ): void
 }
 
-export interface TaskWorktrees {
+export interface TaskWorktrees extends TaskWorktreeRemoval {
   create(
     projectPath: string,
     request: { base: string; branch?: string; repositories?: string[]; text: string },
     first?: Pick<TaskStart, 'agentId' | 'options'>,
   ): Promise<WorktreeRecord>
-  /** Removes a worktree that is done with, never one with changes not committed. */
-  remove(projectPath: string, record: WorktreeRecord, branch: 'keep' | 'delete'): Promise<void>
 }
 
 export type WrittenDocument =
@@ -172,6 +171,18 @@ export interface TaskEvents {
   sessionBound?(sessionId: string): void
 }
 
+export interface TaskAttachments {
+  /** Validates an uploaded host attachment id and materializes it into a durable readable file path. */
+  materialize(attachmentId: string): Promise<MaterializedStepAttachment>
+  /** Releases draft attachment records once the task has persisted their materialized paths. */
+  release?(ids: readonly string[]): Promise<void>
+  /**
+   * Reads bounded UTF-8 text from an uploaded attachment already materialized inside this host's
+   * sent folder, for forwarding into remote workflow steps that cannot read the coordinator's disk.
+   */
+  readRemoteText?(attachment: StepInputAttachment, maxBytes: number): Promise<string | null>
+}
+
 export interface TaskEngineDeps {
   store: {
     put(task: TaskRecord): Promise<null>
@@ -204,6 +215,8 @@ export interface TaskEngineDeps {
   resolveProject(projectPath: string): Promise<string>
   /** The host's agents as picks are checked against them. */
   agents(): WorkflowAgent[]
+  /** Whether someone else's text set off a session's last turn, for a task stored without it. */
+  fromOutside?(sessionId: string): boolean
   /** Probes an agent's options on demand when a pick names a model before its cache is populated. */
   readAgentOptions?(agentId: AgentId): Promise<void>
   /** The option values that start an agent's session with a pick's model and effort. */
@@ -230,6 +243,8 @@ export interface TaskEngineDeps {
   ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
+  /** This computer's roles, to tell before a start which ones its steps name are missing. */
+  roles?(): Promise<KettuRole[]>
   events: TaskEvents
   /** Optional non-blocking Agent inbox callbacks to resolve or clean up task/step cards. */
   agentInbox?: {
@@ -249,6 +264,8 @@ export interface TaskEngineDeps {
   pullRequests?(sessionIds: readonly string[]): string[]
   /** Whether a file or folder a report hands over is there. */
   exists?(path: string): Promise<boolean>
+  /** Optional host attachment store bridge for step input / retrigger `attachmentId` resolution. */
+  attachments?: TaskAttachments
   /** 可选：跨主机步骤调度桥（接入主进程 HostSessions 或 Daemon 主机连接池）。 */
   remote?: TaskRemoteBridge
   log: LogFn
@@ -259,6 +276,8 @@ export interface TaskEngineDeps {
 /** A used-up plan limit stopped the session's last turn; it carries on at `continuesAt`, if ever. */
 export interface StepLimit {
   continuesAt: number | null
+  continuePaused?: ContinuePausedInfo
+  limitResetsAt?: number | null
 }
 
 /** How a step session's hooks reach the engine; set once it exists. */
@@ -294,6 +313,8 @@ export interface TaskSessionHooks {
    * it, its carry-on moved or was dropped, or, with null, another turn started.
    */
   turnLimit(sessionId: string, limit: StepLimit | null): void
+  /** The user's own message went into the turn that runs. */
+  userJoined?(sessionId: string): void
   /** A request waits for the user in the session, or the last was answered. */
   waiting(sessionId: string, waiting: boolean): void
   /** 步骤会话通过接手切换为新 Agent 时触发，同步更新轮次执行者。 */

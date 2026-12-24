@@ -14,16 +14,22 @@ import {
 } from '@shared/artifact-types'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { Locale } from '@shared/locale'
+import { randomId } from '@shared/random-id'
 import type {
   ArtifactBrief,
   ArtifactContentFile,
   ArtifactContentResult,
 } from '@shared/host-control'
 import {
+  ACCESS_CODE_MAX,
+  ACCESS_CODE_MIN,
   CLOUDFLARE_ACCOUNT_ID,
   CLOUDFLARE_TOKEN,
+  parseAccessCode,
   SHARE_ACCESS,
   SHARING_TARGETS,
+  shownAccess,
+  widestAccess,
   type AutoBlock,
   type AutoPublish,
   type CloudflareAccountChoice,
@@ -40,19 +46,34 @@ import { AccountNetworkError } from '../account/service'
 import { canvasExportOf, type CanvasExportPlan } from '../artifacts/overview'
 import { isInside } from '../artifacts/protocol'
 import { createLogger } from '../../../common/node/log'
+import type { JsonFileFlushOptions } from '../../../common/node/json-file'
 import { planAuto, type AutoStep } from './auto'
-import { accountSubdomain, Cloudflare, findAccounts, type Fetch } from './cloudflare'
-import { KettuShare, type KettuAccess as PageAccess } from './kettu'
-import { pageHeaders, withMeta } from './page'
-import { SharingError, type PageFile, type SharingProvider } from './provider'
+import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
 import {
+  KettuShare,
+  SETTLE_TIMEOUT_MS,
+  type KettuAccess as PageAccess,
+  type KettuPage,
+} from './kettu'
+import { pageHeaders, withMeta } from './page'
+import {
+  PublishRollbackError,
+  SharingError,
+  type PageFile,
+  type Published,
+  type SharingProvider,
+} from './provider'
+import {
+  KETTU_PAGE,
   pagesToForget,
   pagesToUnpublish,
+  samePublishedPage,
   SharingStore,
   type AutoState,
   type PublishedPage,
   type TokenCipher,
 } from './store'
+import { findPublished, SETTLED_AFTER_MS, type UnansweredPublish } from './unanswered'
 
 const log = createLogger('sharing')
 
@@ -95,6 +116,8 @@ export interface SharingDeps {
   /** Whether the token would be stored without the system's encryption, as on Linux. */
   plainText(): boolean
   fetch: Fetch
+  /** Sends what makes a new page, which must never be sent again by itself; else `fetch`. */
+  create?: Fetch
   random?(size: number): Buffer
   now?(): number
   /** Told of every change, for the windows; no token is part of the status. */
@@ -107,9 +130,11 @@ export interface SharingDeps {
   viewerFiles?(type: ArtifactTypeName, languages: readonly string[]): Promise<ViewerFile[]>
   /** The language a published type viewer speaks. */
   locale?(): Locale
+  /** Pre-loaded store, if already opened; loaded from `userDataPath` when omitted. */
+  store?: SharingStore
 }
 
-type Failed = { failed: SharingFailure; message: string | null }
+type Failed = Extract<SharingResult, { failed: SharingFailure }>
 
 function failed(failure: SharingFailure, message: string | null = null): Failed {
   return { failed: failure, message }
@@ -134,6 +159,49 @@ function isAccess(value: unknown): value is ShareAccess {
 
 function isArtifactId(value: unknown): value is string {
   return typeof value === 'string' && ARTIFACT_ID.test(value)
+}
+
+function optionalCode(
+  rawCode: unknown,
+  target: SharingTarget,
+  access: ShareAccess,
+): { ok: true; code: string | undefined } | { ok: false; error: Failed } {
+  if (rawCode === undefined || rawCode === null) return { ok: true, code: undefined }
+  if (target !== 'kettu' || access !== 'code') {
+    return {
+      ok: false,
+      error: failed('invalid_code', 'An access code can only be set for a code-protected page.'),
+    }
+  }
+  const parsed = parseAccessCode(rawCode)
+  if (parsed === null) {
+    return {
+      ok: false,
+      error: failed(
+        'invalid_code',
+        `Access code must be ${ACCESS_CODE_MIN} to ${ACCESS_CODE_MAX} ASCII letters or numbers.`,
+      ),
+    }
+  }
+  return { ok: true, code: parsed }
+}
+
+/** The page without the note that a change to it is unanswered. */
+function confirmed(page: PublishedPage): PublishedPage {
+  const rest = { ...page }
+  delete rest.unconfirmed
+  return rest
+}
+
+/** Whether the page the service lists has the change made to it that got no answer. */
+function isApplied(
+  before: PublishedPage,
+  now: PublishedPage,
+  change: { access?: ShareAccess; code?: string; newCode?: true },
+): boolean {
+  if (change.access !== undefined && now.access !== change.access) return false
+  if (change.code !== undefined && now.code !== change.code) return false
+  return !change.newCode || (now.code !== null && now.code !== before.code)
 }
 
 /** How long changes are gathered before the artifacts are looked at again. */
@@ -165,7 +233,14 @@ export class Sharing {
   private storage: Storage | null = null
   /** The Kettu account the status was last made for, to notice another one signing in. */
   private kettuSeen: string | null = null
-  /** Kettu pages, by ref, that take no access code for now after too many wrong ones. */
+  /** Incremented whenever the signed-in Kettu account changes, invalidating in-flight listings. */
+  private kettuEpoch = 0
+  /** Monotonic sequence for Kettu listings so older snapshots never overwrite newer ones. */
+  private kettuListSeq = 0
+  private kettuListAppliedSeq = 0
+  /** The last listing of the Kettu pages failed. */
+  private kettuUnreached = false
+  /** Kettu pages, by `${accountId}:${ref}`, that take no access code for now after too many wrong ones. */
   private readonly locked = new Set<string>()
   private autoTimer: NodeJS.Timeout | null = null
   private autoDue = 0
@@ -178,17 +253,36 @@ export class Sharing {
   private readonly artifactOwners = new Map<string, string | null>()
   /** Why counting visitors last failed, so a poll that keeps failing logs it once. */
   private visitorsFailed: string | null = null
+  /** Cloudflare Worker names currently being published or cleaned up, to avoid concurrent races. */
+  private readonly activeWorkers = new Set<string>()
+  /** Serializes mutating operations per artifact so concurrent calls never race or orphan pages. */
+  private readonly artifactLocks = new Map<string, Promise<void>>()
+  /** Monotonic counter bumped whenever a local per-artifact mutation commits to the store. */
+  private mutationSeq = 0
+  /** Latest committed mutation sequence per artifact so stale listings never revert newer state. */
+  private readonly artifactMutatedSeq = new Map<string, number>()
+
+  /** The Kettu account's pages as last listed, for the account they were listed for. */
+  private listed: { accountId: string; pages: KettuPage[] } | null = null
+  /** First publishes to Kettu whose request is under way, by their own id. */
+  private readonly sending = new Set<string>()
+  /** When a first publish's answer was lost, by its own id; one from before a restart, at launch. */
+  private readonly lostAt = new Map<string, number>()
 
   private constructor(
     private readonly deps: SharingDeps,
     private readonly store: SharingStore,
   ) {
     this.kettuSeen = deps.kettu.account()?.id ?? null
+    for (const sent of store.unanswered()) this.lostAt.set(sent.publishId, this.now())
     this.autoState()
   }
 
   static async load(deps: SharingDeps): Promise<Sharing> {
-    return new Sharing(deps, await SharingStore.load(deps.userDataPath, deps.cipher))
+    return new Sharing(
+      deps,
+      deps.store ?? (await SharingStore.load(deps.userDataPath, deps.cipher)),
+    )
   }
 
   /** The Kettu account owning the underlying artifact of `page`, or null when unowned local. */
@@ -224,10 +318,26 @@ export class Sharing {
     const cloudflare = this.store.account()
     const kettu = this.deps.kettu.account()
     const storage = kettu && this.storage?.accountId === kettu.id ? this.storage : null
+    const unanswered = this.store
+      .unanswered()
+      .filter((sent) => !this.sending.has(sent.publishId))
+      .map((sent) => ({
+        id: sent.id,
+        access: sent.access,
+        otherAccount: sent.accountId !== kettu?.id,
+        ...(sent.unmatched ? { unmatched: true as const } : {}),
+      }))
+    const unlinked = this.unlinkedPages().map((page) => ({
+      ref: page.id,
+      url: page.url,
+      access: page.access,
+      createdAt: page.createdAt,
+    }))
     return {
       kettu: {
         account: kettu ? { email: kettu.email } : null,
         storage: storage ? { used: storage.used, limit: storage.limit } : null,
+        ...(kettu && this.kettuUnreached ? { unreached: true as const } : {}),
       },
       cloudflare: cloudflare
         ? {
@@ -253,9 +363,12 @@ export class Sharing {
             accountEmail: otherAccount ? page.accountEmail : null,
             access: page.access,
             code: page.code,
-            codeLocked: page.target === 'kettu' && this.locked.has(page.ref),
+            codeLocked: this.isLocked(page),
+            ...(page.unconfirmed ? { unconfirmed: page.unconfirmed } : {}),
           }
         }),
+      ...(unanswered.length > 0 ? { unanswered } : {}),
+      ...(unlinked.length > 0 ? { unlinked } : {}),
     }
   }
 
@@ -267,7 +380,11 @@ export class Sharing {
     const id = this.deps.kettu.account()?.id ?? null
     if (id === this.kettuSeen) return
     this.kettuSeen = id
+    this.kettuEpoch++
+    this.kettuListAppliedSeq = ++this.kettuListSeq
     this.storage = null
+    this.listed = null
+    this.kettuUnreached = false
     this.skipped.clear()
     this.autoHeld = false
     this.followAccount(id)
@@ -280,11 +397,20 @@ export class Sharing {
    * the addresses the service gives now, the pages it no longer has, and the storage.
    */
   async refresh(): Promise<SharingStatus> {
+    const unreached = this.kettuUnreached
+    let changed = false
     try {
-      if (await this.listKettu()) this.deps.changed?.(this.status())
+      if (await this.listKettu()) changed = true
+      if (await this.listOnceSettled()) changed = true
     } catch (error) {
       log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
     }
+    if (this.kettuUnreached !== unreached) changed = true
+    const cloudflare = this.owner('cloudflare')
+    if (cloudflare) {
+      if (await this.drainPendingCleanups(cloudflare.id)) changed = true
+    }
+    if (changed) this.deps.changed?.(this.status())
     return this.status()
   }
 
@@ -331,6 +457,7 @@ export class Sharing {
 
   private async keep(accountId: string, subdomain: string, token: string): Promise<SharingResult> {
     await this.store.connect(accountId, subdomain, token, this.deps.plainText())
+    await this.drainPendingCleanups(accountId)
     return this.report()
   }
 
@@ -367,85 +494,70 @@ export class Sharing {
         await this.keep(preferred.id, preferred.subdomain, trimmed)
         return
       }
-      log.warn('Synced Cloudflare token matched accounts with no workers.dev subdomain')
-      return
+      throw new Error('Synced Cloudflare token matched accounts with no workers.dev subdomain')
     }
     if ('failed' in result) {
-      log.warn(`Could not apply synced Cloudflare token: ${result.message ?? result.failed}`)
+      throw new Error(result.message ?? result.failed)
     }
   }
 
   /**
    * Publishes a version at a new URL of the target, Kettu unless another is named, at the level
    * asked for where the target has levels; publishing an already published artifact updates it
-   * where it lives, at its own level.
+   * where it lives, applying the requested Kettu level when targeting Kettu.
    */
   async publish(
     rawId: unknown,
     rawVersion: unknown,
     rawTarget: unknown,
     rawAccess: unknown,
+    rawCode?: unknown,
   ): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
     if (!isTarget(rawTarget)) return failed('failed', 'Not a place to publish to.')
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
-    const page = this.store.page(wanted.id)
-    if (page) {
-      if (!this.isPageVisible(page)) return failed('not_found', 'This artifact is not published.')
-      return this.deploy(page, wanted.version)
-    }
-    const owner = this.owner(rawTarget)
-    if (!owner) return failed(rawTarget === 'kettu' ? 'signed_out' : 'no_account')
-    try {
-      const content = await this.readFiles(wanted.id, wanted.version)
-      const published = await this.at(rawTarget, owner.id, (provider) =>
-        provider.publish(content.files, pageHeaders(), rawAccess),
-      )
-      if (rawTarget === 'kettu') {
-        this.artifactOwners.set(wanted.id, owner.id)
-        this.deps.host.claimOwner?.(wanted.id, owner.id)
-      } else if (content.ownerAccountId !== undefined) {
-        this.artifactOwners.set(wanted.id, content.ownerAccountId)
-      }
-      this.store.put({
-        id: wanted.id,
-        target: rawTarget,
-        ref: published.ref,
-        url: published.url,
-        version: content.version,
-        publishedAt: this.now(),
-        accountId: owner.id,
-        accountEmail: owner.email,
-        ...(rawTarget === 'cloudflare' && content.ownerAccountId
-          ? { ownerAccountId: content.ownerAccountId }
-          : {}),
-        // What the target says, which a service from before levels gives as public.
-        access: published.access,
-        code: published.code,
-      })
-      this.undecline(wanted.id)
-      return await this.changedAt(rawTarget)
-    } catch (error) {
-      return this.failure(error)
-    }
+    const parsedCode = optionalCode(rawCode, rawTarget, rawAccess)
+    if (!parsedCode.ok) return parsedCode.error
+    return this.withArtifactLock(wanted.id, () =>
+      this.publishLocked(wanted.id, wanted.version, rawTarget, rawAccess, parsedCode.code),
+    )
   }
 
   /** Replaces the page at its URL with a later version; the earlier one stays reachable nowhere. */
   async update(rawId: unknown, rawVersion: unknown): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
-    const page = this.store.page(wanted.id)
-    if (!page || !this.isPageVisible(page)) {
-      return failed('not_found', 'This artifact is not published.')
-    }
-    return this.deploy(page, wanted.version)
+    return this.withArtifactLock(wanted.id, () => {
+      const page = this.store.page(wanted.id)
+      if (!page || !this.isPageVisible(page)) {
+        return Promise.resolve(failed('not_found', 'This artifact is not published.'))
+      }
+      return this.deploy(page, wanted.version)
+    })
   }
 
-  /** Changes who can open a Kettu page, at once and at the same address. */
-  async setAccess(rawId: unknown, rawAccess: unknown): Promise<SharingResult> {
+  /** Changes who can open a Kettu page, optionally setting a custom access code at the same time. */
+  async setAccess(rawId: unknown, rawAccess: unknown, rawCode?: unknown): Promise<SharingResult> {
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
-    return this.changeAccess(rawId, { access: rawAccess })
+    const parsedCode = optionalCode(rawCode, 'kettu', rawAccess)
+    if (!parsedCode.ok) return parsedCode.error
+    return this.changeAccess(rawId, {
+      access: rawAccess,
+      ...(parsedCode.code !== undefined ? { code: parsedCode.code } : {}),
+    })
+  }
+
+  /** Sets a custom 4–16 character alphanumeric access code on a code-protected Kettu page. */
+  async setCode(rawId: unknown, rawCode: unknown): Promise<SharingResult> {
+    const code = parseAccessCode(rawCode)
+    if (code === null) {
+      return failed(
+        'invalid_code',
+        `Access code must be ${ACCESS_CODE_MIN} to ${ACCESS_CODE_MAX} ASCII letters or numbers.`,
+      )
+    }
+    return this.changeAccess(rawId, { code })
   }
 
   /** Draws a Kettu page a new access code; whoever used the old one must enter the new one. */
@@ -496,22 +608,82 @@ export class Sharing {
   /** Takes the page down where it lives, so the URL stops working; one already gone is done. */
   async unpublish(rawId: unknown): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
-    const page = this.store.page(rawId)
-    if (!page) return { status: this.status() }
-    if (!this.isPageVisible(page)) {
-      return failed('not_found', 'This artifact is not published.')
-    }
+    return this.withArtifactLock(rawId, async () => {
+      if (!this.store.page(rawId) && this.store.unanswered().some(({ id }) => id === rawId)) {
+        const result = await this.findToStop(rawId)
+        if (result) return result
+      }
+      const page = this.store.page(rawId)
+      if (!page) {
+        const cloudflare = this.owner('cloudflare')
+        if (cloudflare) {
+          try {
+            if (
+              await this.drainPendingCleanups(cloudflare.id, {
+                artifactId: rawId,
+                throwOnFailure: true,
+              })
+            ) {
+              return this.report()
+            }
+          } catch (error) {
+            return this.failure(error)
+          }
+        }
+        return { status: this.status() }
+      }
+      if (!this.isPageVisible(page)) {
+        return failed('not_found', 'This artifact is not published.')
+      }
+      try {
+        await this.takeDown(page)
+        // Already forgotten when a listing, after a lost answer, said the service has it no longer.
+        if (this.store.page(page.id) && !this.store.forget(page)) return { status: this.status() }
+        this.clearLocked(page)
+        this.markMutated(page.id)
+        this.decline(page.id)
+        const result = await this.changedAt(page.target, page.id)
+        // The room it freed may let an artifact that was too much before go up.
+        this.scheduleAuto()
+        return result
+      } catch (error) {
+        return this.changeFailure(page, error)
+      }
+    })
+  }
+
+  /** An address that opens a page no artifact here is known to have, as `openLink` does. */
+  async openPage(rawRef: unknown): Promise<SharingOpenResult> {
+    const page = this.unlinkedPage(rawRef)
+    if (!page) return failed('not_found', 'No such page.')
+    if (page.access === 'public') return { url: page.url }
     try {
-      await this.at(page.target, page.accountId, (provider) => provider.unpublish(page.ref))
-      this.store.forget(page.id)
-      this.decline(page.id)
-      const result = await this.changedAt(page.target)
-      // The room it freed may let an artifact that was too much before go up.
-      this.scheduleAuto()
-      return result
+      return {
+        url: await this.atKettu(page.accountId, (share) => share.openLink(page.id, page.url)),
+      }
     } catch (error) {
       return this.failure(error)
     }
+  }
+
+  /** Takes down a page no artifact here is known to have, which only the user asks for. */
+  async stopPage(rawRef: unknown): Promise<SharingResult> {
+    const page = this.unlinkedPage(rawRef)
+    if (!page) return failed('not_found', 'No such page.')
+    try {
+      await this.atKettu(page.accountId, (share) => share.unpublish(page.id))
+    } catch (error) {
+      // Its answer may be all that was lost, which the account's pages tell.
+      const uncertain = error instanceof SharingError && error.uncertain
+      const read = uncertain && (await this.tryListing())
+      if (!read || this.unlinkedPage(rawRef)) {
+        this.deps.changed?.(this.status())
+        return this.failure(error)
+      }
+      return this.report()
+    }
+    this.unlist(page.accountId, page.id)
+    return this.changedAt('kettu')
   }
 
   /**
@@ -560,8 +732,8 @@ export class Sharing {
     return this.reconciling
   }
 
-  flush(): Promise<void> {
-    return this.store.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.store.flush(options)
   }
 
   /**
@@ -688,10 +860,11 @@ export class Sharing {
       for (const step of steps) {
         const current = this.autoState()
         if (!current.enabled || this.deps.kettu.account()?.id !== owner.id) break
-        const result =
-          step.kind === 'publish'
-            ? await this.publish(step.id, step.version, 'kettu', 'private')
-            : await this.update(step.id, step.version)
+        const result = await this.runAutoStep(step, owner.id)
+        if (result === null) {
+          if (!this.autoState().enabled || this.deps.kettu.account()?.id !== owner.id) break
+          continue
+        }
         if (!('failed' in result)) {
           this.skipped.delete(step.id)
           continue
@@ -707,6 +880,392 @@ export class Sharing {
     }
     if (this.autoStatusKey() !== before) this.deps.changed?.(this.status())
     if (retry !== null) this.scheduleAuto(Math.max(retry, AUTO_SETTLE_MS))
+  }
+
+  /** Runs `work` exclusively for `id`, queuing concurrent calls for the same artifact in FIFO order. */
+  private async withArtifactLock<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.artifactLocks.get(id) ?? Promise.resolve()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => next)
+    this.artifactLocks.set(id, tail)
+    await prev
+    try {
+      return await work()
+    } finally {
+      release()
+      if (this.artifactLocks.get(id) === tail) {
+        this.artifactLocks.delete(id)
+      }
+    }
+  }
+
+  private markMutated(id: string): void {
+    this.artifactMutatedSeq.set(id, ++this.mutationSeq)
+  }
+
+  private async publishLocked(
+    id: string,
+    version: number,
+    rawTarget: SharingTarget,
+    rawAccess: ShareAccess,
+    code?: string,
+  ): Promise<SharingResult> {
+    const page = this.store.page(id)
+    if (page) {
+      if (!this.isPageVisible(page)) return failed('not_found', 'This artifact is not published.')
+      return this.publishExistingLocked(page, version, rawTarget, rawAccess, code)
+    }
+    const sent = this.store.unanswered().find((entry) => entry.id === id)
+    // Not again until it is known what became of the last one.
+    if (sent && !sent.unmatched) {
+      if (sent.accountId !== this.deps.kettu.account()?.id) return failed('other_account')
+      return failed('failed', 'The last publish is not confirmed yet.')
+    }
+    return this.createPageLocked(id, version, rawTarget, rawAccess, true, code)
+  }
+
+  private async publishExistingLocked(
+    page: PublishedPage,
+    version: number,
+    rawTarget: SharingTarget,
+    rawAccess: ShareAccess,
+    code?: string,
+  ): Promise<SharingResult> {
+    const needsDeploy = page.version !== version
+    const needsAccess =
+      rawTarget === 'kettu' &&
+      page.target === 'kettu' &&
+      (page.access !== rawAccess || (code !== undefined && page.code !== code))
+    let result: SharingResult | null = null
+    if (needsDeploy) {
+      result = await this.deploy(page, version)
+      if ('failed' in result) return result
+    } else {
+      try {
+        this.checkOwner(page.target, page.accountId)
+      } catch (error) {
+        return this.failure(error)
+      }
+    }
+    const current = this.store.page(page.id)
+    if (!current || !samePublishedPage(current, page)) return result ?? { status: this.status() }
+    this.undecline(current.id)
+    const clearedBlocked = this.skipped.delete(current.id)
+    if (
+      needsAccess &&
+      (current.access !== rawAccess || (code !== undefined && current.code !== code))
+    ) {
+      return this.applyAccessLocked(current, {
+        access: rawAccess,
+        ...(code !== undefined ? { code } : {}),
+      })
+    }
+    if (clearedBlocked) return this.report()
+    return result ?? { status: this.status() }
+  }
+
+  private createPageLocked(
+    id: string,
+    version: number,
+    rawTarget: SharingTarget,
+    rawAccess: ShareAccess,
+    manual: true,
+    code?: string,
+  ): Promise<SharingResult>
+  private createPageLocked(
+    id: string,
+    version: number,
+    rawTarget: SharingTarget,
+    rawAccess: ShareAccess,
+    manual: false,
+    code?: string,
+  ): Promise<SharingResult | null>
+  private async createPageLocked(
+    id: string,
+    version: number,
+    rawTarget: SharingTarget,
+    rawAccess: ShareAccess,
+    manual: boolean,
+    code?: string,
+  ): Promise<SharingResult | null> {
+    const owner = this.owner(rawTarget)
+    if (!owner) return failed(rawTarget === 'kettu' ? 'signed_out' : 'no_account')
+    try {
+      const content = await this.readFiles(id, version)
+      if (!manual) {
+        const auto = this.autoState()
+        if (!auto.enabled || !auto.confirmed || auto.declined.includes(id)) return null
+        if (this.deps.kettu.account()?.id !== owner.id) return failed('signed_out')
+      }
+      const commit = (published: Published): void => {
+        if (rawTarget === 'kettu') {
+          this.artifactOwners.set(id, owner.id)
+          this.deps.host.claimOwner?.(id, owner.id)
+        } else if (content.ownerAccountId !== undefined) {
+          this.artifactOwners.set(id, content.ownerAccountId)
+        }
+        this.store.put({
+          id,
+          target: rawTarget,
+          ref: published.ref,
+          url: published.url,
+          version: content.version,
+          publishedAt: this.now(),
+          accountId: owner.id,
+          accountEmail: owner.email,
+          ...(rawTarget === 'cloudflare' && content.ownerAccountId
+            ? { ownerAccountId: content.ownerAccountId }
+            : {}),
+          // What the target says, which a service from before levels gives as public.
+          access: published.access,
+          code: published.code,
+        })
+        this.markMutated(id)
+        if (manual) this.undecline(id)
+        this.skipped.delete(id)
+      }
+      if (rawTarget === 'cloudflare') {
+        await this.publishCloudflare(id, owner.id, content.files, commit)
+      } else {
+        const sent: UnansweredPublish = {
+          id,
+          publishId: randomId(),
+          accountId: owner.id,
+          accountEmail: owner.email,
+          version: content.version,
+          sentAt: this.now(),
+          access: rawAccess,
+          bytes: content.files.reduce((sum, file) => sum + file.bytes.byteLength, 0),
+          before:
+            this.listed?.accountId === owner.id ? this.listed.pages.map((page) => page.id) : null,
+        }
+        await this.sendFirst(sent, async () =>
+          commit(
+            await this.atKettu(owner.id, (share) =>
+              share.publish(content.files, pageHeaders(), rawAccess, code, sent.publishId),
+            ),
+          ),
+        )
+      }
+      return await this.changedAt(rawTarget, id)
+    } catch (error) {
+      return this.failure(error)
+    }
+  }
+
+  /**
+   * Sends a first publish, kept on disk from before it is sent, so that a page whose answer is lost
+   * is never forgotten, over a restart either. It returns once the artifact's page is known, also
+   * when only the account's pages tell it.
+   */
+  private async sendFirst(sent: UnansweredPublish, send: () => Promise<void>): Promise<void> {
+    const earlier = this.store.unanswered().find((entry) => entry.id === sent.id)
+    this.sending.add(sent.publishId)
+    try {
+      this.store.setUnanswered(sent)
+      await this.store.flush()
+      await send()
+    } catch (error) {
+      if (!(error instanceof SharingError && error.uncertain)) {
+        // Refused or never sent: only what an earlier one may have left is still open.
+        if (earlier) this.store.setUnanswered(earlier)
+        else this.store.dropUnanswered(sent.publishId)
+        throw error
+      }
+      this.sending.delete(sent.publishId)
+      this.lostAt.set(sent.publishId, this.now())
+      this.markMutated(sent.id)
+      await this.tryListing(sent.id)
+      if (this.store.page(sent.id)) return
+      this.deps.changed?.(this.status())
+      throw error
+    } finally {
+      this.sending.delete(sent.publishId)
+    }
+  }
+
+  /** Reads the account's pages where failing to changes nothing; whether they could be read. */
+  private async tryListing(activeArtifactId?: string): Promise<boolean> {
+    try {
+      await this.listKettu(activeArtifactId, true)
+      return true
+    } catch (error) {
+      log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
+      return false
+    }
+  }
+
+  /**
+   * Lists the pages once more when an answer was lost so shortly ago that its page may still turn
+   * up, so that one check is enough to say.
+   */
+  private async listOnceSettled(activeArtifactId?: string): Promise<boolean> {
+    const accountId = this.deps.kettu.account()?.id
+    const left = this.store
+      .unanswered()
+      .filter((sent) => sent.accountId === accountId && !sent.unmatched)
+      .filter((sent) => !this.sending.has(sent.publishId))
+      .map((sent) => (this.lostAt.get(sent.publishId) ?? 0) + SETTLED_AFTER_MS - this.now())
+    if (left.length === 0) return false
+    const wait = Math.min(SETTLED_AFTER_MS, Math.max(0, ...left))
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    return this.listKettu(activeArtifactId, activeArtifactId !== undefined)
+  }
+
+  /**
+   * Looks for the page of a first publish without an answer, to stop it: null when it is the
+   * artifact's page now, else what to answer.
+   */
+  private async findToStop(id: string): Promise<SharingResult | null> {
+    const find = () => this.store.unanswered().find((entry) => entry.id === id)
+    if (find()?.accountId !== this.deps.kettu.account()?.id) return failed('other_account')
+    try {
+      await this.listKettu(id, true)
+      await this.listOnceSettled(id)
+    } catch (error) {
+      this.deps.changed?.(this.status())
+      return this.failure(error)
+    }
+    if (this.store.page(id)) return null
+    if (find()) {
+      this.deps.changed?.(this.status())
+      return failed('failed', 'Which page it is cannot be told.')
+    }
+    this.decline(id)
+    return this.report()
+  }
+
+  /** The signed-in Kettu account's pages that no artifact here is known to have. */
+  private unlinkedPages(): (KettuPage & { accountId: string })[] {
+    const accountId = this.deps.kettu.account()?.id
+    if (accountId === undefined || this.listed?.accountId !== accountId) return []
+    const linked = this.linkedRefs(accountId)
+    // One that turned up while a first publish is under way is most likely its page.
+    const underWay = this.store.unanswered().filter((sent) => this.sending.has(sent.publishId))
+    return this.listed.pages
+      .filter((page) => !linked.has(page.id))
+      .filter((page) => underWay.every((sent) => sent.before?.includes(page.id) !== false))
+      .map((page) => ({ ...page, accountId }))
+  }
+
+  private unlinkedPage(ref: unknown): (KettuPage & { accountId: string }) | null {
+    if (typeof ref !== 'string' || !KETTU_PAGE.test(ref)) return null
+    return this.unlinkedPages().find((page) => page.id === ref) ?? null
+  }
+
+  private linkedRefs(accountId: string): Set<string> {
+    const mine = this.store.published().filter((page) => page.target === 'kettu')
+    return new Set(mine.filter((page) => page.accountId === accountId).map((page) => page.ref))
+  }
+
+  /** A page that was taken down is no longer among the listed ones. */
+  private unlist(accountId: string, ref: string): void {
+    if (this.listed?.accountId !== accountId) return
+    this.listed = { accountId, pages: this.listed.pages.filter((page) => page.id !== ref) }
+  }
+
+  /**
+   * Settles the first publishes without an answer from the pages just listed; whether any did. The
+   * listing was asked for at `started`.
+   */
+  private async settleUnanswered(
+    accountId: string,
+    pages: readonly KettuPage[],
+    started: number,
+    seq: number,
+    activeArtifactId?: string,
+  ): Promise<boolean> {
+    const all = this.store.unanswered().filter((sent) => sent.accountId === accountId)
+    const free = (sent: UnansweredPublish): boolean =>
+      !this.sending.has(sent.publishId) &&
+      (this.artifactMutatedSeq.get(sent.id) ?? 0) <= seq &&
+      (sent.id === activeArtifactId || !this.artifactLocks.has(sent.id))
+    if (!all.some(free)) return false
+    // An artifact deleted for good takes its page down with it, which nobody agreed to for a page
+    // that was never shown; it stays among the unlinked ones instead.
+    const artifacts = await this.deps.host.artifacts()
+    const existing = new Set(artifacts?.map((artifact) => artifact.id))
+    let changed = false
+    for (const sent of all) {
+      const now = this.store.unanswered().find((entry) => entry.publishId === sent.publishId)
+      if (!now || !free(sent)) continue
+      const others = all.filter((other) => other.publishId !== sent.publishId)
+      const found = findPublished(sent, pages, this.linkedRefs(accountId), others)
+      const settled = started - (this.lostAt.get(sent.publishId) ?? 0) >= SETTLED_AFTER_MS
+      if (found.kind === 'found') {
+        if (!artifacts) continue
+        if (existing.has(sent.id)) this.link(sent, found.page)
+        else this.store.dropUnanswered(sent.publishId)
+      } else if (!settled || (found.kind === 'unclear' && sent.unmatched)) {
+        continue
+      } else if (found.kind === 'unclear') {
+        this.store.setUnanswered({ ...sent, unmatched: true })
+      } else {
+        this.store.dropUnanswered(sent.publishId)
+        this.scheduleAuto()
+      }
+      this.markMutated(sent.id)
+      changed = true
+    }
+    return changed
+  }
+
+  /** The page a first publish without an answer made becomes its artifact's. */
+  private link(sent: UnansweredPublish, page: KettuPage): void {
+    this.artifactOwners.set(sent.id, sent.accountId)
+    this.deps.host.claimOwner?.(sent.id, sent.accountId)
+    this.store.put({
+      id: sent.id,
+      target: 'kettu',
+      ref: page.id,
+      url: page.url,
+      version: sent.version,
+      publishedAt: sent.sentAt,
+      accountId: sent.accountId,
+      accountEmail: sent.accountEmail,
+      access: page.access,
+      code: page.code,
+    })
+    this.undecline(sent.id)
+    this.skipped.delete(sent.id)
+    this.takeLocked({ accountId: sent.accountId, ref: page.id }, page)
+  }
+
+  /** Runs one planned automatic step under the artifact's lock, re-checking state before acting. */
+  private runAutoStep(step: AutoStep, accountId: string): Promise<SharingResult | null> {
+    return this.withArtifactLock(step.id, async () => {
+      const current = this.autoState()
+      if (!current.enabled || !current.confirmed) return null
+      const owner = this.owner('kettu')
+      if (!owner || owner.id !== accountId) return failed('signed_out')
+      const page = this.store.page(step.id)
+      if (page) {
+        if (!this.isPageVisible(page)) return null
+        if (page.target !== 'kettu' || page.accountId !== owner.id) {
+          this.skipped.delete(step.id)
+          return null
+        }
+        if (page.version >= step.version) {
+          this.skipped.delete(step.id)
+          return null
+        }
+        return this.deploy(page, step.version)
+      }
+      if (step.kind === 'update') return null
+      if (current.declined.includes(step.id)) return null
+      const sent = this.store.unanswered().find((entry) => entry.id === step.id)
+      if (sent) {
+        // Whether to publish again after a check that could not tell is the user's to say.
+        if (sent.unmatched || sent.accountId !== owner.id) return null
+        await this.tryListing(step.id)
+        if (this.store.page(step.id)) return this.report()
+        if (this.store.unanswered().some((entry) => entry.id === step.id)) return failed('network')
+      }
+      return this.createPageLocked(step.id, step.version, 'kettu', 'private', false)
+    })
   }
 
   private autoStatusKey(): string {
@@ -732,32 +1291,134 @@ export class Sharing {
 
   private async changeAccess(
     rawId: unknown,
-    change: { access?: ShareAccess; newCode?: true },
+    change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
-    const page = this.store.page(rawId)
-    if (!page || !this.isPageVisible(page)) {
-      return failed('not_found', 'This artifact is not published.')
-    }
-    if (page.target !== 'kettu') return failed('failed', 'Pages on Cloudflare are always public.')
+    return this.withArtifactLock(rawId, () => {
+      const page = this.store.page(rawId)
+      if (!page || !this.isPageVisible(page)) {
+        return Promise.resolve(failed('not_found', 'This artifact is not published.'))
+      }
+      if (page.target !== 'kettu') {
+        return Promise.resolve(failed('failed', 'Pages on Cloudflare are always public.'))
+      }
+      if (change.code !== undefined && change.access === undefined && page.access !== 'code') {
+        return Promise.resolve(
+          failed('invalid_code', 'An access code can only be set for a code-protected page.'),
+        )
+      }
+      return this.applyAccessLocked(page, change)
+    })
+  }
+
+  private async applyAccessLocked(
+    page: PublishedPage,
+    change: { access?: ShareAccess; code?: string; newCode?: true },
+  ): Promise<SharingResult> {
+    this.expect(page, widestAccess(shownAccess(page), change.access ?? 'private'))
     try {
       const given = await this.atKettu(page.accountId, (share) => share.setAccess(page.ref, change))
-      // Unpublished while the change was on its way: the entry stays gone.
-      const current = this.store.page(page.id)
-      if (current) this.store.put({ ...current, access: given.access, code: given.code })
-      this.takeLocked(page.ref, given)
+      // Unpublished or replaced while the change was on its way: never clobber a newer record.
+      const updated = this.store.updatePage(page, (current) => ({
+        ...confirmed(current),
+        access: given.access,
+        code: given.code,
+      }))
+      if (!updated) return { status: this.status() }
+      this.markMutated(page.id)
+      this.takeLocked(page, given)
       return this.report()
     } catch (error) {
-      return this.failure(error)
+      const standing = await this.settle(page, error)
+      if (standing === 'gone') {
+        this.deps.changed?.(this.status())
+        return failed('not_found')
+      }
+      const now = this.store.page(page.id)
+      if (standing === 'known' && now && isApplied(page, now, change)) return this.report()
+      this.deps.changed?.(this.status())
+      return this.changeFailure(page, error)
     }
   }
 
+  /** Why changing or stopping a page failed, and whether the page is certainly as it was. */
+  private changeFailure(page: PublishedPage, error: unknown): Failed {
+    const now = this.store.page(page.id)
+    const unchanged = page.target === 'kettu' && now !== undefined && !now.unconfirmed
+    return { ...this.failure(error), ...(unchanged ? { unchanged } : {}) }
+  }
+
+  /** Takes the page down; one that turns out to be gone after a lost answer counts as done. */
+  private async takeDown(page: PublishedPage): Promise<void> {
+    const kettu = page.target === 'kettu'
+    if (kettu) this.expect(page, shownAccess(page))
+    try {
+      await this.at(page.target, page.accountId, (provider) => provider.unpublish(page.ref))
+    } catch (error) {
+      if (!kettu) throw error
+      if ((await this.settle(page, error)) === 'gone') return
+      this.deps.changed?.(this.status())
+      throw error
+    }
+  }
+
+  /**
+   * Notes on disk that a change to a Kettu page is on its way, so that one whose answer is lost, or
+   * that the app closes during, never leaves the page looking more private than it may be.
+   */
+  private expect(page: PublishedPage, access: ShareAccess): void {
+    this.store.updatePage(page, (current) => ({ ...current, unconfirmed: access }))
+    this.markMutated(page.id)
+  }
+
+  /**
+   * After a change to a Kettu page failed: `known` when how the page stands is certain, `gone` when
+   * the service no longer has it, and `unknown` while nobody can say, which its entry keeps.
+   */
+  private async settle(page: PublishedPage, error: unknown): Promise<'known' | 'gone' | 'unknown'> {
+    const uncertain = error instanceof SharingError && error.uncertain
+    const missing = error instanceof SharingError && error.failure === 'not_found'
+    if (!uncertain && !missing) {
+      // Refused or never sent: as it was before, a still earlier change without an answer included.
+      this.store.updatePage(page, (current) => ({
+        ...confirmed(current),
+        ...(page.unconfirmed ? { unconfirmed: page.unconfirmed } : {}),
+      }))
+      this.markMutated(page.id)
+      return page.unconfirmed ? 'unknown' : 'known'
+    }
+    try {
+      await this.listKettu(page.id, true)
+    } catch (listing) {
+      log.warn(`Could not list the pages published to Kettu: ${(listing as Error).message}`)
+    }
+    const now = this.store.page(page.id)
+    if (!now || !samePublishedPage(now, page)) return 'gone'
+    return now.unconfirmed ? 'unknown' : 'known'
+  }
+
+  private lockKey(page: Pick<PublishedPage, 'accountId' | 'ref'>): string {
+    return `${page.accountId}:${page.ref}`
+  }
+
+  private isLocked(page: Pick<PublishedPage, 'target' | 'accountId' | 'ref'>): boolean {
+    return page.target === 'kettu' && this.locked.has(this.lockKey(page))
+  }
+
+  /** Nothing is kept of a page that is gone. */
+  private clearLocked(page: Pick<PublishedPage, 'target' | 'accountId' | 'ref'>): void {
+    if (page.target !== 'kettu') return
+    this.locked.delete(this.lockKey(page))
+    this.unlist(page.accountId, page.ref)
+  }
+
   /** Whether the page's lock changed. */
-  private takeLocked(ref: string, given: PageAccess): boolean {
+  private takeLocked(page: Pick<PublishedPage, 'accountId' | 'ref'>, given: PageAccess): boolean {
+    const key = this.lockKey(page)
     const locked = given.access === 'code' && given.codeLocked
-    if (locked === this.locked.has(ref)) return false
-    if (locked) this.locked.add(ref)
-    else this.locked.delete(ref)
+    if (locked === this.locked.has(key)) return false
+    if (locked) this.locked.add(key)
+    else this.locked.delete(key)
     return true
   }
 
@@ -772,16 +1433,23 @@ export class Sharing {
       await this.at(page.target, page.accountId, (provider) =>
         provider.update(page.ref, content.files, pageHeaders()),
       )
-      // Unpublished while the files were on their way: the entry stays gone.
-      const current = this.store.page(page.id)
-      if (current) this.store.put({ ...current, version: content.version, publishedAt: this.now() })
-      return await this.changedAt(page.target)
+      // Unpublished or replaced while the files were on their way: never clobber a newer record.
+      const updated = this.store.updatePage(page, (current) => ({
+        ...current,
+        version: content.version,
+        publishedAt: this.now(),
+      }))
+      if (!updated) return { status: this.status() }
+      this.markMutated(page.id)
+      return await this.changedAt(page.target, page.id)
     } catch (error) {
       if (error instanceof SharingError && error.failure === 'not_found') {
-        // Deleted at the target, as in Cloudflare's dashboard; the entry would name it forever.
-        this.store.forget(page.id)
-        const status = this.status()
-        this.deps.changed?.(status)
+        // Deleted at the target, as in Cloudflare's dashboard; forget only if still the same page.
+        if (this.store.forget(page)) {
+          this.clearLocked(page)
+          this.markMutated(page.id)
+          this.deps.changed?.(this.status())
+        }
         return failed('not_found', error.detail ?? error.message)
       }
       return this.failure(error)
@@ -789,23 +1457,51 @@ export class Sharing {
   }
 
   private async doReconcile(): Promise<void> {
+    let changed = false
+    const initialCloudflare = this.owner('cloudflare')
+    if (initialCloudflare) {
+      if (await this.drainPendingCleanups(initialCloudflare.id)) changed = true
+    }
+    const artifactsSeq = this.mutationSeq
     const artifacts = await this.deps.host.artifacts()
-    if (!artifacts) return
-    let changed = this.recordArtifactOwners(artifacts)
+    if (!artifacts) {
+      if (changed) this.deps.changed?.(this.status())
+      return
+    }
+    if (this.recordArtifactOwners(artifacts)) changed = true
     const ids = new Set(artifacts.map((artifact) => artifact.id))
-    this.forgetDeclined(ids)
+    this.forgetDeclined(ids, artifactsSeq)
+    for (const sent of this.store.unanswered()) {
+      if (ids.has(sent.id) || this.artifactLocks.has(sent.id)) continue
+      if ((this.artifactMutatedSeq.get(sent.id) ?? 0) > artifactsSeq) continue
+      // Its page, if there is one, is listed as one without an artifact.
+      this.store.dropUnanswered(sent.publishId)
+      changed = true
+    }
     for (const target of SHARING_TARGETS) {
       const owner = this.owner(target)
       if (!owner) continue
       for (const page of pagesToUnpublish(this.store.published(), ids, target, owner.id)) {
         if (!this.isPageVisible(page)) continue
-        try {
-          await this.at(target, owner.id, (provider) => provider.unpublish(page.ref))
-          this.store.forget(page.id)
-          changed = true
-        } catch (error) {
-          log.warn(`Could not unpublish ${page.id}: ${(error as Error).message}`)
-        }
+        if (this.artifactLocks.has(page.id)) continue
+        if ((this.artifactMutatedSeq.get(page.id) ?? 0) > artifactsSeq) continue
+        await this.withArtifactLock(page.id, async () => {
+          if ((this.artifactMutatedSeq.get(page.id) ?? 0) > artifactsSeq) return
+          const current = this.store.page(page.id)
+          if (!current || !samePublishedPage(current, page) || !this.isPageVisible(current)) {
+            return
+          }
+          try {
+            await this.at(target, owner.id, (provider) => provider.unpublish(current.ref))
+            if (this.store.forget(current)) {
+              this.clearLocked(current)
+              this.markMutated(current.id)
+              changed = true
+            }
+          } catch (error) {
+            log.warn(`Could not unpublish ${current.id}: ${(error as Error).message}`)
+          }
+        })
       }
     }
     try {
@@ -825,13 +1521,19 @@ export class Sharing {
           )
       : []
     if (cloudflare && kept.length > 0) {
+      const cfSeq = this.mutationSeq
       try {
         const workers = await this.at('cloudflare', cloudflare.id, (provider) =>
           provider.existing(kept.map((page) => page.ref)),
         )
-        for (const page of pagesToForget(kept, workers, 'cloudflare', cloudflare.id)) {
-          this.store.forget(page.id)
-          changed = true
+        if (this.owner('cloudflare')?.id === cloudflare.id) {
+          for (const page of pagesToForget(kept, workers, 'cloudflare', cloudflare.id)) {
+            if (this.artifactLocks.has(page.id)) continue
+            if ((this.artifactMutatedSeq.get(page.id) ?? 0) > cfSeq) continue
+            if (!this.store.forget(page)) continue
+            this.markMutated(page.id)
+            changed = true
+          }
         }
       } catch (error) {
         log.warn(`Could not list the published Workers: ${(error as Error).message}`)
@@ -842,51 +1544,113 @@ export class Sharing {
   }
 
   /** Drops the artifacts the host no longer has from the ones left out. */
-  private forgetDeclined(ids: ReadonlySet<string>): void {
+  private forgetDeclined(ids: ReadonlySet<string>, artifactsSeq: number): void {
     const auto = this.autoState()
-    const declined = auto.declined.filter((id) => ids.has(id))
+    const declined = auto.declined.filter(
+      (id) =>
+        ids.has(id) ||
+        this.artifactLocks.has(id) ||
+        (this.artifactMutatedSeq.get(id) ?? 0) > artifactsSeq,
+    )
     if (declined.length !== auto.declined.length) this.store.setAuto({ ...auto, declined })
   }
 
   /**
    * Reads the signed-in Kettu account's pages: takes the address the service gives each one now,
-   * forgets the ones it no longer has and keeps its storage. Whether anything changed.
+   * forgets the ones it no longer has and keeps its storage. Whether anything changed. The active
+   * artifact is the one the caller holds the lock of, whose page was just published or updated;
+   * with `settling` a change to it failed instead, so its page may be gone.
    */
-  private async listKettu(): Promise<boolean> {
+  private async listKettu(activeArtifactId?: string, settling = false): Promise<boolean> {
     const owner = this.owner('kettu')
     if (!owner) return false
+    const epoch = this.kettuEpoch
     const started = this.now()
-    const listed = await this.deps.kettu.withToken((token) => this.kettuShare(token).list())
-    if (this.owner('kettu')?.id !== owner.id) return false
-    const before = this.storage
-    this.storage = { accountId: owner.id, used: listed.used, limit: listed.limit }
-    // More room than before lets what was refused for lack of it try again.
-    if (before?.accountId === owner.id && listed.limit - listed.used > before.limit - before.used) {
-      for (const [id, entry] of this.skipped) {
-        if (entry.reason === 'storage_full') this.skipped.delete(id)
-      }
-      this.scheduleAuto()
+    const seq = this.mutationSeq
+    const listSeq = ++this.kettuListSeq
+    let listed: Awaited<ReturnType<KettuShare['list']>>
+    try {
+      listed = await this.deps.kettu.withToken((token) =>
+        this.kettuShare(token).list(settling ? SETTLE_TIMEOUT_MS : undefined),
+      )
+      if (epoch === this.kettuEpoch) this.kettuUnreached = false
+    } catch (error) {
+      if (epoch === this.kettuEpoch) this.kettuUnreached = true
+      throw error
     }
-    let changed =
-      before?.accountId !== owner.id || before.used !== listed.used || before.limit !== listed.limit
+    if (epoch !== this.kettuEpoch || this.owner('kettu')?.id !== owner.id) return false
+    const staleList = listSeq < this.kettuListAppliedSeq
+    if (staleList && !activeArtifactId) return false
+    let changed = false
+    if (!staleList) {
+      this.kettuListAppliedSeq = listSeq
+      const before = this.storage
+      this.storage = { accountId: owner.id, used: listed.used, limit: listed.limit }
+      // More room than before lets what was refused for lack of it try again.
+      if (
+        before?.accountId === owner.id &&
+        listed.limit - listed.used > before.limit - before.used
+      ) {
+        for (const [id, entry] of this.skipped) {
+          if (entry.reason === 'storage_full') this.skipped.delete(id)
+        }
+        this.scheduleAuto()
+      }
+      changed =
+        before?.accountId !== owner.id ||
+        before.used !== listed.used ||
+        before.limit !== listed.limit
+      const unlinked = JSON.stringify(this.unlinkedPages())
+      this.listed = { accountId: owner.id, pages: listed.pages }
+      if (JSON.stringify(this.unlinkedPages()) !== unlinked) changed = true
+    }
     const listedPages = new Map(listed.pages.map((page) => [page.id, page]))
     const mine = this.store
       .published()
       .filter((page) => page.target === 'kettu' && page.accountId === owner.id)
     for (const page of mine) {
+      if (staleList && page.id !== activeArtifactId) continue
+      // Skip pages currently being mutated or mutated after this list started so stale answers
+      // never forget a fresh publish or revert a newer access change.
+      if (page.id !== activeArtifactId && this.artifactLocks.has(page.id)) continue
+      if ((this.artifactMutatedSeq.get(page.id) ?? 0) > seq) continue
       const entry = listedPages.get(page.ref)
       if (entry === undefined) {
-        // A page published while the list was on its way is not in it yet.
-        if (page.publishedAt >= started) continue
-        this.store.forget(page.id)
-        changed = true
+        // A page published/updated just before or while the list was on its way may not be in it yet.
+        const fresh = page.id === activeArtifactId ? !settling : page.publishedAt >= started
+        if (fresh) continue
+        if (this.store.forget(page)) {
+          this.clearLocked(page)
+          this.markMutated(page.id)
+          changed = true
+        }
         continue
       }
-      if (entry.url !== page.url || entry.access !== page.access || entry.code !== page.code) {
-        this.store.put({ ...page, url: entry.url, access: entry.access, code: entry.code })
+      if (
+        entry.url !== page.url ||
+        entry.access !== page.access ||
+        entry.code !== page.code ||
+        page.unconfirmed
+      ) {
+        if (
+          this.store.updatePage(page, (current) => ({
+            ...confirmed(current),
+            url: entry.url,
+            access: entry.access,
+            code: entry.code,
+          }))
+        ) {
+          this.markMutated(page.id)
+          changed = true
+        }
+      }
+      if (this.takeLocked(page, entry)) {
+        this.markMutated(page.id)
         changed = true
       }
-      if (this.takeLocked(page.ref, entry)) changed = true
+    }
+    if (await this.settleUnanswered(owner.id, listed.pages, started, seq, activeArtifactId)) {
+      changed = true
     }
     return changed
   }
@@ -899,6 +1663,102 @@ export class Sharing {
   }
 
   /**
+   * Publishes an artifact to Cloudflare while tracking the Worker ref on disk before the script
+   * write, so a rollback failure or crash never leaves an untracked Worker behind. Retrying the
+   * same artifact reuses its pending Worker rather than allocating a second one.
+   */
+  private async publishCloudflare(
+    artifactId: string,
+    accountId: string,
+    files: readonly PageFile[],
+    commit: (published: Published) => void,
+  ): Promise<void> {
+    const existing = this.store.pendingCleanupFor(accountId, artifactId, this.activeWorkers)
+    const worker = existing?.ref ?? workerName(this.deps.random)
+    this.activeWorkers.add(worker)
+    let recorded = Boolean(existing)
+    try {
+      await this.drainPendingCleanups(accountId, { skipRef: worker })
+      const published = await this.atCloudflare(accountId, (cloudflare) =>
+        cloudflare.publishWorker(files, pageHeaders(), {
+          worker,
+          reused: Boolean(existing),
+          onBeforeScriptWrite: async (ref) => {
+            if (!recorded) {
+              this.store.addPendingCleanup({
+                target: 'cloudflare',
+                ref,
+                accountId,
+                artifactId,
+                createdAt: this.now(),
+              })
+              recorded = true
+            }
+            await this.store.flush()
+          },
+          onConfirmedAbsent: (ref) => {
+            this.store.removePendingCleanup(accountId, ref)
+            recorded = false
+          },
+        }),
+      )
+      commit(published)
+    } catch (error) {
+      if (error instanceof PublishRollbackError) {
+        if (!recorded) {
+          this.store.addPendingCleanup({
+            target: 'cloudflare',
+            ref: error.ref,
+            accountId,
+            artifactId,
+            createdAt: this.now(),
+          })
+          recorded = true
+        }
+        await this.store.flush().catch(() => {})
+        log.warn(`Cloudflare publish rollback failed for Worker ${error.ref}: ${error.message}`)
+      }
+      throw error
+    } finally {
+      this.activeWorkers.delete(worker)
+    }
+  }
+
+  /** Retries deleting recorded incomplete Cloudflare Workers for `accountId`. */
+  private async drainPendingCleanups(
+    accountId: string,
+    options?: { skipRef?: string; artifactId?: string; throwOnFailure?: boolean },
+  ): Promise<boolean> {
+    const pending = this.store.pendingCleanups().filter((entry) => {
+      if (entry.accountId !== accountId) return false
+      if (options?.skipRef && entry.ref === options.skipRef) return false
+      if (options?.artifactId && entry.artifactId !== options.artifactId) return false
+      return !this.activeWorkers.has(entry.ref)
+    })
+    if (pending.length === 0) return false
+    let changed = false
+    let firstError: unknown = null
+    for (const entry of pending) {
+      if (this.activeWorkers.has(entry.ref)) continue
+      this.activeWorkers.add(entry.ref)
+      try {
+        await this.atCloudflare(accountId, (cloudflare) => cloudflare.unpublish(entry.ref))
+        this.store.removePendingCleanup(entry.accountId, entry.ref)
+        changed = true
+      } catch (error) {
+        log.warn(
+          `Could not clean up incomplete Cloudflare Worker ${entry.ref}: ${(error as Error).message}`,
+        )
+        firstError ??= error
+      } finally {
+        this.activeWorkers.delete(entry.ref)
+      }
+    }
+    if (options?.throwOnFailure && firstError !== null) throw firstError
+    return changed
+  }
+
+  /**
    * Runs `call` with the target's provider for the account a page belongs to, refused when that
    * is not the account the target publishes with now.
    */
@@ -908,7 +1768,15 @@ export class Sharing {
     call: (provider: SharingProvider) => Promise<T>,
   ): Promise<T> {
     if (target === 'kettu') return this.atKettu(accountId, call)
-    this.checkOwner(target, accountId)
+    return this.atCloudflare(accountId, call)
+  }
+
+  /** Runs `call` with the Cloudflare provider for the connected account. */
+  private async atCloudflare<T>(
+    accountId: string,
+    call: (cloudflare: Cloudflare) => Promise<T>,
+  ): Promise<T> {
+    this.checkOwner('cloudflare', accountId)
     const account = this.store.account()!
     return call(
       new Cloudflare({
@@ -941,14 +1809,18 @@ export class Sharing {
   }
 
   private kettuShare(token: string): KettuShare {
-    return new KettuShare({ base: this.deps.kettu.base, token, fetch: this.deps.fetch })
+    const { fetch, create } = this.deps
+    return new KettuShare({ base: this.deps.kettu.base, token, fetch, create })
   }
 
   /** The status after a change at `target`; Kettu's storage is read again, as the change moved it. */
-  private async changedAt(target: SharingTarget): Promise<SharingResult> {
+  private async changedAt(
+    target: SharingTarget,
+    activeArtifactId?: string,
+  ): Promise<SharingResult> {
     if (target === 'kettu') {
       try {
-        await this.listKettu()
+        await this.listKettu(activeArtifactId)
       } catch (error) {
         log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
       }

@@ -24,6 +24,7 @@ import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry } from '@renderer/stores/threads'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { openWorkflowMarketplace } from '../new-session/open-task'
 import {
   listOf,
@@ -32,6 +33,7 @@ import {
   workflowName,
   stepChain,
 } from '../new-session/workflow-picks'
+import { Markdown } from '../markdown'
 import { SuggestionCard } from './suggestion-card'
 import {
   cardIdOf,
@@ -264,9 +266,20 @@ function ReportCard({
     <CardShell tone={call.accepted ? 'good' : 'bad'}>
       <CardHead
         icon={WORKFLOW_ICON}
-        title={outcome ? t('workflow.check.report', { outcome }) : t('workflow.check.reportPlain')}
-        badge={call.accepted}
+        title={
+          call.question
+            ? t('workflow.check.asks')
+            : outcome
+              ? t('workflow.check.report', { outcome })
+              : t('workflow.check.reportPlain')
+        }
+        badge={call.question && call.accepted ? null : call.accepted}
       />
+      {call.question && (
+        <div className="min-w-0 text-small" data-selectable="">
+          <Markdown markdown={call.question} className="markdown-compact" />
+        </div>
+      )}
       <CheckList
         lines={call.checks
           ?.filter((line) => !(line.ok && line.check === 'step_open'))
@@ -295,6 +308,7 @@ const KNOWN_REPORT: ReadonlySet<string> = new Set([
   'deliverables',
   'committed',
   'merged',
+  'allowed_paths',
   'picks',
 ])
 
@@ -309,6 +323,7 @@ function PickCard({
   agent: string
   forceOpenNonce?: number
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { hostId, task } = useCaller(sessionId)
   const { nameOf } = useStepText(task)
@@ -328,6 +343,7 @@ function PickCard({
           model: pick.model,
           effort: pick.effort,
         })
+        const effort = pick.effort ? levelName(pick.effort, names.effort) : null
         const who = agentName(agentId, hostId)
         const lines = call.checks?.find((c) => c.step === pick.step)?.lines
         const label = (line: CheckLine<PickCheck>): string => {
@@ -343,8 +359,8 @@ function PickCard({
                 ? t('workflow.check.lines.pick.model', { agent: who, model: names.model })
                 : t('workflow.check.lines.pick.modelPlain', { agent: who })
             case 'effort':
-              return names.effort
-                ? t('workflow.check.lines.pick.effort', { effort: names.effort })
+              return effort
+                ? t('workflow.check.lines.pick.effort', { effort })
                 : t('workflow.check.lines.pick.effortPlain')
             case 'tools':
             case 'limit':
@@ -359,9 +375,9 @@ function PickCard({
             <p className="flex min-w-0 flex-wrap items-center gap-x-1.75 gap-y-0.5 text-ui">
               <AgentMark agent={agentId} size={14} hostId={hostId} />
               <span className="font-medium text-primary">{who}</span>
-              {(names.model || names.effort) && (
+              {(names.model || effort) && (
                 <span className="text-secondary">
-                  {[names.model, names.effort].filter(Boolean).join(' · ')}
+                  {[names.model, effort].filter(Boolean).join(' · ')}
                 </span>
               )}
               {steps.length > 1 && <span className="text-tertiary">· {nameOf(pick.step)}</span>}
@@ -504,7 +520,7 @@ function NextLine({
 }) {
   const { t } = useTranslation('session')
   const list = (ids: string[]) => listOf(ids.map(nameOf))
-  let text: string
+  let text = ''
   if (!next) {
     text = accepted ? '' : t(`workflow.check.next.${retry}`, { agent })
   } else {
@@ -523,6 +539,35 @@ function NextLine({
           count: next.steps.length,
         })
         break
+      case 'mixed': {
+        const parts: string[] = []
+        if (Array.isArray(next.started) && next.started.length > 0) {
+          parts.push(
+            t('workflow.check.next.start', {
+              steps: list(next.started),
+              count: next.started.length,
+            }),
+          )
+        }
+        if (Array.isArray(next.waiting?.steps) && next.waiting.steps.length > 0) {
+          parts.push(
+            t('workflow.check.next.wait', {
+              steps: list(next.waiting.steps),
+              count: next.waiting.steps.length,
+            }),
+          )
+        }
+        if (Array.isArray(next.person) && next.person.length > 0) {
+          parts.push(
+            t('workflow.check.next.person', {
+              steps: list(next.person),
+              count: next.person.length,
+            }),
+          )
+        }
+        text = parts.join(' ')
+        break
+      }
       case 'end':
         text = t(
           next.end === 'done' ? 'workflow.check.next.endDone' : 'workflow.check.next.endDropped',
@@ -530,6 +575,9 @@ function NextLine({
         break
       case 'retry':
         text = t(`workflow.check.next.${retry}`, { agent })
+        break
+      case 'user':
+        text = t('workflow.check.next.user')
         break
       case 'stop':
         text = t('workflow.check.next.stop')

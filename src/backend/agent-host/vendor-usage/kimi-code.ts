@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { parse as parseToml } from '@decimalturn/toml-patch'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { t } from '../i18n'
 import { balance, number, object, percentLimit, time, type VendorUsage } from './common'
@@ -12,6 +13,7 @@ import {
   askVendor,
   parseSignIn,
   readSignInFile,
+  SignInMissingError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -115,14 +117,6 @@ export function parseKimiCodeUsage(value: unknown, now: number): VendorUsage | n
       percentLimit(id, fiveHour ? '5-hour' : 'Usage', used, now, time(detail?.resetTime)),
     )
   }
-  const weekly = object(root.usage)
-  const weeklyUsed = counted(weekly)
-  if (weeklyUsed !== null) {
-    limits.set(
-      'seven_day',
-      percentLimit('seven_day', 'Weekly', weeklyUsed, now, time(weekly?.resetTime)),
-    )
-  }
   // A window told both ways is taken from the shares, as Kimi Code does.
   const usages = object(root.usages)
   const shared = new Set<string>()
@@ -132,6 +126,16 @@ export function parseKimiCodeUsage(value: unknown, now: number): VendorUsage | n
     if (!read) continue
     shared.add(id)
     limits.set(id, percentLimit(id, label, read.used, now, read.resetsAt))
+  }
+  // Kimi has no weekly limit any more and sends `usage` only for old clients, so it counts just
+  // when the shares tell no window.
+  const weekly = shared.size === 0 ? object(root.usage) : null
+  const weeklyUsed = counted(weekly)
+  if (weeklyUsed !== null) {
+    limits.set(
+      'seven_day',
+      percentLimit('seven_day', 'Weekly', weeklyUsed, now, time(weekly?.resetTime)),
+    )
   }
   const wallet = boosterWallet(root.boosterWallet ?? root.booster_wallet)
   return { limits: [...limits.values()], balances: wallet ? [wallet] : [] }
@@ -146,6 +150,26 @@ async function preferredRegion(place: SignInPlace, home: string): Promise<Region
   if (host) return 'mainland'
   const marker = (await readSignInFile(path.join(home, 'region')))?.trim()
   return marker === 'global' ? 'global' : 'mainland'
+}
+
+/**
+ * Whether Kimi Code may run without its own sign-in: with a model of its environment, or a provider
+ * of its `config.toml` other than the ones its sign-in manages, which hold no key.
+ */
+async function hasOwnProvider(place: SignInPlace, home: string): Promise<boolean> {
+  if (variable(place, 'KIMI_MODEL_NAME')) return true
+  const text = await readSignInFile(path.join(home, 'config.toml'))
+  if (text === null) return false
+  let config: unknown
+  try {
+    config = parseToml(text)
+  } catch {
+    return true
+  }
+  return Object.values(object(object(config)?.providers) ?? {}).some((value) => {
+    const provider = object(value)
+    return !object(provider?.oauth) || !!provider?.api_key || !!provider?.api_key_env
+  })
 }
 
 /**
@@ -181,5 +205,8 @@ export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage
     }
     return usage
   }
-  throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+  if (await hasOwnProvider(place, home)) {
+    throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+  }
+  throw new SignInMissingError(VENDOR)
 }

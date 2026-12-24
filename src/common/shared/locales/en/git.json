@@ -179,6 +179,7 @@
       "openInFiles": "Open file",
       "openDiffTab": "Open full diff in tab",
       "openFullDiff": "Open full diff",
+      "openInTab": "Open in tab",
       "expandDiff": "Expand diff for {{name}}",
       "collapseDiff": "Collapse diff for {{name}}",
       "inlineDiffRegion": "Inline diff for {{name}}",
@@ -187,11 +188,17 @@
       "retry": "Retry",
       "discardFile": "Discard changes",
       "binary": "Binary file, no inline preview.",
-      "tooLarge": "Too large for an inline preview.",
+      "tooLarge": "Changes are too large for an inline preview.",
+      "tooLargeDiff": "Changes exceed the 256 KB preview limit.",
+      "tooLargeLongLines": "Contains lines too long to preview (such as a minified file).",
+      "tooLargeLongLinesInline": "Contains lines too long for an inline preview.",
+      "tooLargeFile": "File exceeds 1 MB; diff preview isn’t available.",
       "same": "No text difference to show.",
       "renamedOnly": "Renamed from {{oldPath}} with no content changes.",
       "emptyAdded": "Empty file added.",
       "emptyDeleted": "Empty file deleted.",
+      "partialPatch": "File exceeds 1 MB — showing changed hunks only.",
+      "partialPatchTruncated": "File exceeds 1 MB — showing first {{shown}} of {{total}} changed lines.",
       "truncated": "Showing first {{shown}} of {{total}} diff lines.",
       "truncatedGeneric": "Diff preview truncated."
     },
@@ -219,6 +226,8 @@
     "box": {
       "tickFiles": "Tick the files to commit",
       "writeMessage": "Write a commit message",
+      "filesChanged": "The files changed since you ticked them, so nothing was committed. Check the list and commit again.",
+      "splitPath": "{{path}} is listed twice with only one entry ticked, and a commit takes both. Nothing was committed. Untick both to commit the rest.",
       "cannotPush": "There is nowhere to push this branch from here",
       "moreWays": "More ways to commit",
       "commitPushAndPr": "Commit, push and open a pull request"
@@ -229,7 +238,8 @@
       "emptyText": "Commits on this branch show up here.",
       "toPull": "To pull",
       "notPushed": "Not pushed",
-      "pushed": "Pushed"
+      "pushed": "Pushed",
+      "recentLimit": "Latest {{count}} shown"
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
@@ -271,6 +281,7 @@
   "prPart": {
     "installGh": "Install the <cli>GitHub CLI</cli> to see and create pull requests.",
     "signInGh": "Sign in to the GitHub CLI to see pull requests:",
+    "invalidToken": "The GitHub CLI has an account that works, but uses the invalid token in the {{variable}} environment variable instead. Remove {{variable}} from your system’s environment variables or your shell’s startup file, then choose Reload environment in Settings › Harnesses.",
     "copyCommand": "Copy command",
     "create": "Create pull request…",
     "blocked": {
@@ -362,19 +373,25 @@
       "description_other": "{{count}} commits go straight to {{branch}}, the default branch, without a pull request.",
       "descriptionUncounted": "This branch goes straight to {{branch}}, the default branch, without a pull request.",
       "tagsTitle": "Push {{branch}} with tags?",
-      "tagsDescription_one": "Unpushed commits on {{branch}} include {{count}} local tag not yet on {{remote}}.",
-      "tagsDescription_other": "Unpushed commits on {{branch}} include {{count}} local tags not yet on {{remote}}.",
-      "action": "Push to {{branch}}"
+      "tagsDescription_one": "Unpushed commits on {{branch}} have 1 local tag not yet on {{remote}}.",
+      "tagsDescription_other": "Unpushed commits on {{branch}} have {{count}} local tags not yet on {{remote}}.",
+      "action": "Push",
+      "tagsTitle_one": "Push {{branch}} and 1 tag?",
+      "tagsTitle_other": "Push {{branch}} and {{count}} tags?"
     },
     "pushTags": {
       "detected_one": "{{count}} local tag to push",
       "detected_other": "{{count}} local tags to push",
       "atomicNote": "Atomic push sends the branch and these tags together, so either all succeed or none update.",
       "checking": "Checking local tags...",
-      "pushWithTags": "Push branch & tags",
+      "pushWithTags": "Push branch and tags",
       "pushBranchOnly": "Push branch only",
-      "publishWithTags": "Publish with tags",
-      "publishBranchOnly": "Publish branch only"
+      "publishWithTags": "Publish branch and tags",
+      "publishBranchOnly": "Publish branch only",
+      "atomicSub": "Pushed together so either everything updates or nothing does.",
+      "localTag": "Local tag",
+      "publishNote_one": "1 unpushed local tag found. Atomic push sends the branch and tag together so either all succeed or nothing updates.",
+      "publishNote_other": "{{count}} unpushed local tags found. Atomic push sends the branch and tags together so either all succeed or nothing updates."
     },
     "publish": {
       "title": "Publish to GitHub",
@@ -396,6 +413,13 @@
       "draft": "Open as a draft",
       "action": "Create pull request",
       "notOnGitHub": "The branch isn’t on GitHub yet.",
+      "failure": {
+        "unknown": "Couldn’t create the pull request.",
+        "openPr": "Open pull request #{{number}}",
+        "openLink": "Open {{host}}",
+        "showOutput": "Show full output",
+        "hideOutput": "Hide full output"
+      },
       "pushesFirst": "Pushes first",
       "sameBranchNotice": "Base and head branches are both {{branch}}, so a pull request can’t be created. Choose a different base branch or switch to a feature branch first.",
       "sameBranchTitlePlaceholder": "Base and head branches are identical",
@@ -407,6 +431,9 @@
         "summaryCommits_other": "You’re on default branch {{branch}} with {{count}} unpushed commits. Create a feature branch, push and draft a PR in one step.",
         "summaryBoth": "You’re on default branch {{branch}} with {{changes}} uncommitted changes and {{commits}} unpushed commits. Create a feature branch, commit, push and draft a PR in one step.",
         "summaryResume": "Switched to {{branch}}. Finish the remaining steps to draft your PR.",
+        "notIncluded_one": "{{count}} changed file is not included in this commit.",
+        "notIncluded_other": "{{count}} changed files are not included in this commit.",
+        "nothingTicked": "No file is ticked under Changes. Tick the files to commit there first.",
         "branchLabel": "New feature branch",
         "branchPlaceholder": "e.g. feat/my-changes",
         "branchExists": "A local branch with this name already exists.",
@@ -439,29 +466,32 @@
       "empty": "No output"
     },
     "discard": {
-      "titleOne": "Discard the changes to {{name}}?",
+      "titleOne": "Discard changes to “{{name}}”?",
       "title_one": "Discard the changes to {{count}} file?",
       "title_other": "Discard the changes to {{count}} files?",
-      "description_one": "The file goes back to how the last commit has it, or is deleted if it is new. This can’t be undone.",
-      "description_other": "The files go back to how the last commit has them, and new files are deleted. This can’t be undone.",
+      "description_one": "The file reverts to the last commit, and new files are deleted permanently.",
+      "description_other": "Files revert to the last commit, and new files are deleted permanently.",
       "action": "Discard"
     },
     "dropStash": {
       "title": "Drop {{ref}}?",
-      "description": "This removes the stashed changes permanently and can’t be undone.",
-      "descriptionWithMessage": "“{{message}}” will be removed permanently and can’t be undone.",
+      "description": "This stash and its saved changes will be permanently deleted.",
+      "descriptionWithMessage": "“{{message}}” and its saved changes will be permanently deleted.",
       "action": "Drop"
     },
     "dirtyConflict": {
-      "switchTitle": "Local changes block switching to {{branch}}",
-      "pullTitle": "Local changes block pulling",
-      "description": "Git stopped because uncommitted changes would be overwritten. Stash them to continue safely, and restore anytime from the Stash section.",
+      "switchTitle": "Stash changes and switch to {{branch}}?",
+      "pullTitle": "Stash changes and pull?",
+      "description": "Git stopped because uncommitted changes would be overwritten. Stash them now and restore any time from Stash.",
       "messageLabel": "Stash message (optional)",
       "messagePlaceholder": "Leave blank to use Git’s default note",
       "alreadyStashed": "Your previous changes were stashed safely, but the next step still stopped:",
-      "stashAndContinue": "Stash & continue",
+      "stashAndContinue": "Stash and switch",
       "stashing": "Stashing…",
-      "continuing": "Continuing…"
+      "continuing": "Continuing…",
+      "descriptionSwitch": "Git stopped the switch because uncommitted changes would be overwritten. Stash them now and restore any time from Stash.",
+      "stashAndSwitch": "Stash and switch",
+      "stashAndPull": "Stash and pull"
     },
     "commit": {
       "message": "Message",
@@ -496,6 +526,9 @@
     "recent": "Recent",
     "default": "default",
     "inWorktree": "in a worktree",
+    "back": "Back",
+    "openWorktreeSession": "Open its session",
+    "newSessionInWorktree": "New session there",
     "newBranch": "New branch from here…",
     "create": "Create {{name}} from here",
     "checkedOutIn": "{{branch}} is checked out in {{folder}}"
@@ -535,6 +568,7 @@
     "stashedAndPulled": "Stashed changes and pulled",
     "pushRejected": "Push rejected · new commits on {{remote}}",
     "prCreated": "Pull request #{{number}} created",
+    "prExists": "This branch already has pull request #{{number}}",
     "createPr": "Create PR",
     "openPr": "Open",
     "pullAndRetry": "Pull and retry",
@@ -573,6 +607,8 @@
       "closed": "Closed",
       "open": "Open",
       "ready": "Ready",
+      "queue": "By queue",
+      "queued": "Queued",
       "ago": "{{when}}"
     }
   },
@@ -644,7 +680,8 @@
       }
     },
     "fixChecks": {
-      "title_one": "The {{name}} check failed",
+      "titleSingle": "The {{name}} check failed",
+      "title_one": "{{count}} check failed",
       "title_other": "{{count}} checks failed",
       "note": "Pull request #{{number}} can't merge until they pass.",
       "noteMr": "Merge request !{{number}} can't merge until they pass."
@@ -661,6 +698,10 @@
       "conflicts": {
         "title": "Conflicts with {{base}}",
         "note": "They need resolving before it can merge."
+      },
+      "failing": {
+        "title": "Checks failed",
+        "note": "It can merge once they pass."
       },
       "checks": {
         "title": "Waiting for checks",
@@ -717,16 +758,57 @@
       "push_one": "Push {{count}} commit",
       "push_other": "Push {{count}} commits",
       "publishBranch": "Publish branch",
-      "mergeOnGitHub": "Merge on GitHub",
-      "mergeOnGitLab": "Open on GitLab",
-      "openPr": "Open pull request",
-      "openMr": "Open merge request",
       "viewPr": "View pull request",
       "viewMr": "View merge request",
       "switchTo": "Switch to {{base}}"
     },
     "reason": {
       "pushFirst": "Push the branch first"
+    }
+  },
+  "merge": {
+    "action": "Merge",
+    "way": "Merge method: {{method}}",
+    "choose": "Merge method",
+    "method": {
+      "squash": "Squash and merge",
+      "merge": "Create a merge commit",
+      "rebase": "Rebase and merge",
+      "fastForward": "Fast-forward merge"
+    },
+    "methodNote": {
+      "squash": "All commits become one",
+      "merge": "Keeps every commit",
+      "rebase": "Adds each commit on top",
+      "fastForward": "Moves the branch forward"
+    },
+    "confirm": {
+      "title": "Merge {{number}} into {{base}}?",
+      "description": "{{method}}, with the changes up to commit {{oid}}."
+    },
+    "done": "Merged {{number}} into {{base}}",
+    "failed": "Couldn't merge {{number}}: {{reason}}",
+    "queueTitle": {
+      "queue": "Merges through a queue",
+      "queued": "Waiting its turn to merge"
+    },
+    "blocker": {
+      "notOpen": "It is no longer open.",
+      "draft": "It is still a draft.",
+      "conflicts": "It has conflicts to resolve first.",
+      "checksFailed": "A check failed.",
+      "checksPending": "Checks are still running.",
+      "checksUnknown": "The state of its checks isn't known.",
+      "changesRequested": "A reviewer asked for changes.",
+      "reviewRequired": "It still needs an approval.",
+      "discussions": "Some discussions are not resolved.",
+      "behind": "The branch is behind its target branch and needs updating.",
+      "permission": "Your account isn't allowed to merge in this repository.",
+      "queued": "It is already in the merge queue.",
+      "queue": "This repository merges through a queue. Add it to the queue on the web page.",
+      "methods": "The repository's rules leave no way to merge it here.",
+      "blocked": "A protection rule of the repository isn't met yet.",
+      "unknown": "The platform is still checking whether it can merge."
     }
   },
   "tree": {

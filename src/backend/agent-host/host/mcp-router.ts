@@ -3,7 +3,7 @@
 
 import type { DiagnosticsBundle } from '@shared/agent-host'
 import { redactLogText } from '@shared/log/process-log'
-import { serverFor, type MarketConnection, type MarketServer } from '@shared/marketplace'
+import { serverFor, type MarketConnection, type MarketServer, runOf } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import {
   carryOf,
@@ -13,6 +13,7 @@ import {
   type McpServerInsight,
   type McpToolInfo,
   type SessionMcpServer,
+  servedInProject,
 } from '@shared/mcp-insight'
 import { PRODUCT_NAME } from '@shared/product'
 import type { HostSettings } from '@shared/settings'
@@ -32,7 +33,7 @@ import {
   serverMasker,
   type MarketKeys,
 } from '../marketplace/servers'
-import { Answers, answersFile } from '../mcp-router/answers'
+import { Answers, answersFile, specDigest } from '../mcp-router/answers'
 import { McpCalls } from '../mcp-router/calls'
 import { McpRouter } from '../mcp-router/router'
 import {
@@ -43,26 +44,45 @@ import {
   trustedSource,
 } from '../mcp-router/tool-changes'
 import type { FolderServer } from '../projects/project-settings'
-import type { McpHanded } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import type { McpHanded, SessionToolNames } from './helpers'
+import { TranslationRuns } from '@shared/thought-auto-translate'
+import { FAILURE_CHECK_MS } from './timings'
+import type { SessionMcp } from '../sessions/deps'
+import { skillFor } from '../marketplace/skills'
+import { withPluginSecrets } from '../marketplace/plugin-keys'
+import { serverSecretKeys } from '@shared/plugin-secret-refs'
+import { t } from '../i18n'
 
-/** How long a server checked after a failed call goes before another failure checks it again. */
-const FAILURE_CHECK_MS = 60_000
+/** Who was shown a server's tools, when it was this computer and no paired device. */
+const THIS_COMPUTER = 'this-computer'
 
 export class HostMcpRouter {
   /** The values of the Marketplace servers' inputs from main, held only in memory. */
-  private marketKeys: MarketKeys = new Map()
+  marketKeys: MarketKeys = new Map()
+
+  /** The servers' own inputs in the key store; `marketKeys` has the plugins' secrets as well. */
+  marketInputs: MarketKeys = new Map()
   /**
    * Servers of a folder's own files the user let start, which Kettu runs as it does the library's,
    * by id, with the values their files give; kept in memory only, and read again at each attach.
    */
   private readonly projectServers = new Map<string, MarketServer>()
   private readonly projectKeys = new Map<string, ReadonlyMap<string, string>>()
-  private readonly mcpCheckStates = new Map<string, McpCheck>()
+  readonly mcpCheckStates = new Map<string, McpCheck>()
   /** The checks going now, by server id, which a second ask joins. */
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
+
+  readonly inFlightListingTranslations = new Map<string, Promise<{ translation: string }>>()
+
+  readonly thoughtTranslations = new TranslationRuns<{
+    translation: string
+    agent: string
+    model: string | null
+    fallbackFrom?: string
+  }>()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
   /** The sign-ins of the Marketplace's OAuth servers. */
@@ -73,7 +93,10 @@ export class HostMcpRouter {
   /** The record of tool calls through the router. */
   private _mcpCalls!: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
-  private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+
+  /** The tools those servers gave it as last known, by server id. */
+  private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The sign-ins sent to main that no push has carried back yet, by server id. */
   private readonly unkept = new Map<string, { state: string | null; pushes: number }>()
   /** 等待主进程或 daemon 应答的宿主机浏览器打开请求。 */
@@ -83,7 +106,7 @@ export class HostMcpRouter {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'externalMcp'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'externalMcp' | 'market' | 'plugins'>,
   ) {}
 
   get marketConnections(): MarketConnectionsService {
@@ -122,6 +145,7 @@ export class HostMcpRouter {
       changed: (serverId, connection, loginId, error) =>
         this.connectionChanged(serverId, connection, loginId, error),
       openBrowser: (url) => this.openBrowser(url),
+      focusWindow: () => this.focusWindow(),
       fetch: net,
       publicFetch: publicNet,
     })
@@ -132,6 +156,7 @@ export class HostMcpRouter {
     this._mcpAnswers = new Answers(answersFile(options.userDataPath, log))
     this._mcpToolChanges = new ToolChanges(toolsFile(options.userDataPath, log), {
       changed: (serverId) => this.mcpToolsChanged(serverId),
+      redefined: (serverId) => this.tellMcpToolChanges(serverId),
     })
     this._mcpRouter = new McpRouter({
       servers: () => this.routedServers(),
@@ -145,6 +170,7 @@ export class HostMcpRouter {
         ),
       headers: (server) =>
         serverHeaders(server, this.routedKeys(), { env: this.core.env.agentEnv(), platform }),
+      mask: (serverId) => this.mcpMask(serverId),
       signsIn,
       token: (serverId) => this._marketConnections.token(serverId),
       refused: (serverId, used) => this._marketConnections.refused(serverId, used),
@@ -173,6 +199,7 @@ export class HostMcpRouter {
       log,
       fetch: net,
       publicFetch: publicNet,
+      declaredLocal: (server) => this.parts.plugins.plugins.declaresLocal(server),
       processes: { platform, trees: this.parts.agents.trees },
     })
   }
@@ -205,6 +232,14 @@ export class HostMcpRouter {
     if (!resolve) return
     this.openBrowserCalls.delete(callId)
     resolve(ok)
+  }
+
+  private focusWindow(): void {
+    if (this.options.focusWindow) {
+      this.options.focusWindow()
+      return
+    }
+    this.options.send({ type: 'host:focus-window' })
   }
 
   /**
@@ -245,7 +280,7 @@ export class HostMcpRouter {
     const env = this.core.env.agentEnv()
     const token =
       server.spec.type === 'http' && server.spec.oauth
-        ? this._marketConnections.token(server.id)
+        ? this.marketConnections.token(server.id)
         : null
     const checked = Promise.all([token, import('../marketplace/mcp-check')])
       .then(([bearer, { checkMcp }]) =>
@@ -258,7 +293,8 @@ export class HostMcpRouter {
           bearer: bearer ?? undefined,
           fetch: this.core.net,
           publicFetch: this.core.publicNet,
-          listed: (tools) => this._mcpToolChanges.seen(server.id, tools, 'list'),
+          declaredLocal: this.parts.plugins.plugins.declaresLocal(server),
+          listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
         }),
       )
       .then(changed, () => changed({ state: 'error', reason: 'cannot-connect' }))
@@ -326,7 +362,7 @@ export class HostMcpRouter {
    * servers differ now has its prepared sessions replaced.
    */
   /** The servers the router runs: the library's, then the folders' own the user let start. */
-  private routedServers(): MarketServer[] {
+  routedServers(): MarketServer[] {
     const library = this.core.settings.marketplace.mcp
     return this.projectServers.size > 0 ? [...library, ...this.projectServers.values()] : library
   }
@@ -426,10 +462,71 @@ export class HostMcpRouter {
 
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
+    const server = this.tellMcpToolChanges(serverId)
+    if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+  }
+
+  /** Clients hear how a server's tools differ from what was accepted. */
+  private tellMcpToolChanges(serverId: string): MarketServer | undefined {
     const server = this.routedServers().find((item) => item.id === serverId)
-    const changes = server ? this._mcpToolChanges.changes(serverId, toolGuard(server)) : null
+    const changes = server ? this.mcpToolChanges.changes(serverId, toolGuard(server)) : null
     this.core.hub.broadcast({ type: 'market.mcpToolsChanged', serverId, changes })
-    if (server && toolGuard(server) === 'hold') this._mcpRouter.heldChanged(serverId)
+    return server
+  }
+
+  /**
+   * What decides the servers and skills an agent of the record is handed as it starts. Kettu's own
+   * tools are not in it: a running agent hears of those by itself.
+   */
+  extensionPrint(record: Parameters<SessionMcp['library']>[1]): string {
+    const { mcp, skills, disabledBuiltinSkills } = this.core.settings.marketplace
+    const { agentId, projectPath } = record
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          mcp
+            .filter(
+              (server) =>
+                serverFor(server, agentId) && servedInProject(server.projects, projectPath),
+            )
+            .map((server) => [server.id, server.name, server.spec, runOf(server).mode === 'agent']),
+          this.parts.market.marketSkills.loadsSkills(agentId)
+            ? [
+                skills
+                  .filter((skill) => skillFor(skill, agentId))
+                  .map((skill) => [skill.id, skill.name, skill.version]),
+                disabledBuiltinSkills ?? [],
+              ]
+            : [],
+        ]),
+      )
+      .digest('hex')
+  }
+
+  /**
+   * The tools each server handed to the session gives it, null while they are not known. They are
+   * remembered per session, as those of a server that is removed or changed can no longer be read.
+   */
+  toolNamesOf(sessionId: string): ReadonlyMap<string, readonly string[] | null> {
+    const kept = this.sessionToolNames.get(sessionId) ?? new Map<string, SessionToolNames>()
+    this.sessionToolNames.set(sessionId, kept)
+    const servers = this.routedServers()
+    const out = new Map<string, readonly string[] | null>()
+    for (const id of this.sessionMcp.get(sessionId)?.keys() ?? []) {
+      const before = kept.get(id)
+      const server = servers.find((item) => item.id === id)
+      const digest = server ? specDigest(server.spec) : null
+      if (server && digest && (!before || before.digest === digest)) {
+        const changes = this.mcpToolChanges.changes(id, toolGuard(server))
+        const tools = this.mcpToolInfos(server, this.mcpRouter.knownTools(server), changes)
+        const names = tools
+          ? tools.filter((tool) => !tool.off && !tool.held).map((tool) => tool.name)
+          : null
+        kept.set(id, { digest, names: names ?? before?.names ?? null })
+      }
+      out.set(id, kept.get(id)?.names ?? null)
+    }
+    return out
   }
 
   /** The library servers a session's agent was handed at its last attach. */
@@ -494,6 +591,37 @@ export class HostMcpRouter {
         text: this.mcpMask(log.serverId)(log.text),
       }
     })
+  }
+
+  /**
+   * The servers, their inputs or the secrets their plugins may use changed: what the servers get
+   * follows. A server already checked is checked again when its plugin's secret changed.
+   */
+  marketKeysChanged(servers = this.core.settings.marketplace.mcp): void {
+    const before = this.marketKeys
+    const now = this.core.settings.marketplace.mcp
+    const next = withPluginSecrets(this.marketInputs, now, (pluginId, key) =>
+      this.parts.plugins.plugins.usesSecret(pluginId, key)
+        ? (this.parts.plugins.pluginSecrets[pluginId]?.[key] ?? null)
+        : null,
+    )
+    const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
+    if (servers === now && values(before) === values(next)) return
+    this.marketKeys = next
+    this.marketChanged(servers, before)
+    for (const server of now) {
+      if (!server.on || serverSecretKeys(server).length === 0) continue
+      const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
+      if (held(before) === held(next) || !this.mcpCheckStates.has(server.id)) continue
+      const again = () => {
+        const current = this.core.settings.marketplace.mcp.find((item) => item.id === server.id)
+        if (current?.on)
+          void this.checkMcpServer(current, this.marketKeys.get(server.id) ?? new Map())
+      }
+      const going = this.mcpChecking.get(server.id)
+      if (going) void going.then(again)
+      else again()
+    }
   }
 
   marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
@@ -587,12 +715,18 @@ export class HostMcpRouter {
         this.core.settings.marketplace.mcp.flatMap(
           (server) => this._mcpToolChanges.changes(server.id, toolGuard(server)) ?? [],
         ),
-      'market.mcpToolDiff': ({ serverId }) => this._mcpToolChanges.diff(serverId),
-      'market.acceptMcpTools': ({ serverId, names }) => {
+      'market.mcpToolDiff': ({ serverId }, { device }) =>
+        this.mcpToolChanges.show(serverId, device?.id ?? THIS_COMPUTER),
+      'market.acceptMcpTools': ({ serverId, names, shown }, { device }) => {
         if (!this.routedServers().some((server) => server.id === serverId)) {
           throw new HostError('not_found', 'This MCP server is no longer installed.')
         }
-        this._mcpToolChanges.accept(serverId, names)
+        const saw = shown
+          ? new Map(shown.map((tool) => [tool.name, tool.digest]))
+          : this.mcpToolChanges.shownTo(device?.id ?? THIS_COMPUTER, serverId)
+        if (this.mcpToolChanges.accept(serverId, names, saw) === 'not-shown') {
+          throw new HostError('conflict', t('hostError.mcpToolsChangedAgain'))
+        }
       },
       'market.mcpStop': async ({ serverId, instance }) => {
         if (!(await this._mcpRouter.stopInstance(serverId, instance))) {
@@ -606,13 +740,6 @@ export class HostMcpRouter {
   failCalls(): void {
     for (const resolve of this.openBrowserCalls.values()) resolve(false)
     this.openBrowserCalls.clear()
-  }
-
-  /** Takes the Marketplace keys main pushed, and returns the ones they replace. */
-  replaceMarketKeys(keys: MarketKeys): MarketKeys {
-    const previous = this.marketKeys
-    this.marketKeys = keys
-    return previous
   }
 
   /** The keys main holds for a library server. */
@@ -630,13 +757,9 @@ export class HostMcpRouter {
     return this.mcpCheckStates.get(serverId) ?? null
   }
 
-  /** The library's servers changed in the settings. */
-  marketSettingsChanged(previous: HostSettings['marketplace']['mcp']): void {
-    this.marketChanged(previous, this.marketKeys)
-  }
-
   /** A session's MCP servers as they were handed to it. */
   sessionMcpHanded(sessionId: string, handed: Map<string, McpHanded>): void {
     this.sessionMcp.set(sessionId, handed)
+    this.sessionToolNames.delete(sessionId)
   }
 }

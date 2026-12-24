@@ -3,7 +3,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { SessionSummary } from '@shared/agent-host'
-import type { HostBridgeTarget, RemoteToolUnarchiveResult } from '@shared/host-dispatch'
+import type { RemoteToolUnarchiveResult, HostBridgeRef } from '@shared/host-dispatch'
 import {
   autoArchiveRefusalMessage,
   type AutoArchiveSettings,
@@ -11,13 +11,12 @@ import {
 } from '@shared/session-auto-archive'
 import type { Caller } from '../artifacts/tools'
 import { type Args, excludeArg, hostArg, id, includeFailedArg } from './args'
-import type { ChildSlotReservation } from './child-slots'
-import type { SessionToolsDeps, ToolSession } from './deps'
 import { busy, mapHostError, notAllowed, stillRunning, stillRunningHere, workNames } from './errors'
 import type { SessionToolParts } from './parts'
-import { count, result, titleOf } from './results'
-import { isAncestorOf, summaryToToolSession, toolStatus, WORKING } from './rules'
 import { formatPortErrorMessage } from '@shared/port-rpc'
+import type { ChildSlotReservation, SessionToolsDeps, ToolSession } from './types'
+import { count, result, titleOf, summaryToToolSession } from './text'
+import { isAncestorOf, toolStatus, WORKING } from './status'
 
 export class SessionArchive {
   constructor(
@@ -30,6 +29,8 @@ export class SessionArchive {
       | 'dispatcher'
       | 'info'
       | 'limits'
+      | 'list'
+      | 'listAll'
       | 'started'
       | 'unarchive'
       | 'work'
@@ -54,6 +55,9 @@ export class SessionArchive {
       if (botId) {
         const { session } = await this.parts.bots.inspectForBot(remoteHost, targetId, caller)
         targetId = session.id
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot archive a Bot main conversation.')
+        }
         await this.parts.bots.guardBot(caller, botId, session, remoteHost, 'manage')
         const remotePolicy = this.checkAutoArchiveAllowed(session)
         if (!remotePolicy.allowed) {
@@ -215,7 +219,7 @@ export class SessionArchive {
     ownerId: string,
     replaces: readonly string[] | undefined,
     newSessionId: string | null,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): Promise<{
     archived: Array<{ id: string; title: string }>
     skipped: Array<{ id: string; title?: string; reason: string }>
@@ -367,13 +371,52 @@ export class SessionArchive {
       } catch (error) {
         mapHostError(error)
       }
+      const remoteById = new Map<string, SessionSummary>()
+      const remoteChildren = new Map<string, SessionSummary[]>()
+      for (const item of summaries) {
+        remoteById.set(item.id, item)
+        if (!item.parentId) continue
+        let list = remoteChildren.get(item.parentId)
+        if (!list) {
+          list = []
+          remoteChildren.set(item.parentId, list)
+        }
+        list.push(item)
+      }
+      const archivedSet = new Set<string>()
+      const isRemoteArchived = (item: SessionSummary): boolean => {
+        let cur: SessionSummary | undefined = item
+        const seen = new Set<string>()
+        while (cur && !seen.has(cur.id)) {
+          if (cur.archivedAt !== null || archivedSet.has(cur.id)) return true
+          seen.add(cur.id)
+          cur = cur.parentId ? remoteById.get(cur.parentId) : undefined
+        }
+        return false
+      }
+      const remoteActiveDescendants = (rootId: string): SessionSummary[] => {
+        const out: SessionSummary[] = []
+        const seen = new Set<string>([rootId])
+        const walk = (id: string): void => {
+          for (const rec of remoteChildren.get(id) ?? []) {
+            if (seen.has(rec.id)) continue
+            seen.add(rec.id)
+            if (rec.archivedAt !== null || archivedSet.has(rec.id)) continue
+            out.push(rec)
+            walk(rec.id)
+          }
+        }
+        walk(rootId)
+        return out
+      }
       const owned = summaries.filter(
         (item) =>
           item.origin !== 'subagent' &&
-          item.archivedAt === null &&
+          !isRemoteArchived(item) &&
           this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, item.id),
       )
       for (const summary of owned) {
+        if (isRemoteArchived(summary)) continue
         const session = summaryToToolSession(summary, true, ownerId)
         const title = titleOf(session)
         if (excluded.has(session.id)) {
@@ -384,16 +427,45 @@ export class SessionArchive {
           skipped.push({ id: session.id, title, reason: 'cannot archive a Bot main conversation' })
           continue
         }
-        if (WORKING.has(session.status)) {
+        if (WORKING.has(session.status) || summary.permissionCount > 0) {
+          const reason = WORKING.has(session.status)
+            ? toolStatus(session.status)
+            : 'awaiting_permission'
           skipped.push({
             id: session.id,
             title,
-            reason: `still running (${toolStatus(session.status)})`,
+            reason: `still running (${reason})`,
           })
           continue
         }
         if (!includeFailed && toolStatus(session.status) === 'failed') {
           skipped.push({ id: session.id, title, reason: 'failed (include_failed is false)' })
+          continue
+        }
+        const descendants = remoteActiveDescendants(session.id)
+        if (descendants.some((desc) => excluded.has(desc.id))) {
+          skipped.push({ id: session.id, title, reason: 'excluded' })
+          continue
+        }
+        if (descendants.some((desc) => desc.origin === 'bot_main')) {
+          skipped.push({ id: session.id, title, reason: 'cannot archive a Bot main conversation' })
+          continue
+        }
+        if (descendants.some((desc) => WORKING.has(desc.status) || desc.permissionCount > 0)) {
+          skipped.push({ id: session.id, title, reason: 'still running (descendant)' })
+          continue
+        }
+        if (
+          !includeFailed &&
+          descendants.some(
+            (desc) => desc.origin !== 'subagent' && toolStatus(desc.status) === 'failed',
+          )
+        ) {
+          skipped.push({
+            id: session.id,
+            title,
+            reason: 'failed descendant (include_failed is false)',
+          })
           continue
         }
         try {
@@ -413,6 +485,7 @@ export class SessionArchive {
             session.id,
             agentName,
           )
+          archivedSet.add(session.id)
           archived.push({ id: session.id, title })
         } catch (error) {
           skipped.push({
@@ -426,7 +499,61 @@ export class SessionArchive {
       const children = (this.deps.started?.(ownerId) ?? []).filter(
         (item) => item.startedBy === ownerId && item.origin !== 'subagent' && !item.archived,
       )
+      const allLocal = this.deps.listAll?.()
+      const buildParentIndex = (pool: readonly ToolSession[]): Map<string, ToolSession[]> => {
+        const byParent = new Map<string, ToolSession[]>()
+        for (const item of pool) {
+          if (!item.parentId) continue
+          let list = byParent.get(item.parentId)
+          if (!list) {
+            list = []
+            byParent.set(item.parentId, list)
+          }
+          list.push(item)
+        }
+        return byParent
+      }
+      const globalByParent = allLocal ? buildParentIndex(allLocal) : null
+      const projectByParent = new Map<string, Map<string, ToolSession[]>>()
+      const archivedSet = new Set<string>()
+      const isLocalArchived = (item: ToolSession): boolean => {
+        if (archivedSet.has(item.id)) return true
+        let parentId = item.parentId
+        const seen = new Set<string>([item.id])
+        while (parentId && !seen.has(parentId)) {
+          if (archivedSet.has(parentId)) return true
+          seen.add(parentId)
+          const parent = this.deps.info(parentId)
+          if (parent?.archived) return true
+          parentId = parent?.parentId ?? null
+        }
+        return false
+      }
+      const localActiveDescendants = (root: ToolSession): ToolSession[] => {
+        let byParent = globalByParent
+        if (!byParent) {
+          byParent = projectByParent.get(root.projectPath) ?? null
+          if (!byParent) {
+            byParent = buildParentIndex(this.deps.list?.(root.projectPath) ?? [])
+            projectByParent.set(root.projectPath, byParent)
+          }
+        }
+        const out: ToolSession[] = []
+        const seen = new Set<string>([root.id])
+        const walk = (id: string): void => {
+          for (const rec of byParent.get(id) ?? []) {
+            if (seen.has(rec.id)) continue
+            seen.add(rec.id)
+            if (rec.archived || archivedSet.has(rec.id)) continue
+            out.push(rec)
+            walk(rec.id)
+          }
+        }
+        walk(root.id)
+        return out
+      }
       for (const child of children) {
+        if (isLocalArchived(child)) continue
         if (excluded.has(child.id)) {
           skipped.push({ id: child.id, title: titleOf(child), reason: 'excluded' })
           continue
@@ -442,8 +569,43 @@ export class SessionArchive {
           })
           continue
         }
+        const descendants = localActiveDescendants(check.session)
+        if (descendants.some((desc) => excluded.has(desc.id))) {
+          skipped.push({ id: check.session.id, title: titleOf(check.session), reason: 'excluded' })
+          continue
+        }
+        if (descendants.some((desc) => desc.origin === 'bot_main')) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'cannot archive a Bot main conversation',
+          })
+          continue
+        }
+        if (descendants.some((desc) => WORKING.has(desc.status))) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'still running (descendant)',
+          })
+          continue
+        }
+        if (
+          !includeFailed &&
+          descendants.some(
+            (desc) => desc.origin !== 'subagent' && toolStatus(desc.status) === 'failed',
+          )
+        ) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'failed descendant (include_failed is false)',
+          })
+          continue
+        }
         try {
           await this.deps.archiveNow(check.session.id, agentName)
+          archivedSet.add(check.session.id)
           archived.push({ id: check.session.id, title: titleOf(check.session) })
         } catch (error) {
           skipped.push({

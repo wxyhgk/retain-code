@@ -87,6 +87,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
+      appImagePath: message.appImagePath ?? null,
       settings: message.settings,
       baseEnv: process.env,
       // A development run keeps its installs apart from the installed app's.
@@ -101,6 +102,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         ? { liveActivityEnabled: message.liveActivityEnabled }
         : {}),
       send,
+      exit: () => setImmediate(() => process.exit(0)),
       onCreated: (created) => {
         createdHost = created
       },
@@ -114,7 +116,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host.catch((error: unknown) => {
       // Without its state the host cannot run; main restarts it with backoff.
       console.error('Agent host failed to start:', error)
-      process.exit(1)
+      // What it sent about the failure leaves first.
+      setTimeout(() => process.exit(1), 100)
     })
   }
 
@@ -165,6 +168,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.botChannelSecrets,
             message.providerKeys,
             message.providerKeysPlainText,
+            message.providerKeyAddresses,
           ),
         )
         break
@@ -286,6 +290,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
         }
         break
+      case 'plugin-system-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) => h.pluginSystem.answered(message.callId, message.answer))
+        }
+        break
+      case 'plugin-system-event':
+        withCreatedHost((h) => h.pluginSystem.happened(message.event))
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -336,6 +348,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.protocolBridgeProgress(message.callId, message.percent))
         }
         break
+      case 'protocol-bridge-stop':
+        withCreatedHost((h) => void h.protocolBridge.halt())
+        break
       case 'protocol-bridge-result':
         if (Number.isSafeInteger(message.callId)) {
           const answer = protocolBridgeAnswerOf(message)
@@ -360,6 +375,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
+        break
+      case 'host:sync-changes-request':
+        withHost((h) => {
+          h.syncedChanges.flush()
+          send({ type: 'host:sync-changes', requestId: message.requestId })
+        })
         break
       case 'host:sync-snapshot-request':
         if (Number.isSafeInteger(message.requestId)) {
@@ -458,6 +479,24 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'device-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
           withCreatedHost((h) => h.deviceResult(message.callId, message.answer))
+        }
+        break
+      case 'host:reconcile-device-leases':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          Array.isArray(message.sessionIds) &&
+          message.sessionIds.every((id) => typeof id === 'string')
+        ) {
+          const dispatched = withHost((h) =>
+            h.reconcileDeviceLeases(message.requestId, message.sessionIds),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:device-leases-reconciled',
+              requestId: message.requestId,
+              endedSessionIds: [],
+            })
+          }
         }
         break
       case 'terminal-result':

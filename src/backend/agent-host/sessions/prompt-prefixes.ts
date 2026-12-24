@@ -9,9 +9,8 @@ import { hashPromptPrefixPayload, PromptPrefixStore } from '../turns/prompt-pref
 import type { PromptPrefixPayload, PromptPrefixSnapshot, SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { SessionCore } from './core'
-
-/** Debounce delay before sweeping unreferenced external prompt prefix files on disk. */
-const PROMPT_PREFIX_SWEEP_DELAY_MS = 15_000
+import { PROMPT_PREFIX_SWEEP_DELAY_MS } from './constants'
+import { isFrozenPromptPrefixCompatible } from './worktree-records'
 
 export class SessionPromptPrefixes {
   /** Content-addressed external store for frozen prompt prefix payloads. */
@@ -20,6 +19,8 @@ export class SessionPromptPrefixes {
   private promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
+
+  toolPlugins = false
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'diagnostics' | 'file' | 'promptPrefixes'>,
@@ -88,7 +89,7 @@ export class SessionPromptPrefixes {
       this.promptPrefixSweepTimer = null
     }
     this.promptPrefixSweepPending = false
-    if (this.deps.file.readOnly) return 0
+    if (this.core.listIncomplete) return 0
     return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
   }
 
@@ -100,6 +101,7 @@ export class SessionPromptPrefixes {
   async migrateAndSweepPromptPrefixes(): Promise<void> {
     if (this.deps.file.readOnly) return
     const toMigrate: Array<{ record: SessionRecord; snapshot: PromptPrefixSnapshot }> = []
+    const refsToValidate: Array<{ record: SessionRecord; hash: string }> = []
     const dirtyIds: string[] = []
     for (const record of this.core.records.values()) {
       if (this.core.isArchived(record)) {
@@ -108,7 +110,11 @@ export class SessionPromptPrefixes {
       }
       const snapshot = record.promptPrefixSnapshot
       if (snapshot) {
-        if (record.acpSessionId !== '' && snapshot.acpSessionId === record.acpSessionId) {
+        if (
+          record.acpSessionId !== '' &&
+          snapshot.acpSessionId === record.acpSessionId &&
+          isFrozenPromptPrefixCompatible(record, snapshot)
+        ) {
           toMigrate.push({ record, snapshot })
         } else {
           delete record.promptPrefixSnapshot
@@ -121,7 +127,27 @@ export class SessionPromptPrefixes {
       ) {
         delete record.promptPrefixRef
         dirtyIds.push(record.id)
+      } else if (record.promptPrefixRef && record.origin === 'bot_work') {
+        refsToValidate.push({ record, hash: record.promptPrefixRef.hash })
       }
+    }
+    if (refsToValidate.length > 0) {
+      const byHash = new Map<string, SessionRecord[]>()
+      for (const { record, hash } of refsToValidate) {
+        const list = byHash.get(hash)
+        if (list) list.push(record)
+        else byHash.set(hash, [record])
+      }
+      await mapLimit([...byHash.entries()], 8, async ([hash, records]) => {
+        const payload = await this.promptPrefixes.get(hash)
+        if (!payload) return
+        for (const record of records) {
+          if (!isFrozenPromptPrefixCompatible(record, payload)) {
+            delete record.promptPrefixRef
+            dirtyIds.push(record.id)
+          }
+        }
+      })
     }
     if (toMigrate.length > 0) {
       const byHash = new Map<
@@ -160,7 +186,7 @@ export class SessionPromptPrefixes {
     if (dirtyIds.length > 0) {
       this.core.saveIndex(dirtyIds)
     }
-    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+    await this.sweepPromptPrefixes()
   }
 
   async loadFrozenPromptPrefix(
@@ -171,20 +197,31 @@ export class SessionPromptPrefixes {
     const ref = record.promptPrefixRef
     if (ref && ref.acpSessionId === record.acpSessionId) {
       const payload = await this.promptPrefixes.get(ref.hash)
-      if (payload) return payload
+      if (payload) {
+        if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+        // Stale or role/worktree-mismatched prefix (e.g. legacy Bot worktree/role cache on an
+        // in-place session): drop it so this attach rebuilds and re-freezes a valid prefix.
+        this.clearPromptPrefix(record)
+        if (this.core.records.get(record.id) === record) this.core.saveIndex(record.id)
+        return null
+      }
       // Missing or corrupt blob on disk: drop the dangling ref so this attach re-freezes cleanly.
       delete record.promptPrefixRef
       if (this.core.records.get(record.id) === record) this.core.saveIndex(record.id)
     }
     const legacy = record.promptPrefixSnapshot
     if (legacy && legacy.acpSessionId === record.acpSessionId) {
-      return {
+      const payload: PromptPrefixPayload = {
         memory: legacy.memory ? { text: legacy.memory.text } : null,
         botContext: legacy.botContext,
         ...(legacy.systemPromptAppend !== undefined
           ? { systemPromptAppend: legacy.systemPromptAppend }
           : {}),
       }
+      if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+      this.clearPromptPrefix(record)
+      if (this.core.records.get(record.id) === record) this.core.saveIndex(record.id)
+      return null
     }
     return null
   }

@@ -1,3 +1,4 @@
+import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -9,7 +10,7 @@ import {
 } from '@shared/marketplace'
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
 import type { AgentId } from '@shared/thread'
-import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
+import { agentName, menuAgents } from '@renderer/stores/agents'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
@@ -26,7 +27,7 @@ import { useNativePlugins } from './native-plugin-hooks'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -104,15 +105,14 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = scope.useMarketplaceStore((s) => s.workflowUpdateRisks)
   const { entries: workflows } = useHostWorkflows(scope.hostId)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const locale = currentLocale()
 
   const includeLocalNative = scope.hostId === null && !isWeb
-  const includeLocalThemes = scope.hostId === null && !cloudOff
+  const includeLocalThemes = scope.hostId === null && !catalogOff
 
   return useMemo(() => {
     const installedThemes = includeLocalThemes
@@ -136,7 +136,6 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
-      workflowUpdateRisks,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       themeFailed: Boolean(scope.hostId === null && themesState.failed),
@@ -178,7 +177,6 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
-    workflowUpdateRisks,
     communityInstalled,
     themesState.installed,
     themesState.failed,
@@ -205,7 +203,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
   const plugins = useMarketplaceStore((s) => s.plugins)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
   const { entries: workflows } = useHostWorkflows(null)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
@@ -237,7 +234,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
-      workflowUpdateRisks,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       themeFailed: Boolean(themesState.failed),
@@ -256,7 +252,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
-    workflowUpdateRisks,
     communityInstalled,
     themesState.installed,
     themesState.failed,
@@ -277,6 +272,12 @@ export function useInstalling(id: string): boolean {
 export function useBusy(key: string): boolean {
   const { useMarketplaceStore } = useHostScope()
   return useMarketplaceStore((s) => s.busy.includes(key))
+}
+
+/** How far the files of a skill being installed are read; null until the host says. */
+export function useSkillProgress(id: string): { done: number; total: number } | null {
+  const { useMarketplaceStore } = useHostScope()
+  return useMarketplaceStore((s) => s.skillProgress[busyKey('skill', id)] ?? null)
 }
 
 /** "12.3K installs" as the marketplace counts them. */
@@ -334,7 +335,7 @@ export function useCommunityLine(id: string, installed: string | null): string |
 /** The agents that may get Kettu's tools, those turned off, and the switch that changes one. */
 export function useKettuSwitches() {
   const { useAgentsStore, useSettingsStore } = useHostScope()
-  const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
+  const agents = useAgentsStore(useShallow((s) => menuAgents(s.order, s.byId)))
   const off = useSettingsStore((s) => s.settings.mcp.kettu.off)
   const [error, setError] = useState<string | null>(null)
   const set = (agentId: AgentId, enabled: boolean) => {
@@ -354,8 +355,17 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
   // The catalog gives a kept server its mark, badge and line once it has answered.
   useMarketplaceStore((s) => s.catalog)
+  const texts = useInstalledText()
   const needle = query.trim().toLocaleLowerCase()
-  return kept
+  const named = useMemo(
+    () =>
+      kept.map((server) => {
+        const title = texts.server(server).name
+        return title === server.title ? server : { ...server, title }
+      }),
+    [kept, texts],
+  )
+  return named
     .map((server) => ({ server, listing: listingOf(scope, server) }))
     .filter(({ listing, server }) => matchesQuery(listing, query) || server.name.includes(needle))
 }

@@ -26,6 +26,7 @@ import {
   openFileInDefaultApp,
   showFileInManager,
 } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -48,6 +49,7 @@ const PLACE_KIND = {
   slide: 'slides',
   file: 'web',
   range: 'sheet',
+  node: 'diagram',
 } as const
 
 /**
@@ -93,13 +95,14 @@ export function ArtifactLink({
       : null
   const [hovered, setHovered] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const outlineKind = kind === 'canvas' || kind === 'document' || kind === 'slides' ? kind : null
+  const outlineKind = kind === 'web' || kind === 'sheet' ? null : kind
   const outline = usePlaceOutline(
     artifactId,
     summary?.version ?? null,
     place ? outlineKind : null,
     hovered && !hidden && !!summary && !!place,
   )
+  const projectWslDistro = useLocalWslDistroForPath(summary?.project ?? null)
   const resolved = place && outline ? resolvePlace(place, outline) : null
   const placeGone = !!place && outline !== undefined && outline !== null && resolved === null
 
@@ -128,7 +131,7 @@ export function ArtifactLink({
   }
 
   const name =
-    resolved?.kind === 'frame' || resolved?.kind === 'page'
+    resolved?.kind === 'frame' || resolved?.kind === 'page' || resolved?.kind === 'node'
       ? resolved.name
       : resolved?.kind === 'section'
         ? resolved.heading
@@ -156,8 +159,12 @@ export function ArtifactLink({
       : null
   const localLinkedFile =
     summary?.project && linkedHostFile
-      ? fileLinkActions({ projectPath: summary.project, hostFile: linkedHostFile, web: isWeb })
-          .localFile
+      ? fileLinkActions({
+          projectPath: summary.project,
+          hostFile: linkedHostFile,
+          web: isWeb,
+          wslDistro: projectWslDistro,
+        }).localFile
       : null
   const button = (
     <button
@@ -261,7 +268,11 @@ function PlacePreview({
         ? { slide: place.number }
         : place?.kind === 'section'
           ? { section: place.slug, theme: dark ? 'dark' : 'light' }
-          : null
+          : place?.kind === 'node'
+            ? { page: place.page }
+            : place?.kind === 'page' && kind === 'diagram'
+              ? { page: place.id }
+              : null
   const own = usePartThumbnail(
     id,
     version ?? 0,

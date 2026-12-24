@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   checkHarnessProviderCompatibility,
   HARNESS_SUPPORTED_PROTOCOLS,
+  resolveProviderEffortOption,
   supportsModelProviders,
   supportsTerminalProviderConfig,
 } from '@shared/agent-providers'
 import type { HarnessId } from '@shared/thread'
-import type { ModelProvider } from '@shared/providers'
+import type { ModelProvider, ModelReasoningLevel } from '@shared/providers'
 import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../agent-config/config-backup'
 import {
@@ -18,13 +19,16 @@ import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
+  codexWindow,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   PI_PROVIDERS_ENV,
+  readPiUserCompat,
   scanDiscoveredProvidersWithSecrets,
   terminalConfigPath,
   writeTerminalProviderConfig,
 } from './adapters'
+import { validateBaseUrl } from './backup'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []
@@ -88,6 +92,37 @@ afterEach(async () => {
 })
 
 describe('静态模型服务商 adapters（直连、本机反代、终端直写与只读发现）', () => {
+  it('gives Claude Code a placeholder token only for a provider that needs no key (#10290)', () => {
+    const launch = (provider: Partial<ModelProvider>) =>
+      buildSessionProviderLaunch({
+        harnessId: 'claude-code',
+        provider: makeProvider(provider),
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+        protocol: 'anthropic',
+        model: 'deepseek-chat',
+        baseUrl: 'http://127.0.0.1:8080',
+        apiKey: null,
+      })
+    // Any value of its own keeps Claude Code from asking for, or sending, the official sign-in.
+    for (const provider of [
+      { authKind: 'none' as const, isLocal: false },
+      { authKind: 'none' as const, isLocal: true },
+      { authKind: 'bearer' as const, isLocal: true },
+    ]) {
+      const spec = launch(provider)
+      expect(spec.claudeFlagEnv).toMatchObject({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080',
+        ANTHROPIC_AUTH_TOKEN: 'local-no-key',
+        ANTHROPIC_API_KEY: '',
+      })
+      expect(spec.env).toEqual(spec.claudeFlagEnv)
+    }
+    expect(launch({ authKind: 'bearer', isLocal: false }).claudeFlagEnv).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_API_KEY: '',
+    })
+  })
+
   it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
     const bearerSpec = buildSessionProviderLaunch({
       harnessId: 'claude-code',
@@ -174,6 +209,31 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_AUTH_TOKEN).toBe('local-claude-code')
     expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3425')
+  })
+
+  it('tells a Codex window someone chose from one public data filled in (#9916)', () => {
+    const provider = makeProvider({
+      models: [
+        { id: 'own', contextWindow: 500_000, price: null, enabled: true, source: 'custom' },
+        {
+          id: 'filled',
+          contextWindow: 1_000_000,
+          contextFilled: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        { id: 'none', contextWindow: null, price: null, enabled: true, source: 'custom' },
+      ],
+    })
+    const binding = { providerId: provider.id, mainModel: 'own' }
+    expect(codexWindow(provider, binding, 'own')).toEqual({ tokens: 500_000, guessed: false })
+    expect(codexWindow(provider, binding, 'filled')).toEqual({ tokens: 1_000_000, guessed: true })
+    expect(codexWindow(provider, binding, 'none')).toBeNull()
+    expect(codexWindow(provider, { ...binding, contextWindow: 300_000 }, 'filled')).toEqual({
+      tokens: 300_000,
+      guessed: false,
+    })
   })
 
   it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
@@ -361,6 +421,151 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     )
   })
 
+  it('strips pasted protocol operation suffixes in validateBaseUrl, OpenCode, Codex, Claude Code, and Gemini launches (#7915)', () => {
+    expect(validateBaseUrl('https://gateway.example.com/v1/responses/', 'responses')).toBe(
+      'https://gateway.example.com/v1',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/responses', 'responses')).toBe(
+      'https://gateway.example.com',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/v1/chat/completions', 'chat')).toBe(
+      'https://gateway.example.com/v1',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/v1/messages', 'anthropic')).toBe(
+      'https://gateway.example.com',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/anthropic/v1/messages', 'anthropic')).toBe(
+      'https://gateway.example.com/anthropic',
+    )
+    expect(
+      validateBaseUrl(
+        'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+        'gemini',
+      ),
+    ).toBe('https://gateway.example.com/v1beta')
+
+    const provider = makeProvider({
+      id: 'suffix-gw',
+      name: 'Suffix Gateway',
+      endpoints: {
+        anthropic: 'https://gateway.example.com/v1/messages',
+        chat: 'https://gateway.example.com/v1/chat/completions',
+        responses: 'https://gateway.example.com/v1/responses',
+        gemini: 'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      },
+      models: [
+        {
+          id: 'gpt-5.4',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'claude-sonnet-4-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-2.5-pro',
+          contextWindow: 1_000_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const binding = { providerId: 'suffix-gw', mainModel: 'gpt-5.4' }
+
+    const ocResponses = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'responses',
+      baseUrl: 'https://gateway.example.com/v1/responses',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocResponses.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/v1',
+    )
+
+    const ocBareResponses = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'responses',
+      baseUrl: 'https://gateway.example.com/responses',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocBareResponses.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com',
+    )
+
+    const ocChat = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'chat',
+      baseUrl: 'https://gateway.example.com/v1/chat/completions',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocChat.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/v1',
+    )
+
+    const ocAnthropic = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'anthropic',
+      baseUrl: 'https://gateway.example.com/anthropic/v1/messages',
+      apiKey: 'sk-test',
+      model: 'claude-sonnet-4-5',
+    })
+    expect((ocAnthropic.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/anthropic/v1',
+    )
+
+    const claudeSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider,
+      binding,
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'https://gateway.example.com/v1/messages',
+      apiKey: 'sk-test',
+    })
+    expect(claudeSpec.env.ANTHROPIC_BASE_URL).toBe('https://gateway.example.com')
+
+    const codexSpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider,
+      binding,
+      protocol: 'responses',
+      model: 'gpt-5.4',
+      baseUrl: 'https://gateway.example.com/v1/responses',
+      apiKey: 'sk-test',
+    })
+    const codexProviders = codexSpec.codexThreadConfig?.config.model_providers as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(codexProviders['kettu_suffix-gw'].base_url).toBe('https://gateway.example.com/v1')
+
+    const geminiSpec = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider,
+      binding,
+      protocol: 'gemini',
+      model: 'gemini-2.5-pro',
+      baseUrl: 'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      apiKey: 'sk-test',
+    })
+    expect(geminiSpec.env.GOOGLE_GEMINI_BASE_URL).toBe('https://gateway.example.com')
+    expect(geminiSpec.env.GOOGLE_GENAI_API_VERSION).toBe('v1beta')
+  })
+
   it('只读发现完整保留本机 Magpie 短令牌与 authKind，绝不清空或修改原文件', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')
@@ -401,6 +606,73 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     // 确认只读发现绝不改写原文件。
     expect(await readFile(settingsPath, 'utf8')).toBe(original)
+  })
+
+  it('matches a configuration to the provider with its key when several share the address (#8988)', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const endpoints = { anthropic: 'http://127.0.0.1:3425' }
+    const keys: Record<string, string> = {
+      magpie: 'key-of-the-first',
+      'magpie-2': 'key-of-the-second',
+    }
+    const matched = async (env: Record<string, string>, boundProviderIds: string[] = []) => {
+      await writeFile(
+        path.join(claudeDir, 'settings.json'),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: endpoints.anthropic, ...env } }),
+      )
+      const found = await scanDiscoveredProvidersWithSecrets({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        presets: [],
+        existingProviders: [
+          makeProvider({ id: 'magpie', name: 'Magpie', endpoints }),
+          makeProvider({ id: 'magpie-2', name: 'Magpie 2', endpoints }),
+        ],
+        readProviderKey: async (id) => keys[id] ?? null,
+        boundProviderIds,
+      })
+      return found[0].discovered.matchedProviderId
+    }
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-the-second' })).toBe('magpie-2')
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-the-first' }, ['magpie-2'])).toBe('magpie')
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-neither' })).toBeUndefined()
+    expect(await matched({}, ['magpie-2'])).toBe('magpie-2')
+  })
+
+  it('still matches a key written as a reference by address alone (#9139)', async () => {
+    const root = await makeTempDir()
+    const file = path.join(root, '.config', 'opencode', 'opencode.json')
+    await mkdir(path.dirname(file), { recursive: true })
+    const matched = async (apiKey: string) => {
+      await writeFile(
+        file,
+        JSON.stringify({
+          provider: { relay: { options: { baseURL: 'https://relay.example.com/v1', apiKey } } },
+        }),
+      )
+      const found = await scanDiscoveredProvidersWithSecrets({
+        agentId: 'opencode',
+        harnessId: 'opencode',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        presets: [],
+        existingProviders: [
+          makeProvider({ id: 'relay', endpoints: { chat: 'https://relay.example.com/v1' } }),
+        ],
+        readProviderKey: async () => 'fake-key-a',
+      })
+      expect(found).toHaveLength(1)
+      return found[0].discovered.matchedProviderId
+    }
+    expect(await matched('fake-key-a')).toBe('relay')
+    expect(await matched('fake-key-b')).toBeUndefined()
+    expect(await matched('{env:RELAY_API_KEY}')).toBe('relay')
   })
 
   it('终端直写按 authKind 写入、自动加密备份并可干净清理且保留用户其它设置', async () => {
@@ -1523,5 +1795,753 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'sk-ds-relay',
     })
     expect(disabledSpec.effortLevels).toEqual([])
+  })
+})
+
+describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  it('builds the launch from the provider, its key, headers and model', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'goose',
+      provider: makeProvider({ headers: { 'X-Tenant': 'acme' } }),
+      binding,
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ds-secret',
+    })
+
+    expect(spec.env).toMatchObject({
+      GOOSE_PROVIDER: 'openai',
+      GOOSE_MODEL: 'deepseek-chat',
+      OPENAI_HOST: 'https://api.deepseek.com',
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+      OPENAI_API_KEY: 'sk-ds-secret',
+      OPENAI_CUSTOM_HEADERS: 'X-Tenant=acme',
+    })
+    expect(spec.args).toBeUndefined()
+    expect(spec.files).toBeUndefined()
+  })
+
+  it('preserves query parameters in validateBaseUrl and session launches for Junie and Goose', () => {
+    const queryUrl = 'https://example.org/proxy/v1?api-version=2025-01-01'
+    expect(validateBaseUrl(queryUrl)).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1/?api-version=2025-01-01')).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1?scope=a/')).toBe(
+      'https://example.org/proxy/v1?scope=a/',
+    )
+
+    const provider = makeProvider({
+      endpoints: { chat: queryUrl },
+      authKind: 'none',
+      headers: {},
+    })
+
+    const junieSpec = buildSessionProviderLaunch({
+      harnessId: 'junie',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    const junieProfile = JSON.parse(junieSpec.files?.['models/kettu.json'] ?? '{}') as {
+      baseUrl?: string
+    }
+    expect(junieProfile.baseUrl).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+
+    const gooseSpec = buildSessionProviderLaunch({
+      harnessId: 'goose',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    expect(gooseSpec.env.OPENAI_HOST).toBe('https://example.org')
+    expect(gooseSpec.env.OPENAI_BASE_PATH).toBe('proxy/v1/chat/completions?api-version=2025-01-01')
+  })
+
+  it('hands over the files of a harness that reads its endpoint from one', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'codewhale',
+      provider: makeProvider(),
+      binding,
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ds-secret',
+    })
+
+    expect(Object.keys(spec.files ?? {})).toEqual(['config.toml'])
+    expect(JSON.stringify(spec.files)).not.toContain('sk-ds-secret')
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe('sk-ds-secret')
+  })
+
+  it('lists the effort levels of a model that reasons for the harness that has them', () => {
+    const provider = makeProvider({
+      models: [
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const launch = (harnessId: HarnessId) =>
+      buildSessionProviderLaunch({
+        harnessId,
+        provider,
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-reasoner' },
+        protocol: 'chat',
+        model: 'deepseek-reasoner',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-ds-secret',
+      })
+
+    expect(launch('dirac').effortLevels).toEqual(['low', 'medium', 'high'])
+    expect(launch('sigit').effortLevels).toBeUndefined()
+  })
+
+  it('adds nothing for a harness that takes no provider', () => {
+    expect(
+      buildSessionProviderLaunch({
+        harnessId: 'kiro',
+        provider: makeProvider(),
+        binding,
+        protocol: 'chat',
+        model: 'deepseek-chat',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-ds-secret',
+      }),
+    ).toEqual({ env: {} })
+  })
+})
+
+describe('buildSessionProviderLaunch on Kilo Code', () => {
+  const secret = 'sk-kilo-secret'
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  function kilo(
+    protocol: 'anthropic' | 'chat' | 'responses',
+    provider: ModelProvider = makeProvider(),
+    apiKey: string | null = secret,
+  ) {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'kilo',
+      provider,
+      binding,
+      protocol,
+      model: 'deepseek-chat',
+      baseUrl: provider.endpoints[protocol]!,
+      apiKey,
+    })
+    const content = JSON.parse(spec.env.KILO_CONFIG_CONTENT!) as {
+      provider: Record<string, { npm: string; options: Record<string, unknown> }>
+      model: string
+      enabled_providers: string[]
+    }
+    const [key] = Object.keys(content.provider)
+    return { spec, content, key: key!, entry: content.provider[key!]! }
+  }
+
+  it('makes the provider and its model the whole of the session, with the key only in the environment', () => {
+    const { spec, content, key, entry } = kilo('chat')
+
+    expect(key).toBe('kettu_deepseek')
+    expect(content.model).toBe('kettu_deepseek/deepseek-chat')
+    expect(content.enabled_providers).toEqual(['kettu_deepseek'])
+    expect(entry.npm).toBe('@ai-sdk/openai-compatible')
+    expect(entry.options).toMatchObject({
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKey: '{env:KETTU_PROVIDER_KEY}',
+    })
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe(secret)
+    expect(spec.env.KILO_CONFIG_CONTENT).not.toContain(secret)
+    expect(spec.env).toMatchObject({ KILO_TELEMETRY_LEVEL: 'off', KILO_DISABLE_MODELS_FETCH: '1' })
+    expect(spec.args).toBeUndefined()
+    expect(spec.files).toBeUndefined()
+  })
+
+  it('sends Anthropic bearer auth alone, and x-api-key as the key of its SDK', () => {
+    const bearer = kilo('anthropic').entry.options
+    expect(bearer.authToken).toBe('{env:KETTU_PROVIDER_KEY}')
+    expect(bearer.apiKey).toBeUndefined()
+    expect(bearer.baseURL).toBe('https://api.deepseek.com/anthropic/v1')
+
+    const keyed = kilo('anthropic', makeProvider({ authKind: 'x-api-key' })).entry.options
+    expect(keyed.apiKey).toBe('{env:KETTU_PROVIDER_KEY}')
+    expect(keyed.authToken).toBeUndefined()
+  })
+
+  it('sends x-api-key on the OpenAI protocols as a header that names the variable', () => {
+    const { spec, entry } = kilo(
+      'responses',
+      makeProvider({ authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+
+    expect(entry.npm).toBe('@ai-sdk/openai')
+    expect(entry.options.apiKey).toBeUndefined()
+    expect(entry.options.headers).toEqual({
+      'X-Tenant': 'acme',
+      'x-api-key': '{env:KETTU_PROVIDER_KEY}',
+    })
+    expect(spec.env.KILO_CONFIG_CONTENT).not.toContain(secret)
+  })
+
+  it('gives a keyless endpoint no key, except the placeholder Anthropic requires', () => {
+    const none = makeProvider({ authKind: 'none', isLocal: true })
+    const chat = kilo('chat', none, null)
+    expect(chat.entry.options.apiKey).toBeUndefined()
+    expect(chat.spec.env.KETTU_PROVIDER_KEY).toBeUndefined()
+    expect(kilo('anthropic', none, null).entry.options.apiKey).toBe('local-no-key')
+  })
+
+  it('lists its reasoning efforts as the variants of a model that reasons', () => {
+    const provider = makeProvider({
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const { spec, entry } = kilo('chat', provider)
+    const models = entry as unknown as { models: Record<string, { variants?: object }> }
+
+    expect(Object.keys(models.models['deepseek-chat']!.variants ?? {})).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+  })
+
+  it('gives a model with a context window the output limit that Kilo needs to keep it', () => {
+    const model = (id: string, contextWindow: number) => ({
+      id,
+      name: id,
+      contextWindow,
+      price: null,
+      enabled: true,
+      source: 'preset' as const,
+    })
+    const provider = makeProvider({
+      models: [model('deepseek-chat', 128_000), model('small', 8_000)],
+    })
+    const { entry } = kilo('chat', provider)
+    const { models } = entry as unknown as { models: Record<string, { limit?: object }> }
+
+    expect(models['deepseek-chat']!.limit).toEqual({ context: 128_000, output: 32_000 })
+    expect(models.small!.limit).toEqual({ context: 8_000, output: 4_000 })
+  })
+
+  it('has no direct Gemini endpoint', () => {
+    expect(() =>
+      buildSessionProviderLaunch({
+        harnessId: 'kilo',
+        provider: makeProvider(),
+        binding,
+        protocol: 'gemini',
+        model: 'deepseek-chat',
+        baseUrl: 'https://generativelanguage.example.com/v1beta',
+        apiKey: secret,
+      }),
+    ).toThrow('cannot use')
+  })
+})
+
+describe('buildSessionProviderLaunch on OMP', () => {
+  const secret = 'sk-omp-secret'
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  function omp(
+    protocol: 'anthropic' | 'chat' | 'responses' | 'gemini',
+    provider: ModelProvider = makeProvider(),
+    apiKey: string | null = secret,
+    baseUrl: string = provider.endpoints[protocol]!,
+  ) {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'omp',
+      provider,
+      binding,
+      protocol,
+      model: 'deepseek-chat',
+      baseUrl,
+      apiKey,
+    })
+    const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as {
+      providerKey: string
+      baseUrl: string
+      apiKey: string
+      api: string
+      headers?: Record<string, string>
+      models: { id: string }[]
+    }[]
+    return { spec, payload: payload! }
+  }
+
+  it('registers the provider through an extension of the run and picks its model by flag', () => {
+    const { spec, payload } = omp('chat')
+
+    expect(payload).toMatchObject({
+      providerKey: 'kettu_deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      api: 'openai-completions',
+    })
+    expect(payload.models.map((model) => model.id)).toEqual(['deepseek-chat'])
+    expect(spec.argsBefore).toEqual([
+      '--model',
+      'kettu_deepseek/deepseek-chat',
+      '-e',
+      '<kettu-private-dir>/kettu-provider.mjs',
+    ])
+    expect(Object.keys(spec.files ?? {})).toEqual(['kettu-provider.mjs'])
+    expect(spec.files?.['kettu-provider.mjs']).toContain('registerProvider')
+  })
+
+  it('names the key by its variable, which the harness resolves, so it is in no argument or file', () => {
+    const { spec, payload } = omp('responses')
+
+    expect(payload.apiKey).toBe('KETTU_PROVIDER_KEY')
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe(secret)
+    expect(spec.env.KETTU_MODEL_PROVIDERS).not.toContain(secret)
+    expect(JSON.stringify(spec.argsBefore)).not.toContain(secret)
+    expect(JSON.stringify(spec.files)).not.toContain(secret)
+  })
+
+  it('adds x-api-key beside the bearer key by variable name, and sends a keyless endpoint a placeholder', () => {
+    const keyed = omp(
+      'anthropic',
+      makeProvider({ authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+    expect(keyed.payload.api).toBe('anthropic-messages')
+    expect(keyed.payload.headers).toEqual({ 'X-Tenant': 'acme', 'x-api-key': 'KETTU_PROVIDER_KEY' })
+
+    const none = omp('chat', makeProvider({ authKind: 'none', isLocal: true }), null)
+    expect(none.payload.headers).toBeUndefined()
+    expect(none.spec.env.KETTU_PROVIDER_KEY).toBe('local-no-key')
+  })
+
+  it('gives a Gemini endpoint its version as part of the base', () => {
+    const provider = makeProvider({
+      endpoints: { gemini: 'https://generativelanguage.example.com' },
+    })
+    const { payload } = omp('gemini', provider)
+    expect(payload.api).toBe('google-generative-ai')
+    expect(payload.baseUrl).toBe('https://generativelanguage.example.com/v1beta')
+  })
+})
+
+describe('buildSessionProviderLaunch on Hermes (#8383)', () => {
+  it('writes discover_models: false and per-model reasoning_efforts from Kettu model metadata', () => {
+    const provider = makeProvider({
+      id: 'gemini',
+      name: 'Google Gemini',
+      endpoints: { chat: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gemini-helium',
+          name: 'Gemini Helium',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'disabled-model',
+          name: 'Disabled',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: false,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'hermes',
+      provider,
+      binding: { providerId: 'gemini' },
+      protocol: 'chat',
+      model: 'gemini-4-hydrogen',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: 'sk-gemini-secret',
+      user: { home: '/home/user', env: {}, platform: 'linux', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high'])
+    const overlay = spec.mirrors![0]!.overlay['config.yaml'] as (current: string | null) => string
+    const yaml = overlay(null)
+    expect(yaml).toContain('discover_models: false')
+    expect(yaml).toContain('gemini-4-hydrogen:')
+    expect(yaml).toContain('gemini-helium:')
+    expect(yaml).toContain('plain-chat:')
+    expect(yaml).not.toContain('disabled-model')
+    expect(yaml).toMatch(
+      /gemini-4-hydrogen:\s*\n\s*reasoning_efforts:\s*\n\s*- low\s*\n\s*- medium\s*\n\s*- high/,
+    )
+    expect(yaml).toMatch(
+      /gemini-helium:\s*\n\s*reasoning_efforts:\s*\n\s*- low\s*\n\s*- high\s*\n\s*- max/,
+    )
+    expect(yaml).toMatch(/plain-chat:\s*\n\s*reasoning_efforts:\s*\n\s*- none/)
+  })
+})
+
+describe('buildSessionProviderLaunch on Antigravity (#8546)', () => {
+  it('expands catalog thinking variants per model metadata while keeping disabled and non-catalog models bare', () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Custom Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-carbon',
+          name: 'Gemini 4 Carbon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gpt-5.2',
+          name: 'GPT-5.2',
+          contextWindow: 400_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-argon',
+          name: 'Disabled Argon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: false,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'antigravity',
+      provider,
+      binding: { providerId: 'relay' },
+      protocol: 'gemini',
+      model: 'gemini-4-neon',
+      baseUrl: 'https://relay.example.com/v1beta',
+      apiKey: 'sk-relay-secret',
+      user: { home: '/Users/me', env: {}, platform: 'darwin', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(spec.acpModel).toBe('gemini-4-neon')
+    expect(spec.env.AGY_LLM_GATEWAY_MODELS).toBe(
+      [
+        'gemini-4-neon-medium',
+        'gemini-4-neon-low',
+        'gemini-4-neon-high',
+        'gemini-4-neon-xhigh',
+        'gemini-4-carbon-medium',
+        'gemini-4-carbon-low',
+        'gemini-4-carbon-high',
+        'gemini-4-hydrogen',
+        'gpt-5.2',
+      ].join(','),
+    )
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH_LITE).toBe('gemini-4-neon-medium')
+  })
+
+  it("expands an ad-hoc binding mainModel when it matches agy's catalog even if absent from provider.models", () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Custom Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'antigravity',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'gemini-4-neon' },
+      protocol: 'gemini',
+      model: 'gemini-4-neon',
+      baseUrl: 'https://relay.example.com/v1beta',
+      apiKey: 'sk-relay-secret',
+      user: { home: '/Users/me', env: {}, platform: 'darwin', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(spec.env.AGY_LLM_GATEWAY_MODELS).toBe(
+      'gemini-4-neon-medium,gemini-4-neon-low,gemini-4-neon-high,gemini-4-neon-xhigh',
+    )
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
+    expect(spec.acpModel).toBe('gemini-4-neon')
+  })
+})
+
+describe('Claude models on the Anthropic protocol of Pi', () => {
+  const claudeProvider = (ids: readonly string[]) =>
+    makeProvider({
+      id: 'relay',
+      name: 'Relay',
+      endpoints: { anthropic: 'https://relay.example.com' },
+      models: ids.map((id) => ({
+        id,
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+      })),
+    })
+  const launch = (
+    harnessId: HarnessId,
+    ids: readonly string[],
+    protocol: 'anthropic' | 'chat' = 'anthropic',
+    extra: Partial<Parameters<typeof buildSessionProviderLaunch>[0]> = {},
+  ) =>
+    buildSessionProviderLaunch({
+      harnessId,
+      provider: claudeProvider(ids),
+      binding: { providerId: 'relay' },
+      protocol,
+      model: ids[0]!,
+      baseUrl: 'https://relay.example.com',
+      apiKey: 'sk-relay',
+      ...extra,
+    })
+  const fieldsOf = (id: string) => {
+    const entry = launch('pi', [id]).piProvider!.models[0]!
+    return { compat: entry.compat, map: entry.thinkingLevelMap }
+  }
+
+  const adaptive = { forceAdaptiveThinking: true }
+  const noTemperature = { ...adaptive, supportsTemperature: false }
+
+  it.each([
+    ['claude-opus-4-6', adaptive, { max: 'max' }],
+    ['anthropic/claude-sonnet-4.6', adaptive, { max: 'max' }],
+    ['us.anthropic.claude-opus-4-6-v1', adaptive, { max: 'max' }],
+    ['claude-4.6-opus', adaptive, { max: 'max' }],
+    ['claude-opus-4-7', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-4-8-20260401', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-5', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-sonnet-5-20260601', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-haiku-5-5', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-5-6', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['aws-claude-sonnet-5-5[1m]', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['Anthropic/Claude-Fable-5.2-fast', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['~anthropic/claude-opus-latest', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['claude-sonnet-6', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['claude-newfamily-7-1', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+  ])('marks %s as an adaptive thinking model', (id, compat, map) => {
+    expect(fieldsOf(id)).toEqual({ compat, map })
+  })
+
+  it.each([
+    'claude-haiku-4-5-20251001',
+    'claude-opus-4-5',
+    'claude-opus-4-1-20250805',
+    'claude-sonnet-4-20250514',
+    'anthropic.claude-opus-4-20250514-v1:0',
+    'claude-3-7-sonnet-20250219',
+    'anthropic/claude-3.5-sonnet',
+    'claude-3-opus-latest',
+    'claude-2.1',
+    'claude-instant-1.2',
+    'deepseek-v4.1',
+    'gpt-6',
+    'qwen3.5-27b-claude-4.6-opus',
+    'gemma-claude-opus-4.6-distilled',
+    'notclaude-opus-5',
+  ])('adds nothing to %s', (id) => {
+    expect(fieldsOf(id)).toEqual({ compat: undefined, map: undefined })
+  })
+
+  it('offers the levels of the entry, and keeps those the user listed', () => {
+    expect(launch('pi', ['claude-opus-5-6']).effortLevels).toEqual([
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+    const provider = claudeProvider(['claude-opus-5-6'])
+    provider.models[0]!.reasoningLevels = ['low', 'high']
+    const listed = launch('pi', ['claude-opus-5-6'], 'anthropic', { provider })
+    expect(listed.effortLevels).toEqual(['low', 'high'])
+    expect(listed.piProvider?.models[0]).toMatchObject({
+      compat: noTemperature,
+      thinkingLevelMap: { off: null, minimal: null, medium: null },
+    })
+  })
+
+  it.each(['claude-opus-5-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'deepseek-v4.1'])(
+    'starts %s with the levels New session shows for it',
+    (id) => {
+      for (const protocol of ['anthropic', 'chat'] as const) {
+        const record = { ...claudeProvider([id]), endpoints: { [protocol]: 'https://relay.test' } }
+        const shown = resolveProviderEffortOption({
+          harnessId: 'pi',
+          providerView: { providerId: 'relay', model: id },
+          providerRecord: record,
+          knownLevels: undefined,
+          fallbackOption: undefined,
+          pickedValue: undefined,
+        })
+        expect(shown?.choices.map((choice) => choice.value)).toEqual(
+          launch('pi', [id], protocol).effortLevels,
+        )
+      }
+    },
+  )
+
+  it('adds nothing on another protocol, and the same fields to the provider extension', () => {
+    expect(launch('pi', ['claude-opus-5-6'], 'chat').piProvider?.models[0]).not.toHaveProperty(
+      'compat',
+    )
+    const [extension] = JSON.parse(
+      launch('omp', ['claude-opus-5-6']).env.KETTU_MODEL_PROVIDERS!,
+    ) as { models: unknown[] }[]
+    expect(extension!.models).toEqual(launch('pi', ['claude-opus-5-6']).piProvider!.models)
+  })
+
+  it('names the levels the user listed to OMP in its own field, and never to Pi', () => {
+    const modelOf = (
+      harnessId: 'omp' | 'pi',
+      fields: Partial<ModelProvider['models'][number]> = {},
+    ): Record<string, unknown> => {
+      const provider = claudeProvider(['house-model'])
+      Object.assign(provider.models[0]!, fields)
+      const spec = launch(harnessId, ['house-model'], 'chat', { provider })
+      if (harnessId === 'pi') return { ...spec.piProvider!.models[0] }
+      const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as {
+        models: Record<string, unknown>[]
+      }[]
+      return payload!.models[0]!
+    }
+    const listed = { reasoningLevels: ['none', 'low', 'xhigh', 'max'] as ModelReasoningLevel[] }
+    expect(modelOf('omp', listed).thinking).toEqual({ efforts: ['low', 'xhigh', 'max'] })
+    expect(modelOf('pi', listed)).not.toHaveProperty('thinking')
+    expect(modelOf('omp')).toEqual(modelOf('pi'))
+    expect(modelOf('omp', { ...listed, reasoning: false })).not.toHaveProperty('thinking')
+    // OMP takes no empty list.
+    expect(modelOf('omp', { reasoningLevels: ['none'] })).not.toHaveProperty('thinking')
+  })
+
+  it("keeps the user's own compat field by field in models.json and in sessions", async () => {
+    const root = await makeTempDir()
+    const ids = ['claude-opus-5-6', 'claude-sonnet-5-6', 'house-model']
+    const ctx = { agentId: 'pi', harnessId: 'pi', env: {}, platform: 'linux', home: root } as const
+    const file = terminalConfigPath(ctx)!
+    const write = (protocol: 'anthropic' | 'chat' = 'anthropic') =>
+      writeTerminalProviderConfig({
+        ...ctx,
+        provider: claudeProvider(ids),
+        binding: { providerId: 'relay', mainModel: ids[0]! },
+        protocol,
+        baseUrl: 'https://relay.example.com',
+        token: 'sk-relay',
+        backups: makeBackups(root),
+      })
+    const read = async () =>
+      JSON.parse(await readFile(file, 'utf8')).providers.kettu_relay as {
+        compat?: unknown
+        modelOverrides?: unknown
+        models: { id: string; compat?: Record<string, unknown> }[]
+      }
+
+    await write()
+    const first = await read()
+    expect(first.models.map((m) => m.compat)).toEqual([noTemperature, noTemperature, undefined])
+
+    first.compat = { supportsTemperature: true }
+    first.modelOverrides = { 'house-model': { compat: { allowEmptySignature: true } } }
+    first.models[0]!.compat = { ...noTemperature, forceAdaptiveThinking: false }
+    first.models[2]!.compat = { forceAdaptiveThinking: true }
+    await writeFile(file, JSON.stringify({ providers: { kettu_relay: first } }))
+
+    await write()
+    const second = await read()
+    expect(second.compat).toEqual({ supportsTemperature: true })
+    expect(second.modelOverrides).toEqual(first.modelOverrides)
+    expect(second.models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false },
+      { forceAdaptiveThinking: true },
+      { forceAdaptiveThinking: true },
+    ])
+
+    const piUserCompat = await readPiUserCompat(ctx, 'relay')
+    const session = launch('pi', ids, 'anthropic', { piUserCompat })
+    expect(session.piProvider?.models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false, supportsTemperature: true },
+      { forceAdaptiveThinking: true, supportsTemperature: true },
+      { forceAdaptiveThinking: true, supportsTemperature: true },
+    ])
+
+    // Kettu's own fields leave with the protocol that needed them; the user's stay.
+    await write('chat')
+    expect((await read()).models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false },
+      undefined,
+      { forceAdaptiveThinking: true },
+    ])
+    await writeFile(file, '{ broken')
+    expect(await readPiUserCompat(ctx, 'relay')).toBeUndefined()
   })
 })

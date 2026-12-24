@@ -23,6 +23,8 @@ import type { AcpParts } from './parts'
 import { agyInlineMediaBudgetErrorText } from '../agy-media-budget'
 import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import type { ModelRetryEffect } from '../agy-stream-retry'
+import { resolveCrowMcpSessionError } from '../crow-mcp'
+import { isTransientOrProxyNetworkError } from '../../proxy-health'
 
 /** The words for what the session router reports with a `data.reason`; the agent's own otherwise. */
 function routerText(error: RequestError): string {
@@ -72,7 +74,7 @@ function agyTransientNetworkText(error: RequestError): string | null {
   return null
 }
 
-const AUTH_REQUIRED = -32000
+export const AUTH_REQUIRED = -32000
 
 export class AcpCore {
   connection!: ClientConnection
@@ -86,7 +88,10 @@ export class AcpCore {
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks' | 'transport'>,
-    private readonly parts: Pick<AcpParts, 'commands' | 'stores' | 'subagents' | 'waits'>,
+    private readonly parts: Pick<
+      AcpParts,
+      'commands' | 'replies' | 'stores' | 'subagents' | 'waits'
+    >,
   ) {}
 
   /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
@@ -110,6 +115,11 @@ export class AcpCore {
     return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'omp'
   }
 
+  /** Whether this connection belongs to Factory Droid, including its added agents. */
+  get droid(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'droid'
+  }
+
   get grok(): boolean {
     return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'grok'
   }
@@ -118,12 +128,22 @@ export class AcpCore {
     return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'cursor'
   }
 
+  get devin(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'devin'
+  }
+
   get gemini(): boolean {
     return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'gemini'
   }
 
   get hermes(): boolean {
     return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'hermes'
+  }
+
+  private get crow(): boolean {
+    return (
+      this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'crow-cli'
+    )
   }
 
   withPlatform(ctx: MapperContext): MapperContext {
@@ -176,19 +196,44 @@ export class AcpCore {
     )
   }
 
+  async withCrowMcpDiagnostic<T>(run: () => Promise<T>): Promise<T> {
+    if (!this.crow) return run()
+    const stderrMark = this.parts.replies.hasAttemptedCrowSession
+      ? (this.deps.hooks.stderr?.mark() ?? 0)
+      : 0
+    this.parts.replies.hasAttemptedCrowSession = true
+    try {
+      return await run()
+    } catch (error) {
+      if (!(error instanceof AgentRequestError)) throw error
+      throw await resolveCrowMcpSessionError(error, {
+        agentId: this.deps.hooks.agentId,
+        agentName: this.deps.hooks.name,
+        platform: this.deps.hooks.platform,
+        stderr: this.deps.hooks.stderr,
+        stderrMark,
+        ...(this.deps.hooks.crowMcpStderrSettleMs !== undefined
+          ? { settleMs: this.deps.hooks.crowMcpStderrSettleMs }
+          : {}),
+      })
+    }
+  }
+
   async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
 
   agyHomeDir(): string | null {
     const platform = this.deps.hooks.platform ?? (process.platform as Platform)
-    return (
-      this.deps.hooks.home ??
-      (this.deps.hooks.env
-        ? (getEnv(this.deps.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ??
-          null)
-        : null)
-    )
+    const explicit = this.deps.hooks.home?.trim()
+    if (explicit) return explicit
+    if (!this.deps.hooks.env) return null
+    if (platform === 'win32') {
+      const profile = getEnv(this.deps.hooks.env, 'USERPROFILE', platform)?.trim()
+      if (profile) return profile
+    }
+    const envHome = getEnv(this.deps.hooks.env, 'HOME', platform)?.trim()
+    return envHome || null
   }
 
   hasConcurrentAgySession(sessionId: string, pid: number): boolean {
@@ -284,12 +329,11 @@ export class AcpCore {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError(
-          'auth_required',
-          formatRpcErrorMessage(error),
-          error.code,
-          error.data,
-        )
+        const formatted = formatRpcErrorMessage(error)
+        if (isTransientOrProxyNetworkError(error) || isTransientOrProxyNetworkError(formatted)) {
+          return new AgentRequestError('agent_error', formatted, error.code, error.data)
+        }
+        return new AgentRequestError('auth_required', formatted, error.code, error.data)
       }
       // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
       if (this.deps.hooks.agentId && harnessOf(this.deps.hooks.agentId) === 'glm') {

@@ -105,6 +105,7 @@
     "compacting": "Compacting the context",
     "waitingBackground": "Waiting on background tasks",
     "waitingModel": "Waiting for model response",
+    "preparingNext": "Preparing the next step",
     "retryingModel": "Waiting for model · retry {{attempt}}"
   },
   "request": {
@@ -161,9 +162,11 @@
     "view": "View",
     "left": "{{percent}}% left",
     "usedUp": "Used up",
-    "resets": "Resets {{time}}"
+    "resets": "Resets {{time}}",
+    "pluginFailed": "Didn't answer"
   },
   "pop": {
+    "replied": "Replied",
     "appReady": "Kettu {{version}} is ready",
     "appReadyBody": "Restart to update; sessions resume",
     "appAvailable": "Kettu {{version}} is available",

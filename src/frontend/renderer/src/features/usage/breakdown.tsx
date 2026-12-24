@@ -109,7 +109,9 @@ export function BreakdownCard({
   const tokenUnit = useTokenUnit()
   const color = useAgentColor()
   const groupings: Grouping[] =
-    agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
+    agent === 'all' || (Array.isArray(agent) && agent.length > 1)
+      ? ['model', 'project', 'agent', 'type']
+      : ['model', 'project', 'type']
   const [innerGrouping, setInnerGrouping] = useState<Grouping>(defaultGrouping)
   const chosen = controlledGrouping ?? innerGrouping
   const grouping = groupings.includes(chosen) ? chosen : 'model'
@@ -166,7 +168,7 @@ export function BreakdownCard({
     )
     const nameOf = (row: BreakdownRow) =>
       grouping === 'agent'
-        ? usageAgentName(row.key as AgentId)
+        ? usageAgentName(row.key as AgentId, summary.agents)
         : grouping === 'project'
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))
@@ -218,6 +220,8 @@ export function BreakdownCard({
     [donutLines],
   )
   const noSplit = grouping === 'type' && counted
+  // A turn counts for each of its models, so theirs can add up to more than there were.
+  const shared = grouping === 'model' && kind === 'turns' && total > facts.parts.turns
   const cache = fromCache(facts.parts)
   const tokensTotal = facts.tokens
 
@@ -287,7 +291,11 @@ export function BreakdownCard({
           : null
 
   return (
-    <section className={`k-u-card k-u-bd ${className ?? ''}`} aria-labelledby="breakdown-title">
+    <section
+      data-kettu-slot="usage-chart"
+      className={`k-u-card k-u-bd ${className ?? ''}`}
+      aria-labelledby="breakdown-title"
+    >
       <header className="k-u-card__head">
         <h3 id="breakdown-title">{t('breakdown.title')}</h3>
         <SegmentedControl<Grouping>
@@ -318,9 +326,15 @@ export function BreakdownCard({
             <div className="k-u-bd__sum">
               <strong
                 className="k-num"
-                title={grouping === 'type' || kind !== 'cost' ? exactCount(total) : undefined}
+                title={
+                  grouping === 'type' || kind !== 'cost'
+                    ? exactCount(shared ? facts.parts.turns : total)
+                    : undefined
+                }
               >
-                {grouping === 'type' ? formatCount(total) : format(total)}
+                {grouping === 'type'
+                  ? formatCount(total)
+                  : format(shared ? facts.parts.turns : total)}
               </strong>
               <span>
                 {grouping === 'type'
@@ -406,6 +420,7 @@ export function BreakdownCard({
               </button>
             )}
           </div>
+          {shared && <p className="k-u-bd__note">{t('breakdown.sharedTurns')}</p>}
           {canExpand && (
             <button
               type="button"

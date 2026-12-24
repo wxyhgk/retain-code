@@ -19,7 +19,7 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'radius-2xl': { kind: 'length', min: 0, max: 32, default: 12 },
   'radius-card': { kind: 'length', min: 0, max: 32, default: 12 },
   'radius-modal': { kind: 'length', min: 0, max: 32, default: 12 },
-  'radius-dialog': { kind: 'length', min: 0, max: 32, default: 12 },
+  'radius-dialog': { kind: 'length', min: 0, max: 32, default: 16 },
   'radius-segments': { kind: 'length', min: 0, max: 24, default: 8 },
   'radius-segment': { kind: 'length', min: 0, max: 20, default: 6 },
   'radius-pill': { kind: 'length', min: 0, max: 9999, default: 9999 },
@@ -61,7 +61,7 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   },
   'elevation-toast': {
     kind: 'shadow',
-    default: '0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%)',
+    default: '0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)',
   },
   'elevation-primary': {
     kind: 'shadow',
@@ -132,7 +132,7 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'control-height-lg': { kind: 'length', min: 28, max: 48, default: 36 },
   'button-height': { kind: 'length', min: 24, max: 44, default: 32 },
   'card-header': { kind: 'length', min: 28, max: 56, default: 40 },
-  'top-bar': { kind: 'length', min: 40, max: 68, default: 52 },
+  'top-bar': { kind: 'length', min: 40, max: 68, default: 44 },
   'sheet-gap': { kind: 'length', min: 0, max: 20, default: 8 },
   'composer-min': { kind: 'length', min: 40, max: 120, default: 56 },
 
@@ -215,11 +215,14 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'switch-thumb-radius': { kind: 'length', min: 0, max: 9999, default: 4.5 },
   'switch-thumb-shadow': { kind: 'shadow', default: '0 1px 3px rgb(0 0 0 / 22%)' },
 
-  // Component slots: scrollbars.
+  // Component slots: scrollbars. auto draws Kettu's own bar, thin the system's, none hides it.
   'scrollbar-size': { kind: 'length', min: 4, max: 18, default: 10 },
-  'scrollbar-inset': { kind: 'length', min: 0, max: 6, default: 3 },
+  'scrollbar-size-tight': { kind: 'length', min: 4, max: 18, default: 8 },
+  'scrollbar-inset': { kind: 'length', min: 0, max: 6, default: 2 },
+  'scrollbar-thumb-size': { kind: 'length', min: 2, max: 14, default: 4 },
+  'scrollbar-thumb-size-hover': { kind: 'length', min: 2, max: 14, default: 8 },
   'scrollbar-radius': { kind: 'length', min: 0, max: 9999, default: 9999 },
-  'scrollbar-width': { kind: 'enum', values: ['thin', 'auto', 'none'], default: 'thin' },
+  'scrollbar-width': { kind: 'enum', values: ['auto', 'thin', 'none'], default: 'auto' },
 
   // Component slots: subagent results.
   'subagent-radius': { kind: 'length', min: 0, max: 24, default: 10 },

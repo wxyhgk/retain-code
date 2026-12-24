@@ -17,7 +17,12 @@ import {
   type EncryptedSyncBlob,
   type SyncKeyHandoffEnvelope,
 } from '@shared/config-sync'
-import { quarantineFile, readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
+import {
+  quarantineFile,
+  readJsonFile,
+  writeFileAtomic,
+  UnreadFileError,
+} from '../../../common/node/json-file'
 import type { IdentityCipher } from '../../../common/node/remote-identity'
 
 export const SYNC_MASTER_KEY_BYTES = 32
@@ -580,6 +585,7 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
     const path = keyFilePath(this.dir, accountId)
     const read = await readJsonFile(path)
     if (read.kind === 'missing') return null
+    if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
     const parsed = read.kind === 'ok' ? parseStoredKeyFile(read.value) : null
     if (!parsed) {
       await quarantineFile(path).catch(() => undefined)
@@ -644,6 +650,7 @@ export class FileSyncKeyStore implements SyncKeyStore {
     const path = keyFilePath(this.dir, accountId)
     const read = await readJsonFile(path)
     if (read.kind === 'missing') return null
+    if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
     const parsed = read.kind === 'ok' ? parseStoredKeyFile(read.value) : null
     if (!parsed || parsed.encrypted) {
       await quarantineFile(path).catch(() => undefined)

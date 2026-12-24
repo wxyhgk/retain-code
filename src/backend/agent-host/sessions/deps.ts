@@ -1,6 +1,3 @@
-// What the session manager is given: the agents, the stores, the settings and what to tell the rest
-// of the host.
-
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentInboxKind } from '@shared/agent-inbox'
 import type {
@@ -8,6 +5,7 @@ import type {
   BotMentionTarget,
   BotWorkPermissionAnswer,
   BotWorkVisibility,
+  BotSessionRef,
 } from '@shared/bots'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import { CONTEXT_REFRESH_MS } from '@shared/context'
@@ -36,6 +34,7 @@ import type {
   PatchBatch,
   TokenTotals,
   ToolEntry,
+  ThreadEntry,
 } from '@shared/thread'
 import type { TurnUsage } from '@shared/turn-usage'
 import type { AgentOptionsStore } from '../agent-config/agent-options'
@@ -54,34 +53,53 @@ import type { McpTransports } from '../marketplace/servers'
 import type { SessionSkill } from '../marketplace/skill-tools'
 import type { ModelRequestsReader } from '../model-requests/reader'
 import type { OutsideReader } from '../lifecycle/outside-sessions'
-import type { PluginAttachment, PluginDenial, RequestFacts } from '../plugin-runtime/hooks'
+import type {
+  PluginAttachment,
+  PluginDenial,
+  RequestFacts,
+  PluginApproval,
+  PluginMessage,
+  PluginRewrite,
+  PluginRoute,
+  PluginVerdict,
+  RouteOffer,
+} from '../plugin-runtime/hooks'
 import type { PreparedRecords, WatchTarget } from '../lifecycle/prepared'
 import type { ProjectHooksAnswers } from '../projects/project-hooks'
 import type { ProjectMcpAnswers } from '../projects/project-mcp'
 import type { FolderDeclared, FolderServer } from '../projects/project-settings'
 import type { Projects } from '../projects/projects'
 import type { CacheTtlReader } from '../agent-config/prompt-cache'
-import { PromptPrefixStore } from '../turns/prompt-prefix-store'
+import type { PromptPrefixStore } from '../turns/prompt-prefix-store'
 import type { AgentProviderManager } from '../providers/manager'
 import type { FoundRole } from '../roles/service'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { ScratchFolders } from '../projects/scratch'
 import type { MapperEffect } from '../session-updates'
-import type {
-  JsonFile,
-  ReturnedFile,
-  RunningSessionsFile,
-  SessionRecord,
-  SessionsFile,
-} from '../storage'
+import type { JsonFile, ReturnedFile, SessionRecord, SessionsFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
-import { applyTurnUndo } from '../turns/turn-undo'
-import type { AntigravitySubagentUsageTarget } from '../usage/antigravity-subagents'
+import type { applyTurnUndo } from '../turns/turn-undo'
+import type {
+  AntigravitySubagentUsageTarget,
+  AntigravitySessionUsageSnapshot,
+  AntigravitySessionUsageTarget,
+} from '../usage/antigravity-subagents'
 import type { UsageRow } from '../usage/model'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'
-import type { BotSessionRef } from '@shared/bots'
 import type { MemoryToolAccess } from '../memory/index-text'
+// What the session manager is given: its timings and the parts of the host it calls.
+
+import type { RemoteSessionPermission } from '@shared/host-dispatch'
+import type { SessionImportDiscoveryService } from '../session-import/discovery-service'
+import type { PluginControls } from '@shared/plugin-controls'
+import type { SessionWatch } from '../plugin-runtime/session-watch'
+import type { SessionStart } from '../turn-origin'
+import type { SendsFile } from '../sends'
+import type { TurnSender as LiveTurnSender } from './live'
+import type { TurnSender } from './outside-turns'
+import type { StepPathsGit } from '../workflow/step-paths'
+import type { RunningSessionsFile } from './running-file'
 
 export interface SessionTimings {
   /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
@@ -90,6 +108,12 @@ export interface SessionTimings {
   streamFlushMs: number
   /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
   cancelFallbackMs: number
+  /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
+  steerSettleMs: number
+  /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
+  closeSessionTimeoutMs: number
+  /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
+  restartExitMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
   checkpointMs: number
   /** An idle session lets its agent go this long after it left the front... */
@@ -131,12 +155,23 @@ export interface SessionTimings {
   decisionUndoGraceMs: number
   /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
   agyPoisonRetryBackoffMs: readonly number[]
+  /** Single cancellable backoff delay (ms) before retrying an output-free concurrency-limited turn on the same account. */
+  concurrencyRetryBackoffMs: number
+  /** How long a draft command probe waits after register() for async harness command updates. */
+  commandProbeWaitMs: number
+  /** How long cached draft command probe results stay fresh before re-probing. */
+  commandProbeTtlMs: number
+  /** How long an unused Bot blank-chat prepared session stays warm on the host before expiring. */
+  botPreparedIdleMs: number
 }
 
 export const SESSION_TIMINGS: SessionTimings = {
   flushMs: 16,
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
+  steerSettleMs: 5_000,
+  closeSessionTimeoutMs: 5_000,
+  restartExitMs: 20_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
   releaseShownMs: 30 * 60_000,
@@ -155,6 +190,10 @@ export const SESSION_TIMINGS: SessionTimings = {
   modelWaitMs: 30_000,
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
   agyPoisonRetryBackoffMs: [2_000, 5_000],
+  concurrencyRetryBackoffMs: 3_000,
+  commandProbeWaitMs: 2_000,
+  commandProbeTtlMs: 5 * 60_000,
+  botPreparedIdleMs: 30 * 60_000,
 }
 
 export interface SessionEvents {
@@ -188,7 +227,11 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
+    meta?: {
+      changedFiles?: number
+      backgroundTasks?: number
+      soundScenario?: NotificationSoundScenario
+    },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
@@ -197,6 +240,8 @@ export interface SessionEvents {
   waiting(sessions: Record<string, string[]>): void
   /** The session was shown or marked read, so its turn was seen. */
   seen(sessionId: string): void
+  /** The user looked at the session; unlike `seen`, a turn that starts does not count. */
+  viewed?(sessionId: string): void
   busy(counts: BusyCounts): void
   /** A turn of a session the user started themselves ended normally. */
   completed(sessionId: string): void
@@ -223,7 +268,8 @@ export interface SessionMcp {
   directTools?(sessionId: string, record: SessionRecord): Promise<string[] | undefined>
   /**
    * The Marketplace's servers an attach of the agent's session passes beside those, over the
-   * transports it speaks, renamed where `taken` already has a name.
+   * transports it speaks, renamed where `taken` already has a name. They are recorded as what the
+   * session's agent has, unless they are for a query `aside`, beside that agent.
    */
   library(
     sessionId: string,
@@ -232,15 +278,28 @@ export interface SessionMcp {
     transports: McpTransports,
     taken: readonly string[],
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
-    project?: readonly FolderServer[],
+    project: readonly FolderServer[],
+    aside: boolean,
   ): McpServer[] | Promise<McpServer[]>
   /**
    * What the library hands the record's agent now, each server by name with a digest of how it
    * runs, to tell what changed since a session attached.
    */
   libraryPrint?(record: SessionRecord): Record<string, string>
+  /** A digest of every extension the record's agent is handed as it starts: servers and skills. */
+  extensionPrint?(record: SessionRecord): string
+  /**
+   * The names of the tools each library server gives the session, by server; null for one whose
+   * tools are not known. A server that left the library keeps the tools it last had here.
+   */
+  toolNames?(sessionId: string): ReadonlyMap<string, readonly string[] | null>
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
+  /**
+   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
+   * request from its agent; `null` when the session has no active own-server grant.
+   */
+  hasConnected?(sessionId: string): boolean | null
   toolsChanged?(sessionId: string): void
   turnEnded(sessionId: string): void
   /**
@@ -255,6 +314,8 @@ export interface SessionMcp {
     record?: SessionRecord,
     sessionId?: string,
   ): string
+  /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
+  builtinsOff?(sessionId: string): boolean
   /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
   memoryDisabled?(): boolean
   /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
@@ -272,8 +333,12 @@ export interface SessionCommands {
   extra(agentId: AgentId, needs: CommandNeeds): CommandNeeds
 }
 
-/** Kettu's own events as plugins hear of them, and the two hooks that may act. */
+/** Kettu's own events as plugins hear of them, and the hooks that may act. */
 export interface SessionPlugins {
+  /** A plugin's title, as the thread names it; its id when it is gone. */
+  title(pluginId: string): string
+  /** What the user decided about a plugin on its page. */
+  controls(pluginId: string): Readonly<PluginControls>
   /** Whether a plugin would be sent the event, so nothing is worked out when none would. */
   wants(event: PluginHookEvent): boolean
   /** Tells the plugins that hold the event's permission; nothing waits for them. */
@@ -282,16 +347,47 @@ export interface SessionPlugins {
     session: SessionSummary,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void
-  /** What plugins attach to a message about to be sent, within a deadline Kettu never exceeds. */
-  attachments(session: SessionSummary, text: string): Promise<PluginAttachment[]>
+  /** What is told as any session plugins may know of changes; absent where nothing listens. */
+  readonly watch?: Pick<
+    SessionWatch,
+    'wants' | 'wantsChanges' | 'created' | 'changed' | 'output' | 'removed'
+  >
+  /** What plugins make of a message before it goes: changed, held or left as it is. */
+  rewrite(session: SessionSummary, message: PluginMessage): Promise<PluginRewrite>
+  /**
+   * What plugins attach to a message about to be sent, within a deadline Kettu never exceeds;
+   * `asked` had their say while the message could still be changed.
+   */
+  attachments(
+    session: SessionSummary,
+    text: string,
+    asked?: ReadonlySet<string>,
+  ): Promise<PluginAttachment[]>
   /** What the items the user mentioned add to the message, or why one could not be added. */
   mentions(
     session: SessionSummary,
     mentioned: readonly PluginMentionRef[],
   ): Promise<PluginAttachment[]>
-  /** The plugin that denies a permission request, when one does within the deadline. */
-  check(session: SessionSummary, facts: RequestFacts): Promise<PluginDenial | null>
+  /**
+   * The plugin that denies a permission request within the deadline or, for one it `may`, that
+   * approves it by the rules the user turned on for it.
+   */
+  check(
+    session: SessionSummary,
+    facts: RequestFacts,
+    may: { approve: boolean },
+  ): Promise<PluginVerdict | null>
+  /** An approval was given in place of the user's answer. */
+  approved(approval: PluginApproval, facts: RequestFacts): void
+  /** The plugin that stops a tool before it runs, or wants the user asked about it. */
+  beforeTool(
+    session: SessionSummary,
+    facts: RequestFacts,
+  ): Promise<{ stop: PluginDenial } | { ask: PluginDenial } | null>
+  /** The account a plugin chose for a turn, among the ones it was offered. */
+  route(session: SessionSummary | null, offer: RouteOffer): Promise<PluginRoute | null>
 }
 
 /** Kettu's own roles, as sessions start as them. */
@@ -317,7 +413,7 @@ export interface SessionMemoryDeps {
     botMemory?: boolean,
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
-  botIndex?(botId: string): Promise<string>
+  botIndex?(botId: string, tools?: boolean | MemoryToolAccess): Promise<string>
   /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
   botOnlyIndex?(tools: boolean | MemoryToolAccess): string
   save(
@@ -380,15 +476,23 @@ export interface BotWorkPermissionSnapshot {
 
 export interface SessionManagerDeps {
   platform: Platform
+  /** Why no run may start now, as while a project's folder is changed; null when they may. */
+  runsHeld?(): string | null
   /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
   hostId?: string
+  /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
+  userDataPath?: string
   agents: AgentManager
+  /** What the Bots and the workflow tasks know of where a session was started. */
+  sessionStart?: (sessionId: string) => SessionStart
   projects: Projects
   scratch: ScratchFolders
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
   worktrees?: WorktreeManager
+  /** Compares the files of a paired computer's step with its `allowedPaths`; without it none are. */
+  stepGit?: StepPathsGit
   file: JsonFile<SessionsFile>
   /** External content-addressed store for frozen prompt prefixes; defaults next to `sessions.json`. */
   promptPrefixes?: PromptPrefixStore
@@ -396,6 +500,8 @@ export interface SessionManagerDeps {
   runningSessions?: JsonFile<RunningSessionsFile>
   /** Messages no session took, kept until a window takes them back. */
   returned: JsonFile<ReturnedFile>
+  /** The messages sent with an id, by which one sent again runs once; in memory without it. */
+  sends?: JsonFile<SendsFile>
   /** Hands a streamed artifact write's arguments to the artifacts' viewers. */
   artifactWrite?: (
     sessionId: string,
@@ -423,14 +529,20 @@ export interface SessionManagerDeps {
   computerUseEnabled?(): boolean
   /** The paired device an open port serves, null for a window's; without it every port is one. */
   portDevice?(portId: string): PortDevice | null
+  /** The paired desktop app whose browser a session uses now; null when it uses none. */
+  browserInUse?(sessionId: string): LiveTurnSender | null
   /** Whether at least one full local desktop window port is connected to this host. */
   hasLocalPort?(): boolean
   /** Where threads are stored; without it every session opens through its agent. */
   threads: ThreadStore | null
+  /** Dual-channel read-only Session Import 2.0 discovery & preview service. */
+  importDiscovery?: SessionImportDiscoveryService
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
   artifactAccount?(): string | null
   /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
   onThreadHistoryChanged?(sessionId: string): void
+  /** Called for live (non-replayed) user or tool thread entries so usage trackers can observe them. */
+  onThreadEntry?(sessionId: string, agentId: AgentId, entry: ThreadEntry): void
   /**
    * The text of a file a session's agent keeps for it, read only from that session's own folder;
    * null when it cannot be read. Without it no such file is read.
@@ -448,6 +560,8 @@ export interface SessionManagerDeps {
   events: SessionEvents
   /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
   agentProviders?: AgentProviderManager
+  /** A turn on this model provider ended. Must return at once. */
+  providerUsed?: (providerId: string) => void
   /** On-demand local protocol conversion sidecar supervisor. */
   protocolBridge?: ProtocolBridgeSupervisor
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
@@ -466,6 +580,12 @@ export interface SessionManagerDeps {
     recordAntigravitySubagents?(
       target: AntigravitySubagentUsageTarget,
     ): Promise<Record<string, TokenTotals>>
+    /** Reads aggregated Antigravity subagent usage stored under `ob-sub:` keys, for cost estimates. */
+    subagentTurnUsage?(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null>
+    /** Reads cumulative Antigravity tokens and estimated cost from disk without writing to the DB. */
+    readAntigravitySessionSnapshot?(
+      target: AntigravitySessionUsageTarget,
+    ): Promise<AntigravitySessionUsageSnapshot | null>
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
@@ -528,6 +648,11 @@ export interface SessionManagerDeps {
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
   botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
+  /**
+   * How far what comes from outside may go in a Bot's local session now, against what it was sent
+   * with: by the sender's role, the entry and the grants of its work. Null when nothing says so.
+   */
+  botTurnCeiling?(sessionId: string, sender: TurnSender | null): BotGrantLevel | null
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,
@@ -547,14 +672,22 @@ export interface SessionManagerDeps {
   grantBotMcpTool?(botId: string, server: string, tool: string): Promise<boolean | void>
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
   restoreBotChat?(sessionId: string): Promise<boolean>
+  /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
+  onBotChatArchived?(sessionId: string): Promise<boolean | void>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
-  botMainContext?(botId: string, sessionId: string): Promise<string | null>
+  botMainContext?(
+    botId: string,
+    sessionId: string,
+    options?: { chatId?: string },
+  ): Promise<string | null>
   /** The hidden block for a Bot's work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
   /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
+  botMainServingHandoff?(sessionId: string): boolean
   /**
    * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.
@@ -572,10 +705,20 @@ export interface SessionManagerDeps {
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
+  /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
+  sessionInUse?(sessionId: string): boolean
+  /** Whether a terminal of the session is open that ending it would take from the user. */
+  terminalsOpen?(sessionId: string): Promise<boolean>
+  /** Whether an SSH card of the session has an outcome that has not reached it yet. */
+  sshOutcomeOwed?(sessionId: string): boolean
+  /** The user, or what acts for them, stopped the session's running turn. */
+  turnStopped?(sessionId: string): void
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
   botWorkFrom?(bot: BotSessionRef, level?: BotGrantLevel): FromSession | null
+  /** Fallback Bot work permission ceiling lookup from the Bot dispatch ledger (for legacy sessions). */
+  botWorkPermission?(sessionId: string): RemoteSessionPermission | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
   botDefaultWorkVisibility?(botId: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
@@ -624,6 +767,8 @@ export interface SessionManagerDeps {
   showingPorts?(sessionId: string): readonly string[]
   /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
   onUserPrompt?(sessionId: string): void
+  /** Notifies BotManager when a local `bot_work` session emits turn activity or background-wait state changes. */
+  onBotWorkActivity?(sessionId: string, kind: 'activity' | 'state'): void
   /** What a workflow step hears of its session; set once the task engine exists. */
   task?: TaskSessionHooksRef
   /** The workflow suggestions that wait for the user's answer in a session, which it counts. */

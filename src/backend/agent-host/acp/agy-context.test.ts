@@ -8,11 +8,13 @@ import type { McpServer } from '../connection'
 import { TextRing } from '../system/ring'
 import {
   AgyContextEstimator,
+  agySkillCommandNames,
   estimateAgySkills,
   estimateMcpToolList,
   mapAgyContextBreakdown,
   parseAgySkillsReply,
   readAgyContextBreakdown,
+  scanAgySkillsOnDisk,
   type FetchFn,
 } from './agy-context'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
@@ -878,5 +880,298 @@ describe('readAgyContextBreakdown', () => {
       db2.close()
     }
     expect(await readAgyContextBreakdown(ownRowId, home, DEFAULT_AGY_APP_DATA_DIR, 1000)).toBeNull()
+  })
+
+  it('scans agy skill directories including cwd/home .gemini/config/skills, .agent/skills, explicit geminiDir, and builtin skills', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-skills-'))
+    tempDirs.push(root)
+    const cwd = path.join(root, 'repo')
+    const home = path.join(root, 'home')
+    const geminiDir = path.join(root, 'custom-gemini')
+
+    const fixtures = [
+      { dir: path.join(cwd, '.agents', 'skills', 'cwd-agents'), name: 'cwd-agents' },
+      { dir: path.join(cwd, '.agent', 'skills', 'cwd-agent'), name: 'cwd-agent' },
+      { dir: path.join(cwd, '.gemini', 'skills', 'cwd-gemini'), name: 'cwd-gemini' },
+      {
+        dir: path.join(cwd, '.gemini', 'config', 'skills', 'cwd-gemini-config'),
+        name: 'cwd-gemini-config',
+      },
+      { dir: path.join(geminiDir, 'skills', 'custom-gemini-skill'), name: 'custom-gemini-skill' },
+      {
+        dir: path.join(geminiDir, 'config', 'skills', 'custom-gemini-config'),
+        name: 'custom-gemini-config',
+      },
+      { dir: path.join(home, '.agents', 'skills', 'home-agents'), name: 'home-agents' },
+      { dir: path.join(home, '.agent', 'skills', 'home-agent'), name: 'home-agent' },
+      { dir: path.join(home, '.gemini', 'skills', 'home-gemini'), name: 'home-gemini' },
+      {
+        dir: path.join(home, '.gemini', 'config', 'skills', 'home-gemini-config'),
+        name: 'home-gemini-config',
+      },
+      {
+        dir: path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills', 'builtin_dir'),
+        name: 'builtin-skill',
+      },
+    ]
+
+    for (const fixture of fixtures) {
+      await mkdir(fixture.dir, { recursive: true })
+      await writeFile(
+        path.join(fixture.dir, 'SKILL.md'),
+        `---\nname: ${fixture.name}\ndescription: Desc for ${fixture.name}\n---\nBody`,
+      )
+    }
+
+    // Missing frontmatter name falls back to directory name; hidden folders are skipped.
+    await mkdir(path.join(cwd, '.agents', 'skills', 'dir-fallback'), { recursive: true })
+    await writeFile(
+      path.join(cwd, '.agents', 'skills', 'dir-fallback', 'SKILL.md'),
+      '---\ndescription: No explicit name\n---\nBody',
+    )
+    await mkdir(path.join(cwd, '.agents', 'skills', '.ignored'), { recursive: true })
+    await writeFile(
+      path.join(cwd, '.agents', 'skills', '.ignored', 'SKILL.md'),
+      '---\nname: should-skip\ndescription: Hidden\n---\nBody',
+    )
+
+    const withoutGeminiDir = await scanAgySkillsOnDisk(cwd, home)
+    expect(withoutGeminiDir.map((entry) => entry.name)).toEqual([
+      'cwd-agents',
+      'dir-fallback',
+      'cwd-agent',
+      'cwd-gemini',
+      'cwd-gemini-config',
+      'home-agents',
+      'home-agent',
+      'home-gemini',
+      'home-gemini-config',
+      'builtin-skill',
+    ])
+
+    const withGeminiDir = await scanAgySkillsOnDisk(cwd, home, geminiDir)
+    expect(withGeminiDir.map((entry) => entry.name)).toEqual([
+      'cwd-agents',
+      'dir-fallback',
+      'cwd-agent',
+      'cwd-gemini',
+      'cwd-gemini-config',
+      'custom-gemini-skill',
+      'custom-gemini-config',
+      'home-agents',
+      'home-agent',
+      'home-gemini',
+      'home-gemini-config',
+      'builtin-skill',
+    ])
+  })
+
+  it('discovers agy plugin-provided skills, ancestor git-root customizations, skills.json/plugins.json, and config.json overrides (#7234)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-plugins-'))
+    tempDirs.push(root)
+    const repo = path.join(root, 'repo')
+    const sub = path.join(repo, 'packages', 'app')
+    const home = path.join(root, 'home')
+    const geminiDir = path.join(root, 'profile-gemini')
+    const externalSkills = path.join(root, 'external-skills')
+    const inheritedSkills = path.join(root, 'inherited-skills')
+    const externalPlugins = path.join(root, 'external-plugins')
+    const noGitParent = path.join(root, 'outside-git')
+    const noGitChild = path.join(noGitParent, 'child')
+
+    await mkdir(path.join(repo, '.git'), { recursive: true })
+    await mkdir(sub, { recursive: true })
+    await mkdir(noGitChild, { recursive: true })
+
+    const writeSkill = async (dir: string, name: string, description = `Desc for ${name}`) => {
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        path.join(dir, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: ${description}\n---\nBody`,
+      )
+    }
+
+    // Ancestor skill and workspace plugin under repo/.agents (must be discovered from sub-cwd).
+    await writeSkill(path.join(repo, '.agents', 'skills', 'ancestor-skill'), 'ancestor-skill')
+    await mkdir(path.join(repo, '.agents', 'plugins', 'ws-plug-dir'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.agents', 'plugins', 'ws-plug-dir', 'plugin.json'),
+      '{\n  // JSONC comment\n  "name": "ws-plug",\n}\n',
+    )
+    await writeSkill(
+      path.join(repo, '.agents', 'plugins', 'ws-plug-dir', 'skills', 'ws-s'),
+      'ws-plug-skill',
+    )
+
+    // Underscore dot-dir plugin with nested .gemini-plugin/plugin.json manifest.
+    await mkdir(path.join(sub, '_agents', 'plugins', 'nested-plug', '.gemini-plugin'), {
+      recursive: true,
+    })
+    await writeFile(
+      path.join(sub, '_agents', 'plugins', 'nested-plug', '.gemini-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'nested-plug' }),
+    )
+    await writeSkill(
+      path.join(sub, '_agents', 'plugins', 'nested-plug', 'skills', 'ns'),
+      'nested-plug-skill',
+    )
+
+    // Directory inside plugins/ without any manifest must be ignored.
+    await writeSkill(
+      path.join(sub, '.agents', 'plugins', 'not-a-plugin', 'skills', 'orphan'),
+      'orphan-skill',
+    )
+
+    // Global installed plugins in ~/.gemini/config/plugins (numeric catalog ID, disabled, overridden).
+    await mkdir(path.join(home, '.gemini', 'config', 'plugins', '-1870732469773246571'), {
+      recursive: true,
+    })
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'plugins', '-1870732469773246571', 'plugin.json'),
+      JSON.stringify({ name: 'marketplace-kit' }),
+    )
+    await writeSkill(
+      path.join(
+        home,
+        '.gemini',
+        'config',
+        'plugins',
+        '-1870732469773246571',
+        'skills',
+        'release-notes',
+      ),
+      'release-notes',
+    )
+
+    // Shipped disabled in plugin.json -> skipped unless enabled in config.json.
+    await mkdir(path.join(home, '.gemini', 'config', 'plugins', 'shipped-off'), { recursive: true })
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'plugins', 'shipped-off', 'plugin.json'),
+      JSON.stringify({ name: 'shipped-off', disabled: true }),
+    )
+    await writeSkill(
+      path.join(home, '.gemini', 'config', 'plugins', 'shipped-off', 'skills', 'off-s'),
+      'shipped-off-skill',
+    )
+
+    // Shipped disabled in plugin.json but enabled in config.json -> included.
+    await mkdir(path.join(home, '.gemini', 'config', 'plugins', 're-enabled'), { recursive: true })
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'plugins', 're-enabled', 'plugin.json'),
+      JSON.stringify({ name: 're-enabled', disabled: true }),
+    )
+    await writeSkill(
+      path.join(home, '.gemini', 'config', 'plugins', 're-enabled', 'skills', 'on-s'),
+      're-enabled-skill',
+    )
+
+    // Enabled by default in plugin.json but disabled in config.json -> skipped.
+    await mkdir(path.join(home, '.gemini', 'config', 'plugins', 'user-muted'), { recursive: true })
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'plugins', 'user-muted', 'plugin.json'),
+      JSON.stringify({ name: 'user-muted' }),
+    )
+    await writeSkill(
+      path.join(home, '.gemini', 'config', 'plugins', 'user-muted', 'skills', 'muted-s'),
+      'user-muted-skill',
+    )
+
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'config.json'),
+      JSON.stringify({
+        plugins: {
+          're-enabled': { enabled: true },
+          'user-muted': { enabled: false },
+        },
+      }),
+    )
+
+    // Explicit geminiDir builtin plugin.
+    await mkdir(
+      path.join(geminiDir, 'antigravity-cli', 'builtin', 'plugins', 'builtin-plug', 'skills'),
+      { recursive: true },
+    )
+    await writeFile(
+      path.join(geminiDir, 'antigravity-cli', 'builtin', 'plugins', 'builtin-plug', 'plugin.json'),
+      JSON.stringify({ name: 'builtin-plug' }),
+    )
+    await writeSkill(
+      path.join(
+        geminiDir,
+        'antigravity-cli',
+        'builtin',
+        'plugins',
+        'builtin-plug',
+        'skills',
+        'bp-s',
+      ),
+      'builtin-plug-skill',
+    )
+
+    // skills.json with inherits + entries + exclude, and plugins.json.
+    await writeSkill(path.join(externalSkills, 'kept-ext'), 'kept-ext')
+    await writeSkill(path.join(externalSkills, 'drop-ext'), 'drop-ext')
+    await writeSkill(path.join(inheritedSkills, 'inh-ext'), 'inh-ext')
+    await mkdir(path.join(externalPlugins, 'json-plug'), { recursive: true })
+    await writeFile(
+      path.join(externalPlugins, 'json-plug', 'plugin.json'),
+      JSON.stringify({ name: 'json-plug' }),
+    )
+    await writeSkill(path.join(externalPlugins, 'json-plug', 'skills', 'jp-s'), 'json-plug-skill')
+
+    const baseSkillsJson = path.join(root, 'base-skills.json')
+    await writeFile(baseSkillsJson, JSON.stringify({ entries: [{ path: inheritedSkills }] }))
+    await writeFile(
+      path.join(repo, '.agents', 'skills.json'),
+      JSON.stringify({
+        inherits: [{ path: baseSkillsJson }],
+        entries: [{ path: externalSkills, exclude: ['drop-ext'] }],
+      }),
+    )
+    await writeFile(
+      path.join(home, '.gemini', 'config', 'plugins.json'),
+      JSON.stringify({ entries: [{ path: externalPlugins }] }),
+    )
+
+    const discovered = await scanAgySkillsOnDisk(sub, home, geminiDir)
+    const names = discovered.map((entry) => entry.name)
+    expect(names).toEqual([
+      'ancestor-skill',
+      'inh-ext',
+      'kept-ext',
+      'nested-plug-skill',
+      'ws-plug-skill',
+      'builtin-plug-skill',
+      'release-notes',
+      're-enabled-skill',
+      'json-plug-skill',
+    ])
+    expect(names).not.toContain('orphan-skill')
+    expect(names).not.toContain('shipped-off-skill')
+    expect(names).not.toContain('user-muted-skill')
+    expect(names).not.toContain('drop-ext')
+
+    const commandNames = agySkillCommandNames(discovered)
+    expect(commandNames.has('ws-plug-skill')).toBe(true)
+    expect(commandNames.has('ws-plug-dir:ws-plug-skill')).toBe(true)
+    expect(commandNames.has('ws-plug:ws-plug-skill')).toBe(true)
+    expect(commandNames.has('release-notes')).toBe(true)
+    expect(commandNames.has('-1870732469773246571:release-notes')).toBe(true)
+    expect(commandNames.has('marketplace-kit:release-notes')).toBe(true)
+    expect(commandNames.has('json-plug-skill')).toBe(true)
+    expect(commandNames.has('json-plug:json-plug-skill')).toBe(true)
+    expect(commandNames.has('compact')).toBe(false)
+
+    // Outside a git repo, ancestor directories above cwd are not scanned.
+    await writeSkill(
+      path.join(noGitParent, '.agents', 'skills', 'parent-outside-git'),
+      'parent-outside-git',
+    )
+    await writeSkill(
+      path.join(noGitChild, '.agents', 'skills', 'child-outside-git'),
+      'child-outside-git',
+    )
+    const noGit = await scanAgySkillsOnDisk(noGitChild, path.join(root, 'empty-home'))
+    expect(noGit.map((entry) => entry.name)).toEqual(['child-outside-git'])
   })
 })

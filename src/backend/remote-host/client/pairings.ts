@@ -10,7 +10,7 @@ import {
   type ReverseHost,
   reverseHostRelay,
 } from '@shared/remote/discovery'
-import type { HostPairingFailure, SshAddress } from '@shared/remote/hosts'
+import type { HostPairingFailure, SshAddress, WslStartupMode } from '@shared/remote/hosts'
 import type { PairingPayload } from '@shared/remote/pairing'
 import type { ClientCore } from './core'
 import { DiscoveryPairing } from './discovery-pairing'
@@ -19,12 +19,13 @@ import { Pairing } from './pairing'
 import type { ClientParts } from './parts'
 import type { AccountHost } from './shared'
 import { SshAdding } from './ssh-adding'
+import { WslAdding } from './wsl-adding'
 
 /** How long a host that just added this computer has to take its own host in turn. */
 const REVERSE_TIMEOUT_MS = 20_000
 
 export class ClientPairings {
-  private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
+  private readonly pairings = new Map<number, Pairing | SshAdding | WslAdding | DiscoveryPairing>()
   private nextUnattended = -1
 
   constructor(
@@ -67,6 +68,14 @@ export class ClientPairings {
     const adding = new SshAdding(this.core.client, pairId)
     this.pairings.set(pairId, adding)
     void adding.run(address, model)
+  }
+
+  /** Adds or links a local WSL 2 distribution on Windows; progress goes to `options.pairing`. */
+  addWsl(pairId: number, distro: string, startup: WslStartupMode, model: string): void {
+    if (this.core.stopped || this.pairings.has(pairId)) return
+    const adding = new WslAdding(this.core.client, pairId)
+    this.pairings.set(pairId, adding)
+    void adding.run(distro, startup, model)
   }
 
   /** The client stops: every pairing under way closes. */

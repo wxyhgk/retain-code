@@ -14,10 +14,10 @@ import { ComputerToolsRouter } from '../computer/remote-router'
 import { ComputerUse } from '../computer/service'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
 
 export class HostComputer {
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
@@ -54,7 +54,7 @@ export class HostComputer {
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.core.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
-            this.core.sessions.isSessionFullAccess(sessionId) ||
+            this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
             this.core.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.core.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.core.sessions.title(sessionId) ?? 'Untitled',

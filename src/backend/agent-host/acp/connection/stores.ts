@@ -1,6 +1,7 @@
 // The `app_data_dir` stores agy keeps sessions in: which one owns a session, and the session list
 // across them.
 
+import type { PendingPrompt } from './turns'
 import { methods } from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import { normalizeLocalPath } from '../../../../common/node/paths'
@@ -19,16 +20,16 @@ import type { AcpParts } from './parts'
 
 export class AgyStores {
   /** The session router accepts per-session `--app-data-dir` routing, once `initialize` answered. */
-  private agyAppDataDirRouting = false
+  agyAppDataDirRouting = false
   /** Resolved `app_data_dir` for loaded/resumed agy sessions (e.g. `'antigravity'` for IDE). */
-  private readonly agyAppDataDirs = new Map<string, string>()
+  readonly agyAppDataDirs = new Map<string, string>()
   /** Non-default `app_data_dir` observed during multi-store `session/list`, bounded LRU fallback. */
   private readonly agyListedAppDataDirs = new Map<string, string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
     private readonly core: AcpCore,
-    private readonly parts: Pick<AcpParts, 'subagents'>,
+    private readonly parts: Pick<AcpParts, 'config' | 'subagents'>,
   ) {}
 
   /** Resolved `app_data_dir` for a session (or its root parent for agy sub-agents), if non-default. */
@@ -145,6 +146,58 @@ export class AgyStores {
     return { sessions: merged.sessions, nextCursor: merged.nextCursor }
   }
 
+  beginPendingPrompt(sessionId: string): {
+    pending: PendingPrompt
+    settled: Promise<'cancelled'>
+    finish: () => void
+  } {
+    let resolveCancelled!: () => void
+    let rejectClosed!: (error: unknown) => void
+    const settled = new Promise<'cancelled'>((resolve, reject) => {
+      resolveCancelled = () => resolve('cancelled')
+      rejectClosed = reject
+    })
+    // Avoid unhandled rejections if connection close settles after preparation finishes.
+    settled.catch(() => {})
+    const finish = (): void => {
+      const group = this.parts.config.pendingPrompts.get(sessionId)
+      if (!group) return
+      group.delete(pending)
+      if (group.size === 0 && this.parts.config.pendingPrompts.get(sessionId) === group) {
+        this.parts.config.pendingPrompts.delete(sessionId)
+      }
+    }
+    const pending: PendingPrompt = {
+      cancelled: false,
+      settled: false,
+      waitingConfig: false,
+      cancelledWhileWaitingConfig: false,
+      cancelTrace: null,
+      cancel: (trace = null) => {
+        if (pending.settled) return
+        pending.settled = true
+        pending.cancelled = true
+        pending.cancelledWhileWaitingConfig = pending.waitingConfig
+        if (trace) pending.cancelTrace = trace
+        finish()
+        resolveCancelled()
+      },
+      reject: (error) => {
+        if (pending.settled) return
+        pending.settled = true
+        finish()
+        rejectClosed(error)
+      },
+    }
+    let group = this.parts.config.pendingPrompts.get(sessionId)
+    if (!group) {
+      group = new Set()
+      this.parts.config.pendingPrompts.set(sessionId, group)
+    }
+    group.add(pending)
+    return { pending, settled, finish }
+  }
+
   /** The app data folders of the agy sessions Kettu knows one of. */
   knownAgyAppDataDirs(): string[] {
     return [...this.agyAppDataDirs.values()]
@@ -162,11 +215,6 @@ export class AgyStores {
   /** Keeps the folder of a session its listing will no longer show. */
   rememberListedAgyAppDataDir(sessionId: string, dir: string): void {
     this.agyListedAppDataDirs.set(sessionId, dir)
-  }
-
-  /** Notes whether agy takes a session's app data folder, once `initialize` answers. */
-  learnAppDataDirRouting(routes: boolean): void {
-    this.agyAppDataDirRouting = routes
   }
 
   /** Forgets a closed or deleted session. */

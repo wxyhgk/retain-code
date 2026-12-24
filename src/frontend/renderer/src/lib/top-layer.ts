@@ -9,6 +9,8 @@ export interface DomTopLayerEntry {
   element: HTMLElement
   tier: TopLayerTier
   ownerId?: string | null
+  /** Moves an already-active entry to the front of its tier when reopening or replacing a request. */
+  bringToFront?: boolean
   /** Reports the current viewport box for page-level elevated inline surfaces so toasts avoid them. */
   getRect?: () => RectBox | null
 }
@@ -185,6 +187,7 @@ export function activateTopLayer(entry: DomTopLayerEntry): void {
   const ownerId = entry.ownerId ?? null
   const existing = registeredEntries.get(entry.id)
   if (
+    !entry.bringToFront &&
     existing &&
     existing.element === entry.element &&
     existing.tier === entry.tier &&
@@ -202,6 +205,7 @@ export function activateTopLayer(entry: DomTopLayerEntry): void {
     handle: entry.element,
     tier: entry.tier,
     ownerId,
+    bringToFront: entry.bringToFront,
   })
   if (isPageElevated) notifyTopLayerGeometryChange()
 }
@@ -240,6 +244,15 @@ export function hasActiveModalTopLayer(excludeId?: string | null): boolean {
     if (entry.element.isConnected && isPopoverOpen(entry.element)) return true
   }
   return false
+}
+
+/** The tiers with an active entry. */
+export function activeTopLayerTiers(): Set<TopLayerTier> {
+  const tiers = new Set<TopLayerTier>()
+  for (const [id, entry] of registeredEntries) {
+    if (coordinator.isActive(id) && entry.element.isConnected) tiers.add(entry.tier)
+  }
+  return tiers
 }
 
 export function subscribeTopLayerChange(listener: () => void): () => void {

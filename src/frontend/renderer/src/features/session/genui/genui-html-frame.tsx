@@ -4,8 +4,16 @@ import {
   GENUI_LIMITS,
   validateGenUiState,
   type GenUiState,
+  type GenUiHostTheme,
 } from '@shared/genui'
-import { onHostThemeChange, readHostTheme } from '@renderer/lib/frame-theme'
+import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
+import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
+import { lazyPart } from '@renderer/components/lazy-part'
+
+/** Loaded in a browser alone. */
+const GenUiShellFrame = lazyPart(() =>
+  import('./genui-shell-frame').then((module) => ({ default: module.GenUiShellFrame })),
+)
 
 interface DesktopGenUiBridge {
   openFrame(html: string): Promise<string>
@@ -20,6 +28,15 @@ function getDesktopGenUiBridge(): DesktopGenUiBridge | null {
 function isDesktopClient(): boolean {
   if (typeof window === 'undefined') return false
   return window.kettu?.client === 'desktop'
+}
+
+function hasFrameShell(): boolean {
+  return typeof window !== 'undefined' && window.kettu?.frameShell === true
+}
+
+function readHostTheme(): GenUiHostTheme {
+  const { mode, tokens } = readFrameTheme(THEME_COLOR_TOKENS)
+  return { mode, vars: tokens }
 }
 
 export interface GenUiHtmlFrameProps {
@@ -46,7 +63,9 @@ export interface GenUiHtmlFrameProps {
  * On desktop Electron, the assembled HTML is registered with main under a per-frame isolated
  * `kettu-genui://` origin URL (never `srcDoc`) so the subframe guard stays intact and the document
  * receives its own offline CSP header instead of inheriting the packaged window's `script-src 'self'`.
- * On web / SSR clients without Electron IPC, it falls back to `srcDoc`.
+ * A web client writes it into the empty document plugins' own pages are shown in, which has a policy
+ * of its own too. Where its server or the browser has none, or the card was stopped, the card's
+ * markup is shown without its script.
  */
 export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   title,
@@ -70,6 +89,9 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   const desktopGenUi = getDesktopGenUiBridge()
   // Never fall back to `srcDoc` on desktop Electron, which would trigger the main subframe guard.
   const useIsolatedSrc = desktopGenUi !== null || isDesktopClient()
+
+  const [stopped, setStopped] = useState<string | null>(null)
+  const useShell = !useIsolatedSrc && hasFrameShell() && stopped !== html
 
   const [initialSnapshot] = useState(() => ({
     state,
@@ -154,7 +176,7 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
 
   // Sync Kettu theme changes live into the iframe without reloading it.
   useEffect(() => {
-    return onHostThemeChange(() => {
+    return watchFrameTheme(() => {
       iframeRef.current?.contentWindow?.postMessage(
         { channel: 'kettu-genui-host', token, type: 'theme', theme: readHostTheme() },
         '*',
@@ -262,13 +284,29 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
     )
   }
 
+  if (useShell && srcDoc !== undefined) {
+    return (
+      <div className="ks-genui-html-wrap" style={{ minHeight: `${frameHeight}px` }}>
+        <GenUiShellFrame
+          key={html}
+          card={srcDoc}
+          title={title}
+          height={frameHeight}
+          frameRef={iframeRef}
+          onLoad={handleLoad}
+          onStop={() => setStopped(html)}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="ks-genui-html-wrap">
       <iframe
         ref={iframeRef}
         title={title}
         className="ks-genui-html-frame"
-        sandbox="allow-scripts"
+        sandbox=""
         allow=""
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}

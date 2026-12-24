@@ -4,7 +4,8 @@
 
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import {
-  Archive01Icon,
+  Alert02Icon,
+  Archive03Icon,
   ArrowExpand01Icon,
   ArrowShrink01Icon,
   ArrowUpRight01Icon,
@@ -24,13 +25,19 @@ import type { DecisionOption } from '@shared/decision'
 import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import {
+  BotGrantedFoldersContext,
+  ProjectPathContext,
+  useBotGrantedFileRoots,
+} from '@renderer/features/files/file-refs'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { Markdown } from '@renderer/features/session/markdown'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import type { MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
 
@@ -57,7 +64,7 @@ function linkHostOf(url: string): string {
   }
 }
 
-function HomeContextMarkdown({
+export function HomeContextMarkdown({
   markdown,
   projectPath,
   sessionId,
@@ -66,11 +73,20 @@ function HomeContextMarkdown({
   projectPath?: string | null
   sessionId?: string | null
 }) {
+  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const hostId = projectPath ? hostOfPath(projectPath) : null
+  const botGrantedFolders = useBotGrantedFileRoots(summary, hostId)
   const body = <Markdown markdown={markdown} className="markdown-compact" />
+  const withGrants =
+    botGrantedFolders.length > 0 ? (
+      <BotGrantedFoldersContext value={botGrantedFolders}>{body}</BotGrantedFoldersContext>
+    ) : (
+      body
+    )
   const withSession = sessionId ? (
-    <SessionIdContext value={sessionId}>{body}</SessionIdContext>
+    <SessionIdContext value={sessionId}>{withGrants}</SessionIdContext>
   ) : (
-    body
+    withGrants
   )
   const content = projectPath ? (
     <ProjectPathContext value={projectPath}>{withSession}</ProjectPathContext>
@@ -477,7 +493,7 @@ export function HomeAgentMessageBody({
             disabled={busy}
             onClick={onArchive}
           >
-            <Icon icon={Archive01Icon} size={13} />
+            <Icon icon={Archive03Icon} size={13} />
             <span>{t('home.actions.archive')}</span>
           </Button>
         ) : null}
@@ -501,17 +517,25 @@ export function HomeAgentMessageBody({
 export function HomeSentView({
   title,
   detail,
+  tone = 'success',
   activity,
   onUndo,
+  undoLabel,
   undoing,
+  onDismiss,
+  dismissLabel,
   nextPreview,
   onSkipWait,
 }: {
   title: string
   detail: string
+  tone?: 'success' | 'warning'
   activity?: string | null
   onUndo?: () => void
+  undoLabel?: string
   undoing?: boolean
+  onDismiss?: () => void
+  dismissLabel?: string
   nextPreview?: { title: string; mark?: ReactNode } | null
   onSkipWait?: () => void
 }) {
@@ -519,28 +543,41 @@ export function HomeSentView({
   const undoKey = formatShortcut('Mod+Z')
   return (
     <div className="k-ov-sent-wrap" aria-live="polite">
-      <div className="k-ov-sent">
-        <svg
-          className="k-ov-sent__mark"
-          viewBox="0 0 24 24"
-          width="24"
-          height="24"
-          aria-hidden="true"
-        >
-          <circle className="k-ov-sent__ring" cx="12" cy="12" r="10.25" />
-          <path className="k-ov-sent__tick" d="m7.6 12.3 3 3 5.8-6.2" pathLength={1} />
-        </svg>
+      <div className="k-ov-sent" data-tone={tone}>
+        {tone === 'warning' ? (
+          <span className="k-ov-sent__mark inline-flex" aria-hidden="true">
+            <Icon icon={Alert02Icon} size={20} />
+          </span>
+        ) : (
+          <svg
+            className="k-ov-sent__mark"
+            viewBox="0 0 24 24"
+            width="24"
+            height="24"
+            aria-hidden="true"
+          >
+            <circle className="k-ov-sent__ring" cx="12" cy="12" r="10.25" />
+            <path className="k-ov-sent__tick" d="m7.6 12.3 3 3 5.8-6.2" pathLength={1} />
+          </svg>
+        )}
         <div className="k-ov-sent__text">
           <b>{title}</b>
           <span dir="auto">{detail}</span>
         </div>
-        {onUndo && (
+        {(onUndo || onDismiss) && (
           <div className="k-ov-sent__undo">
-            <Button size="sm" variant="outline" disabled={undoing} onClick={onUndo}>
-              <Icon icon={RotateLeft01Icon} size={13} />
-              <span>{t('inbox.answered.undo')}</span>
-              <kbd className="k-ov-kbd">{undoKey}</kbd>
-            </Button>
+            {onDismiss && (
+              <Button size="sm" variant="ghost" disabled={undoing} onClick={onDismiss}>
+                <span>{dismissLabel ?? t('inbox.answered.undoDismiss')}</span>
+              </Button>
+            )}
+            {onUndo && (
+              <Button size="sm" variant="outline" disabled={undoing} onClick={onUndo}>
+                <Icon icon={RotateLeft01Icon} size={13} />
+                <span>{undoLabel ?? t('inbox.answered.undo')}</span>
+                <kbd className="k-ov-kbd">{undoKey}</kbd>
+              </Button>
+            )}
           </div>
         )}
       </div>

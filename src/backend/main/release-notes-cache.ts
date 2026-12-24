@@ -10,6 +10,7 @@ import {
 } from '@shared/updates'
 import { readJsonFile, writeFileAtomic } from '../../common/node/json-file'
 import { createLogger, describeError, type Logger } from '../../common/node/log'
+import { isUnread, noteUnread } from '../../common/node/unread-files'
 
 export const RELEASE_NOTES_CACHE_FILE = 'release-notes-cache.json'
 export const RELEASE_NOTES_CACHE_LIMIT = 40
@@ -248,6 +249,16 @@ export class ReleaseNotesCache {
       this.log.warn(`Ignoring unreadable release notes cache: ${read.reason}`)
       return
     }
+    if (read.kind === 'failed') {
+      this.log.warn(`Could not read the release notes cache, which is left alone: ${read.reason}`)
+      noteUnread(this.filePath, async () => {
+        const still = await readJsonFile(this.filePath)
+        if (still.kind === 'failed') return false
+        await this.readFromDisk()
+        return true
+      })
+      return
+    }
     const raw = read.value
     if (
       typeof raw !== 'object' ||
@@ -310,6 +321,7 @@ export class ReleaseNotesCache {
     await this.load()
     while (this.persistRequested) {
       this.persistRequested = false
+      if (isUnread(this.filePath)) continue
       const payload: ReleaseNotesCacheFile = {
         version: RELEASE_NOTES_CACHE_VERSION,
         entries: [...this.entries.values()],

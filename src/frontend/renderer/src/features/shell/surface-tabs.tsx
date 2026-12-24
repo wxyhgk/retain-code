@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -71,9 +72,11 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useThemeComponent } from '@renderer/components/theme-components/hooks'
+import { ThemedControl } from '@renderer/components/theme-components/themed-control'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
-import { mayLeave } from '@renderer/features/artifacts/unsaved'
+import { guardArtifactLeave } from '@renderer/features/artifacts/unsaved'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { useGonePluginPanes } from '@renderer/features/plugin-views/use-gone-panes'
@@ -100,6 +103,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { AppIcon } from '@renderer/features/apps/app-icon'
@@ -174,7 +179,7 @@ import {
   type DocTab,
 } from '@renderer/stores/view'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
-import { useCornered } from './corner'
+import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
@@ -192,7 +197,8 @@ import {
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
-import { CornerControlsSpace } from './top-bar'
+import { SHEET_HEAD } from './sheet'
+import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
@@ -374,8 +380,8 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
       if (tab.kind === 'plugin') {
         // A plugin that is gone has no name to give, so the tab goes by its view's id.
         const surface = surfaces.plugins.find((plugin) => plugin.pluginId === tab.pluginId)
-        const pane = surface?.panes.find((view) => view.id === tab.viewId)
-        const name = (pane && languageText(pane.title, i18n.language)) || tab.viewId
+        const view = surface?.views.find((item) => item.id === tab.viewId)
+        const name = (view && languageText(view.title, i18n.language)) || tab.viewId
         return {
           ...item,
           name,
@@ -812,7 +818,7 @@ function endsRun(item: SurfaceItem): boolean {
 /**
  * The side panel's head: the row of every tab the session has open, then **+**, and at its right
  * end the count that lists them all while only icons fit, Maximize and the side panel's button.
- * It is as tall as the session's top bar and continues its line.
+ * It lies in the title row beside the session's top bar.
  */
 export function SurfaceTabs({
   panel,
@@ -829,13 +835,15 @@ export function SurfaceTabs({
   const readOnly = useSessionBotWorkReadOnly(sessionId)
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   const corneredArea = useCornered()
+  const captioned = useCaptioned()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
   const isBotMain = useSessionsStore((s) =>
     sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
   )
-  // Bot main chats and New session views always keep Board docked in the side panel tab strip.
+  // Bot main chats always keep Board docked in the side panel tab strip.
   const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
   const items = useSurfaceItems(
@@ -975,15 +983,35 @@ export function SurfaceTabs({
     [items, panel, browserSessionId, browserTabs, drop],
   )
 
+  const itemsRef = useRef(items)
+  const closeRef = useRef(close)
+  const dropRef = useRef(drop)
+  const browserTabsRef = useRef(browserTabs)
+  const readOnlyRef = useRef(readOnly)
+  useLayoutEffect(() => {
+    itemsRef.current = items
+    closeRef.current = close
+    dropRef.current = drop
+    browserTabsRef.current = browserTabs
+    readOnlyRef.current = readOnly
+  }, [items, close, drop, browserTabs, readOnly])
+
   // A shell still running asks first, as do a file with unsaved edits and an artifact with
-  // comments not sent yet.
+  // unsaved changes.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
       if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && projectPath && asksBeforeClose(panel, projectPath, item.id))
         return
-      else if (item.kind !== 'artifact' || mayLeave(item.id)) close(item)
+      else if (item.kind !== 'artifact') close(item)
+      else {
+        const targetKey = item.key
+        guardArtifactLeave(item.id, () => {
+          const current = itemsRef.current.find((candidate) => candidate.key === targetKey)
+          if (current) closeRef.current(current)
+        })
+      }
     },
     [close, panel, projectPath, readOnly],
   )
@@ -992,20 +1020,42 @@ export function SurfaceTabs({
   const closeMany = useCallback(
     (targets: SurfaceItem[], keep: SurfaceItem) => {
       // Files with unsaved edits stay; each is closed on its own, which asks about it.
-      const going = targets.filter((item) => {
+      const eligible = targets.filter((item) => {
         if (readOnly && isSurfaceKind(item.kind)) return false
-        return item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot)
+        return !(item.kind === 'file' && item.dot)
       })
-      if (going.length === 0) return
-      if (going.some((item) => item.selected)) selectSurface(panel, keep)
-      let pagesLeft = browserTabs ?? 0
-      for (const item of going.filter((other) => !endsRun(other))) {
-        drop(item, pagesLeft)
-        if (item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID) pagesLeft -= 1
+      if (eligible.length === 0) return
+      const targetKeys = new Set(eligible.map((item) => item.key))
+      const keepKey = keep.key
+      const artifactIds = eligible.filter((item) => item.kind === 'artifact').map((item) => item.id)
+
+      const finish = () => {
+        const liveItems = itemsRef.current
+        const liveReadOnly = readOnlyRef.current
+        const going = liveItems.filter((item) => {
+          if (!targetKeys.has(item.key)) return false
+          if (liveReadOnly && isSurfaceKind(item.kind)) return false
+          return !(item.kind === 'file' && item.dot)
+        })
+        if (going.length === 0) return
+        const liveKeep = liveItems.find((item) => item.key === keepKey)
+        if (going.some((item) => item.selected) && liveKeep) selectSurface(panel, liveKeep)
+        let pagesLeft = browserTabsRef.current ?? 0
+        for (const item of going.filter((other) => !endsRun(other))) {
+          dropRef.current(item, pagesLeft)
+          if (item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID) pagesLeft -= 1
+        }
+        const running = going.filter(endsRun)
+        if (running.length > 0) setClosing((waiting) => [...waiting, ...running])
       }
-      setClosing((waiting) => [...waiting, ...going.filter(endsRun)])
+
+      if (artifactIds.length === 0) {
+        finish()
+        return
+      }
+      guardArtifactLeave(artifactIds, finish)
     },
-    [panel, browserTabs, drop, readOnly],
+    [panel, readOnly],
   )
 
   // Mod+W closes the selected tab; in Files it closes the active file tab first, and in a split
@@ -1098,7 +1148,14 @@ export function SurfaceTabs({
 
   const asked = closing[0] ?? null
   return (
-    <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
+    <div
+      data-corner-head={maximized ? '' : undefined}
+      className={cn(
+        'kp-head kp-head--tabs app-region-drag',
+        SHEET_HEAD,
+        cornered && 'kp-head--cornered',
+      )}
+    >
       {cornered && <CornerControlsSpace className="mr-1" />}
       <div className="kp-head__main">
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
@@ -1170,8 +1227,10 @@ export function SurfaceTabs({
           onTerminal={newTerminal}
           onTerminalFolder={newTerminalInFolder}
         />
+        {/* The tools' own padding after it is the rest of the room. */}
+        <BarRoom fixed className="-mr-2.5" />
       </div>
-      <div className="kp-head__tools app-region-no-drag">
+      <div className="kp-head__tools">
         {tight && <CountMenu items={items} onSelect={(item) => selectSurface(panel, item)} />}
         {!phone && !terminalInBottom && shown === 'terminal' && (
           <PanelButton
@@ -1191,6 +1250,7 @@ export function SurfaceTabs({
         )}
         <PanelButton
           label={t('common:pane.collapse')}
+          shortcut={sidePanelShortcut}
           pressed
           className="kp-head__toggle"
           onClick={() => {
@@ -1201,6 +1261,7 @@ export function SurfaceTabs({
           <PaneIcon icon={SidebarRightIcon} size={16} />
         </PanelButton>
       </div>
+      {captioned && <CaptionSpace />}
       <UnsavedPrompt
         panel={panel}
         onClose={(path) => {
@@ -1259,9 +1320,11 @@ function SurfaceTab({
 }) {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
   const [editing, setEditing] = useState(false)
+  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
+  const themed = useThemeComponent('panel.tab')
   const { ref, handleRef, isDragging } = useSortable({ id: item.key, index, disabled: editing })
   // The tab's button is the drag handle, so a press on the close button never starts a drag.
   const setButton = useCallback(
@@ -1285,6 +1348,10 @@ function SurfaceTab({
     button.current?.focus()
   }, [editing])
 
+  const startRename = (at: CaretPoint | null) => {
+    setCaretAt(at)
+    setEditing(true)
+  }
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null && terminal) void renameTerminal(terminal.id, value)
     refocus.current = restoreFocus
@@ -1305,6 +1372,51 @@ function SurfaceTab({
   const hasCloseMenuActions =
     !surfaceLocked || !!onCloseOthers || !!onCloseRight || !!onCloseAllTerminals
 
+  const tab = (
+    <button
+      ref={setButton}
+      type="button"
+      role="tab"
+      aria-selected={item.selected}
+      title={item.title}
+      onClick={onSelect}
+      onDoubleClick={(event) => {
+        if (!terminal) keepDoc(panel, item.key)
+        else if (!readOnly) startRename(pressPoint(event))
+      }}
+      onAuxClick={(event) => event.button === 1 && onClose()}
+      className="kp-stab__btn"
+      style={editing ? { visibility: 'hidden' } : undefined}
+    >
+      <span className="kp-stab__icon">
+        <TabMark icon={item.icon} control={item.control} />
+        {(item.dot || item.needs > 0) && (
+          <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
+        )}
+      </span>
+      <span className="kp-stab__name">
+        {item.name}
+        {item.note && <span className="kp-stab__note"> {item.note}</span>}
+      </span>
+      {item.code !== null && (
+        <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
+          {item.code}
+        </span>
+      )}
+      {item.needs > 0 && <span className="kp-stab__needs">{item.needs}</span>}
+      {item.dot && (
+        <span
+          role="img"
+          aria-label={item.dot.label}
+          data-kettu-slot="status-dot"
+          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          className="kp-stab__dot"
+          data-tone={item.dot.tone}
+        />
+      )}
+    </button>
+  )
+
   return (
     <ContextMenu
       disabled={editing || (!hasTopMenuActions && !hasCloseMenuActions)}
@@ -1312,13 +1424,13 @@ function SurfaceTab({
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        setEditing(true)
+        startRename(null)
       }}
     >
       <ContextMenuTrigger
         ref={ref}
         data-kettu-slot="tab"
-        className="kp-stab"
+        className={themed ? 'kp-stab-place' : 'kp-stab'}
         data-kind={item.kind}
         data-selected={item.selected || undefined}
         data-control={item.control ?? undefined}
@@ -1328,54 +1440,43 @@ function SurfaceTab({
         data-preview={item.preview || undefined}
       >
         {/* Stays mounted while renaming, hidden under the input, so the tab keeps its width. */}
-        <button
-          ref={setButton}
-          type="button"
-          role="tab"
-          aria-selected={item.selected}
-          title={item.title}
-          onClick={onSelect}
-          onDoubleClick={() =>
-            terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
-          }
-          onAuxClick={(event) => event.button === 1 && onClose()}
-          className="kp-stab__btn"
-          style={editing ? { visibility: 'hidden' } : undefined}
-        >
-          <span className="kp-stab__icon">
-            <TabMark icon={item.icon} control={item.control} />
-            {(item.dot || item.needs > 0) && (
-              <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
-            )}
-          </span>
-          <span className="kp-stab__name">
-            {item.name}
-            {item.note && <span className="kp-stab__note"> {item.note}</span>}
-          </span>
-          {item.code !== null && (
-            <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
-              {item.code}
-            </span>
-          )}
-          {item.needs > 0 && <span className="kp-stab__needs">{item.needs}</span>}
-          {item.dot && (
-            <span
-              role="img"
-              aria-label={item.dot.label}
-              data-kettu-slot="status-dot"
-              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
-              className="kp-stab__dot"
-              data-tone={item.dot.tone}
-            />
-          )}
-        </button>
+        {themed ? (
+          <ThemedControl
+            of={themed}
+            control={tab}
+            holds
+            roving
+            data={{
+              kind: item.kind,
+              name: item.name,
+              note: item.note || undefined,
+              selected: item.selected,
+              preview: item.preview,
+              dim: item.dim,
+              dragging: isDragging,
+              control: item.control ?? undefined,
+              code: item.code === null ? undefined : String(item.code),
+              failed: item.code !== null && item.code !== 0,
+              needs: item.needs > 0 ? String(item.needs) : undefined,
+              tone: item.dot?.tone,
+              mark: item.dot?.label,
+              canClose: !surfaceLocked && !editing,
+              closeLabel,
+            }}
+            actions={{ close: surfaceLocked ? null : onClose }}
+            parts={{ icon: <TabMark icon={item.icon} control={item.control} /> }}
+          />
+        ) : (
+          tab
+        )}
         {editing ? (
           <TabNameInput
+            caretAt={caretAt}
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : !surfaceLocked ? (
+        ) : !surfaceLocked && !themed ? (
           <button
             type="button"
             aria-label={closeLabel}
@@ -1505,16 +1606,20 @@ function SurfaceTab({
 
 /** A terminal tab's label as a text field over the tab. Enter or a blur accepts; Esc cancels. */
 function TabNameInput({
+  caretAt,
   initial,
   label,
   onFinish,
 }: {
+  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   // Enter unmounts the input, which blurs it in some engines; only the first outcome counts.
   const finished = useRef(false)
+  const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
@@ -1523,12 +1628,12 @@ function TabNameInput({
   return (
     <div className="kp-stab__rename">
       <input
+        ref={field}
         autoFocus
         aria-label={label}
         defaultValue={initial}
         autoComplete="off"
         spellCheck={false}
-        onFocus={(e) => e.currentTarget.select()}
         onBlur={(e) => finish(e.currentTarget.value, false)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -1685,7 +1790,12 @@ function DeviceItems({
         <DropdownMenuGroup key={group.title}>
           <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
           {group.devices.map((device) => (
-            <DropdownMenuItem key={device.id} disabled={full} onClick={() => pick(device)}>
+            <DropdownMenuItem
+              key={device.id}
+              disabled={full}
+              className={cn(device.sessionId !== null && 'h-auto items-start py-1.5')}
+              onClick={() => pick(device)}
+            >
               <DeviceRow device={device} />
             </DropdownMenuItem>
           ))}

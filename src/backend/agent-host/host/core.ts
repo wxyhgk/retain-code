@@ -12,10 +12,9 @@ import type { AgentManager } from '../agents'
 import { buildCatalog, configFolders, type AgentDefinition } from '../catalog'
 import { Diagnostics } from '../agent-config/diagnostics'
 import { createExec, type ExecRunner } from '../git/exec'
-import { setLocale } from '../i18n'
+import { setLocale, t } from '../i18n'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
 import { Projects } from '../projects/projects'
-import { proxyFetch } from '../system/proxy-fetch'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { PortHub } from '../rpc'
 import { ScratchFolders } from '../projects/scratch'
@@ -24,6 +23,12 @@ import { EnvironmentService } from '../system/shell-env'
 import { projectsFile } from '../storage'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { HostOptions } from './options'
+import { randomBytes } from 'node:crypto'
+import { HostNetwork, installNetwork } from '../network'
+import { ProxyHealthMonitor } from '../proxy-health'
+import type { ProjectFolderMove } from '@shared/project-move'
+import { writeLog } from '@shared/log/process-log'
+import { invalidParams } from '../errors'
 
 export class HostCore {
   readonly routineHooks: RoutineSessionHooksRef = { current: null }
@@ -33,22 +38,37 @@ export class HostCore {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   devicesFound: boolean | null = null
   projects!: Projects
+
   scratch!: ScratchFolders
   agents!: AgentManager
   sessions!: SessionManager
   hub!: PortHub
+
+  /** This start of the host, told with what counts from it: the sessions' snapshots and patches. */
+  readonly epoch = randomBytes(6).toString('base64url')
   settings: HostSettings
   /** Runs git for the project's files, with the agent environment. */
   readonly execRunner: ExecRunner
+  /** How the host's own requests go out, through the proxy the user or the system set. */
+  readonly network: HostNetwork
+  readonly viaProxy: ReturnType<HostNetwork['route']>
   /** The host's proxy-aware fetch and anti-DNS-rebinding public fetch for remote MCP checks. */
   readonly net: typeof fetch
+
+  readonly releaseNetwork: () => void
   readonly publicNet: typeof fetch
+
+  /** Tracks active proxy TCP reachability, recovery polling, and Settings connection tests. */
+  readonly proxyHealth: ProxyHealthMonitor
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
   readonly catalog: readonly AgentDefinition[]
 
-  constructor(private readonly options: HostOptions) {
+  constructor(
+    private readonly options: HostOptions,
+    private readonly folderMoves: readonly ProjectFolderMove[],
+  ) {
     const { platform } = options
     this.settings = options.settings
     setLocale(options.settings.locale)
@@ -90,16 +110,25 @@ export class HostCore {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
         : undefined
-    const net = proxyFetch(() => this.env.agentEnv(), platform, {
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-    })
-    const publicNet = createPublicFetch({
-      env: () => this.env.agentEnv(),
+    this.network = new HostNetwork({
+      env: this.env,
       platform,
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
     })
-    this.net = net
-    this.publicNet = publicNet
+    this.releaseNetwork = installNetwork(this.network)
+    this.proxyHealth = new ProxyHealthMonitor({
+      settings: () => this.settings,
+      env: (agentId) => this.env.agentEnv(agentId),
+      platform,
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      agentIds: () => this.agents?.ids() ?? [],
+      onChange: (status) => this.hub.broadcast({ type: 'proxy.healthChanged', status }),
+      onRecovered: (info) => this.agents?.onProxyRecovered(info),
+      log: (level, message) => writeLog(level, 'proxy', message),
+    })
+    this.net = this.network.fetch
+    this.viaProxy = this.network.route()
+    this.publicNet = createPublicFetch(this.viaProxy)
   }
 
   /** Builds `projects` and `scratch`. */
@@ -111,6 +140,12 @@ export class HostCore {
       file: projectsFile(options.userDataPath, log),
       platform,
       exec: this.execRunner.exec,
+      moves: this.folderMoves,
+      checkFolder: (canonical) => {
+        if (this.scratch.conflictsWithActiveDirectRoot(canonical)) {
+          throw invalidParams(t('project.conflictsWithDirectScratch', { path: canonical }))
+        }
+      },
     })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
@@ -118,6 +153,8 @@ export class HostCore {
       undefined,
       {
         customRoot: options.settings.scratchRoot ?? null,
+        sessionSubdirs: options.settings.scratchSessionSubdirs ?? true,
+        registeredProjectPaths: () => this.projects.paths(),
       },
     )
   }

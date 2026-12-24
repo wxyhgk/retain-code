@@ -7,7 +7,7 @@ import {
   type PendingExecutableApproval,
   type PendingExecutableKind,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
+import { readJsonFile, writeFileAtomic, UnreadFileError } from '../../../common/node/json-file'
 import { computeSyncChecksum } from './merge'
 import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
 
@@ -157,8 +157,10 @@ export class ExecutableApprovalGate {
 
   async load(): Promise<void> {
     if (this.loaded) return
-    this.loaded = true
     const read = await readJsonFile(this.filePath)
+    if (read.kind === 'failed') throw new UnreadFileError(this.filePath, read.reason)
+    if (this.loaded) return
+    this.loaded = true
     if (read.kind !== 'ok') return
     const parsed = read.value as Partial<ApprovalStoreFile> | null
     if (!parsed || parsed.version !== GATE_FILE_VERSION || !Array.isArray(parsed.entries)) return

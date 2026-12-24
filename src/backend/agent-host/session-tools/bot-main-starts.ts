@@ -9,66 +9,41 @@ import {
   normalizeBotProjectPath,
   resolveOfflineBotProject,
 } from '@shared/bots'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeTarget, HostBridgeRef } from '@shared/host-dispatch'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
-import type { SessionToolsDeps } from './deps'
-import { HostError } from '../errors'
-import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { mapHostError, SessionToolError, type SessionToolErrorCode } from './errors'
+import {
+  mapHostError,
+  SessionToolError,
+  listed,
+  isStartupStormFailure,
+  summarizeStartFailure,
+} from './errors'
 import type { SessionToolParts } from './parts'
-import { iso, listed, result } from './results'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
-
-interface StartFailureRecord {
-  failures: number[]
-  cooldownUntil: number
-  lastError: string
-}
-
-// Guards against runaway agent retry loops that repeatedly cold-start a harness after startup
-// failures and trigger upstream auth/connection bursts.
-const START_FAILURE_WINDOW_MS = 2 * 60 * 1000
-const START_FAILURE_THRESHOLD = 3
-const START_FAILURE_COOLDOWN_MS = 60 * 1000
-const MAX_START_FAILURE_ENTRIES = 256
-
-const NON_STORM_HOST_CODES: ReadonlySet<string> = new Set([
-  'invalid_params',
-  'not_found',
-  'restricted',
-  'forbidden',
-  'terminal_not_allowed',
-  'git_error',
-  'busy',
-  'conflict',
-])
-
-const NON_STORM_TOOL_CODES: ReadonlySet<SessionToolErrorCode> = new Set([
-  'invalid',
-  'not_found',
-  'not_allowed',
-  'busy',
-  'limit',
-])
-
-function isStartupStormFailure(error: unknown): boolean {
-  if (error instanceof SessionToolError) return !NON_STORM_TOOL_CODES.has(error.code)
-  if (error instanceof HostError) return !NON_STORM_HOST_CODES.has(error.code)
-  if (isPortError(error)) return !NON_STORM_HOST_CODES.has(error.code)
-  return true
-}
-
-function summarizeStartFailure(error: unknown): string {
-  const raw = formatPortErrorMessage(error).trim()
-  if (!raw || raw === '[object Object]') return ''
-  return raw.length > 240 ? `${raw.slice(0, 237)}...` : raw
-}
+import type { SessionToolsDeps, StartFailureRecord, ToolSessionPermission } from './types'
+import { iso, result, resolveToolSessionPermission } from './text'
+import type { RunningWork } from '@shared/agent-host'
+import {
+  START_FAILURE_THRESHOLD,
+  START_FAILURE_WINDOW_MS,
+  START_FAILURE_COOLDOWN_MS,
+  MAX_START_FAILURE_ENTRIES,
+  CROSS_HOST_ARTIFACT_HINT,
+  CROSS_PROJECT_ARTIFACT_HINT,
+} from './limits'
+import { cutText } from '@shared/whole-text'
+import { botWorkStarted } from './bot-replies'
+import { samePath } from '../../../common/node/paths'
 
 export class BotMainStarts {
   readonly now: () => number
   private readonly startFailures = new Map<string, StartFailureRecord>()
+
+  localWork(sessionId: string): RunningWork[] | undefined {
+    return typeof this.deps.work === 'function' ? this.deps.work(sessionId) : undefined
+  }
 
   constructor(
     private readonly deps: Pick<
@@ -79,8 +54,10 @@ export class BotMainStarts {
       | 'botTargets'
       | 'dispatcher'
       | 'info'
+      | 'mode'
       | 'now'
       | 'role'
+      | 'work'
     >,
     private readonly parts: Pick<SessionToolParts, 'archive' | 'picks' | 'targets'>,
   ) {
@@ -93,7 +70,7 @@ export class BotMainStarts {
 
   assertStartNotCoolingDown(
     key: string,
-    target: { agentName: string; host?: HostBridgeTarget },
+    target: { agentName: string; host?: HostBridgeRef },
   ): void {
     const record = this.startFailures.get(key)
     if (!record) return
@@ -166,19 +143,20 @@ export class BotMainStarts {
       worktree: boolean
       explicitWorktreeFalse: boolean
       repositories?: string[]
+      baseBranch?: string
       visibility?: BotWorkVisibility
       fromFolderWork?: true
       retryOf?: string
       after?: string
       replaces?: string[]
+      report: boolean
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
     if (params.remoteHost) {
       targetHost = params.remoteHost
     } else if (this.deps.dispatcher) {
-      const targets = await this.deps.dispatcher.listTargets()
-      targetHost = targets[0]!
+      targetHost = await this.deps.dispatcher.localTarget()
     } else {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
@@ -198,6 +176,9 @@ export class BotMainStarts {
       }
       if (params.repositories && params.repositories.length > 0) {
         throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      if (params.baseBranch !== undefined) {
+        throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
       }
       dispatchWorkspace = true
     } else if (this.deps.botTargets) {
@@ -371,7 +352,7 @@ export class BotMainStarts {
         resolvedRoleRef = params.roleRef
       }
     }
-    const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
+    const dispatchTitle = params.title ?? cutText(params.prompt.replace(/\s+/g, ' ').trim(), 80)
     const outcome = await this.deps.botDispatch!({
       botId,
       hostId: targetHost.hostId,
@@ -386,15 +367,23 @@ export class BotMainStarts {
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
+      ...(params.explicitWorktreeFalse && !dispatchWorkspace
+        ? { currentBranch: true as const }
+        : {}),
       ...(params.repositories ? { repositories: params.repositories } : {}),
+      ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
       ...(params.after ? { after: params.after } : {}),
+      ...(params.report ? {} : { report: false as const }),
     })
     if (outcome.status === 'failed') {
-      throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
+      throw new SessionToolError(
+        outcome.errorCode ?? 'not_allowed',
+        outcome.error ?? 'Failed to dispatch Bot session.',
+      )
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
@@ -408,18 +397,12 @@ export class BotMainStarts {
     const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
     const worktreeNote = worktreeForced
       ? (outcome.branch
-          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
-          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
-        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+          ? ` Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree.') +
+        ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older Kettu counts as off).` +
+        ' Otherwise, to run directly in the project folder, use a read-only grant, an authorized extra folder, or a regular user session.'
       : ''
-    const baseMessage =
-      outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${targetPlace} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
-        : outcome.status === 'queued' && outcome.waitsFor
-          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
-          : outcome.status === 'queued'
-            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
-            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
+    const baseMessage = botWorkStarted(outcome, dispatchTitle, targetPlace, params.report)
     const replaced = await this.parts.archive.archiveReplacedSubsessions(
       caller,
       this.parts.targets.ownerId(caller),
@@ -435,24 +418,62 @@ export class BotMainStarts {
         ? ` The role ${resolvedRoleTitle} suggested ${listed(roleLeft)}, which is not available here, ` +
           'so the usual values apply.'
         : '')
-    return result(`${baseMessage}${roleNote}${worktreeNote}${replaced.textNote}`, {
-      id: sessionId,
-      request_id: outcome.requestId,
-      title: dispatchTitle,
-      agent: resolvedAgentId ?? 'auto',
-      status: isPending ? 'starting' : 'running',
-      updated_at: nowIso,
-      parent_id: null,
-      started_by_you: true,
-      is_you: false,
-      archived: false,
-      host_id: targetHost.hostId,
-      host_name: outcome.targetHostName,
-      project: outcome.projectPath ?? projectPath,
-      ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
-      ...(worktreeForced ? { worktree_forced: true } : {}),
-      ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
-      ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
-    })
+    const dispatchPermission: ToolSessionPermission | null = outcome.level
+      ? {
+          level: outcome.level,
+          scopeLevel:
+            outcome.scopeLevel ??
+            (outcome.level === 'read' ? 'read' : outcome.level === 'write' ? 'edit' : 'commands'),
+          ...(outcome.requestedMode ? { requestedMode: outcome.requestedMode } : {}),
+        }
+      : null
+    const nativeDispatchMode =
+      !isPending && outcome.sessionId && targetHost.hostId === null && this.deps.mode
+        ? await this.deps.mode(outcome.sessionId).catch(() => null)
+        : null
+    const resolvedDispatchMode = resolveToolSessionPermission(
+      nativeDispatchMode,
+      dispatchPermission,
+    )
+    const modeNote = resolvedDispatchMode.text ? ` Mode: ${resolvedDispatchMode.text}.` : ''
+    const targetProject = outcome.projectPath ?? projectPath
+    const crossHost = targetHost.hostId !== null
+    const crossProject =
+      !isWorkspaceRun &&
+      caller.project !== '' &&
+      (crossHost ||
+        (targetProject !== '' && !samePath(targetProject, caller.project, targetHost.platform)))
+    const artifactHint = crossProject
+      ? crossHost
+        ? CROSS_HOST_ARTIFACT_HINT
+        : CROSS_PROJECT_ARTIFACT_HINT
+      : ''
+    return result(
+      `${baseMessage}${modeNote}${roleNote}${worktreeNote}${replaced.textNote}${artifactHint}`,
+      {
+        id: sessionId,
+        request_id: outcome.requestId,
+        title: dispatchTitle,
+        agent: resolvedAgentId ?? 'auto',
+        status: isPending ? 'starting' : 'running',
+        updated_at: nowIso,
+        parent_id: null,
+        started_by_you: true,
+        is_you: false,
+        archived: false,
+        host_id: targetHost.hostId,
+        host_name: outcome.targetHostName,
+        project: outcome.projectPath ?? projectPath,
+        ...(resolvedDispatchMode.mode ? { mode: resolvedDispatchMode.mode } : {}),
+        ...(resolvedDispatchMode.nativeMode
+          ? { native_mode: resolvedDispatchMode.nativeMode }
+          : {}),
+        ...(resolvedDispatchMode.permission ? { permission: resolvedDispatchMode.permission } : {}),
+        ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
+        ...(worktreeForced ? { worktree_forced: true } : {}),
+        ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+        ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
+      },
+    )
   }
 }

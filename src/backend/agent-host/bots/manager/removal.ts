@@ -4,8 +4,8 @@ import { rm } from 'node:fs/promises'
 import { type Bot, BOT_TERMINAL_STATUSES, botChats } from '@shared/bots'
 import { notFound } from '../../errors'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
 
 export class BotRemoval {
   constructor(
@@ -16,20 +16,37 @@ export class BotRemoval {
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
+      | 'approvals'
+      | 'channelInbound'
       | 'channelReplies'
+      | 'chatTitles'
+      | 'chatViews'
+      | 'chats'
+      | 'clocks'
+      | 'editing'
       | 'front'
       | 'grants'
+      | 'groups'
       | 'handoffState'
+      | 'handoffs'
       | 'lifecycle'
       | 'mainSession'
+      | 'mainTurns'
       | 'memories'
+      | 'pages'
       | 'records'
       | 'reports'
       | 'resumes'
+      | 'runtime'
+      | 'sessionEvents'
       | 'siblings'
       | 'targets'
       | 'views'
+      | 'webhookCalls'
+      | 'webhookSessions'
       | 'webhooks'
+      | 'workLevels'
+      | 'workState'
     >,
   ) {}
 
@@ -47,19 +64,43 @@ export class BotRemoval {
     mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
   ): Promise<void> {
     await this.parts.lifecycle.load()
+    const initialBot = this.core.bots.get(botId)
+    if (!initialBot) throw notFound(`Bot ${botId} not found`)
+
+    // Disable bound Routines first for both deleted and moved Bots so no scheduled timer or
+    // queued run can fire while sessions, channels, and files are being torn down on this host.
+    await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
+      const verb = mode.kind === 'moved' ? 'moved' : 'deleted'
+      this.deps.log(
+        'warn',
+        `Could not turn off the Routines of ${verb} Bot ${botId}: ${(error as Error).message}`,
+      )
+    })
     const bot = this.core.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (!bot) return
 
     this.parts.mainSession.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.parts.views.forgetMemoryCount(botId)
-    const retiringMain = bot.mainSessionId
-    if (retiringMain) this.parts.mainSession.startRetiring(retiringMain)
+    const retiringSessionIds = new Set<string>()
+    if (bot.mainSessionId) retiringSessionIds.add(bot.mainSessionId)
+    for (const chat of botChats(bot)) {
+      if (chat.sessionId) retiringSessionIds.add(chat.sessionId)
+    }
+    for (const sid of retiringSessionIds) this.parts.mainSession.startRetiring(sid)
+    this.core.removing.add(botId)
+    this.parts.runtime.sshAccessChanged()
     try {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
-          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
-        } else if (bot.mainSessionId) {
-          await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId, {
+            chats: botChats(bot),
+            defaultSessionId: bot.mainSessionId,
+          })
+        } else {
+          for (const sid of retiringSessionIds) {
+            await this.deps.sessions.archiveSession(sid).catch(() => {})
+          }
         }
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
@@ -72,69 +113,105 @@ export class BotRemoval {
           await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
           deletedLocal.add(bot.mainSessionId)
         }
-        for (const req of this.core.requests.values()) {
-          if (req.botId !== botId || !req.sessionId) continue
-          if (req.targetHostId === null) {
-            if (!deletedLocal.has(req.sessionId)) {
-              await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
-              deletedLocal.add(req.sessionId)
+        for (const { hostId, sessionId } of await this.parts.pages.workSessions(botId)) {
+          if (hostId === null) {
+            if (!deletedLocal.has(sessionId)) {
+              await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+              deletedLocal.add(sessionId)
             }
           } else {
             await this.parts.targets
-              .callRemote({
-                kind: 'delete_session',
-                hostId: req.targetHostId,
-                sessionId: req.sessionId,
-              })
+              .callRemote({ kind: 'delete_session', hostId, sessionId })
               .catch(() => {})
           }
         }
       }
     } finally {
-      if (retiringMain) this.parts.mainSession.doneRetiring(retiringMain)
+      for (const sid of retiringSessionIds) this.parts.mainSession.doneRetiring(sid)
+      this.core.removing.delete(botId)
     }
-    this.parts.reports.forgetBot(botId)
-    this.parts.channelReplies.forgetBot(botId)
+    const timer = this.parts.reports.reportTimers.get(botId)
+    if (timer) {
+      clearTimeout(timer)
+      this.parts.reports.reportTimers.delete(botId)
+    }
+    this.parts.reports.pendingReports.delete(botId)
+    this.parts.channelReplies.channelReplies.removeBot(bot)
+    this.parts.editing.pausedCalls.delete(botId)
+    this.parts.webhookSessions.removeBot(botId)
+    this.parts.channelInbound.waiting.removeBot(botId)
     this.parts.grants.clearTemporaryGrantsForBot(botId)
     for (const chat of botChats(bot)) {
+      this.parts.chatTitles.chatTitleTokens.delete(
+        this.parts.chatTitles.chatTitleKey(botId, chat.id),
+      )
       if (chat.sessionId) {
+        this.parts.mainTurns.drop(chat.sessionId)
         this.parts.siblings.forgetBrief(chat.sessionId)
         this.parts.siblings.endOpeningTurn(chat.sessionId)
+        this.parts.sessionEvents.chatUnreadArmed.delete(chat.sessionId)
       }
     }
     if (bot.mainSessionId) {
+      this.parts.mainTurns.drop(bot.mainSessionId)
       this.parts.siblings.forgetBrief(bot.mainSessionId)
       this.parts.siblings.endOpeningTurn(bot.mainSessionId)
+      this.parts.sessionEvents.chatUnreadArmed.delete(bot.mainSessionId)
     }
-    this.parts.memories.forgetBot(botId)
+    this.parts.chats.resetUnattendedRounds(botId, 'delete')
+    this.parts.reports.unattendedLimitNoticed.delete(botId)
+    this.parts.memories.memoryProposals.delete(botId)
     this.parts.mainSession.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.parts.views.forgetMemoryCount(botId)
     const botHandoffs = [...this.parts.handoffState.inFlight()].filter((h) => h.botId === botId)
+    const handoffReason =
+      mode.kind === 'moved'
+        ? 'Bot was moved to another computer before completing the handoff.'
+        : 'Bot was deleted before completing the handoff.'
     for (const handoff of botHandoffs) {
-      await this.parts.handoffState.settleHandoff(
-        handoff,
-        'failed',
-        'Bot was deleted before completing the handoff.',
-        false,
-      )
+      await this.parts.handoffState.settleHandoff(handoff, 'failed', handoffReason, false)
     }
     let releasedStartupSlot = false
     for (const [reqId, req] of this.core.requests.entries()) {
       if (req.botId === botId) {
-        if (this.parts.resumes.releaseStartupAutoResumeSlot(reqId)) releasedStartupSlot = true
+        if (this.parts.resumes.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
+        const clock = this.parts.clocks.clocks.get(reqId)
+        if (clock) {
+          if (clock.timer) clearTimeout(clock.timer)
+          this.parts.clocks.clocks.delete(reqId)
+        }
+        this.parts.clocks.clearWorkStallMonitor(reqId)
+        this.parts.resumes.queuedResumeOptions.delete(reqId)
+        this.parts.handoffs.requestChildHandoffs.delete(reqId)
+        this.parts.approvals.heldAnswers.delete(reqId)
+        this.parts.workState.pendingRework.delete(reqId)
+        this.parts.workState.wakeBoundaries.delete(reqId)
+        this.parts.workState.deliveryCleanupFailures.delete(reqId)
         this.core.requests.delete(reqId)
       }
     }
     this.core.bots.delete(botId)
     this.core.roles.delete(botId)
+    // What it had handed on goes on with the other Bots.
+    await this.parts.workLevels.lowerRunning()
     if (bot.webhooks?.length) {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.parts.webhooks.forgetWebhookSecret(hook.id)
     }
-    this.parts.webhooks.forgetDeliveries(botId)
-    const hadShownPort = this.parts.front.forgetBot(botId)
-    if (hadShownPort && bot.mainSessionId) {
-      this.deps.sessions.shownChanged?.(bot.mainSessionId)
+    this.parts.webhookCalls.removeBot(botId)
+    this.parts.chatViews.forget(botId)
+    const previousShown = new Set<string>()
+    for (const [portId, shownId] of this.parts.front.shownBots.entries()) {
+      if (shownId === botId) {
+        const shown = this.parts.front.shownSessionForBot(bot, portId)
+        if (shown) previousShown.add(shown)
+        this.parts.front.shownBots.delete(portId)
+        this.parts.front.shownChats.delete(portId)
+      }
+    }
+    for (const sid of previousShown) {
+      this.deps.sessions.shownChanged?.(sid)
     }
     await this.parts.records.settledWrite(botId)
     await this.core.channels.removeBot(botId)
@@ -145,15 +222,10 @@ export class BotRemoval {
       this.parts.records.persistRequests(),
       this.parts.handoffState.persistHandoffs(),
     ])
-    if (mode.kind === 'delete') {
-      await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not turn off the Routines of deleted Bot ${botId}: ${(error as Error).message}`,
-        )
-      })
-    }
     this.deps.emit({ type: 'bot.removed', botId })
+    await this.parts.groups.forget(botId).catch((error: unknown) => {
+      this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
+    })
     if (releasedStartupSlot || this.parts.resumes.hasQueuedResumeWork()) {
       void this.parts.resumes.drainQueuedResumes()
     }
@@ -206,19 +278,14 @@ export class BotRemoval {
     if (bot.mainSessionId && !removed.has(bot.mainSessionId)) {
       await sessions.deleteSession(bot.mainSessionId).catch(() => {})
     }
-    for (const request of this.core.requests.values()) {
-      if (request.botId !== bot.id || !request.sessionId) continue
-      if (request.targetHostId !== null) {
+    for (const { hostId, sessionId, workspace } of await this.parts.pages.workSessions(bot.id)) {
+      if (hostId !== null) {
         await this.parts.targets
-          .callRemote({
-            kind: 'detach_session',
-            hostId: request.targetHostId,
-            sessionId: request.sessionId,
-          })
+          .callRemote({ kind: 'detach_session', hostId, sessionId })
           .catch(() => {})
-      } else if (!sessions.releaseBotSessions && !removed.has(request.sessionId)) {
-        if (request.workspace) await sessions.deleteSession(request.sessionId).catch(() => {})
-        else await Promise.resolve(sessions.detachSession?.(request.sessionId)).catch(() => {})
+      } else if (!sessions.releaseBotSessions && !removed.has(sessionId)) {
+        if (workspace) await sessions.deleteSession(sessionId).catch(() => {})
+        else await Promise.resolve(sessions.detachSession?.(sessionId)).catch(() => {})
       }
     }
   }

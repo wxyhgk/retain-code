@@ -16,9 +16,9 @@ export class AcpWaits {
   /** Detects when agy finished replying and is idle waiting on background work. */
   agyWait: AgyBackgroundWait | null = null
   /** Watches active agy prompts' acp-server logs for upstream stream timeout/retry events. */
-  private agyStreamRetry: AgyStreamRetryWatcher | null = null
+  agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
-  private ompWait: OmpBackgroundWait | null = null
+  ompWait: OmpBackgroundWait | null = null
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -202,10 +202,10 @@ export class AcpWaits {
     this.ompWait?.onPromptStart(sessionId)
   }
 
-  onPromptEnd(sessionId: string): void {
+  onPromptEnd(sessionId: string, aborted: boolean): void {
     this.agyWait?.onPromptEnd(sessionId)
     this.agyStreamRetry?.onPromptEnd(sessionId)
-    this.ompWait?.onPromptEnd(sessionId)
+    this.ompWait?.onPromptEnd(sessionId, aborted)
   }
 
   agyGenerationOf(sessionId: string): number | undefined {

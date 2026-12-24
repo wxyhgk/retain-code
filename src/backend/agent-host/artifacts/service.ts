@@ -31,6 +31,7 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import { CLI_AGENTS_PATH, type CliAgentsSettings } from '@shared/cli-agents'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
   EXTERNAL_MCP_CLIENT_HEADER,
@@ -137,11 +138,14 @@ import {
   type ExtensionTools,
 } from '../marketplace/extension-tools'
 import { REPORT_DELIVERY } from '../bots/delivery'
+import { ATTACH_REPLY_FILES } from '../bots/reply-file-tools'
 import {
   BOT_ASKING_TOOLS,
-  BOT_TOOL_NAMES,
+  BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
+  LIST_BOT_CHANNEL_TARGETS,
   OPEN_BOT_CHAT,
+  SEND_BOT_CHANNEL_MESSAGE,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
@@ -177,19 +181,19 @@ import {
   SSH_REQUEST_ACCESS,
   SSH_STOP_FORWARD,
   SSH_TOOL_NAMES,
-  SSH_TOOLS,
   type SshTools,
 } from '../ssh/tools'
 import type { LogFn } from '../storage'
+import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
+import { SessionTools } from '../session-tools'
+import { botToolRefusal } from '../session-tools/bot-replies'
 import {
-  SessionTools,
   isSessionToolName,
   SESSION_TOOLS,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  type SessionToolsDeps,
-  type ToolSessionOrigin,
-} from '../session-tools'
+} from '../session-tools/schema'
+import type { SessionToolsDeps, ToolSessionOrigin } from '../session-tools/types'
 import {
   BrowserTools,
   BROWSER_ASKING_TOOLS,
@@ -218,7 +222,9 @@ import {
 } from '../turns/next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
+  GET_TASK_TOOL,
   isWorkflowToolName,
+  LIST_TASKS_TOOL,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
@@ -274,6 +280,7 @@ import {
   type ArtifactToolsDeps,
   type Caller,
 } from './tools'
+import { TOOL_GROUPS } from './tool-groups'
 
 export { SERVICE_NAME }
 export const SERVICE_PATH = '/mcp'
@@ -309,41 +316,6 @@ const INFRA_TOOLS: ReadonlySet<string> = new Set([
   FILE_ACCESS_TOOL,
 ])
 
-/** The group each of Kettu's tools is listed in on its server's page in the Marketplace. */
-const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
-  (
-    [
-      [MARKET_TOOLS, 'marketplace'],
-      [EXTENSION_TOOLS, 'marketplace'],
-      [SESSION_TOOLS, 'sessions'],
-      [PLAN_TOOLS, 'plan'],
-      [SUGGEST_TOOLS, 'sessions'],
-      [TOOLS, 'artifacts'],
-      [DATA_TOOLS, 'artifacts'],
-      [GENUI_TOOLS, 'genui'],
-      [DECISION_TOOLS, 'sessions'],
-      [INBOX_TOOLS, 'sessions'],
-      [TIMER_TOOLS, 'sessions'],
-      [FILE_ACCESS_TOOLS, 'sessions'],
-      [BROWSER_TOOLS, 'browser'],
-      [COMPUTER_TOOLS, 'computer'],
-      [DEVICE_TOOLS, 'devices'],
-      [TERMINAL_TOOLS, 'terminal'],
-      [MEMORY_TOOLS, 'memory'],
-      [REPORT_TOOLS, 'reports'],
-      [WORKFLOW_TOOLS, 'workflows'],
-      [SETTINGS_TOOLS, 'settings'],
-      [APP_TOOLS, 'artifacts'],
-      [ROUTINE_TOOLS, 'routines'],
-      [MCP_TOOLS, 'mcp'],
-      [BOT_TOOLS, 'bots'],
-      [SSH_TOOLS, 'ssh'],
-      [CONTROL_TOOLS, 'control'],
-    ] as const
-  )
-    .flatMap(([tools, group]) => tools.map((tool) => [tool.name, group] as const))
-    .concat([[GUIDE_TOOL, 'sessions']]),
-)
 /**
  * The tools a tiered list holds behind the gateway: those of Bots, apps, Routines, the Marketplace,
  * MCP servers, settings and the control tree, which act only when the user asks. Each already runs without the agent's
@@ -356,7 +328,8 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...APP_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
-  ...BOT_TOOL_NAMES,
+  // Attaching files is part of a reply to a channel, not something the user asks for by name.
+  ...BOT_AUTO_ALLOW_TOOLS.filter((name) => name !== ATTACH_REPLY_FILES),
   ...CONTROL_TOOL_NAMES,
 ])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
@@ -434,6 +407,8 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'suggest_workflow',
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
   ...STEP_TOOL_NAMES,
   ...APP_TOOL_NAMES,
   'answer_work_request',
@@ -441,6 +416,9 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'report_delivery',
   'handoff_to_bot',
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -465,7 +443,7 @@ function externalInstructions(flags: GuideFlags): string {
   const capabilities: string[] = []
   if (sessionsOn) {
     capabilities.push(
-      'orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session)',
+      'orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, switch_session_agent, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session)',
     )
   }
   if (artifactsOn && memoryOn) {
@@ -489,7 +467,7 @@ function externalInstructions(flags: GuideFlags): string {
   }
   if (sessionsOn) {
     notes.push(
-      'Ownership boundary: send_message, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
+      'Ownership boundary: send_message, switch_session_agent, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
       'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
     )
   }
@@ -636,6 +614,12 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   builtinFilter?(): BuiltinMcpFilter | undefined
   /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
   disabledBuiltinSkills?(): readonly string[] | undefined
+  /** Optional hooks supporting local `kettu agents` CLI wait and turn accounting. */
+  cliAgents?: {
+    permissionCount?(sessionId: string): number
+    pendingCount?(sessionId: string): number
+    subscribeSessionEvents?(listener: (event: CliSessionEvent) => void): () => void
+  }
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -656,6 +640,8 @@ interface SessionGrant {
   toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
+  /** Whether the agent process has made at least one authenticated HTTP request to `/mcp`. */
+  connected: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
   /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
@@ -693,6 +679,7 @@ interface FolderGrant {
   /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
   toolsRevision: number
   own: boolean
+  connected: boolean
   gateway: boolean
   tiered: boolean
   skills: boolean
@@ -802,7 +789,7 @@ function entry(
         ...APP_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
-        ...BOT_TOOL_NAMES,
+        ...BOT_AUTO_ALLOW_TOOLS,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
         ...INBOX_TOOL_NAMES,
@@ -882,8 +869,11 @@ export class ArtifactService {
   private externalConfigureChain: Promise<void> = Promise.resolve()
   /** 将当前 HTTP 请求的客户端断连 AbortSignal 关联至对应的 MCP 工具分派。 */
   private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
+  /** The project and folder of a plugin's running call, which each of its calls names anew. */
+  private readonly callContexts = new AsyncLocalStorage<Caller>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
+  private readonly cliAgents: CliAgentsService
   private readonly planTools: PlanTools
   private readonly reportTools: ReportTools
   private readonly suggestTools: SuggestTools | null
@@ -905,6 +895,31 @@ export class ArtifactService {
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
+    this.cliAgents = new CliAgentsService({
+      sessionTools: this.sessionTools,
+      sessions: {
+        info: (id) => deps.sessions.info(id),
+        list: (projectPath) => deps.sessions.list(projectPath),
+        ...(deps.sessions.listAll ? { listAll: () => deps.sessions.listAll!() } : {}),
+        lastReply: (id) => deps.sessions.lastReply(id),
+        history: (id, before, limit) => deps.sessions.history(id, before, limit),
+        mode: (id) => deps.sessions.mode(id),
+        choices: (id) => deps.sessions.choices(id),
+        held: (id) => deps.sessions.held(id),
+        agentLabel: (agentId) => deps.sessions.agentLabel(agentId),
+        ...(deps.cliAgents?.permissionCount
+          ? { permissionCount: (id) => deps.cliAgents!.permissionCount!(id) }
+          : {}),
+        ...(deps.cliAgents?.pendingCount
+          ? { pendingCount: (id) => deps.cliAgents!.pendingCount!(id) }
+          : {}),
+        ...(deps.sessions.dispatcher ? { dispatcher: deps.sessions.dispatcher } : {}),
+      },
+      platform: this.platform,
+      ...(deps.cliAgents?.subscribeSessionEvents
+        ? { subscribeSessionEvents: deps.cliAgents.subscribeSessionEvents }
+        : {}),
+    })
     this.planTools = new PlanTools(deps.plan)
     this.reportTools = new ReportTools(deps.report)
     this.suggestTools = deps.suggest ? new SuggestTools(deps.suggest) : null
@@ -925,10 +940,10 @@ export class ArtifactService {
             }),
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
       projectOf: (sessionId) =>
-        this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
+        this.contextOf(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
       folderOf: (sessionId) =>
-        this.externalContexts.get(sessionId)?.folder ||
-        this.externalContexts.get(sessionId)?.project ||
+        this.contextOf(sessionId)?.folder ||
+        this.contextOf(sessionId)?.project ||
         deps.sessionFolder?.(sessionId) ||
         deps.sessionProject?.(sessionId) ||
         null,
@@ -941,8 +956,8 @@ export class ArtifactService {
           ...devices,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           projectOf: (sessionId) =>
-            this.externalContexts.get(sessionId)?.folder ||
-            this.externalContexts.get(sessionId)?.project ||
+            this.contextOf(sessionId)?.folder ||
+            this.contextOf(sessionId)?.project ||
             deps.sessionFolder?.(sessionId) ||
             deps.sessionProject?.(sessionId) ||
             null,
@@ -954,8 +969,8 @@ export class ArtifactService {
           ...terminals,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           folderOf: (sessionId) =>
-            this.externalContexts.get(sessionId)?.folder ||
-            this.externalContexts.get(sessionId)?.project ||
+            this.contextOf(sessionId)?.folder ||
+            this.contextOf(sessionId)?.project ||
             deps.sessionFolder?.(sessionId) ||
             deps.sessionProject?.(sessionId) ||
             null,
@@ -966,6 +981,65 @@ export class ArtifactService {
   /** Takes back a session's allow for a device; its agent's next use of it asks again. */
   revokeDevice(sessionId: string, deviceId: string): void {
     this.deviceTools?.revoke(sessionId, deviceId)
+  }
+
+  /** The MCP SDK; a failed load is tried again with the next request rather than kept. */
+  private loadedSdk(): Promise<Sdk> {
+    this.sdk ??= loadSdk().catch((error: unknown) => {
+      this.sdk = null
+      throw error
+    })
+    return this.sdk
+  }
+
+  /** Where a caller without a session works: what its running call names, or its connection does. */
+  private contextOf(callerId: string): { project: string; folder?: string } | undefined {
+    const call = this.callContexts.getStore()
+    return call?.sessionId === callerId ? call : this.externalContexts.get(callerId)
+  }
+
+  /** Kettu's own tools as a plugin may see them: what this host has now and the user left on. */
+  toolsForPlugins(): Tool[] {
+    const { genui, decision, inbox } = this.deps
+    const tools = [
+      ...this.hostTools(),
+      ...(genui ? GENUI_TOOLS : []),
+      ...(decision ? DECISION_TOOLS : []),
+      ...(inbox ? INBOX_TOOLS : []),
+    ]
+    return tools.filter(
+      (tool) =>
+        !this.isToolDisabledForSession(tool.name, null) &&
+        (this.computerOn || !isComputerToolName(tool.name)),
+    )
+  }
+
+  /** Runs one of Kettu's tools for a plugin, whose rules `plugin-runtime/kettu-tools.ts` checks. */
+  async callForPlugin(
+    caller: Caller,
+    name: string,
+    input: unknown,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> {
+    const sdk = await this.loadedSdk()
+    if (!caller.external) {
+      return this.callTool(sdk, null, caller, name, input, this.guideFlags, signal)
+    }
+    this.externalContexts.set(caller.sessionId, { project: '', folder: '' })
+    return this.callContexts.run(caller, () =>
+      this.callTool(sdk, null, caller, name, input, this.guideFlags, signal),
+    )
+  }
+
+  /** Closes what a plugin opened through its calls, as when an external connection ends. */
+  releasePlugin(callerId: string): void {
+    this.externalContexts.set(callerId, { project: '', folder: '' })
+    this.cleanupExternalConnection(callerId)
+  }
+
+  /** Whether an external MCP client connection is currently open in this host process. */
+  hasExternalSession(connId: string): boolean {
+    return this.externalContexts.has(connId)
   }
 
   /** `host:browser-waiting`: the call waits on a new origin, so its own limit grows to that wait. */
@@ -1027,6 +1101,11 @@ export class ArtifactService {
     if (!server) return
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /** Updates local `kettu agents` CLI opt-in configuration (independent of external MCP). */
+  configureCliAgents(settings: CliAgentsSettings): void {
+    this.cliAgents.configure(settings)
   }
 
   /**
@@ -1148,8 +1227,8 @@ export class ArtifactService {
     return this.externalBridges.size + this.externalHttpSessions.size
   }
 
-  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI、审批卡片工具以及主机全局禁用的内置能力）。 */
-  externalTools(): Tool[] {
+  /** The tools this host has for a caller without a session, before anything is left out. */
+  private hostTools(): Tool[] {
     const flags = this.guideFlags
     const hasGuideTopics = guideTopics(flags).length > 0
     const devicesOn = this.devicesOn
@@ -1167,8 +1246,12 @@ export class ArtifactService {
       ...(this.deps.bots ? BOT_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
     ]
-    const base = this.terminalTools?.listed(raw) ?? raw
-    return base.filter(
+    return this.terminalTools?.listed(raw) ?? raw
+  }
+
+  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI、审批卡片工具以及主机全局禁用的内置能力）。 */
+  externalTools(): Tool[] {
+    return this.hostTools().filter(
       (tool) =>
         !EXTERNAL_EXCLUDED_TOOLS.has(tool.name) && !this.isToolDisabledForSession(tool.name, null),
     )
@@ -1447,6 +1530,30 @@ export class ArtifactService {
     }
   }
 
+  /**
+   * Whether none of `tools` is a built-in one the user can turn off: the tools always listed, the
+   * plugins' and the user's own MCP servers do not count.
+   */
+  private noBuiltins(tools: readonly Tool[]): boolean {
+    return tools.every(
+      (tool) => INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name) === true,
+    )
+  }
+
+  /** Whether the session's agent has the tool now. */
+  offersTool(sessionId: string, name: string): boolean {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    return this.allTools(grant, sessionId).some((tool) => tool.name === name)
+  }
+
+  /** Whether every built-in tool is off for the session, which is then told only `DIAGRAM_HINT`. */
+  builtinsOff(sessionId: string): boolean {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    return this.noBuiltins(this.allTools(grant, sessionId))
+  }
+
   /** The features that are on, which decide what agents are told and which skills they get. */
   get guideFlags(): GuideFlags {
     return this.guideFlagsFor(null)
@@ -1479,7 +1586,7 @@ export class ArtifactService {
     const grant = key === undefined ? undefined : this.grants.get(key)
     const tools = this.allTools(grant, resolvedSessionId)
     const hasGated = (grant?.gated.size ?? 0) > 0
-    const hasTools = tools.length > 0 || hasGated
+    const hasTools = !this.noBuiltins(tools)
     const hasGatewayTools =
       listing === 'core'
         ? gatewayHasHidden(tools, hasGated)
@@ -1498,6 +1605,7 @@ export class ArtifactService {
       hasGatewayTools,
       hasSkillsTool,
     })
+    if (!hasTools) return text
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
@@ -1610,7 +1718,9 @@ export class ArtifactService {
     isDerived: boolean
     isSubsession?: boolean
     hasWorktree?: boolean
+    answersChannel?: boolean
     routineAllowSubsessions?: boolean
+    routineOwnerTurn?: boolean
     isBotRoutine?: boolean
   } {
     if (!sessionId) return { origin: null, isDerived: false }
@@ -1624,9 +1734,14 @@ export class ArtifactService {
       ...(info.origin === 'bot_work'
         ? { hasWorktree: typeof info.worktreePath === 'string' && info.worktreePath !== '' }
         : {}),
+      ...((info.origin === 'bot_main' || info.origin === 'bot_work') &&
+      this.deps.bots?.answersChannel?.(sessionId)
+        ? { answersChannel: true }
+        : {}),
       ...(info.origin === 'routine'
         ? {
             routineAllowSubsessions: info.routineAllowSubsessions === true,
+            routineOwnerTurn: info.routineOwnerTurn === true,
             isBotRoutine: info.botId !== null && info.botId !== undefined,
           }
         : {}),
@@ -1922,6 +2037,7 @@ export class ArtifactService {
         project,
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -1986,6 +2102,7 @@ export class ArtifactService {
         workflowExposure: 'ordinary',
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -2021,6 +2138,17 @@ export class ArtifactService {
       void this.notifyGrantToolsChanged(key!)
     }
     return folderGrant
+  }
+
+  /**
+   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
+   * request from its agent process. Returns `null` when no active own-server grant exists.
+   */
+  hasSessionConnected(sessionId: string): boolean | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant || !grant.own) return null
+    return grant.connected
   }
 
   /** The session left memory: it closed, was released or was deleted. */
@@ -2276,11 +2404,7 @@ export class ArtifactService {
   ): Promise<void> {
     let cleanup: (() => void) | null = null
     try {
-      this.sdk ??= loadSdk().catch((error: unknown) => {
-        this.sdk = null
-        throw error
-      })
-      const sdk = await this.sdk
+      const sdk = await this.loadedSdk()
       if (socket.destroyed || !this.externalConfig.enabled) {
         socket.destroy()
         return
@@ -2383,11 +2507,7 @@ export class ArtifactService {
     if (req.method !== 'POST') {
       return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
     }
-    this.sdk ??= loadSdk().catch((error: unknown) => {
-      this.sdk = null
-      throw error
-    })
-    const sdk = await this.sdk
+    const sdk = await this.loadedSdk()
     let parsed: unknown = undefined
     if (isJsonContentType(req.headers['content-type'])) {
       try {
@@ -2638,6 +2758,63 @@ export class ArtifactService {
     return server
   }
 
+  /** Handles authenticated loopback `/cli/agents` RPC requests from the local `kettu agents` CLI. */
+  private async handleCliAgentsHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
+    if (!this.isTerminalKey(req.headers.authorization)) {
+      return refuse(res, 401, 'A valid local bridge key is required', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    if (!isJsonContentType(req.headers['content-type'])) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: 'Content-Type must be application/json.',
+        }),
+      )
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = await readJsonBody(req)
+    } catch (error) {
+      const status = error instanceof RangeError ? 413 : 400
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: error instanceof RangeError ? error.message : 'Invalid JSON request body.',
+        }),
+      )
+      return
+    }
+    const abort = new AbortController()
+    const onClose = (): void => {
+      if (!res.writableEnded && !abort.signal.aborted) {
+        abort.abort(new Error('CLI client disconnected'))
+      }
+    }
+    res.once('close', onClose)
+    try {
+      const answer = await this.cliAgents.handle(parsed, abort.signal)
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(answer.httpStatus, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(answer.body))
+      }
+    } finally {
+      res.off('close', onClose)
+    }
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // A browser sends Origin on every cross-origin request; no agent's MCP client does.
     if (req.headers.origin !== undefined) {
@@ -2648,6 +2825,10 @@ export class ArtifactService {
       return refuse(res, 403, 'Unknown host')
     }
     const path = (req.url ?? '').split('?')[0]!
+    if (path === CLI_AGENTS_PATH) {
+      await this.handleCliAgentsHttp(req, res)
+      return
+    }
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {
@@ -2672,6 +2853,7 @@ export class ArtifactService {
     }
     const { key: grantKey, grant } = entry
     if (!grant.own) return refuse(res, 403, `${PRODUCT_NAME}'s own server is off for this agent`)
+    grant.connected = true
     const sessionId = req.headers['mcp-session-id']
     if (typeof sessionId === 'string') {
       const held = this.mcpSessions.get(sessionId)
@@ -2704,12 +2886,7 @@ export class ArtifactService {
     if (req.method !== 'POST') {
       return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
     }
-    // A failed load is tried again with the next request rather than kept.
-    this.sdk ??= loadSdk().catch((error: unknown) => {
-      this.sdk = null
-      throw error
-    })
-    const sdk = await this.sdk
+    const sdk = await this.loadedSdk()
     let parsed: unknown = undefined
     if (isJsonContentType(req.headers['content-type'])) {
       try {
@@ -2832,14 +3009,19 @@ export class ArtifactService {
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
-    const instructions = serviceInstructions(flags, effectivePlan, {
-      skills: grant.skills,
-      tiered: hasTieredHeld,
-      sessionScopeNote,
-    })
+    const instructions = this.noBuiltins(this.allTools(grant))
+      ? undefined
+      : serviceInstructions(flags, effectivePlan, {
+          skills: grant.skills,
+          tiered: hasTieredHeld,
+          sessionScopeNote,
+        })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
-      { capabilities: { tools: { listChanged: true } }, instructions },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(instructions ? { instructions } : {}),
+      },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: await this.answeredTools(grant),
@@ -3262,9 +3444,7 @@ export class ArtifactService {
               type: 'text',
               text: isNoWorktreeDelivery
                 ? noWorktreeMessage
-                : `Tool "${name}" is not available in this session. Use the unified session tools ` +
-                  '(list_targets, start_session, send_message, get_session, read_session_history, ' +
-                  'stop_session, archive_session, unarchive_session) or handoff_to_bot instead.',
+                : botToolRefusal(name, (tool) => this.offersTool(caller.sessionId, tool)),
             },
           ],
           structuredContent: {

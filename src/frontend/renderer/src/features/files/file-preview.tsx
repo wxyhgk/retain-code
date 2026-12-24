@@ -1,7 +1,6 @@
+import { openComputerSettings } from '@renderer/stores/host-sections'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -32,12 +31,16 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { officeFormatOf } from '@shared/artifact-office-file'
 import {
   filePreviewHeaderNoteState,
   isLargeHtmlPreview,
   isMarkdownPath,
   isMarkdownRendered,
+  resolveOpenFileTarget,
+  type ResolvedOpenFileTarget,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { selectMarkdownFileTarget, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
@@ -48,8 +51,10 @@ import {
   type MarkdownHeading,
 } from '@shared/markdown-toc'
 import { compareVersions } from '@shared/market-publish'
+import { TEXT_ENCODING_NAMES } from '@shared/text-encoding'
 import {
   DOCX_TYPE,
+  isTooLargeToShow,
   MEDIA_DOCUMENT_NAME,
   mediaGrantVersion,
   OFFICE_PREVIEW_LIMIT,
@@ -84,6 +89,8 @@ import {
   useFloatingEditorsStore,
   type FileEditor,
 } from '@renderer/stores/file-editors'
+import { usePreviewChoice } from '@renderer/features/slots/preview-choice'
+import { FileSlot, PreviewChoiceMenu } from '@renderer/features/slots/preview-slot'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -91,7 +98,7 @@ import {
   downloadProjectFile,
   transferHostIdOf,
 } from '@renderer/stores/transfers'
-import { openSettings, openSettingsItem, panelSession } from '@renderer/stores/view'
+import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -125,7 +132,9 @@ import {
   openFile,
   readAgain,
   renewOpenFile,
+  resolveFileTargetPlatform,
   revealFolder,
+  saveEditsAsCopy,
   saveFile,
   showMarkdownRendered,
   showSvgSource,
@@ -134,10 +143,12 @@ import {
 } from '@renderer/stores/files'
 import {
   addFileReview,
+  resolveFileReviewTarget,
   useFileReviews,
   useFileReviewsStore,
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
 import { useEditorTitle } from './editors/editor-title'
@@ -148,25 +159,28 @@ import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
+import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { FileVersionsDialog } from './file-versions'
-import { copyPaths, isLocalProject } from './operations'
+import { copyPaths } from './operations'
+import { rootFileDisplayPath } from './multi-root'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
 import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 import type { DocumentFailure } from './document-failure'
+import { toLocalDesktopPath, useIsLocallyOpenablePath } from './wsl-local'
 
-const CodeEditor = lazy(() => import('./code-editor'))
-const PdfStage = lazy(() => import('./pdf-viewer'))
-const WordStage = lazy(() => import('./word-viewer'))
-const SheetStage = lazy(() => import('./sheet-viewer'))
-const PptxStage = lazy(() => import('./pptx-viewer'))
-const MarkdownReader = lazy(() => import('./markdown-reader'))
-const SelectionActions = lazy(() => import('./selection-actions'))
-const FileEditorFrame = lazy(() => import('./editors/file-editor-frame'))
+const CodeEditor = lazyPart(() => import('./code-editor'))
+const PdfStage = lazyPart(() => import('./pdf-viewer'))
+const WordStage = lazyPart(() => import('./word-viewer'))
+const SheetStage = lazyPart(() => import('./sheet-viewer'))
+const PptxStage = lazyPart(() => import('./pptx-viewer'))
+const MarkdownReader = lazyPart(() => import('./markdown-reader'))
+const SelectionActions = lazyPart(() => import('./selection-actions'))
+const FileEditorFrame = lazyPart(() => import('./editors/file-editor-frame'))
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -207,27 +221,39 @@ export function FilePreview({
       next ? { path, picture: next } : current?.path === path ? null : current,
     )
   }, [])
-  const fileRoot = file.root ?? projectPath
-  const relPath = file.relativePath ?? file.path
-  const displayPath = displayPathOf(file)
+  const fileTarget = useMemo(
+    () =>
+      resolveOpenFileTarget(projectPath, {
+        path: file.path,
+        root: file.root,
+        relativePath: file.relativePath,
+        agent: Boolean(file.agent),
+      }),
+    [projectPath, file.path, file.root, file.relativePath, file.agent],
+  )
+  const { root: fileRoot, path: relPath } = fileTarget
+  const externalRoot = !file.agent && !sameRepoPath(fileRoot, projectPath) ? fileRoot : undefined
+  const displayPath = displayPathOf(projectPath, file)
   const { editors, editor, pending } = useEditorOf(projectPath, file)
   const pickEditor = (key: string) => {
     if (key !== NO_EDITOR) forgetLine(projectPath, file.path)
     chooseFileEditor(relPath, key)
   }
   const markdown = !editor && isMarkdownPath(relPath) && file.content?.kind === 'text'
-  const office = officeFormatOf(relPath)
-  const local = isLocalProject(fileRoot)
-  const remoteDownloadable = canDownloadFromProject(fileRoot)
-  const triggerDownload = (): void => {
-    if (!remoteDownloadable) return
-    if (file.agent) {
-      const hostId = transferHostIdOf(fileRoot)
-      if (hostId) void downloadHostFile(hostId, relPath)
-      return
-    }
-    void downloadProjectFile(fileRoot, relPath)
+  const encoding =
+    file.content?.kind === 'text' || file.content?.kind === 'binary'
+      ? file.content.encoding
+      : undefined
+  const encodingTarget = {
+    projectPath: fileRoot,
+    path: relPath,
+    ...(file.sessionId && { sessionId: file.sessionId }),
   }
+  const office = officeFormatOf(relPath)
+  const preview = usePreviewChoice(fileRoot, relPath, file)
+  const local = useIsLocallyOpenablePath(fileRoot)
+  const remoteDownloadable = canDownloadFromProject(fileRoot)
+  const triggerDownload = (): void => downloadOpenFileTarget(fileTarget)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
@@ -242,16 +268,25 @@ export function FilePreview({
     () =>
       allReviews
         .map((item, index) => ({ item, number: index + 1 }))
-        .filter(({ item }) => item.path === file.path),
-    [allReviews, file.path],
+        .filter(({ item }) => {
+          if (file.agent) return false
+          const target = resolveFileReviewTarget(item)
+          return (
+            sameRepoPath(target.root ?? target.projectPath, fileRoot) && target.path === relPath
+          )
+        }),
+    [allReviews, file.agent, fileRoot, relPath],
   )
   const [draftPop, setDraftPop] = useState<{
+    tabId: string
+    root?: string
     path: string
+    displayPath: string
     range: [number, number]
     text: string
     at: AnchorBox
   } | null>(null)
-  const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+  const activeDraftPop = draftPop?.tabId === file.path ? draftPop : null
   const isCodeSelectionTrackable =
     floatingChat.active &&
     !!floatingChat.sessionId &&
@@ -446,9 +481,17 @@ export function FilePreview({
       if (!doc) return
       const passage = linesPassage(doc, range[0], range[1])
       if (!passage?.lines) return
-      setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+      setDraftPop({
+        tabId: file.path,
+        ...(externalRoot && { root: externalRoot }),
+        path: relPath,
+        displayPath,
+        range: passage.lines,
+        text: passage.text,
+        at,
+      })
     },
-    [projectPath, file.path],
+    [projectPath, file.path, externalRoot, relPath, displayPath],
   )
   const openSelectionReview = (): void => {
     const passage = passageIn(root.current, projectPath, file, source)
@@ -469,7 +512,15 @@ export function FilePreview({
             bottom: bodyRect.top + 48,
           }
         : { left: 200, right: 420, top: 160, bottom: 184 }
-    setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+    setDraftPop({
+      tabId: file.path,
+      ...(externalRoot && { root: externalRoot }),
+      path: relPath,
+      displayPath,
+      range: passage.lines,
+      text: passage.text,
+      at,
+    })
   }
   // With a passage selected, only that passage goes, not the whole file.
   const canReference =
@@ -546,6 +597,7 @@ export function FilePreview({
                 </PanelButton>
               </>
             )}
+            {!editor && <PreviewChoiceMenu choice={preview} />}
             {picture?.pages && (
               <span className="px-1.5 text-xs text-tertiary tabular">
                 {t('preview.pageOf', picture.pages)}
@@ -677,6 +729,15 @@ export function FilePreview({
                     {t('preview.showIn', { name: fileManagerName() })}
                   </DropdownMenuItem>
                 )}
+                {encoding && (
+                  <EncodingSubmenu
+                    target={encodingTarget}
+                    shown={encoding}
+                    // The edits are of the text as it was read.
+                    disabled={file.dirty || file.saving}
+                    onChosen={() => readAgain(projectPath, file.path)}
+                  />
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -704,41 +765,53 @@ export function FilePreview({
           onClose={() => setVersionsOpen(false)}
         />
       )}
-      {office && !editor && !file.agent && !file.root && !file.missing && (
+      {encoding?.passedOver && (
+        <EncodingPassedOver
+          target={encodingTarget}
+          encoding={encoding.passedOver}
+          disabled={file.dirty || file.saving}
+          onChosen={() => readAgain(projectPath, file.path)}
+        />
+      )}
+      {office && !editor && !preview.shown && !file.agent && !file.root && !file.missing && (
         <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
       )}
       {showLargeHtmlBanner && file.content?.kind === 'text' && (
         <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
       )}
       <div ref={bodyRef} className="kp-doc__body">
-        <Body
-          projectPath={projectPath}
-          panel={panel}
-          file={file}
-          editor={editor}
-          pending={pending}
-          onLeaveEditor={() => pickEditor(NO_EDITOR)}
-          onPicture={onPicture}
-          reviews={fileReviews}
-          hoveredReviewId={hoveredReviewId}
-          draftRange={activeDraftPop?.range ?? null}
-          onGutterSelect={file.agent ? undefined : openGutterPop}
-          onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
-          previewInitialAnchor={previewInitialAnchor}
-          editInitialAnchor={editInitialAnchor}
-          onConsumeModeAnchor={consumeModeAnchor}
-          registerModeAnchorCapture={registerModeAnchorCapture}
-          markdownToc={
-            hasMarkdownToc
-              ? {
-                  headings: tocHeadings,
-                  open: tocOpen,
-                  panelId: tocPanelId,
-                  onOpenChange: setTocOpen,
-                }
-              : undefined
-          }
-        />
+        {preview.shown && !editor ? (
+          <FileSlot entry={preview.shown} root={fileRoot} path={relPath} file={file} />
+        ) : (
+          <Body
+            projectPath={projectPath}
+            panel={panel}
+            file={file}
+            editor={editor}
+            pending={pending}
+            onLeaveEditor={() => pickEditor(NO_EDITOR)}
+            onPicture={onPicture}
+            reviews={fileReviews}
+            hoveredReviewId={hoveredReviewId}
+            draftRange={activeDraftPop?.range ?? null}
+            onGutterSelect={file.agent ? undefined : openGutterPop}
+            onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
+            previewInitialAnchor={previewInitialAnchor}
+            editInitialAnchor={editInitialAnchor}
+            onConsumeModeAnchor={consumeModeAnchor}
+            registerModeAnchorCapture={registerModeAnchorCapture}
+            markdownToc={
+              hasMarkdownToc
+                ? {
+                    headings: tocHeadings,
+                    open: tocOpen,
+                    panelId: tocPanelId,
+                    onOpenChange: setTocOpen,
+                  }
+                : undefined
+            }
+          />
+        )}
         {activeCodeToolbar && (
           <PreviewSelectionToolbar
             rect={activeCodeToolbar.rect}
@@ -749,9 +822,11 @@ export function FilePreview({
         )}
         {activeDraftPop && (
           <FileCommentPop
-            key={`${activeDraftPop.path}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
+            key={`${activeDraftPop.tabId}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
             panel={panel}
-            path={activeDraftPop.path}
+            projectPath={projectPath}
+            draftPath={activeDraftPop.tabId}
+            path={activeDraftPop.displayPath}
             range={activeDraftPop.range}
             text={activeDraftPop.text}
             at={activeDraftPop.at}
@@ -759,6 +834,7 @@ export function FilePreview({
             onSubmit={(comment) => {
               addFileReview(panel, {
                 projectPath,
+                ...(activeDraftPop.root && { root: activeDraftPop.root }),
                 path: activeDraftPop.path,
                 startLine: activeDraftPop.range[0],
                 endLine: activeDraftPop.range[1],
@@ -780,11 +856,10 @@ export function FilePreview({
  * of a file Kettu shows no text of is read to tell.
  */
 /** The file as the bar and a quote name it: under its folder's name when outside the project. */
-function displayPathOf(file: OpenFile): string {
-  const relPath = file.relativePath ?? file.path
-  return file.root
-    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
-    : relPath
+function displayPathOf(projectPath: string, file: OpenFile): string {
+  if (file.agent) return file.relativePath ?? file.path
+  const target = resolveOpenFileTarget(projectPath, file)
+  return rootFileDisplayPath(target.root, target.path, projectPath)
 }
 
 /**
@@ -925,50 +1000,90 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     )
   }
   if (file.changedOnDisk) {
-    return (
-      <Bar tone="notice">
-        <span className="min-w-0 flex-1">
-          {file.clashes
+    const canKeepMine = file.diskVersion !== null
+    const isDirectory = file.diskKind === 'directory'
+    const notice = canKeepMine
+      ? file.diskKind === 'binary'
+        ? t('preview.changedOnDiskBinary')
+        : file.diskKind === 'too-large'
+          ? t('preview.changedOnDiskTooLarge')
+          : file.clashes
             ? t('preview.clashesOnDisk', { count: file.clashes })
-            : t('preview.changedOnDisk')}
-        </span>
-        {file.clashes !== null && (
+            : t('preview.changedOnDisk')
+      : isDirectory
+        ? t('preview.changedOnDiskDirectory')
+        : file.diskKind === 'binary'
+          ? t('preview.changedOnDiskBinaryUnverifiable')
+          : file.diskKind === 'too-large'
+            ? t('preview.changedOnDiskTooLargeUnverifiable')
+            : t('preview.changedOnDiskUnverifiable')
+    const extraSaveError = file.saveError && file.saveError !== notice ? file.saveError : null
+    return (
+      <>
+        <Bar tone="notice">
+          <span className="min-w-0 flex-1">{notice}</span>
+          {file.clashes !== null && (
+            <button
+              type="button"
+              className="kp-btn kp-btn--sm"
+              title={t('preview.mergeHint')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                backToEditor(event.currentTarget)
+                mergeEdits(projectPath, file.path)
+              }}
+            >
+              {t('preview.merge')}
+            </button>
+          )}
           <button
             type="button"
             className="kp-btn kp-btn--sm"
-            title={t('preview.mergeHint')}
+            data-skip-autosave=""
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               backToEditor(event.currentTarget)
-              mergeEdits(projectPath, file.path)
+              discardEdits(projectPath, file.path)
             }}
           >
-            {t('preview.merge')}
+            {isDirectory ? t('preview.discardEdits') : t('preview.reload')}
           </button>
+          {canKeepMine ? (
+            <button
+              type="button"
+              className="kp-btn kp-btn--sm"
+              onClick={(event) => {
+                backToEditor(event.currentTarget)
+                keepEdits(projectPath, file.path)
+              }}
+            >
+              {t('preview.keepMine')}
+            </button>
+          ) : (
+            !file.agent && (
+              <button
+                type="button"
+                className="kp-btn kp-btn--sm"
+                data-skip-autosave=""
+                disabled={file.saving}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  void saveEditsAsCopy(projectPath, file.path)
+                }}
+              >
+                {t('preview.saveCopy')}
+              </button>
+            )
+          )}
+        </Bar>
+        {extraSaveError && (
+          <Bar tone="error">
+            <span className="min-w-0 flex-1">
+              {t('preview.saveFailed', { message: extraSaveError })}
+            </span>
+          </Bar>
         )}
-        <button
-          type="button"
-          className="kp-btn kp-btn--sm"
-          data-skip-autosave=""
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            backToEditor(event.currentTarget)
-            discardEdits(projectPath, file.path)
-          }}
-        >
-          {t('preview.reload')}
-        </button>
-        <button
-          type="button"
-          className="kp-btn kp-btn--sm"
-          onClick={(event) => {
-            backToEditor(event.currentTarget)
-            keepEdits(projectPath, file.path)
-          }}
-        >
-          {t('preview.keepMine')}
-        </button>
-      </Bar>
+      </>
     )
   }
   if (file.saveError) {
@@ -989,9 +1104,14 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     )
   }
   if (file.content?.kind === 'text' && !file.content.editable) {
+    const used = file.content.encoding?.used
     return (
       <Bar tone="muted">
-        <span className="min-w-0 flex-1">{t('preview.readOnly')}</span>
+        <span className="min-w-0 flex-1">
+          {used && used !== 'utf-8'
+            ? t('preview.readOnlyEncoding', { encoding: TEXT_ENCODING_NAMES[used] })
+            : t('preview.readOnly')}
+        </span>
       </Bar>
     )
   }
@@ -1025,8 +1145,21 @@ function NextStep({
 
 /** Shows the file in the editor or the file manager; a failure says why in a toast. */
 function openOutside(open: (path: string) => Promise<void>, projectPath: string, path: string) {
-  const target = resolveFilePath(projectPath, path).absolutePath ?? path
+  const resolved = resolveFilePath(projectPath, path).absolutePath ?? path
+  const target = toLocalDesktopPath(resolved, projectPath)
+  if (!target) return
   open(target).catch((failure: unknown) => toast(errorMessage(failure)))
+}
+
+/** Downloads a resolved open-file target using its workspace root and relative (or agent) path. */
+function downloadOpenFileTarget(target: ResolvedOpenFileTarget): void {
+  if (!canDownloadFromProject(target.root)) return
+  if (target.isAgent) {
+    const hostId = transferHostIdOf(target.root)
+    if (hostId) void downloadHostFile(hostId, target.path)
+    return
+  }
+  void downloadProjectFile(target.root, target.path)
 }
 
 /** The bar goes once answered, and its button with it, so the text takes the focus back. */
@@ -1113,18 +1246,11 @@ function Body({
     floatingOfFile(s.floating, projectPath, file.path),
   )
   const { content, error } = file
-  const fileRoot = file.root ?? projectPath
-  const relPath = file.relativePath ?? file.path
-  const local = isLocalProject(fileRoot)
+  const fileTarget = resolveOpenFileTarget(projectPath, file)
+  const { root: fileRoot, path: relPath } = fileTarget
+  const local = useIsLocallyOpenablePath(fileRoot)
   const downloadable = canDownloadFromProject(fileRoot)
-  const onDownload = () => {
-    if (file.agent) {
-      const hostId = transferHostIdOf(fileRoot)
-      if (hostId) void downloadHostFile(hostId, relPath)
-    } else {
-      void downloadProjectFile(fileRoot, relPath)
-    }
-  }
+  const onDownload = () => downloadOpenFileTarget(fileTarget)
   if (error && !content) {
     return (
       <Notice title={t('preview.openFailed')} description={error}>
@@ -1147,7 +1273,7 @@ function Body({
   }
   if (editor) {
     return (
-      <Suspense fallback={<Lines />}>
+      <PartBoundary fallback={<Lines />}>
         <FileEditorFrame
           key={`${projectPath}\0${file.path}\0${editor.key}\0${editor.revision}`}
           projectPath={projectPath}
@@ -1157,11 +1283,11 @@ function Body({
           title={titleOf(editor)}
           onLeave={onLeaveEditor}
         />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (content.kind === 'binary') {
-    return <BinaryFile projectPath={fileRoot} file={file} size={content.size} />
+    return <BinaryFile projectPath={projectPath} file={file} size={content.size} />
   }
   if (content.kind === 'too-large') {
     return (
@@ -1196,7 +1322,6 @@ function Body({
         projectPath={projectPath}
         panel={panel}
         file={file}
-        path={file.path}
         grant={content.grant}
         onPicture={onPicture}
       />
@@ -1208,7 +1333,7 @@ function Body({
         // A file changed on disk starts over; a fresh grant for the same file does not.
         key={`${content.path}\0${mediaGrantVersion(content.grant)}`}
         projectPath={projectPath}
-        path={file.path}
+        file={file}
         grant={content.grant}
         onPicture={onPicture}
       />
@@ -1230,7 +1355,7 @@ function Body({
     )
   }
   return (
-    <Suspense fallback={<Lines />}>
+    <PartBoundary fallback={<Lines />}>
       <CodeEditor
         projectPath={projectPath}
         panel={panel}
@@ -1245,7 +1370,7 @@ function Body({
         onConsumeInitialAnchor={onConsumeModeAnchor}
         registerAnchorCapture={registerModeAnchorCapture}
       />
-    </Suspense>
+    </PartBoundary>
   )
 }
 
@@ -1277,27 +1402,23 @@ function BinaryFile({
   size: number
 }) {
   const { t } = useTranslation('files')
-  const relPath = file.relativePath ?? file.path
-  const host = useProjectHost(projectPath)
+  const fileTarget = resolveOpenFileTarget(projectPath, file)
+  const { root: fileRoot, path: relPath } = fileTarget
+  const local = useIsLocallyOpenablePath(fileRoot)
+  const host = useProjectHost(fileRoot)
   const old =
     host?.version != null &&
     !file.agent &&
     MEDIA_DOCUMENT_NAME.test(relPath) &&
     compareVersions(host.version, DOCUMENT_PREVIEWS_SINCE) < 0
   if (host && old) {
-    const hostId = hostOfPath(projectPath)
+    const hostId = hostOfPath(fileRoot)
     return (
       <Notice
         title={t('preview.oldHostTitle', { name: host.name })}
         description={t('preview.oldHostDescription', { version: host.version })}
       >
-        <button
-          type="button"
-          className="kp-btn"
-          onClick={() =>
-            hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
-          }
-        >
+        <button type="button" className="kp-btn" onClick={() => openComputerSettings(hostId)}>
           {t('preview.oldHostOpen', { name: host.name })}
         </button>
       </Notice>
@@ -1308,28 +1429,17 @@ function BinaryFile({
       title={t('preview.binaryTitle')}
       description={t('preview.binaryDescription', { size: bytes(size) })}
     >
-      {isLocalProject(projectPath) && (
+      {local && (
         <button
           type="button"
           className="kp-btn"
-          onClick={() => openOutside(window.kettu.shell.showItem, projectPath, relPath)}
+          onClick={() => openOutside(window.kettu.shell.showItem, fileRoot, relPath)}
         >
           {t('preview.showIn', { name: fileManagerName() })}
         </button>
       )}
-      {canDownloadFromProject(projectPath) && (
-        <button
-          type="button"
-          className="kp-btn"
-          onClick={() => {
-            if (file.agent) {
-              const hostId = transferHostIdOf(projectPath)
-              if (hostId) void downloadHostFile(hostId, relPath)
-            } else {
-              void downloadProjectFile(projectPath, relPath)
-            }
-          }}
-        >
+      {canDownloadFromProject(fileRoot) && (
+        <button type="button" className="kp-btn" onClick={() => downloadOpenFileTarget(fileTarget)}>
           {t('transfer.download')}
         </button>
       )}
@@ -1369,8 +1479,7 @@ function FileReader({
     onOpenChange: (open: boolean) => void
   }
 }) {
-  const fileRoot = file.root ?? projectPath
-  const relPath = file.relativePath ?? file.path
+  const { root: fileRoot, path: relPath } = resolveOpenFileTarget(projectPath, file)
   // The agent's own folder is read without media, so its images stay text.
   const preview = useMemo(
     () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
@@ -1398,7 +1507,13 @@ function FileReader({
         knownFolders: projectFiles?.knownFolders,
         ignored: projectFiles?.ignored,
         ignoredFolders: projectFiles?.ignoredFolders,
+        normalizedKnown: projectFiles?.normalizedKnown,
+        normalizedIgnored: projectFiles?.normalizedIgnored,
+        normalizedFolders: projectFiles?.normalizedFolders,
+        folderReads: state.folderReads[fileRoot],
         openPaths,
+        platform: resolveFileTargetPlatform(fileRoot),
+        projectPath: fileRoot,
       })
       if (target.kind === 'folder') {
         revealFolder(projectPath, target.path, { fromPanel: true, root: file.root })
@@ -1413,7 +1528,7 @@ function FileReader({
     [file.root, fileRoot, projectPath],
   )
   return (
-    <Suspense fallback={<Lines />}>
+    <PartBoundary fallback={<Lines />}>
       <MarkdownReader
         viewKey={`${projectPath}\0${panel}\0${file.path}`}
         text={text}
@@ -1430,7 +1545,7 @@ function FileReader({
         onTocOpenChange={markdownToc?.onOpenChange}
         {...send.actions}
       />
-    </Suspense>
+    </PartBoundary>
   )
 }
 
@@ -1441,7 +1556,7 @@ function FileReader({
  */
 function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const { t } = useTranslation(['files', 'composer'])
-  const path = displayPathOf(file)
+  const path = displayPathOf(projectPath, file)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
@@ -1523,18 +1638,19 @@ function FileDocument({
   projectPath,
   panel,
   file,
-  path,
   grant,
   onPicture,
 }: {
   projectPath: string
   panel: string
   file: OpenFile
-  path: string
   grant: MediaGrant
   onPicture: (path: string, picture: Picture | null) => void
 }) {
   const { t } = useTranslation('files')
+  const fileTarget = resolveOpenFileTarget(projectPath, file)
+  const { root: fileRoot, path: relPath } = fileTarget
+  const tabPath = file.path
   const send = usePassageSend(projectPath, panel, file)
   const [renewed, setRenewed] = useState(false)
   const [failure, setFailure] = useState<'encrypted' | 'damaged' | null>(null)
@@ -1543,7 +1659,7 @@ function FileDocument({
   const failed = (reason: DocumentFailure) => {
     if (reason === 'unreadable' && !renewed) {
       setRenewed(true)
-      renewOpenFile(projectPath, path)
+      renewOpenFile(projectPath, tabPath)
     } else setFailure(reason === 'encrypted' ? 'encrypted' : 'damaged')
   }
   const kind = documentKind(grant.mimeType)
@@ -1555,7 +1671,7 @@ function FileDocument({
       />
     )
   }
-  const tooLarge = grant.tooLarge || (kind !== 'pdf' && grant.size > OFFICE_PREVIEW_LIMIT)
+  const tooLarge = isTooLargeToShow(grant)
   if (tooLarge || failure) {
     const [title, text] = tooLarge
       ? tooLargeText(t, kind, grant.size)
@@ -1568,37 +1684,37 @@ function FileDocument({
         text={text}
       >
         <span className="mt-3 flex flex-wrap justify-center gap-1.5">
-          {canDownloadFromProject(projectPath) && (
+          {canDownloadFromProject(fileRoot) && (
             <button
               type="button"
               className="kp-btn"
-              onClick={() => void downloadProjectFile(projectPath, path)}
+              onClick={() => downloadOpenFileTarget(fileTarget)}
             >
               {t('transfer.download')}
             </button>
           )}
-          <PlayElsewhere url={grant.url} projectPath={projectPath} onError={setError} />
+          <PlayElsewhere url={grant.url} projectPath={fileRoot} onError={setError} />
         </span>
         {error && <span className="text-xs text-danger">{error}</span>}
       </PaneEmpty>
     )
   }
   const stage = {
-    viewKey: `${projectPath}\0${panel}\0${path}`,
+    viewKey: `${projectPath}\0${panel}\0${tabPath}`,
     url: grant.url,
-    name: nameOf(path),
+    name: nameOf(relPath),
     onFailed: failed,
   }
   return (
-    <Suspense fallback={<Lines />}>
+    <PartBoundary fallback={<Lines />}>
       {kind === 'pdf' && (
         <SelectionActions {...send.actions}>
-          <PdfStage {...stage} path={path} onPicture={onPicture} />
+          <PdfStage {...stage} path={tabPath} onPicture={onPicture} />
         </SelectionActions>
       )}
       {kind === 'word' && (
         <SelectionActions {...send.actions}>
-          <WordStage {...stage} path={path} onPicture={onPicture} />
+          <WordStage {...stage} path={tabPath} onPicture={onPicture} />
         </SelectionActions>
       )}
       {kind === 'sheet' && <SheetStage {...stage} />}
@@ -1607,7 +1723,7 @@ function FileDocument({
           <PptxStage {...stage} />
         </SelectionActions>
       )}
-    </Suspense>
+    </PartBoundary>
   )
 }
 
@@ -1663,16 +1779,19 @@ function failureText(
  */
 function FileMedia({
   projectPath,
-  path,
+  file,
   grant,
   onPicture,
 }: {
   projectPath: string
-  path: string
+  file: OpenFile
   grant: MediaGrant
   onPicture: (path: string, picture: Picture | null) => void
 }) {
   const { t } = useTranslation('files')
+  const fileTarget = resolveOpenFileTarget(projectPath, file)
+  const { root: fileRoot, path: relPath } = fileTarget
+  const tabPath = file.path
   const [size, setSize] = useState<Size | null>(
     grant.width && grant.height ? { width: grant.width, height: grant.height } : null,
   )
@@ -1682,13 +1801,13 @@ function FileMedia({
   const [failure, setFailure] = useState<{ message: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(playOneAtATime, [])
-  const name = nameOf(path)
+  const name = nameOf(relPath)
 
   const failed = (message: string | null) => {
     if (renewed) setFailure({ message })
     else {
       setRenewed(true)
-      renewOpenFile(projectPath, path)
+      renewOpenFile(projectPath, tabPath)
     }
   }
   if (failure || grant.tooLarge) {
@@ -1708,16 +1827,16 @@ function FileMedia({
         text={failure?.message ?? bytes(grant.size)}
       >
         <span className="mt-3 flex flex-wrap justify-center gap-1.5">
-          {canDownloadFromProject(projectPath) && (
+          {canDownloadFromProject(fileRoot) && (
             <button
               type="button"
               className="kp-btn"
-              onClick={() => void downloadProjectFile(projectPath, path)}
+              onClick={() => downloadOpenFileTarget(fileTarget)}
             >
               {t('transfer.download')}
             </button>
           )}
-          <PlayElsewhere url={grant.url} projectPath={projectPath} onError={setError} />
+          <PlayElsewhere url={grant.url} projectPath={fileRoot} onError={setError} />
         </span>
         {error && <span className="text-xs text-danger">{error}</span>}
       </PaneEmpty>
@@ -1745,7 +1864,7 @@ function FileMedia({
           aria-label={name}
           onLoadedMetadata={(event) => setSeconds(event.currentTarget.duration)}
           onError={(event) => failed(playerFailure(event.currentTarget))}
-          className="w-full max-w-[420px]"
+          className="w-full max-w-[calc(420px*var(--ui-scale))]"
         />
         {meta}
       </div>
@@ -1776,7 +1895,7 @@ function FileMedia({
         </div>
       ) : (
         <PictureStage
-          path={path}
+          path={tabPath}
           url={grant.url}
           name={name}
           onSize={setSize}

@@ -14,16 +14,14 @@ import type {
   ThemeCallResult,
 } from '@shared/host-control'
 import { addLogSecret, writeLog } from '@shared/log/process-log'
-import type { MemoryBackendId } from '@shared/memory'
-import { pluginText } from '@shared/plugins'
 import { PRODUCT_NAME } from '@shared/product'
 import { piPermissionModesEnabled, type HostSettings, type SettingsPatch } from '@shared/settings'
-import { toolId, type CatalogPlugin, type SettingId } from '@shared/settings-catalog'
-import type { AgentId } from '@shared/thread'
+import { toolId, type SettingId } from '@shared/settings-catalog'
+import { type AgentId, MULTI_AGENT_HARNESSES } from '@shared/thread'
 import { randomUUID as mcpId } from 'node:crypto'
 import os from 'node:os'
 import { configFolders } from '../catalog'
-import { HostError } from '../errors'
+import { HostError, invalidParams, notFound } from '../errors'
 import { threadSecrets } from '../sessions/secret-scrub'
 import { setLocale, tSettings, tSettingsEnglish } from '../i18n'
 import {
@@ -33,19 +31,34 @@ import {
   type LocalFacts,
   type SettingsTarget,
 } from '../settings/tools'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 import { isMemoryToolName } from '../memory/tools'
+import { fromDevice } from './helpers'
+import { memoryRowPatch } from '../settings/memory-rows'
+import { shouldExcludeArchivedBotWorkFromSearch } from '@shared/bots'
+import { resolveCliAgentsSettings } from '@shared/cli-agents'
+import type { MarketSkill } from '@shared/marketplace'
+import type {
+  RegisterImportConfigDirParams,
+  RegisterImportConfigDirResult,
+} from '@shared/session-import'
+import { realpath, stat } from 'node:fs/promises'
+import {
+  canonicalizeConfigDir,
+  primaryConfigDirFor,
+  suggestAgentNameForConfigDir,
+} from '../session-import/config-dirs'
+import { pluginCatalog } from './plugin-catalog'
 
 /** How long a web page has to say what its browser keeps of the settings. */
 const PAGE_SETTINGS_MS = 4_000
 
 export class HostSettingsAccess {
   /** Settings calls awaiting main's or the daemon's answer. */
-  private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
-  private nextSettingsCall = 1
+  readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
+  nextSettingsCall = 1
   /** Calls to web pages about what their browser keeps, each answered only by the page asked. */
   private readonly pageCalls = new Map<
     string,
@@ -76,6 +89,7 @@ export class HostSettingsAccess {
       | 'plugins'
       | 'providers'
       | 'service'
+      | 'sessions'
       | 'stores'
       | 'workflows'
     >,
@@ -93,34 +107,19 @@ export class HostSettingsAccess {
       platform,
       read: () => this.settingsCall({ kind: 'read' }),
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
+      pluginCeiling: (id, agentId) => this.core.sessions.steering.ceiling(id, agentId, null),
       page: (sessionId, patch) => this.pageSettings(sessionId, patch),
       setPluginSetting: async (pluginId, key, value) => {
-        await this.parts.plugins.plugins.setSetting(pluginId, key, value)
+        await this.parts.plugins.plugins.setSettingScalar(pluginId, key, value)
       },
       setMemorySetting: async (id, value) => {
-        const current = this.parts.memory.memory.providersConfig()
-        const overrides = { ...(current.layerOverrides ?? {}) }
-        if (id === 'memory.defaultBackend') {
-          if (typeof value !== 'string') throw new Error('defaultBackend must be a string')
-          await this.parts.memory.memory.setProviders({
-            defaultBackend: value as MemoryBackendId,
-            layerOverrides: overrides,
-          })
-        } else if (id === 'memory.layerOverrides.global') {
-          overrides.global = value === null ? null : (String(value) as MemoryBackendId)
-          await this.parts.memory.memory.setProviders({ ...current, layerOverrides: overrides })
-        } else if (id === 'memory.layerOverrides.project') {
-          overrides.project = value === null ? null : (String(value) as MemoryBackendId)
-          await this.parts.memory.memory.setProviders({ ...current, layerOverrides: overrides })
-        } else if (id === 'memory.layerOverrides.bot') {
-          overrides.bot = value === null ? null : (String(value) as MemoryBackendId)
-          await this.parts.memory.memory.setProviders({ ...current, layerOverrides: overrides })
-        }
+        const patch = memoryRowPatch(id, value)
+        if (patch) await this.parts.memory.memory.setProviders({ patch })
         this.core.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
       secretAccess: (sessionId) => this.core.sessions.secretAccess(sessionId),
       setSecret: (id, item, value) => this.setSecret(id, item, value),
@@ -196,14 +195,29 @@ export class HostSettingsAccess {
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.core.settings
     const previousHostName = this.localHostName()
+    if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // What a server gave can no longer be read once it leaves the library.
+      for (const sessionId of this.parts.mcpRouter.sessionMcp.keys())
+        this.parts.mcpRouter.toolNamesOf(sessionId)
+      this.parts.plugins.pluginWorkspace.note('mcpServers')
+    }
+    if (previous.defaultAgent !== next.defaultAgent)
+      this.parts.plugins.pluginWorkspace.note('agents')
     this.core.settings = next
     if (this.localHostName() !== previousHostName) {
       this.parts.bots.bots.hostNameChanged()
     }
+    if ((previous.marketplaceCatalog !== false) !== (next.marketplaceCatalog !== false)) {
+      this.parts.market.marketCommunity.clearCache()
+      void this.parts.plugins.pluginRecalls.refresh()
+    }
+    // A skill or server of a recalled plugin that was turned on by itself goes off again.
+    if (this.parts.plugins.plugins.anyRecalled()) this.parts.plugins.applyRecalls()
     if (setLocale(next.locale)) {
       this.core.broadcast({ type: 'environment.changed', info: this.core.env.info() })
       this.core.sessions.localeChanged()
-      this.parts.plugins.pluginEvent('app.locale', { locale: next.locale })
+      this.parts.plugins.pluginInterface.localeChanged()
+      this.parts.plugins.pluginEvents.toAll('app.locale', { locale: next.locale })
       this.parts.plugins.pushPluginState()
     }
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
@@ -218,27 +232,53 @@ export class HostSettingsAccess {
       if (proxyChanged) void this.parts.bots.bots.reconnectChannels()
       void this.parts.providers.protocolBridge.refreshProxy()
     }
-    if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
+    const agentProxiesChanged =
+      JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})
+    const disabledAgentsChanged =
+      JSON.stringify(previous.disabledAgents) !== JSON.stringify(next.disabledAgents)
+    if (agentProxiesChanged) {
       this.core.env.setAgentProxies(next.agentProxies ?? {})
       void this.parts.providers.protocolBridge.refreshProxy()
+    }
+    if (proxyChanged || agentProxiesChanged || disabledAgentsChanged) {
+      void this.core.proxyHealth.onSettingsChanged().catch(() => {})
     }
     if ((previous.terminalShellPath ?? null) !== (next.terminalShellPath ?? null)) {
       void this.core.env.setTerminalShellPath(next.terminalShellPath ?? null)
     }
-    if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
+    const scratchRootChanged = (previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)
+    const scratchSubdirsChanged =
+      (previous.scratchSessionSubdirs ?? true) !== (next.scratchSessionSubdirs ?? true)
+    if (scratchRootChanged || scratchSubdirsChanged) {
       await this.core.scratch.setCustomRoot(next.scratchRoot ?? null)
+      this.core.scratch.setSessionSubdirs(next.scratchSessionSubdirs ?? true)
       await this.core.sessions.dropPreparedScratch()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.parts.git.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
     this.parts.machine.usage.setFromComputer(next.usage.fromComputer)
+    void this.parts.machine.usage.setLogOptions(
+      next.usage.disabledLogAgents ?? [],
+      next.usage.customLogPaths ?? {},
+    )
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.parts.computer.computer?.settingsChanged()
       if (previous.computerUse.enabled !== next.computerUse.enabled) {
         void this.parts.service.artifactService.notifyBuiltinConfigChanged()
         void this.parts.market.ownSkillsChanged()
       }
+    }
+    if (
+      shouldExcludeArchivedBotWorkFromSearch(previous.bots) !==
+      shouldExcludeArchivedBotWorkFromSearch(next.bots)
+    ) {
+      void this.core.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
+        this.core.diagnostics.log(
+          'warn',
+          `Could not update search index exclusions after settings change: ${String(error)}`,
+        )
+      })
     }
     const prevFolders = configFolders(this.core.catalog, previous)
     const nextFolders = configFolders(this.core.catalog, next)
@@ -285,6 +325,12 @@ export class HostSettingsAccess {
     ) {
       await this.parts.externalMcp.syncExternalMcp()
     }
+    if (
+      resolveCliAgentsSettings(previous.cli?.agents).enabled !==
+      resolveCliAgentsSettings(next.cli?.agents).enabled
+    ) {
+      this.parts.externalMcp.syncCliAgents()
+    }
     if (previous.workflow.enabled !== next.workflow.enabled) {
       void this.parts.market.ownSkillsChanged()
     }
@@ -314,7 +360,7 @@ export class HostSettingsAccess {
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
       this.parts.workflows.tasks.recheck()
     }
-    this.parts.mcpRouter.marketSettingsChanged(previous.marketplace.mcp)
+    this.parts.mcpRouter.marketKeysChanged(previous.marketplace.mcp)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
       void this.parts.market.marketBundles.sweep()
       this.parts.mcpLibrary.libraryChanged()
@@ -350,7 +396,7 @@ export class HostSettingsAccess {
         this.parts.bots.bots.markAllBotContextsDirty()
       }
     }
-    this.parts.market.countCommunity(previous.marketplace, next.marketplace)
+    if (!previous.unread) this.parts.market.countCommunity(previous.marketplace, next.marketplace)
     if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
       this.parts.bots.webhookRouteChanged(next.webhookRoute)
       void this.parts.bots.bots.refreshViews().catch((error: unknown) => {
@@ -372,14 +418,118 @@ export class HostSettingsAccess {
 
   /** Reads or changes the settings through main or the daemon, which keep the file. */
   settingsCall(call: SettingsCall): Promise<SettingsSnapshot> {
-    const callId = this.nextSettingsCall++
-    return new Promise<SettingsCallAnswer>((resolve) => {
-      this.settingsCalls.set(callId, resolve)
-      this.options.send({ type: 'host:settings-call', callId, call })
-    }).then((answer) => {
+    return this.parts.providers.settingsCallRaw(call).then((answer) => {
       if ('error' in answer) throw new Error(answer.error)
       return answer.result
     })
+  }
+
+  readonly saveSkill = (skill: MarketSkill): Promise<SettingsSnapshot> =>
+    this.settingsCall({
+      kind: 'change',
+      patch: { marketplace: { skillsEdit: { put: [skill] } } },
+      copies: true,
+    })
+
+  /**
+   * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
+   * reading, decrypting, or copying any credentials. Idempotent if the directory is already owned.
+   * Main and the daemon take the folder on this host's word, and a paired device may call this, so
+   * only a directory discovery finds by itself passes; any other is added in Settings.
+   */
+  async registerImportConfigDir(
+    params: RegisterImportConfigDirParams,
+  ): Promise<RegisterImportConfigDirResult> {
+    const { harnessId } = params
+    if (!MULTI_AGENT_HARNESSES.includes(harnessId)) {
+      throw invalidParams(`Harness "${harnessId}" does not support isolated config directories`)
+    }
+    const home = this.options.homeDir ?? os.homedir()
+    const platform = this.options.platform
+    const resolvedDir = await realpath(params.configDir).catch(() => null)
+    if (!resolvedDir) {
+      throw notFound(`Configuration directory does not exist: ${params.configDir}`)
+    }
+    const info = await stat(resolvedDir).catch(() => null)
+    if (!info?.isDirectory()) {
+      throw invalidParams(`Configuration path is not a directory: ${params.configDir}`)
+    }
+
+    const wantedKey = await canonicalizeConfigDir(resolvedDir, home, platform)
+    await this.core.env.ready()
+    const env = this.core.env.agentEnv(harnessId)
+    const defaultDir = primaryConfigDirFor(
+      harnessId,
+      env,
+      home,
+      platform,
+      this.core.settings.agents[harnessId]?.configDir ?? null,
+    )
+    const defaultKey = await canonicalizeConfigDir(defaultDir, home, platform)
+    if (wantedKey === defaultKey) {
+      return {
+        agentId: harnessId,
+        name: this.core.agents.name(harnessId),
+        configDir: defaultDir,
+        alreadyRegistered: true,
+      }
+    }
+    for (const added of this.core.settings.addedAgents) {
+      if (harnessOf(added.id) !== harnessId) continue
+      const addedKey = await canonicalizeConfigDir(added.configDir, home, platform)
+      if (addedKey === wantedKey) {
+        return {
+          agentId: added.id,
+          name: added.name,
+          configDir: added.configDir,
+          alreadyRegistered: true,
+        }
+      }
+    }
+
+    if (!(await this.parts.sessions.importDiscovery.findRegistrable(harnessId, resolvedDir))) {
+      throw new HostError(
+        'restricted',
+        `Not an isolated ${harnessId} configuration directory found on this host: ${params.configDir}`,
+      )
+    }
+
+    const chosenName =
+      params.name?.trim() || suggestAgentNameForConfigDir(harnessId, resolvedDir, platform)
+    const answer = await this.parts.providers.settingsCallRaw({
+      kind: 'addAgent',
+      harnessId,
+      name: chosenName,
+      configDir: resolvedDir,
+    })
+    if ('error' in answer) {
+      throw new HostError('restricted', answer.error)
+    }
+    const addedId =
+      answer.addedAgentId ??
+      answer.result.file.addedAgents.find(
+        (item) => harnessOf(item.id) === harnessId && item.configDir === resolvedDir,
+      )?.id
+    if (!addedId) {
+      throw new HostError('internal', 'Failed to register isolated configuration directory')
+    }
+    // Synchronize the new AddedAgent into this host's in-memory settings immediately so follow-up
+    // imports in the same flow can address the newly registered agent without waiting on IPC lag.
+    if (!this.core.settings.addedAgents.some((item) => item.id === addedId)) {
+      const addedRecord = answer.result.file.addedAgents.find((item) => item.id === addedId)
+      if (addedRecord) {
+        await this.updateSettings({
+          ...this.core.settings,
+          addedAgents: [...this.core.settings.addedAgents, addedRecord],
+        })
+      }
+    }
+    return {
+      agentId: addedId,
+      name: chosenName,
+      configDir: resolvedDir,
+      alreadyRegistered: false,
+    }
   }
 
   /** `settings-result`: main's or the daemon's answer to a settings call. */
@@ -463,37 +613,11 @@ export class HostSettingsAccess {
     } catch {
       // As above.
     }
-    const plugins: CatalogPlugin[] = []
-    for (const plugin of await this.parts.plugins.plugins.list()) {
-      const { contents } = plugin
-      if (contents.settings.length === 0) continue
-      plugins.push({
-        id: plugin.id,
-        title: pluginText(contents.titles, contents.title, this.core.settings.locale),
-        settings: contents.settings.map((setting) => ({
-          key: setting.key,
-          type: setting.type,
-          title: setting.title,
-          ...(setting.description ? { description: setting.description } : {}),
-          ...(setting.options ? { options: setting.options } : {}),
-        })),
-      })
-      for (const setting of contents.settings) {
-        const row = `${plugin.id}:${setting.key}`
-        // A secret only as whether it is set.
-        if (setting.type === 'secret') {
-          facts[toolId('plugins.secret', row)] = (plugin.secretsSet ?? []).includes(setting.key)
-        } else {
-          const id =
-            setting.type === 'boolean'
-              ? 'plugins.switch'
-              : setting.type === 'select'
-                ? 'plugins.choice'
-                : 'plugins.text'
-          facts[toolId(id, row)] = plugin.values?.[setting.key] ?? null
-        }
-      }
-    }
+    const plugins = pluginCatalog(
+      await this.parts.plugins.plugins.list(),
+      this.core.settings.locale,
+      facts,
+    )
     const memoryBackends = this.parts.plugins.plugins
       .memoryBackends(this.core.settings.locale)
       .map(({ id, name, layers }) => ({ id, name, layers }))
@@ -527,7 +651,13 @@ export class HostSettingsAccess {
    * computer's windows. False when no such window shows it.
    */
   private openSettings(sessionId: string, target: SettingsTarget): boolean {
-    const ports = this.core.sessions.showing(sessionId).filter((portId) => {
+    const page = this.core.sessions.browserSession(sessionId)
+    const candidates = new Set(this.core.sessions.showing(sessionId))
+    if (candidates.size === 0 && page && page !== sessionId) {
+      for (const portId of this.core.sessions.showing(page)) candidates.add(portId)
+    }
+    const ports = [...candidates].filter((portId) => {
+      if (!this.core.hub.isInteractivePort(portId)) return false
       const device = this.core.hub.deviceOf(portId)
       if (device === null) return true
       return !target.desktop && (device.browser === true || device.pageSettings === true)
@@ -573,7 +703,7 @@ export class HostSettingsAccess {
   }
 
   /** Undo on a settings line: the rows go back, unless one changed again since. */
-  private async undoSettings(sessionId: string, entryId: string): Promise<void> {
+  async undoSettings(sessionId: string, entryId: string): Promise<void> {
     const items = this.core.sessions.settingsChange(sessionId, entryId)
     try {
       await this._settingsTools.undo(sessionId, items)

@@ -152,30 +152,131 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('persists and normalizes appearance.sidebarPins and appearance.projectSort in browser storage', async () => {
+  it('persists and normalizes appearance.sidebarArrangement and appearance.projectSort in browser storage', async () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)
-    expect(first.current().appearance.sidebarPins).toBe('byHost')
+    expect(first.current().appearance.sidebarArrangement).toBe('byHost')
     expect(first.current().appearance.projectSort).toBe('manual')
 
     const updated = await first.update({
-      appearance: { sidebarPins: 'global', projectSort: 'activity' },
+      appearance: { sidebarArrangement: 'flat', projectSort: 'activity' },
     })
-    expect(updated.appearance.sidebarPins).toBe('global')
+    expect(updated.appearance.sidebarArrangement).toBe('flat')
     expect(updated.appearance.projectSort).toBe('activity')
 
     const reloaded = new WebSettings(storage, 10)
-    expect(reloaded.current().appearance.sidebarPins).toBe('global')
+    expect(reloaded.current().appearance.sidebarArrangement).toBe('flat')
     expect(reloaded.current().appearance.projectSort).toBe('activity')
 
     storage.setItem(
       'kettu.settings',
       JSON.stringify({
-        appearance: { sidebarPins: 'bogus', projectSort: 'bogus' },
+        appearance: { sidebarArrangement: 'bogus', projectSort: 'bogus' },
       }),
     )
     const fallback = new WebSettings(storage, 10)
-    expect(fallback.current().appearance.sidebarPins).toBe('byHost')
+    expect(fallback.current().appearance.sidebarArrangement).toBe('byHost')
     expect(fallback.current().appearance.projectSort).toBe('manual')
+  })
+
+  it('persists and falls back appearance.sidebarActivityTime in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.sidebarActivityTime).toBe(true)
+
+    const updated = await first.update({ appearance: { sidebarActivityTime: false } })
+    expect(updated.appearance.sidebarActivityTime).toBe(false)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.sidebarActivityTime).toBe(false)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({ appearance: { sidebarActivityTime: 'invalid' } }),
+    )
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.sidebarActivityTime).toBe(true)
+  })
+
+  it('persists and falls back appearance.codeBlockExpand in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.codeBlockExpand).toBe(false)
+
+    const enabled = await first.update({ appearance: { codeBlockExpand: true } })
+    expect(enabled.appearance.codeBlockExpand).toBe(true)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.codeBlockExpand).toBe(true)
+
+    const disabled = await reloaded.update({ appearance: { codeBlockExpand: false } })
+    expect(disabled.appearance.codeBlockExpand).toBe(false)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({ appearance: { codeBlockExpand: 'invalid' } }),
+    )
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.codeBlockExpand).toBe(false)
+  })
+
+  it('persists and falls back appearance.uiSize in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.uiSize).toBe(13)
+    await first.update({ appearance: { uiSize: 16 } })
+    expect(new WebSettings(storage, 10).current().appearance.uiSize).toBe(16)
+
+    storage.setItem('kettu.settings', JSON.stringify({ appearance: { uiSize: 40 } }))
+    expect(new WebSettings(storage, 10).current().appearance.uiSize).toBe(13)
+  })
+
+  it('persists and falls back appearance.sidebarStyle in browser storage (#8173)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.sidebarStyle).toBe('classic')
+
+    const switched = await first.update({ appearance: { sidebarStyle: 'activity' } })
+    expect(switched.appearance.sidebarStyle).toBe('activity')
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.sidebarStyle).toBe('activity')
+
+    const back = await reloaded.update({ appearance: { sidebarStyle: 'classic' } })
+    expect(back.appearance.sidebarStyle).toBe('classic')
+
+    storage.setItem('kettu.settings', JSON.stringify({ appearance: { sidebarStyle: 'bogus' } }))
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.sidebarStyle).toBe('classic')
+  })
+
+  it('persists and sanitizes client-local hostWorkspaces in browser storage (#5003)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().hostWorkspaces).toEqual([])
+
+    const workspaces = [
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] },
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ]
+    const updated = await first.update({ hostWorkspaces: workspaces })
+    expect(updated.hostWorkspaces).toEqual(workspaces)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().hostWorkspaces).toEqual(workspaces)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        hostWorkspaces: [
+          { id: 'bad id!', name: 'Bad', hostIds: [] },
+          { id: 'home', name: '  Home  ', hostIds: ['home-1', 'home-1'] },
+        ],
+      }),
+    )
+    const sanitized = new WebSettings(storage, 10)
+    expect(sanitized.current().hostWorkspaces).toEqual([
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ])
   })
 })

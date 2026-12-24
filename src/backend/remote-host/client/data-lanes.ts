@@ -1,7 +1,6 @@
 // Data lanes: the connections of their own each host gets for bulk streams, dialed on demand.
 
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import { PortRequestError } from '@shared/port-rpc'
 import { isLocalHost } from '@shared/remote/address'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
@@ -36,6 +35,9 @@ import type { ClientCore } from './core'
 import type { HostClientOptions, RegionDrained } from './options'
 import type { ClientParts } from './parts'
 import { WELCOME_TIMEOUT_MS } from './shared'
+import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
+import type { RelayGroup } from '@shared/remote/relay'
+import { WslForward } from '../wsl'
 
 /** 数据面拨号时直连地址相对中继的优先窗口（毫秒）：局域网直连直接胜出且不占用中继槽位。 */
 const DATA_LANE_DIRECT_HEAD_START_MS = 250
@@ -173,7 +175,7 @@ function waitDataLaneWelcome(
  * allowing `lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, and paid `official-relay`.
  */
 export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
-  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID) {
+  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_ID) {
     return 'no-community'
   }
   return 'any'
@@ -187,9 +189,39 @@ export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
   return dataLaneRelayPolicy(target) !== 'any'
 }
 
+/** Live Control Lane capability and route metadata for a known host. */
+export interface HostRouteInfo {
+  online: boolean
+  supportsDataLane: boolean
+  supportsP2p: boolean
+  onOfficialRelay: boolean
+  onBlockedRdRelay: boolean
+  routeKind: DataLaneRouteKind | null
+}
+
+/** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */
+export function classifyRouteKind(
+  via: Via,
+  options: {
+    ssh: boolean
+    onCloudRelay: boolean
+    cloudGroup: RelayGroup | 'main' | null
+  },
+): DataLaneRouteKind {
+  if (options.ssh) return 'ssh'
+  if ('peer' in via) return 'p2p'
+  if ('relay' in via) {
+    if (!options.onCloudRelay) return 'own-relay'
+    if (options.cloudGroup === 'main') return 'main-relay'
+    if (options.cloudGroup === 'community') return 'community-relay'
+    return 'official-relay'
+  }
+  return isLocalHost(via.address.host) ? 'lan-direct' : 'direct'
+}
+
 export class ClientDataLanes {
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
-  private readonly dataLanes: ClientDataLanePool
+  readonly dataLanes: ClientDataLanePool
 
   constructor(
     private readonly options: Pick<
@@ -202,6 +234,7 @@ export class ClientDataLanes {
       | 'key'
       | 'log'
       | 'now'
+      | 'onWslPid'
       | 'peers'
       | 'relay'
     >,
@@ -310,6 +343,12 @@ export class ClientDataLanes {
         message: `Host ${hostId} belongs to another account`,
       })
     }
+    if (this.core.links.get(hostId)?.disconnected) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `The user disconnected host ${hostId}`,
+      })
+    }
     const hostKey = publicKeyBytes(host.publicKey)
     if (!hostKey) {
       throw new PortRequestError({ code: 'invalid_params', message: 'Invalid host public key' })
@@ -326,16 +365,26 @@ export class ClientDataLanes {
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const hello: Hello = { ...this.parts.account.hello(), role: 'data' }
     const route = host.ssh ?? null
+    const wslRoute = !route ? (host.wsl ?? null) : null
     const forward = route ? new SshForward(this.core.ssh, route) : null
-    const rawRelay = route
-      ? null
-      : this.parts.routes.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
-    const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    const wslForward = wslRoute
+      ? new WslForward(this.core.wsl, wslRoute.distro, this.options.onWslPid)
+      : null
+    const rawRelay =
+      route || wslRoute
+        ? null
+        : this.parts.routes.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
+    const addresses = route
+      ? [{ host: SSH_LOOPBACK, port: route.port }]
+      : wslRoute
+        ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
+        : host.addresses
     const link = this.core.links.get(hostId) ?? null
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'
     const canTryP2p =
       !route &&
+      !wslRoute &&
       isRemoteDesktopOrdered &&
       link !== null &&
       linkInfo !== null &&
@@ -388,21 +437,11 @@ export class ClientDataLanes {
         cloudGroup !== 'official' &&
         'relay' in via &&
         !this.isBulkOfficialRelay(via.relay, hostId)
-      const routeKind: DataLaneRouteKind = route
-        ? 'ssh'
-        : 'peer' in via
-          ? 'p2p'
-          : 'relay' in via
-            ? via.own
-              ? 'own-relay'
-              : viaMainRelay
-                ? 'main-relay'
-                : viaCommunityRelay
-                  ? 'community-relay'
-                  : 'official-relay'
-            : isLocalHost(via.address.host)
-              ? 'lan-direct'
-              : 'direct'
+      const routeKind = classifyRouteKind(via, {
+        ssh: Boolean(route),
+        onCloudRelay: viaCloudRelay,
+        cloudGroup,
+      })
 
       return {
         channel,
@@ -494,12 +533,12 @@ export class ClientDataLanes {
       }
     }
 
-    let connectFn: Connect = forward?.connect ?? this.core.connect
+    let connectFn: Connect = forward?.connect ?? wslForward?.connect ?? this.core.connect
     let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
 
     // Remote Desktop strict staged order:
     // 1. Direct / SSH -> 2. P2P NAT Traversal -> 3. Allowed relays (own & official ONLY, in chain order).
-    if (isRemoteDesktopOrdered && !route) {
+    if (isRemoteDesktopOrdered && !route && !wslRoute) {
       // Stage 1: Direct LAN / WAN addresses first.
       if (addresses.length > 0) {
         const directTimeoutMs =
@@ -600,10 +639,14 @@ export class ClientDataLanes {
       return tryP2pDataLane()
     }
 
-    const directTimeoutMs = route ? this.core.sshTimeoutMs : this.core.timeoutMs
+    const directTimeoutMs = route
+      ? this.core.sshTimeoutMs
+      : wslRoute
+        ? this.core.wslTimeoutMs
+        : this.core.timeoutMs
 
     // When both direct addresses and relays exist, give direct a short head start.
-    if (!route && addresses.length > 0 && relayFn) {
+    if (!route && !wslRoute && addresses.length > 0 && relayFn) {
       const headStartMs = this.options.dataLaneDirectHeadStartMs ?? DATA_LANE_DIRECT_HEAD_START_MS
       let pendingDirect = addresses.length
       let resolveAllDirectFailed!: () => void

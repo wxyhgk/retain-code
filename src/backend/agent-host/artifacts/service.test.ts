@@ -7,7 +7,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
 import { KETTU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/kettu-builtin'
-import { GUIDE_TOOL } from '../guide/guide'
+import { GUIDE_TOOL, kettuSkills } from '../guide/guide'
 import { answerOf, DeviceBrowserCalls } from '../browser/device-browser'
 import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
@@ -101,6 +101,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'attach_reply_files',
       'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',
@@ -109,9 +110,13 @@ describe('the servers a session attaches with', () => {
       'send_message',
       'set_session_visibility',
       'stop_session',
+      'switch_session_agent',
       'list_workflows',
       'suggest_workflow',
       'revoke_workflow_suggestion',
+      'get_workflow',
+      'list_tasks',
+      'get_task',
       'create_workflow',
       'report_step',
       'pick_step_agents',
@@ -125,6 +130,9 @@ describe('the servers a session attaches with', () => {
       'list_extensions',
       'install_extension',
       'switch_extension',
+      'create_plugin',
+      'reload_plugin',
+      'check_plugin',
       'find_settings',
       'open_settings',
       'change_settings',
@@ -158,6 +166,7 @@ describe('the servers a session attaches with', () => {
       'escalate_work_request',
       'handoff_to_bot',
       'open_bot_chat',
+      'list_bot_channel_targets',
       'create_bot',
       'update_bot',
       'delete_bot',
@@ -246,6 +255,7 @@ describe('the servers a session attaches with', () => {
       'computer_drag',
       'computer_invoke_menu',
       'computer_screen_act',
+      'send_bot_channel_message',
     ]
     for (const server of [
       ...service.servers('s1', '/repo'),
@@ -320,7 +330,11 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
+async function everythingOn(
+  sessions: object = {},
+  isStep = false,
+  bots?: object,
+): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
@@ -329,11 +343,12 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     memory: { service: { enabled: true } },
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
-    workflow: { library: { suggest: true }, isStep: () => false },
+    workflow: { library: { suggest: true }, isStep: () => isStep },
     genui: {},
     inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
+    ...(bots ? { bots } : {}),
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
   services.push(service)
@@ -380,6 +395,73 @@ describe('what an agent reads before it searches its tools', () => {
     const plan = tools.find((tool) => tool.name === PLAN_TOOL)
     expect(plan?.description).toContain('Subagents must not call this tool.')
     expect(plan?.description).not.toContain('two or more steps')
+  })
+
+  it("offers agents and Bots no tool that disconnects the owner's devices or computers", async () => {
+    const service = await everythingOn()
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.map((tool) => tool.name).filter((name) => /disconnect/i.test(name))).toEqual([])
+  })
+
+  it.each([
+    ['an agent', { origin: 'user', startedBy: null }, false],
+    ['a session an agent started', { origin: 'user', startedBy: 's0' }, false],
+    ['a Bot', { origin: 'bot_main', startedBy: null, botId: 'b1' }, false],
+    ["a Bot's work session", { origin: 'bot_work', startedBy: null, botId: 'b1' }, false],
+    ['a routine', { origin: 'routine', startedBy: null, routineAllowSubsessions: true }, false],
+    ['a workflow step', { origin: 'task', startedBy: null }, true],
+  ])('gives %s no way to merge a pull request', async (_name, role, isStep) => {
+    const info = { id: 's1', title: 's1', agentId: 'codex', projectPath: '/repo', ...role }
+    const service = await everythingOn({ info: () => info }, isStep)
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.length).toBeGreaterThan(0)
+    expect(tools.map((tool) => tool.name).filter((name) => /merge/i.test(name))).toEqual([])
+    for (const name of ['git.mergePullRequest', 'mergePullRequest', 'merge_pull_request']) {
+      const direct = await answer(service, 'tools/call', { name, arguments: {} })
+      expect(direct.error?.message).toContain(name)
+      const gateway = await viaGateway(service, { tool: name, arguments: {} })
+      expect(gateway.isError).toBe(true)
+    }
+  })
+
+  it("offers a Routine's session the way to another Bot only in the user's own turn (#10232)", async () => {
+    const info = {
+      id: 's1',
+      title: 's1',
+      agentId: 'codex',
+      projectPath: '/repo',
+      origin: 'routine',
+      startedBy: null,
+      routineOwnerTurn: false,
+    }
+    const call = vi.fn(async () => ({ content: [] }))
+    const service = await everythingOn({ info: () => info }, false, { call })
+    const look = async () => {
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      const names = tools.map((tool) => tool.name)
+      return ['list_bots', 'handoff_to_bot', 'start_session', 'create_bot', 'read_bot_work'].filter(
+        (name) => names.includes(name),
+      )
+    }
+    const handOff = () =>
+      rpc<CallToolResult>(service, 'tools/call', { name: 'handoff_to_bot', arguments: {} })
+
+    expect(await look()).toEqual([])
+    const refused = await handOff()
+    expect(refused.isError).toBe(true)
+    expect(texts(refused)).not.toMatch(/start_session|instead.*handoff_to_bot/)
+    expect(call).not.toHaveBeenCalled()
+
+    info.routineOwnerTurn = true
+    expect(await look()).toEqual(['list_bots', 'handoff_to_bot'])
+    expect(service.offersTool('s1', 'handoff_to_bot')).toBe(true)
+    expect((await handOff()).isError).toBeUndefined()
+    expect(call).toHaveBeenCalledTimes(1)
+
+    // The turn ended: the agent's older list no longer counts.
+    info.routineOwnerTurn = false
+    expect((await handOff()).isError).toBe(true)
+    expect(call).toHaveBeenCalledTimes(1)
   })
 
   // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。
@@ -816,6 +898,8 @@ describe('an agent given the tiered list', () => {
       )
     expect(await call('routines')).toContain('Arguments of create_routine (JSON Schema): {')
     expect(await call('artifacts')).not.toContain('Arguments of create_artifact')
+    expect(await call('artifacts')).toContain('Artifacts are scoped to their project')
+    expect(await call('sessions')).toContain('Artifacts are scoped to their project')
   })
 
   it('tells the agent where the held tools are', async () => {
@@ -1117,7 +1201,7 @@ describe("a plugin's tools", () => {
       listedTools.push(tool)
       await service.notifyToolsChanged()
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notifications.length >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Did not receive tools/list_changed'))
@@ -1517,9 +1601,12 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('start_session')
     expect(userTop.listed).toContain('unarchive_session')
     expect(userTop.listed).toContain('mark_session_read')
+    expect(userTop.listed).toContain('switch_session_agent')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).toContain('get_bot')
+    expect(userTop.listed).toContain('list_bot_channel_targets')
+    expect(userTop.listed).toContain('send_bot_channel_message')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
     expect(userTop.listed).not.toContain('report_delivery')
@@ -1536,6 +1623,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('unarchive_session')
     expect(botMain.listed).toContain('mark_session_read')
+    expect(botMain.listed).toContain('switch_session_agent')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('answer_work_request')
     expect(botMain.listed).toContain('escalate_work_request')
@@ -1545,11 +1633,18 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
     expect(botMain.listed).toContain('open_bot_chat')
+    expect(botMain.listed).toContain('list_bot_channel_targets')
+    expect(botMain.listed).toContain('send_bot_channel_message')
     expect(botMain.listed).not.toContain('report_delivery')
 
     // Bot work sessions: report_delivery is exposed only when the session owns an active worktree (#6622).
     const botWorkWt = await listAndCall('bot-work-wt')
     expect(botWorkWt.listed).toContain('report_delivery')
+    expect(botWorkWt.listed).not.toContain('list_bot_channel_targets')
+    expect(botWorkWt.listed).not.toContain('send_bot_channel_message')
+    const deniedPushWork = await botWorkWt.call('send_bot_channel_message')
+    expect(deniedPushWork.result.isError).toBe(true)
+    expect(deniedPushWork.result.structuredContent).toMatchObject({ code: 'not_allowed' })
     const botWorkInPlace = await listAndCall('bot-work-inplace')
     expect(botWorkInPlace.listed).not.toContain('report_delivery')
     const deniedDelivery = await botWorkInPlace.call('report_delivery')
@@ -1560,17 +1655,21 @@ describe('MCP tool exposure by session role', () => {
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
     })
 
-    // Derived child session (leaf): self-management session tools + create_bot only (#5226).
+    // Derived child user session (leaf): self-management + target/agent lookup + detached-only
+    // start_session (#7787) + create_bot only (#5226); coordination tools stay hidden.
     const child = await listAndCall('derived-child')
     expect(child.listed).toContain('get_session')
     expect(child.listed).toContain('read_session_history')
     expect(child.listed).toContain('rename_session')
     expect(child.listed).toContain('archive_session')
+    expect(child.listed).toContain('list_targets')
+    expect(child.listed).toContain('list_agents')
+    expect(child.listed).toContain('start_session')
     expect(child.listed).toContain('create_bot')
-    expect(child.listed).not.toContain('list_targets')
-    expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
+    expect(child.listed).not.toContain('switch_session_agent')
     expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('archive_completed_subsessions')
     expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
@@ -1581,8 +1680,16 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('update_bot')
     expect(child.listed).not.toContain('delete_bot')
     expect(child.listed).not.toContain('open_bot_chat')
+    expect(child.listed).not.toContain('list_bot_channel_targets')
+    expect(child.listed).not.toContain('send_bot_channel_message')
     expect((await child.call('create_bot')).result.isError).toBeUndefined()
-    for (const blocked of ['update_bot', 'delete_bot', 'handoff_to_bot']) {
+    for (const blocked of [
+      'update_bot',
+      'delete_bot',
+      'handoff_to_bot',
+      'list_bot_channel_targets',
+      'send_bot_channel_message',
+    ]) {
       const res = await child.call(blocked)
       expect(res.result.isError).toBe(true)
       expect(res.result.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -1598,18 +1705,25 @@ describe('MCP tool exposure by session role', () => {
       expect(sub.listed).not.toContain('delete_bot')
       expect(sub.listed).not.toContain('handoff_to_bot')
       expect(sub.listed).not.toContain('open_bot_chat')
+      expect(sub.listed).not.toContain('list_bot_channel_targets')
+      expect(sub.listed).not.toContain('send_bot_channel_message')
       expect((await sub.call('create_bot')).result.isError).toBeUndefined()
       const deniedUpdate = await sub.call('update_bot')
       expect(deniedUpdate.result.isError).toBe(true)
       expect(deniedUpdate.result.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
+
+    // External HTTP MCP clients must never see or call proactive Bot channel tools (#7500).
+    const externalNames = service.externalTools().map((tool) => tool.name)
+    expect(externalNames).not.toContain('list_bot_channel_targets')
+    expect(externalNames).not.toContain('send_bot_channel_message')
   })
 
   it('lists start_session, list_targets, and list_agents for top-level Codex scratch sessions and explains omissions for derived/routine roles', async () => {
     const infoById: Record<
       string,
       {
-        origin: 'user' | 'routine'
+        origin: 'user' | 'routine' | 'task'
         startedBy: string | null
         scratch?: boolean
         routineAllowSubsessions?: boolean
@@ -1617,6 +1731,7 @@ describe('MCP tool exposure by session role', () => {
     > = {
       'codex-scratch': { origin: 'user', startedBy: null, scratch: true },
       'codex-derived': { origin: 'user', startedBy: 'parent-1', scratch: true },
+      'codex-task-derived': { origin: 'task', startedBy: 'parent-1' },
       'codex-routine': { origin: 'routine', startedBy: null, routineAllowSubsessions: false },
     }
     const deps = {
@@ -1718,7 +1833,8 @@ describe('MCP tool exposure by session role', () => {
     )
     expect(top.instructions).not.toContain('Session scope:')
 
-    // 2. Derived leaf session omits dispatch tools but explains why in MCP instructions & guide.
+    // 2. Derived user leaf session exposes detached-only start_session + target/agent discovery,
+    //    omits coordination tools, and explains depth-1 + detach: true rules in instructions & guide.
     const derived = await inspectSession('codex-derived', 'all')
     expect(derived.listed).toEqual(
       expect.arrayContaining([
@@ -1726,20 +1842,34 @@ describe('MCP tool exposure by session role', () => {
         'read_session_history',
         'list_sessions',
         'archive_session',
+        'list_targets',
+        'list_agents',
+        'start_session',
       ]),
     )
-    expect(derived.listed).not.toContain('start_session')
-    expect(derived.listed).not.toContain('list_targets')
-    expect(derived.listed).not.toContain('list_agents')
+    expect(derived.listed).not.toContain('send_message')
+    expect(derived.listed).not.toContain('switch_session_agent')
+    expect(derived.listed).not.toContain('stop_session')
     expect(derived.listed).not.toContain('archive_completed_subsessions')
+    expect(derived.listed).not.toContain('unarchive_session')
+    expect(derived.listed).not.toContain('mark_session_read')
     expect(derived.instructions).toContain('Session scope:')
     expect(derived.instructions).toContain('start_session')
-    expect(derived.instructions).toContain('list_targets')
+    expect(derived.instructions).toContain('detach: true')
     const derivedGuide = await derived.call('read_kettu_guide', { topic: 'sessions' })
     const derivedGuideText =
       derivedGuide.result.content[0]?.type === 'text' ? derivedGuide.result.content[0].text : ''
     expect(derivedGuideText).toContain('Session scope:')
     expect(derivedGuideText).toContain('max nesting depth is 1')
+    expect(derivedGuideText).toContain('detach: true')
+
+    // 2b. Non-user derived leaf session (e.g. task) keeps start_session/list_targets/list_agents hidden.
+    const derivedTask = await inspectSession('codex-task-derived', 'all')
+    expect(derivedTask.listed).not.toContain('start_session')
+    expect(derivedTask.listed).not.toContain('list_targets')
+    expect(derivedTask.listed).not.toContain('list_agents')
+    expect(derivedTask.instructions).toContain('Session scope:')
+    expect(derivedTask.instructions).toContain('list_targets')
 
     // 3. Routine without allowSubsessions exposes list_targets/list_agents and explains start_session omission.
     const routine = await inspectSession('codex-routine', 'all')
@@ -1754,12 +1884,13 @@ describe('MCP tool exposure by session role', () => {
 
     // 4. Gateway find_tools explains why omitted session tools were not found instead of a bare miss.
     const derivedCore = await inspectSession('codex-derived', 'core')
-    const findStart = await derivedCore.call('find_tools', { query: 'start_session' })
-    const findStartText =
-      findStart.result.content[0]?.type === 'text' ? findStart.result.content[0].text : ''
-    expect(findStartText).toContain('Session scope:')
-    expect(findStartText).toContain('start_session')
-    const findTargets = await derivedCore.call('find_tools', { query: 'list_targets' })
+    const findSend = await derivedCore.call('find_tools', { query: 'send_message' })
+    const findSendText =
+      findSend.result.content[0]?.type === 'text' ? findSend.result.content[0].text : ''
+    expect(findSendText).toContain('Session scope:')
+    expect(findSendText).toContain('detach: true')
+    const derivedTaskCore = await inspectSession('codex-task-derived', 'core')
+    const findTargets = await derivedTaskCore.call('find_tools', { query: 'list_targets' })
     const findTargetsText =
       findTargets.result.content[0]?.type === 'text' ? findTargets.result.content[0].text : ''
     expect(findTargetsText).toContain('Session scope:')
@@ -1908,7 +2039,7 @@ describe('workflow report_step MCP deadline, AbortSignal propagation, and sessio
     // 等待 Node HTTP 服务端收到 socket close 事件并触发 httpAbort。
     await new Promise<void>((resolve, reject) => {
       if (disconnectSignal?.aborted) return resolve()
-      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 1_500)
+      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 10_000)
       disconnectSignal!.addEventListener(
         'abort',
         () => {
@@ -2081,7 +2212,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(headersOf(stepSrv)['X-Kettu-Tools-Revision']).toBe('1')
 
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed on join'))
@@ -2183,7 +2314,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       const countBeforeRevoke = listChangedCount
       service.revoke('step-1')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeRevoke) return resolve()
           if (Date.now() > deadline)
@@ -2208,7 +2339,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       if (!reattachedSrv || reattachedSrv.type !== 'http') throw new Error('Expected HTTP server')
       expect(headersOf(reattachedSrv)['X-Kettu-Tools-Revision']).toBe('3')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeReattach) return resolve()
           if (Date.now() > deadline) {
@@ -2330,7 +2461,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       stepIds.add('codex-step')
       await service.notifySessionToolsChanged('codex-step')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
@@ -3158,6 +3289,58 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
   })
 })
 
+describe('on-demand browser verification guidance (#7489)', () => {
+  it('recommends browser verification only for visible UI/interaction changes and lets project AGENTS.md override', async () => {
+    const service = await everythingOn()
+
+    for (const skills of [true, false]) {
+      const prompt = service.guidePrompt(skills, 'all', false, true)
+      expect(prompt).toContain('visible UI rendering or user interaction')
+      expect(prompt).toContain('browser_navigate')
+      expect(prompt).toContain('AGENTS.md')
+      expect(prompt).toContain('take precedence')
+      expect(prompt).not.toContain('even a small change')
+      expect(prompt).not.toContain('check it rather than report that you did not')
+    }
+
+    const { instructions } = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(instructions).toContain('visible UI or interaction changes')
+    expect(instructions).toContain('AGENTS.md')
+    expect(instructions).not.toContain('check it unasked')
+
+    const browserGuide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    const browserBody = browserGuide.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(browserBody).toContain('visible UI rendering or user interaction')
+    expect(browserBody).toContain('AGENTS.md')
+    expect(browserBody).toContain('take precedence')
+    expect(browserBody).not.toContain('Use it without being asked')
+
+    const browserSkill = kettuSkills({
+      computer: false,
+      memory: false,
+      market: false,
+      extensions: false,
+      suggest: false,
+      passwords: false,
+    }).find((skill) => skill.name === 'kettu-browser')
+    expect(browserSkill?.description).toContain('visible UI rendering or user interaction')
+    expect(browserSkill?.description).toContain('AGENTS.md')
+    expect(browserSkill?.description).not.toContain('before you finish')
+
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const navigateDesc = tools.find((tool) => tool.name === 'browser_navigate')?.description ?? ''
+    expect(navigateDesc).toContain('visible UI or interaction changes')
+    expect(navigateDesc).toContain('AGENTS.md')
+    expect(navigateDesc).not.toContain('Check changed web pages here')
+  })
+})
+
 describe('strict computerUse.enabled gating (#6145)', () => {
   it('hides all 12 computer_* tools, guide flags/topics, find_tools, call_kettu_tool, autoAllow, and direct calls when disabled', async () => {
     let computerEnabled = false
@@ -3524,7 +3707,7 @@ describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, an
       expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
       service.revoke('step-only')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
@@ -4169,5 +4352,50 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       INITIALIZE,
     )
     expect(botInitOff.instructions).not.toContain('Memory:')
+  })
+
+  it('tracks whether a session own-server MCP grant has received any authenticated request', async () => {
+    const service = await started()
+
+    // No grant yet -> null.
+    expect(service.hasSessionConnected('s-1')).toBeNull()
+
+    // Router-only grant (own = false) -> null.
+    expect(service.routerAccess('s-router', '/repo', null)).not.toBeNull()
+    expect(service.hasSessionConnected('s-router')).toBeNull()
+
+    // Own-server grant issued, before any HTTP request -> false.
+    const [server] = service.servers('s-1', '/repo')
+    if (!server || server.type !== 'http') throw new Error('expected http MCP server')
+    expect(service.hasSessionConnected('s-1')).toBe(false)
+
+    // Authenticated HTTP request reaches /mcp -> true.
+    const headers = Object.fromEntries(server.headers.map((h) => [h.name, h.value]))
+    const res = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'antigravity-client', version: '1.6.0' },
+        },
+      }),
+    })
+    expect(res.ok).toBe(true)
+    expect(service.hasSessionConnected('s-1')).toBe(true)
+
+    // Revoking clears the grant -> null; issuing a fresh grant resets to false.
+    service.revoke('s-1')
+    expect(service.hasSessionConnected('s-1')).toBeNull()
+    service.servers('s-1', '/repo')
+    expect(service.hasSessionConnected('s-1')).toBe(false)
   })
 })

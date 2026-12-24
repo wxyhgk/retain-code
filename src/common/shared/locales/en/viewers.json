@@ -120,6 +120,15 @@
     }
   },
   "sheet": {
-    "removeChart": "Remove chart"
+    "removeChart": "Remove chart",
+    "opening": "Opening…"
+  },
+  "diagram": {
+    "label": "Diagram",
+    "pages": "Pages",
+    "zoom": "Zoom",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "fit": "Fit to view"
   }
 }

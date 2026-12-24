@@ -13,6 +13,10 @@ import {
   type TaskEnd,
   isBackArrow,
   stepIndex,
+  type CheckNextWait,
+  type BlockedReason,
+  type TaskLeftWorktree,
+  type TaskWorktreeRemoved,
 } from '@shared/workflow'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from '../graph'
 import type { LaneRecord, RoundRecord, TaskRecord, WaitingRecord } from '../model'
@@ -24,6 +28,11 @@ import { MAIN } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
 import { worktreeKey } from './worktree-paths'
+import { samePick } from '../round-state'
+import { formatBlockedWaitReason } from '../blocked-reason'
+import type { WorktreeInspection } from '@shared/git'
+import { HostError } from '../../errors'
+import { t } from '../../i18n'
 
 export class TaskFlow {
   constructor(
@@ -34,7 +43,16 @@ export class TaskFlow {
     private readonly core: TaskCore,
     private readonly parts: Pick<
       TaskParts,
-      'breakers' | 'hosts' | 'lanes' | 'launch' | 'limits' | 'picks' | 'remote' | 'titles' | 'turns'
+      | 'branches'
+      | 'breakers'
+      | 'hosts'
+      | 'lanes'
+      | 'launch'
+      | 'limits'
+      | 'picks'
+      | 'remote'
+      | 'titles'
+      | 'turns'
     >,
   ) {}
 
@@ -201,13 +219,23 @@ export class TaskFlow {
           previous.by.effort === chosen.effort
             ? previous.sessionId
             : null
+        // A start that may have arrived is repeated, unless something else is to run now.
+        const launch =
+          waiting.launch?.hostId === targetInfo.hostId &&
+          previous?.by &&
+          samePick(previous.by, chosen) &&
+          (previous.projectPath ?? null) === targetInfo.projectPath
+            ? waiting.launch
+            : null
         task.rounds.push({
           ...base,
           state: 'queued',
           by: chosen,
           pickedBy,
           reason,
-          sessionId: resumeRemote,
+          sessionId: launch ? launch.sessionId : resumeRemote,
+          ...(launch ? { launch } : {}),
+          ...(launch && previous?.pathsRecorded ? { pathsRecorded: true } : {}),
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
           projectPath: targetInfo.projectPath,
@@ -312,7 +340,7 @@ export class TaskFlow {
       for (const round of task.rounds) {
         if (round.pausedByCircuitBreaker) continue
         if (
-          (WORKING.has(round.state) && !round.awaitingUser) ||
+          (WORKING.has(round.state) && !round.awaitingUser && !round.question) ||
           this.parts.launch.dispatchPending(round.id)
         ) {
           working++
@@ -347,24 +375,43 @@ export class TaskFlow {
       this.pump()
       return { kind: 'review' }
     }
-    return this.follow(task, round)
+    return this.follow(task, round, true)
   }
 
-  /** Follows the round's outcome: the next steps, a send back or the task's end. */
-  async follow(task: TaskRecord, round: RoundRecord): Promise<CheckNext> {
-    const step = stepOf(task.workflow, round.stepId)!
-    const outcome = outcomeOf(step, round.outcome ?? '')!
+  /** Closes a round whose outcome is followed now. */
+  private settle(task: TaskRecord, round: RoundRecord): void {
+    if (round.state === 'done') return
     round.state = 'done'
     this.leaveWorking(round)
     this.parts.launch.stepEvent(task, round, 'ended')
     round.endedAt ??= this.core.now()
     round.stuck = null
-    const key = arrowKey(step.id, outcome.name)
+    const key = arrowKey(round.stepId, round.outcome)
     task.arrows[key] = (task.arrows[key] ?? 0) + 1
+  }
+
+  /** Forgets an end that waits on its merge, once its round goes another way. */
+  dropEnding(task: TaskRecord, round: RoundRecord): void {
+    if (task.ending?.roundId === round.id) task.ending = null
+  }
+
+  /**
+   * Follows the round's outcome: the next steps, a send back or the task's end. An end whose
+   * branches do not merge leaves the round open and answers `retry`; `reporting` says that its
+   * agent hears so and resolves it.
+   */
+  async follow(task: TaskRecord, round: RoundRecord, reporting = false): Promise<CheckNext> {
+    const step = stepOf(task.workflow, round.stepId)!
+    const outcome = outcomeOf(step, round.outcome ?? '')!
+    const key = arrowKey(step.id, outcome.name)
+    if (outcome.end === null) {
+      this.dropEnding(task, round)
+      this.settle(task, round)
+    }
     let next: CheckNext
     if (outcome.end !== null) {
-      await this.end(task, round, outcome.end)
-      next = { kind: 'end', end: outcome.end }
+      const ended = await this.end(task, round, outcome.end, reporting)
+      next = ended ? { kind: 'end', end: outcome.end } : { kind: 'retry' }
     } else if (isBackArrow(task.workflow, step.id, outcome)) {
       const target = outcome.to[0]!
       this.stopFrom(task, target, round.id)
@@ -415,16 +462,94 @@ export class TaskFlow {
     return next
   }
 
-  /** Says whether the steps an arrow reached start, wait for a join or wait for the user. */
+  /**
+   * Classifies reached targets into started, waiting (join/blocker/breaker), or person steps,
+   * preserving uniform kinds and emitting `mixed` when parallel targets diverge.
+   */
   private nextOf(task: TaskRecord, next: CheckNext): CheckNext {
-    if (next.kind !== 'start') return next
-    const waiting = next.steps.filter((id) => task.waiting.some((w) => w.stepId === id))
-    if (waiting.length === next.steps.length) return { kind: 'wait', steps: next.steps }
-    const person = next.steps.filter((id) =>
-      task.rounds.some((r) => r.stepId === id && r.state === 'person'),
+    if (next.kind !== 'start' || next.steps.length === 0) return next
+    const targets = [...new Set(next.steps)]
+    const breakerTripped = task.circuitBreaker?.tripped != null
+    const started: string[] = []
+    const waitingSteps: string[] = []
+    const waitingRecords: WaitingRecord[] = []
+    const person: string[] = []
+
+    for (const id of targets) {
+      const waiting = task.waiting.find((w) => w.stepId === id)
+      if (waiting) {
+        waitingSteps.push(id)
+        waitingRecords.push(waiting)
+        continue
+      }
+      const latest = task.rounds.findLast((r) => r.stepId === id)
+      if (latest?.state === 'person') {
+        person.push(id)
+        continue
+      }
+      // If a sibling target tripped the round breaker mid-advance, pump() skips the whole task,
+      // so an already-queued agent round will not start until the user extends the breaker.
+      if (breakerTripped && latest?.state === 'queued') {
+        waitingSteps.push(id)
+        continue
+      }
+      started.push(id)
+    }
+
+    const categories =
+      (started.length > 0 ? 1 : 0) + (waitingSteps.length > 0 ? 1 : 0) + (person.length > 0 ? 1 : 0)
+
+    if (categories <= 1) {
+      if (waitingSteps.length > 0) {
+        return { kind: 'wait', ...this.waitDetailsOf(task, waitingSteps, waitingRecords) }
+      }
+      if (person.length > 0) return { kind: 'person', steps: person }
+      return { kind: 'start', steps: started }
+    }
+
+    return {
+      kind: 'mixed',
+      ...(started.length > 0 ? { started } : {}),
+      ...(waitingSteps.length > 0
+        ? { waiting: this.waitDetailsOf(task, waitingSteps, waitingRecords) }
+        : {}),
+      ...(person.length > 0 ? { person } : {}),
+    }
+  }
+
+  private waitDetailsOf(
+    task: TaskRecord,
+    steps: string[],
+    waitingRecords: readonly WaitingRecord[],
+  ): CheckNextWait {
+    const tripped = task.circuitBreaker?.tripped ?? null
+    if (tripped) {
+      const reason =
+        tripped.kind === 'max_rounds'
+          ? `task reached its round limit (${tripped.limit}) and is paused for the user to extend or stop it`
+          : `task reached its duration limit (${tripped.limit}m) and is paused for the user to extend or stop it`
+      return { steps, reason, needsUser: true }
+    }
+    const blockedEntries = waitingRecords.filter(
+      (w): w is WaitingRecord & { blocked: BlockedReason } => w.blocked !== null,
     )
-    if (person.length === next.steps.length) return { kind: 'person', steps: next.steps }
-    return next
+    if (blockedEntries.length === 0) {
+      return { steps }
+    }
+    const needsUser = blockedEntries.some((w) => w.blocked.kind !== 'picking')
+    const reasons =
+      waitingRecords.length === 1
+        ? [formatBlockedWaitReason(blockedEntries[0]!.blocked)]
+        : waitingRecords.map((w) =>
+            w.blocked !== null
+              ? `${w.stepId}: ${formatBlockedWaitReason(w.blocked)}`
+              : `${w.stepId}: waiting for other parallel branches to finish`,
+          )
+    return {
+      steps,
+      reason: reasons.join('; '),
+      needsUser,
+    }
   }
 
   /**
@@ -444,6 +569,8 @@ export class TaskFlow {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
       this.stopRound(round)
     }
+    const ending = task.rounds.find((r) => r.id === task.ending?.roundId)
+    if (ending && ending.id !== except && reached.has(ending.stepId)) task.ending = null
     const keep = new Set<string>(keepLanes)
     const exceptLane = task.rounds.find((r) => r.id === except)?.lane
     if (exceptLane) keep.add(exceptLane)
@@ -479,6 +606,7 @@ export class TaskFlow {
       if (keptArrivals.length === 0) continue
       waiting.arrivals = keptArrivals
       waiting.blocked = null
+      delete waiting.launch
       if (waiting.picker) {
         const pickerRound = task.rounds.find((r) => r.id === waiting.picker)
         if (!pickerRound || reached.has(pickerRound.stepId) || pickerRound.state === 'stopped') {
@@ -518,6 +646,8 @@ export class TaskFlow {
   leaveWorking(round: RoundRecord): void {
     round.asking = false
     delete round.awaitingUser
+    delete round.question
+    this.parts.turns.answering.delete(round.id)
     this.parts.turns.forget(round.id)
     this.parts.launch.forget(round.id)
     this.parts.remote.stopWatching(round.id)
@@ -548,25 +678,32 @@ export class TaskFlow {
     this.leaveWorking(round)
   }
 
-  /** Ends the task; any non-main or pending join branches merge into the task's own first on done. */
-  async end(task: TaskRecord, round: RoundRecord, end: TaskEnd): Promise<void> {
-    for (const other of task.rounds)
-      if (other.id !== round.id && LIVE.has(other.state)) this.stopRound(other)
-    task.waiting = []
-    task.ahead = {}
+  /**
+   * Ends the task; any non-main or pending join branches merge into the task's own first on done.
+   * False when they do not merge: `task.ending` says why, and every step stays as it was.
+   */
+  async end(
+    task: TaskRecord,
+    round: RoundRecord,
+    end: TaskEnd,
+    reporting = false,
+  ): Promise<boolean> {
     const main = task.lanes.find((l) => l.id === MAIN)!
     if (end === 'done' && main.worktree) {
       const pendingLaneIds = this.parts.lanes.lanesToMergeOnEnd(round)
-      if (pendingLaneIds.length > 0) {
+      // The merge another step's end waits on may be half done in the task's folder.
+      if (pendingLaneIds.length > 0 || task.ending) {
         const closeSignal = this.core.closeController.signal
         const mergeState = await this.parts.lanes.worktreeMergeState(main.worktree, closeSignal)
-        if (closeSignal.aborted) return
+        if (closeSignal.aborted) return false
         if (mergeState.merging || mergeState.conflicts.length > 0) {
           const activeLane =
             pendingLaneIds.find((id) => {
               const lane = task.lanes.find((l) => l.id === id)
               return lane && lane.state !== 'merged' && lane.state !== 'removed'
-            }) ?? pendingLaneIds[0]!
+            }) ??
+            pendingLaneIds[0] ??
+            MAIN
           const error =
             mergeState.conflicts.length > 0
               ? null
@@ -575,19 +712,23 @@ export class TaskFlow {
             round.merge.conflicts = mergeState.conflicts
             round.merge.error = error
           }
+          const other = task.rounds.find((r) => r.id === task.ending?.roundId)
+          // An agent that reports meanwhile leaves the merge to the step that is resolving it.
+          if (reporting && other && other.id !== round.id && LIVE.has(other.state)) return false
           task.ending = {
             roundId: round.id,
             end,
             lane: activeLane,
             conflicts: mergeState.conflicts,
             error,
+            ...(reporting ? { byAgent: true as const } : {}),
           }
-          return
+          return false
         }
         const mainWorktree = main.worktree
         const mainMergeKey = worktreeKey(mainWorktree)
         for (const laneId of pendingLaneIds) {
-          if (closeSignal.aborted) return
+          if (closeSignal.aborted) return false
           const lane = task.lanes.find((l) => l.id === laneId)
           if (!lane || lane.id === MAIN || !lane.worktree) {
             if (round.merge) {
@@ -610,7 +751,7 @@ export class TaskFlow {
               closeSignal,
             ),
           )
-          if (closeSignal.aborted) return
+          if (closeSignal.aborted) return false
           if (!result.merged) {
             if (round.merge) {
               round.merge.conflicts = result.conflicts
@@ -622,8 +763,9 @@ export class TaskFlow {
               lane: lane.id,
               conflicts: result.conflicts,
               error: result.error,
+              ...(reporting ? { byAgent: true as const } : {}),
             }
-            return
+            return false
           }
           lane.state = 'merged'
           if (round.merge) {
@@ -647,7 +789,13 @@ export class TaskFlow {
         this.core.closeController.signal,
       )
     }
+    this.settle(task, round)
+    for (const other of task.rounds)
+      if (other.id !== round.id && LIVE.has(other.state)) this.stopRound(other)
+    task.waiting = []
+    task.ahead = {}
     this.finish(task, end)
+    return true
   }
 
   private finish(task: TaskRecord, end: TaskEnd | null): void {
@@ -662,7 +810,7 @@ export class TaskFlow {
       if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
     this.parts.breakers.armBreakerTimer()
     this.parts.hosts.syncRemoteEvents()
-    void this.parts.lanes.cleanLanes(task)
+    void this.parts.branches.clean(task)
     if (task.status === 'cancelled') {
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.parts.titles.localSessionIdsOf(task), {
         label: 'Cancelled',
@@ -687,6 +835,34 @@ export class TaskFlow {
       this.deps.events.ended?.(this.core.view(task), task.workflowSource === 'agent')
     } catch (error) {
       this.deps.log('warn', `Could not deliver task ${task.id}: ${(error as Error).message}`)
+    }
+  }
+
+  /** What removing a branch worktree that stayed would lose. */
+  async inspectWorktree(taskId: string, lane: string): Promise<WorktreeInspection> {
+    const state = await this.parts.branches.inspect(this.core.task(taskId), lane)
+    if (!state) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    return state
+  }
+
+  /** The worktrees that stay on disk when the task is deleted. */
+  leftWorktrees(taskId: string): Promise<TaskLeftWorktree[]> {
+    return this.parts.branches.left(this.core.task(taskId))
+  }
+
+  /** Removes a worktree an ended task has on disk, as the user was shown it. */
+  async removeWorktree(
+    taskId: string,
+    lane: string,
+    expected: WorktreeInspection,
+  ): Promise<TaskWorktreeRemoved> {
+    const task = this.core.task(taskId)
+    const result = await this.parts.branches.removeKept(task, lane, expected)
+    if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    return {
+      task: this.core.view(task),
+      ...(result.removed ? {} : { kept: result.kept }),
+      ...(result.saved ? { saved: result.saved } : {}),
     }
   }
 

@@ -3,7 +3,7 @@
 import { create } from 'zustand'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useViewStore } from '@renderer/stores/view'
-import { openHostSettingsItem } from './host-sections'
+import { openHostSettingsItem } from '@renderer/stores/host-sections'
 
 /** The device, on a host (null for this window's own), whose remove confirmation is open. */
 export const useDeviceRemove = create<{ open: { hostId: string | null; id: string } | null }>()(

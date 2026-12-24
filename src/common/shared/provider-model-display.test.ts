@@ -5,8 +5,9 @@ import {
   formatInlineModelPrice,
   formatModelPriceAmount,
   modelIdNamespace,
+  resolveFloatingTooltipPosition,
   resolveModelDisambiguators,
-  resolveModelRowAction,
+  resolveModelSources,
 } from './provider-model-display'
 
 describe('provider-model-display', () => {
@@ -77,65 +78,6 @@ describe('provider-model-display', () => {
       expect(formatContextWindowCompact(undefined)).toBeNull()
       expect(formatContextWindowCompact(0)).toBeNull()
       expect(formatContextWindowCompact(-1000)).toBeNull()
-    })
-  })
-
-  describe('resolveModelRowAction', () => {
-    it('always provides an edit entry for models with a known context length', () => {
-      expect(resolveModelRowAction({ contextWindow: 256_000, price: null }, true)).toEqual({
-        showEditAction: true,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: null,
-      })
-    })
-
-    it('exposes both context and inline price tags when configured', () => {
-      expect(
-        resolveModelRowAction(
-          { contextWindow: 256_000, price: { input: 2.5, output: 10, currency: 'USD' } },
-          true,
-        ),
-      ).toEqual({
-        showEditAction: true,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: '$2.5 / $10',
-      })
-    })
-
-    it('keeps the fill-context prompt when context length is unknown', () => {
-      expect(resolveModelRowAction({ contextWindow: null, price: null }, true)).toEqual({
-        showEditAction: true,
-        editKind: 'fill-context',
-        contextLabel: null,
-        priceLabel: null,
-      })
-      expect(
-        resolveModelRowAction(
-          { contextWindow: null, price: { input: 1, output: 4, currency: 'CNY' } },
-          true,
-        ),
-      ).toEqual({
-        showEditAction: true,
-        editKind: 'fill-context',
-        contextLabel: null,
-        priceLabel: '¥1 / ¥4',
-      })
-    })
-
-    it('hides the edit trigger when the picker is not editable', () => {
-      expect(
-        resolveModelRowAction(
-          { contextWindow: 256_000, price: { input: 2.5, output: 10, currency: 'USD' } },
-          false,
-        ),
-      ).toEqual({
-        showEditAction: false,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: '$2.5 / $10',
-      })
     })
   })
 
@@ -409,6 +351,171 @@ describe('provider-model-display', () => {
       ])
       expect(result.get('a')).toBe('sjb-cpa')
       expect(result.get('b')).toBe('cpa-2')
+    })
+  })
+
+  describe('resolveModelSources', () => {
+    const row = (
+      sourceName: string,
+      modelId: string,
+      displayName: string,
+      sourceId = sourceName,
+    ) => ({
+      key: `${sourceId}:${modelId}`,
+      displayName,
+      modelId,
+      sourceId,
+      sourceName,
+    })
+
+    it('names the upstream of every prefixed model of a gateway with several (#10058)', () => {
+      const items = [
+        row('Magpie', 'qoder/gmodel_latest', 'GLM-5.4'),
+        row('Magpie', 'codex/gpt-6.3-astra', 'GPT-6.3 Astra'),
+        row('Magpie', 'qoder/minimax-m4', 'MiniMax-M4'),
+        row('Magpie', 'wb/minimax-m4', 'MiniMax-M4'),
+        row('Magpie', 'auto', 'Auto'),
+      ]
+      expect([...resolveModelSources(items).values()]).toEqual([
+        'qoder',
+        'codex',
+        'qoder',
+        'wb',
+        'Magpie',
+      ])
+      // The other model of the name is turned off.
+      const left = resolveModelSources(items.filter((item) => item.modelId !== 'wb/minimax-m4'))
+      expect(left.get('Magpie:qoder/minimax-m4')).toBe('qoder')
+    })
+
+    it('keeps the name of a source with one upstream', () => {
+      const sources = resolveModelSources([
+        row('Fireworks', 'accounts/fireworks/models/glm-5', 'GLM-5'),
+        row('Fireworks', 'accounts/fireworks/models/kimi-k3', 'Kimi K3'),
+        row('Official', 'claude-opus-5-5', 'Opus 5.5', ''),
+      ])
+      expect([...sources.values()]).toEqual(['Fireworks', 'Fireworks', 'Official'])
+    })
+
+    it('names the gateway too when another has the same upstream', () => {
+      const sources = resolveModelSources([
+        row('Magpie', 'codex/a', 'A'),
+        row('Magpie', 'wb/b', 'B'),
+        row('OpenRouter', 'codex/a', 'A'),
+        row('OpenRouter', 'qoder/c', 'C'),
+      ])
+      expect([...sources.values()]).toEqual(['Magpie · codex', 'wb', 'OpenRouter · codex', 'qoder'])
+    })
+
+    it('still tells apart models of one name and one upstream or source', () => {
+      const sources = resolveModelSources([
+        row('Magpie', 'qoder/m4-fast', 'MiniMax-M4'),
+        row('Magpie', 'qoder/m4-pro', 'MiniMax-M4'),
+        row('Magpie', 'wb/m4', 'MiniMax-M4'),
+        row('Proxy', 'glm-5', 'GLM-5', 'p1'),
+        row('Proxy', 'glm-5', 'GLM-5', 'p2'),
+      ])
+      expect([...sources.values()]).toEqual([
+        'qoder/m4-fast',
+        'qoder/m4-pro',
+        'wb',
+        'Proxy · p1',
+        'Proxy · p2',
+      ])
+    })
+  })
+
+  describe('resolveFloatingTooltipPosition', () => {
+    it('places the tooltip below the chip when room permits', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 200, bottom: 224, left: 160, right: 240 },
+          { width: 220, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 230,
+        left: 160,
+        placement: 'bottom',
+      })
+    })
+
+    it('flips above the chip near the bottom of the viewport to prevent scroll overflow', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 710, bottom: 734, left: 320, right: 410 },
+          { width: 240, height: 84 },
+          { width: 1200, height: 788 },
+        ),
+      ).toEqual({
+        top: 620,
+        left: 320,
+        placement: 'top',
+      })
+    })
+
+    it('clamps horizontally inside viewport edges for wide tooltips', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 180, bottom: 204, left: 1050, right: 1140 },
+          { width: 280, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 210,
+        left: 912,
+        placement: 'bottom',
+      })
+
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 180, bottom: 204, left: -20, right: 60 },
+          { width: 220, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 210,
+        left: 8,
+        placement: 'bottom',
+      })
+    })
+
+    it('respects top chrome clearance and picks the roomier side in tight viewports', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 60, bottom: 84, left: 100, right: 180 },
+          { width: 220, height: 90 },
+          { width: 800, height: 150, topPadding: 40 },
+        ),
+      ).toEqual({
+        top: 52,
+        left: 100,
+        placement: 'bottom',
+      })
+
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 110, bottom: 134, left: 100, right: 180 },
+          { width: 220, height: 90 },
+          { width: 800, height: 150, topPadding: 40 },
+        ),
+      ).toEqual({
+        top: 40,
+        left: 100,
+        placement: 'top',
+      })
+    })
+
+    it('handles non-finite coordinates defensively without returning NaN', () => {
+      const pos = resolveFloatingTooltipPosition(
+        { top: Number.NaN, bottom: Number.NaN, left: Number.POSITIVE_INFINITY, right: 0 },
+        { width: Number.NaN, height: -10 },
+        { width: 800, height: 600, topPadding: 40 },
+      )
+      expect(Number.isFinite(pos.top)).toBe(true)
+      expect(Number.isFinite(pos.left)).toBe(true)
+      expect(pos.top).toBeGreaterThanOrEqual(40)
+      expect(pos.left).toBeGreaterThanOrEqual(8)
     })
   })
 })

@@ -10,8 +10,16 @@ import {
   type BrowserOriginRequest,
 } from '@shared/browser'
 import type { AllowedSites } from '@shared/ipc'
-import { JsonFileWriter, readJsonFile } from '../../../common/node/json-file'
+import {
+  JsonFileWriter,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from '../../../common/node/json-file'
 import { createLogger } from '../../../common/node/log'
+import type { Platform } from '@shared/platform'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { movePath } from '../../../common/node/project-move-rule'
+import { holdUnread } from '../../../common/node/unread-files'
 import { isLocalAddress } from './policy'
 
 const log = createLogger('browser-origins')
@@ -70,6 +78,8 @@ export function parseOrigins(raw: unknown): Record<string, string[]> {
 export class BrowserOriginStore {
   private constructor(
     private projects: Record<string, string[]>,
+    /** The changes of a project's folder that were followed here, by id. */
+    private moves: string[],
     private readonly writer: JsonFileWriter,
   ) {}
 
@@ -77,11 +87,20 @@ export class BrowserOriginStore {
   static async load(userDataPath: string): Promise<BrowserOriginStore> {
     const path = join(userDataPath, 'state', 'browser-origins.json')
     const read = await readJsonFile(path)
-    let projects: Record<string, string[]> = {}
-    if (read.kind === 'ok') projects = parseOrigins(read.value)
+    const writer = new JsonFileWriter(path, log)
+    const store = new BrowserOriginStore({}, [], writer)
+    if (read.kind === 'ok') store.take(read.value)
     else if (read.kind === 'unreadable')
       log.warn(`Could not read browser-origins.json: ${read.reason}`)
-    return new BrowserOriginStore(projects, new JsonFileWriter(path, log))
+    else if (read.kind === 'failed')
+      holdUnread(path, read.reason, { writer, log, take: (value) => store.take(value) })
+    return store
+  }
+
+  private take(raw: unknown): void {
+    this.projects = parseOrigins(raw)
+    const stored = (raw as { moves?: unknown } | null)?.moves
+    this.moves = Array.isArray(stored) ? stored.filter((id) => typeof id === 'string') : []
   }
 
   origins(projectPath: string): string[] {
@@ -109,18 +128,40 @@ export class BrowserOriginStore {
     this.save()
   }
 
+  /**
+   * A project got another folder: its sites go with it, joined with any already there. Each move is
+   * made once, since the old folder may be another project's later.
+   */
+  projectsMoved(moves: readonly ProjectFolderMove[], platform: Platform): void {
+    const fresh = newMoves(moves, this.moves)
+    if (fresh.length === 0) return
+    let projects = this.projects
+    for (const { from, to } of fresh) {
+      for (const [path, origins] of Object.entries(projects)) {
+        const moved = movePath(path, { from, to, platform })
+        if (moved === null || moved === path) continue
+        const rest = Object.fromEntries(Object.entries(projects).filter(([key]) => key !== path))
+        projects = { ...rest, [moved]: [...new Set([...(rest[moved] ?? []), ...origins])] }
+      }
+    }
+    this.projects = projects
+    this.moves = [...this.moves, ...fresh.map(({ id }) => id)]
+    this.save()
+  }
+
   list(): AllowedSites[] {
     return Object.entries(this.projects)
       .map(([projectPath, origins]) => ({ projectPath, origins: [...origins] }))
       .sort((a, b) => a.projectPath.localeCompare(b.projectPath))
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {
-    this.writer.schedule({ version: 1, projects: this.projects })
+    const { projects, moves } = this
+    this.writer.schedule({ version: 1, projects, ...(moves.length > 0 ? { moves } : {}) })
   }
 }
 
@@ -128,6 +169,7 @@ interface Waiting {
   sessionId: string
   id: number
   origin: string
+  tabId?: string
   timer: ReturnType<typeof setTimeout>
   resolve(answer: BrowserOriginAnswer): void
 }
@@ -200,13 +242,20 @@ export class BrowserOrigins {
   }
 
   /** Waits for the user to answer a new origin; an unanswered one counts as a refusal. */
-  ask(sessionId: string, origin: string): Promise<BrowserOriginAnswer> {
+  ask(sessionId: string, origin: string, tabId?: string): Promise<BrowserOriginAnswer> {
     const id = this.nextId++
     this.show(sessionId, { id, origin, decision: null })
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(id, 'timeout'), this.deps.waitMs ?? ORIGIN_WAIT_MS)
       timer.unref?.()
-      this.waiting.set(id, { sessionId, id, origin, timer, resolve })
+      this.waiting.set(id, {
+        sessionId,
+        id,
+        origin,
+        ...(tabId !== undefined ? { tabId } : {}),
+        timer,
+        resolve,
+      })
       this.deps.asked({ id, sessionId, origin })
       this.deps.changed(sessionId)
     })
@@ -232,6 +281,31 @@ export class BrowserOrigins {
   /** The request the pane draws for the session, while it waits and once it is answered. */
   requestOf(sessionId: string): BrowserOriginRequest | null {
     return this.shown.get(sessionId)?.request ?? null
+  }
+
+  /**
+   * Cancels pending origin requests initiated by a closed tab without touching other live tabs'
+   * pending prompts or the session's approved origins.
+   */
+  cancelTab(sessionId: string, tabId: string): void {
+    let cancelledShown = false
+    for (const [id, waiting] of [...this.waiting]) {
+      if (waiting.sessionId !== sessionId || waiting.tabId !== tabId) continue
+      if (this.shown.get(sessionId)?.request.id === id) {
+        this.clearShown(sessionId)
+        cancelledShown = true
+      }
+      this.settle(id, 'deny')
+    }
+    if (!cancelledShown || this.shown.has(sessionId)) return
+    let next: Waiting | null = null
+    for (const waiting of this.waiting.values()) {
+      if (waiting.sessionId === sessionId) next = waiting
+    }
+    if (next) {
+      this.show(sessionId, { id: next.id, origin: next.origin, decision: null })
+      this.deps.changed(sessionId)
+    }
   }
 
   /** A page is gone: whatever it waited for is refused, and its session's set goes with it. */
@@ -296,8 +370,8 @@ export class BrowserOrigins {
   }
 
   /** The app quits: what an answer wrote is on disk before the window goes. */
-  flush(): Promise<void> {
-    return this.store.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.store.flush(options)
   }
 
   private settle(id: number, decision: BrowserOriginAnswer): void {

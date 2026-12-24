@@ -6,8 +6,8 @@ import { readFile } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
-import { proxyFetch } from '../system/proxy-fetch'
 import { versionAtLeast } from '../../../common/node/versions'
+import { fetchThrough } from '../network'
 import { readBody, type VendorUsage } from './common'
 
 /** Where a read looks for the harness's sign-in, and how it asks. */
@@ -41,6 +41,16 @@ export class UsageReadError extends Error {
     readonly status?: number,
   ) {
     super(message)
+  }
+}
+
+/**
+ * The harness holds no sign-in on this computer, nor another credential it would run with. A
+ * reader throws it only then: never for a sign-in it cannot read, or one its vendor refuses.
+ */
+export class SignInMissingError extends UsageReadError {
+  constructor(vendor: string) {
+    super(t('usageRead.notSignedIn', { vendor }))
   }
 }
 
@@ -83,6 +93,8 @@ export interface VendorRequest {
   body?: string
   /** How long the vendor may take, when a read is worth less than the default wait. */
   timeoutMs?: number
+  /** Maximum response size in bytes before refusing the reply; defaults to 64 KiB. */
+  maxBytes?: number
 }
 
 /**
@@ -104,7 +116,7 @@ export async function askVendor(request: VendorRequest, place: SignInPlace): Pro
   const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? TIMEOUT_MS)
   let response: Response
   try {
-    const fetcher = place.fetch ?? proxyFetch(() => place.env, place.platform)
+    const fetcher = place.fetch ?? fetchThrough(() => place.env, place.platform)
     response = await fetcher(url.href, {
       method: request.method ?? 'GET',
       headers: { accept: 'application/json', ...request.headers },
@@ -128,7 +140,7 @@ export async function askVendor(request: VendorRequest, place: SignInPlace): Pro
     }
     let text: string
     try {
-      text = await readBody(response)
+      text = await readBody(response, request.maxBytes)
     } catch {
       throw new UsageReadError(t('usageRead.replyUnreadable', { vendor }))
     }

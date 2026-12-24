@@ -1,7 +1,7 @@
 // Kettu's extension for Pi: where a session's tokens go, which of Kettu's tools Pi declares, and
 // the model scope it passes on.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -24,10 +24,12 @@ import {
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
   PROJECT_TRUST_VARIABLE,
+  SKILL_ROOTS_FILE_VARIABLE,
   piAutoAllowTools,
   piExtension,
   piMcpToolName,
   piServers,
+  writePiSkillRootsFile,
 } from './extension'
 
 const HELD = Symbol.for('kettu.session')
@@ -46,6 +48,7 @@ afterEach(async () => {
   delete process.env[PERMISSION_NONCE_VARIABLE]
   delete process.env[PERMISSION_AUTO_ALLOW_VARIABLE]
   delete process.env[PROJECT_TRUST_VARIABLE]
+  delete process.env[SKILL_ROOTS_FILE_VARIABLE]
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -221,6 +224,7 @@ describe("Kettu's extension for Pi", () => {
     const ctx = {
       scopedModels: [
         { model: { provider: 'anthropic', id: 'claude-sonnet-5' } },
+        { model: null },
         { model: { provider: 'openai', id: 'gpt-6/mini' }, thinkingLevel: 'high' },
       ],
       ui: { setStatus: (...args: unknown[]) => statuses.push(args) },
@@ -709,7 +713,8 @@ describe("Kettu's extension for Pi", () => {
     const sanitize = requestHandlers[0]!
 
     // 1. OpenAI Responses API payload: strips reasoning_text content from replayed reasoning items
-    // while preserving id, summary, and encrypted_content, and drops reasoning_text-only messages.
+    // that already carry replayable summary content, preserves reasoning items whose only
+    // replayable content is reasoning_text, and drops reasoning_text-only messages.
     const responsesPayload = {
       model: 'gpt-5',
       input: [
@@ -758,6 +763,7 @@ describe("Kettu's extension for Pi", () => {
           type: 'reasoning',
           id: 'rs_2',
           summary: [],
+          content: [{ type: 'reasoning_text', text: 'internal thoughts' }],
         },
         {
           type: 'message',
@@ -834,5 +840,206 @@ describe("Kettu's extension for Pi", () => {
       }),
     ).toBeUndefined()
     expect(sanitize({ payload: { model: 'gpt-5', input: 'plain string input' } })).toBeUndefined()
+  })
+
+  it('preserves replayable reasoning_text on OpenAI Responses reasoning items with empty summary', async () => {
+    const extension = await written()
+    const requestHandlers: ((event: { payload: unknown }) => unknown)[] = []
+    extension({
+      on: (name: string, handler: (event: { payload: unknown }) => unknown) => {
+        if (name === 'before_provider_request') requestHandlers.push(handler)
+      },
+    })
+    const sanitize = requestHandlers[0]!
+
+    // Gateway reasoning item with empty summary and placeholder UUID encrypted_content:
+    // reasoning_text is the only replayable content, so payload passes through untouched (no-op).
+    const gatewayPayload = {
+      model: 'deepseek-flash',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
+        {
+          id: 'rs_03AaK',
+          type: 'reasoning',
+          summary: [],
+          status: 'completed',
+          encrypted_content: '550e8400-e29b-41d4-a716-446655440000-0',
+          content: [{ type: 'reasoning_text', text: 'Analyzing the user request.' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Hello!' }],
+        },
+      ],
+    }
+    expect(sanitize({ payload: gatewayPayload })).toBeUndefined()
+
+    // Stateful ID-only reasoning items without a content array are also left untouched.
+    expect(
+      sanitize({
+        payload: {
+          model: 'o3',
+          input: [{ id: 'rs_stateful', type: 'reasoning', summary: [] }],
+        },
+      }),
+    ).toBeUndefined()
+
+    // Mixed payload exercising all Responses reasoning edge cases:
+    const mixedPayload = {
+      model: 'deepseek-flash',
+      input: [
+        // Preserved: empty summary + non-UUID placeholder encrypted_content + real reasoning_text.
+        {
+          id: 'rs_placeholder_opaque',
+          type: 'reasoning',
+          summary: [],
+          encrypted_content: 'rs_placeholder_token',
+          content: [{ type: 'reasoning_text', text: 'Need to inspect config.' }],
+        },
+        // Preserved: whitespace-only summary + real reasoning_text.
+        {
+          id: 'rs_blank_summary',
+          type: 'reasoning',
+          summary: [{ type: 'summary_text', text: '   ' }],
+          content: [{ type: 'reasoning_text', text: 'Checking edge cases.' }],
+        },
+        // Stripped content: non-empty summary + real reasoning_text -> summary remains replayable.
+        {
+          id: 'rs_has_summary',
+          type: 'reasoning',
+          summary: [{ type: 'summary_text', text: 'Summarized plan' }],
+          encrypted_content: '550e8400-e29b-41d4-a716-446655440000-0',
+          content: [{ type: 'reasoning_text', text: 'Verbose chain of thought' }],
+        },
+        // Stripped content: empty summary + real encrypted_content + whitespace-only reasoning_text.
+        {
+          id: 'rs_real_enc_blank_rt',
+          type: 'reasoning',
+          summary: [],
+          encrypted_content: 'gAAAAABnOpaqueEncryptedPayload',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+        // Stripped reasoning_text only: other replayable content part remains in content.
+        {
+          id: 'rs_mixed_content',
+          type: 'reasoning',
+          summary: [],
+          content: [
+            { type: 'reasoning_text', text: ' ' },
+            { type: 'summary_text', text: 'Kept content part' },
+          ],
+        },
+        // Dropped: empty summary + no encrypted_content + whitespace-only reasoning_text.
+        {
+          id: 'rs_empty_shell',
+          type: 'reasoning',
+          summary: [],
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+        // Dropped: empty summary + placeholder UUID encrypted_content + whitespace-only reasoning_text.
+        {
+          id: 'rs_uuid_empty_shell',
+          type: 'reasoning',
+          summary: [],
+          encrypted_content: '550e8400-e29b-41d4-a716-446655440000-0',
+          content: [{ type: 'reasoning_text', text: '   ' }],
+        },
+        // Non-reasoning message still strips reasoning_text as before.
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'reasoning_text', text: 'should be stripped from messages' },
+            { type: 'output_text', text: 'Final answer' },
+          ],
+        },
+      ],
+    }
+
+    expect(sanitize({ payload: mixedPayload })).toEqual({
+      model: 'deepseek-flash',
+      input: [
+        {
+          id: 'rs_placeholder_opaque',
+          type: 'reasoning',
+          summary: [],
+          encrypted_content: 'rs_placeholder_token',
+          content: [{ type: 'reasoning_text', text: 'Need to inspect config.' }],
+        },
+        {
+          id: 'rs_blank_summary',
+          type: 'reasoning',
+          summary: [{ type: 'summary_text', text: '   ' }],
+          content: [{ type: 'reasoning_text', text: 'Checking edge cases.' }],
+        },
+        {
+          id: 'rs_has_summary',
+          type: 'reasoning',
+          summary: [{ type: 'summary_text', text: 'Summarized plan' }],
+          encrypted_content: '550e8400-e29b-41d4-a716-446655440000-0',
+        },
+        {
+          id: 'rs_real_enc_blank_rt',
+          type: 'reasoning',
+          summary: [],
+          encrypted_content: 'gAAAAABnOpaqueEncryptedPayload',
+        },
+        {
+          id: 'rs_mixed_content',
+          type: 'reasoning',
+          summary: [],
+          content: [{ type: 'summary_text', text: 'Kept content part' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Final answer' }],
+        },
+      ],
+    })
+  })
+
+  it('loads skill roots from manifest file via resources_discover, unlinks it, and survives reload (#7456)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-pi-skills-'))
+    dirs.push(dir)
+    const skillRoots = Array.from(
+      { length: 150 },
+      (_, i) =>
+        `C:\\Users\\alice\\AppData\\Roaming\\Kettu\\marketplace\\skills\\local-00000000-0000-0000-0000-${String(i).padStart(12, '0')}-abcdef12`,
+    )
+    const manifest = await writePiSkillRootsFile(dir, skillRoots)
+    process.env[SKILL_ROOTS_FILE_VARIABLE] = manifest
+
+    const extension = await written()
+    const discoverHandlers: (() => { skillPaths?: string[] } | undefined)[] = []
+    const pi = {
+      on: (name: string, handler: () => { skillPaths?: string[] } | undefined) => {
+        if (name === 'resources_discover') discoverHandlers.push(handler)
+      },
+    }
+    extension(pi)
+
+    // Env var is cleared and temp manifest file is deleted right after loading.
+    expect(process.env[SKILL_ROOTS_FILE_VARIABLE]).toBeUndefined()
+    await expect(access(manifest)).rejects.toThrow()
+    expect(discoverHandlers).toHaveLength(1)
+    expect(discoverHandlers[0]!()).toEqual({ skillPaths: skillRoots })
+
+    // Reloading in the same Pi process keeps all 150 skill paths from globalThis without the file.
+    extension(pi)
+    expect(discoverHandlers).toHaveLength(2)
+    expect(discoverHandlers[1]!()).toEqual({ skillPaths: skillRoots })
+
+    // Without skill roots, resources_discover is not registered.
+    delete (globalThis as Record<symbol, unknown>)[HELD]
+    const plain = await written()
+    const plainHandlers: unknown[] = []
+    plain({
+      on: (name: string, handler: unknown) => {
+        if (name === 'resources_discover') plainHandlers.push(handler)
+      },
+    })
+    expect(plainHandlers).toEqual([])
   })
 })

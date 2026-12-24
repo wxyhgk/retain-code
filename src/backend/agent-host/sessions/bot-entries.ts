@@ -6,17 +6,18 @@ import type {
   BotWorkDeliveryOp,
   BotWorkPermissionAnswer,
 } from '@shared/bots'
-import type {
-  BotChannelReplyEntry,
-  BotDeliveryEntry,
-  BotHandoffDispatchRef,
-  BotHandoffEntry,
-  BotNoticeEntry,
-  BotReceiptEntry,
-  BotReceiptJob,
-  BotWorkRequestEntry,
-  FromDevice,
-  ToolEntry,
+import {
+  type BotChannelReplyEntry,
+  type BotDeliveryEntry,
+  type BotHandoffDispatchRef,
+  type BotHandoffEntry,
+  type BotNoticeEntry,
+  type BotReceiptEntry,
+  type BotReceiptJob,
+  type BotWorkRequestEntry,
+  type FromDevice,
+  type ToolEntry,
+  threadEntries,
 } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
 import { allowOnceOption } from '../turns/attention'
@@ -26,13 +27,17 @@ import {
   deliveryFromReport,
   deliveryNextText,
   type BotDeliveryReport,
+  deliverySynced,
+  refusedDiscard,
+  DeliveryGoesOnError,
 } from '../bots/delivery'
 import { HostError } from '../errors'
 import type { SessionManagerDeps } from './deps'
-import { ANSWERS_KEPT } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { hasActiveWorktree } from './records'
+import { ANSWERS_KEPT } from './constants'
+import { hasActiveWorktree } from './worktree-records'
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 
 export class BotEntries {
   constructor(
@@ -125,6 +130,8 @@ export class BotEntries {
       description?: string
       cause?: 'reports_paused'
     },
+    /** `once`: not again when the thread has it, and without marking the session unread. */
+    options: { once?: true } = {},
   ): Promise<void> {
     const record = this.core.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -135,6 +142,17 @@ export class BotEntries {
       } catch {
         return
       }
+    }
+    if (
+      options.once &&
+      threadEntries(live.thread).some(
+        (entry) =>
+          entry.kind === 'notice' &&
+          entry.title === notice.title &&
+          entry.description === notice.description,
+      )
+    ) {
+      return
     }
     this.core.emit(live, [
       {
@@ -150,7 +168,7 @@ export class BotEntries {
         },
       },
     ])
-    if (!this.parts.viewers.inFrontForUnread(live.id, live.sender)) {
+    if (!options.once && !this.parts.viewers.inFrontForUnread(live.id, live.sender)) {
       live.unread = true
       this.parts.activity.updateBadge()
     }
@@ -220,7 +238,7 @@ export class BotEntries {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void> {
     const record = this.core.records.get(sessionId)
@@ -292,12 +310,13 @@ export class BotEntries {
   }
 
   /**
-   * Adds a Bot's notice or delivery card for a request to a chat, or updates the one already there,
-   * reviving a closed chat without starting its agent.
+   * Updates a Bot's notice or delivery card for a request in a chat, or adds it when `adds`, reviving
+   * a closed chat without starting its agent.
    */
   async upsertBotRequestCard(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds = true,
   ): Promise<void> {
     const record = this.core.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -316,7 +335,7 @@ export class BotEntries {
     )
     if (existing) {
       this.core.emit(live, [{ op: 'entry.update', id: existing.id, changes: draft }])
-    } else {
+    } else if (adds) {
       const entry = {
         ...draft,
         id: this.core.nextId(live),
@@ -349,7 +368,7 @@ export class BotEntries {
    * remote's name, and the lines and files it changes against it; null without a worktree.
    */
   async botWorkChange(sessionId: string): Promise<{
-    base: string
+    base: string | null
     added: number | null
     removed: number | null
     files: number | null
@@ -360,14 +379,14 @@ export class BotEntries {
     if (!worktree || worktree.path === '' || worktree.removed !== undefined) return null
     const git = this.deps.git()
     const cwd = worktree.cwd ?? worktree.path
-    let base = worktree.base
+    let base = normalizeWorktreeBaseBranch(worktree.base)
     if (!git || (worktree.repositories && worktree.repositories.length > 0)) {
       return { base, added: null, removed: null, files: null, uncommitted: null }
     }
     try {
       const status = await git.status(cwd)
       const remote = status.remote?.name
-      if (remote && base.startsWith(`${remote}/`)) base = base.slice(remote.length + 1)
+      base = normalizeWorktreeBaseBranch(worktree.base, remote)
       const context = await git.pullRequestContext(cwd, worktree.base, {
         preferLocalBase: true,
         ...(worktree.baseOid ? { baseOid: worktree.baseOid } : {}),
@@ -395,11 +414,6 @@ export class BotEntries {
     }
   }
 
-  /**
-   * Removes a Bot work session's worktree once its change is merged, or when the user discarded
-   * it. A merge is checked first: a worktree whose change is not in its base, or that still holds
-   * uncommitted files, stays. The branch goes only when git finds it merged.
-   */
   /** Whether the session is Bot work another computer sent, whose home keeps the Bot. */
   isRemoteBotWork(sessionId: string): boolean {
     const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
@@ -427,7 +441,13 @@ export class BotEntries {
     }
     if (!checksPassed(report)) return CHECKS_FAILED_TEXT
     const change = await this.botWorkChange(sessionId)
-    const delivery = deliveryFromReport(previous, report, change, this.core.now())
+    const delivery = deliveryFromReport(
+      previous,
+      report,
+      change,
+      this.core.now(),
+      normalizeWorktreeBaseBranch(record.worktree?.base),
+    )
     record.botDelivery = delivery
     this.core.saveRecord(sessionId)
     return deliveryNextText(delivery)
@@ -455,16 +475,7 @@ export class BotEntries {
     if (op.op === 'read') return { delivery: record.botDelivery ?? null }
     if (op.op === 'sync') {
       // The home's answers win; what the session reported stays as it reported it.
-      const current = record.botDelivery
-      record.botDelivery = current
-        ? {
-            ...current,
-            ...(op.delivery.held ? { held: true as const } : {}),
-            ...(op.delivery.choice ? { choice: op.delivery.choice } : {}),
-            ...(op.delivery.cleanedAt !== undefined ? { cleanedAt: op.delivery.cleanedAt } : {}),
-          }
-        : op.delivery
-      if (!op.delivery.held && record.botDelivery.held) delete record.botDelivery.held
+      record.botDelivery = deliverySynced(record.botDelivery, op.delivery)
       this.core.saveRecord(sessionId)
       return {}
     }
@@ -474,7 +485,17 @@ export class BotEntries {
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
-    const outcome = await this.parts.botSessions.removeBotWorktree(sessionId, op.why)
+    else if (record.botDelivery?.passedAt !== undefined) {
+      return refusedDiscard(new DeliveryGoesOnError('reworked'))
+    }
+    const outcome = await this.parts.botSessions
+      .removeBotWorktree(sessionId, op.why, {
+        ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
+        ...(op.explain ? { explain: true } : {}),
+        ...(op.expected ? { expected: op.expected } : {}),
+      })
+      .catch(refusedDiscard)
+    if (typeof outcome === 'object') return outcome
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
 
@@ -577,7 +598,10 @@ export class BotEntries {
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
     const live = this.core.live.get(sessionId)
     const toolEntryId = live?.permissions.get(requestId)?.toolEntryId ?? null
-    await this.parts.permissions.respond(sessionId, requestId, answer, device)
+    const remoteBotMcpPersisted = live?.record.bot?.homeHostId != null
+    await this.parts.permissions.respond(sessionId, requestId, answer, device, undefined, {
+      remoteBotMcpPersisted,
+    })
     const entry = toolEntryId ? this.core.live.get(sessionId)?.thread.byId[toolEntryId] : undefined
     if (entry?.kind === 'tool' && entry.permissionResult) return entry.permissionResult
     if ('optionId' in answer) {

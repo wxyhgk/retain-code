@@ -7,6 +7,7 @@ import type { RoundRecord, TaskRecord } from '../model'
 import type { TaskEngineDeps } from './deps'
 import type { TaskCore } from './core'
 import { isWorkflowStepSystemPromptTitle } from '@shared/workflow-step-title'
+import { cutText } from '@shared/whole-text'
 
 export class TaskTitles {
   /** Round ids currently generating an async dynamic step title. */
@@ -55,7 +56,7 @@ export class TaskTitles {
   ): Promise<void> {
     try {
       const generated = await this.deps.titleTask(null, text, language, preferred)
-      const clean = generated?.trim().slice(0, 120)
+      const clean = cutText(generated?.trim() ?? '', 120)
       if (!clean || this.core.closed) return
       await this.core.locked(() => {
         const task = this.core.tasks.get(taskId)
@@ -83,7 +84,7 @@ export class TaskTitles {
     if (round.titleLocked || this.core.closed) return
     const summary = summaryText.trim()
     if (!summary) return
-    const fallback = options?.directTitle?.trim().slice(0, 60) || null
+    const fallback = cutText(options?.directTitle?.trim() ?? '', 60) || null
     if (!this.deps.titleStep) {
       if (fallback && !round.generatedTitle) {
         round.generatedTitle = fallback
@@ -115,10 +116,7 @@ export class TaskTitles {
       })
       .then((generated) => {
         const rawClean =
-          generated
-            ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-            .trim()
-            .slice(0, 60) || null
+          cutText(generated?.replace(/^\[[^\]]{1,40}\]\s*/, '').trim() ?? '', 60) || null
         const clean = rawClean && !isWorkflowStepSystemPromptTitle(rawClean) ? rawClean : null
         if (!clean || this.core.closed) return
         return this.core.locked(() => {
@@ -135,5 +133,12 @@ export class TaskTitles {
       .finally(() => {
         this.stepTitleInFlight.delete(roundId)
       })
+  }
+
+  /** The tasks with a step that starts here and has no session to show for it yet. */
+  startingTasks(): { id: string; title: string }[] {
+    return [...this.core.tasks.values()]
+      .filter((task) => task.rounds.some((round) => round.state === 'starting' && !round.hostId))
+      .map(({ id, title }) => ({ id, title }))
   }
 }

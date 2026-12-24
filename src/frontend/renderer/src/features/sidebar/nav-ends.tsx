@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
+import type { PluginBadge } from '@shared/plugin-slots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatBadgeCount } from '@renderer/features/overview/inbox-model'
@@ -42,6 +43,24 @@ export function OverviewBadge({ waiting }: { waiting: number }) {
   )
 }
 
+/** What a plugin's script put on its page: a number, or a dot for something new without one. */
+export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
+  const { t } = useTranslation('sidebar')
+  if (badge !== true) {
+    return (
+      <span className="ui-as-side__count" title={badge.toLocaleString()}>
+        {badge > 999 ? '999+' : badge}
+      </span>
+    )
+  }
+  const label = t('nav.pluginNew')
+  return (
+    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+      <span aria-hidden className="kettu-market-signal__dot" />
+    </span>
+  )
+}
+
 /**
  * Marketplace nav row end (dual-tier):
  * - Fox-orange count pill when blocking/review items exist (`attention`)
@@ -62,7 +81,11 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
     )
   }
   const label = t('nav.marketplaceUpdates', { count: signal.count })
-  return <span className="kettu-market-signal__dot" title={label} aria-label={label} />
+  return (
+    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+      <span aria-hidden className="kettu-market-signal__dot" />
+    </span>
+  )
 }
 
 /**
@@ -115,7 +138,7 @@ export function RoutineSignalMark({
         )}
         <span
           aria-hidden
-          className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-attention px-1 text-[11px] leading-none font-semibold text-attention-foreground tabular"
+          className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-attention px-1 text-[calc(11px*var(--ui-scale))] leading-none font-semibold text-attention-foreground tabular"
         >
           {formatBadgeCount(signal.count)}
         </span>
@@ -141,7 +164,7 @@ export function RoutineSignalMark({
       ) : signal.kind === 'running' ? (
         <TurnDots phase="working" />
       ) : (
-        <span className="size-2 rounded-full bg-current text-tertiary" />
+        <span className="size-[calc(var(--status-dot-size)+1px)] rounded-(--status-dot-radius) bg-current text-tertiary" />
       )}
     </span>
   )
@@ -189,7 +212,8 @@ export function RemoteDesktopSignalMark({
   return null
 }
 
-const ROW_END = 'ml-auto shrink-0 text-[12px] font-normal text-(--faint) tabular-nums'
+const ROW_END =
+  'ml-auto shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums'
 
 /** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */
 export function NavShortcut({ keys }: { keys: string }) {
@@ -197,6 +221,20 @@ export function NavShortcut({ keys }: { keys: string }) {
     <kbd aria-hidden className={cn('kettu-nav-shortcut font-sans phone:hidden', ROW_END)}>
       {formatShortcut(keys)}
     </kbd>
+  )
+}
+
+/** Unsent draft pill replacing the trailing shortcut on the global New session nav row. */
+export function NavDraftPill({ active = false }: { active?: boolean }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <span
+      data-nav-draft-cue=""
+      data-surface={active ? '' : undefined}
+      className="kettu-draft-tag ml-auto"
+    >
+      {t('row.draft')}
+    </span>
   )
 }
 
@@ -255,7 +293,7 @@ export function TightestLimit() {
   return (
     <span
       className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[12px] font-normal tabular-nums [--agent-dot-ring:var(--bg-sidebar)]',
+        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[calc(12px*var(--ui-scale))] font-normal tabular-nums [--agent-dot-ring:var(--bg-sidebar)]',
         level === 'ok' ? 'text-(--faint)' : LIMIT_TEXT[level],
       )}
     >

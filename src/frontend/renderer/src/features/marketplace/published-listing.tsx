@@ -25,21 +25,25 @@ import {
 } from '@shared/market-publish'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { bytes, count, monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
-import { ListingDialogs, PublishFolderDialog, type ListingDialog } from './publish-dialogs'
+import { glideListRows } from './list-glide'
+import { ListingDialogs, type ListingDialog } from './publish-dialogs'
+import { openPublishFolder } from '@renderer/stores/publish-flow'
 import {
   listingMenu,
   useConvertListing,
   useNewVersionItems,
   usePublishedStore,
   useRelist,
-  type FolderChoice,
+  useUnlist,
 } from './published-hooks'
+import { ProblemList } from './publish-parts'
 import { FindingsList } from './published-findings'
-import { previewItem } from './published-keys'
+import { previewItem } from '@renderer/stores/published-keys'
 import { MoreMenu } from './published'
 import {
   chartScale,
@@ -55,6 +59,8 @@ import {
   VISIBILITY_ICON,
 } from './published-model'
 import { ListingFrame, ListingSkeleton } from './parts'
+import { CopyLinkButton } from './share-link'
+import { RevokedNote, SourceBox, SourceDraftRows } from './source-drafts'
 import { ItemTile } from './tiles'
 
 function kindLabelFor(
@@ -65,6 +71,7 @@ function kindLabelFor(
   if (kind === 'workflow') return t('kind.workflow')
   if (kind === 'mcp-server') return t('kind.mcp')
   if (kind === 'theme') return t('kind.theme')
+  if (kind === 'avatar-pack') return t('kind.avatarPack')
   return t('kind.plugin')
 }
 
@@ -79,17 +86,18 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
   const listing = published?.mine?.listings.find((l) => l.id === id) ?? null
   if (!listing || !published) {
     return (
-      <ListingFrame back={back} label={t('redesign.account.you')}>
+      <ListingFrame back={back} label={t('redesign.you.yourListings')} preserveLabel>
         {loading || !published ? (
           <ListingSkeleton />
         ) : (
-          <div className="ui-as-empty">
-            <b className="ui-as-empty__title">{t('published.listing.missingTitle')}</b>
-            <p className="ui-as-empty__text">{t('published.listing.missingText')}</p>
+          <EmptyNote
+            title={t('published.listing.missingTitle')}
+            text={t('published.listing.missingText')}
+          >
             <Button size="md" variant="secondary" onClick={back}>
               {t('published.listing.backToPublished')}
             </Button>
-          </div>
+          </EmptyNote>
         )}
       </ListingFrame>
     )
@@ -109,10 +117,10 @@ function ListingDetail({
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
   const [dialog, setDialog] = useState<ListingDialog | null>(null)
-  const [folder, setFolder] = useState<FolderChoice | null>(null)
   const relist = useRelist()
-  const versionItems = useNewVersionItems(listing, published, setFolder)
-  const { convert, converting } = useConvertListing(setFolder)
+  const unlist = useUnlist()
+  const versionItems = useNewVersionItems(listing, published, openPublishFolder)
+  const { convert, converting } = useConvertListing(openPublishFolder)
   const closed = isClosed(listing)
   const origin = published.origins[listing.id]
   const shownFolder = origin ? folderShown(hostId, origin.path) : null
@@ -128,6 +136,7 @@ function ListingDetail({
     t,
     (next) => setDialog(next.kind === 'delete' ? { ...next, onDeleted: back } : next),
     () => relist(listing),
+    () => unlist(listing),
   )
 
   const visibilityLabel =
@@ -135,7 +144,9 @@ function ListingDetail({
       ? t('redesign.you.visPublic')
       : listing.visibility === 'private'
         ? t('redesign.you.visPrivate')
-        : t('redesign.you.visUnlisted')
+        : listing.visibility === 'link'
+          ? t('published.visibility.link')
+          : t('redesign.you.visUnlisted')
 
   const visibilityDesc =
     listing.visibility === 'public'
@@ -145,13 +156,19 @@ function ListingDetail({
         : t('redesign.listing.visUnlistedDesc')
 
   const openFix = () => {
-    if (origin?.path && !isWeb) setFolder({ path: origin.path, draftId: null })
-    else if (refused && !isWeb) setFolder({ path: refused.path, draftId: refused.id })
+    if (refused && !isWeb) openPublishFolder({ path: refused.path, draftId: refused.id })
+    else if (origin?.path && !isWeb) openPublishFolder({ path: origin.path, draftId: null })
     else setDialog({ kind: 'details', listing })
   }
 
   return (
-    <ListingFrame back={back} label={t('redesign.account.you')} rise>
+    <ListingFrame
+      back={back}
+      label={t('redesign.you.yourListings')}
+      crumb={listing.name}
+      preserveLabel
+      rise
+    >
       <header className="mx-hero">
         <ItemTile
           subject={listingSubject(listing, published.icons?.[listing.id] ?? null)}
@@ -233,6 +250,7 @@ function ListingDetail({
               )}
             />
           )}
+          {!listing.takenDown && <CopyLinkButton url={listing.shareUrl} size="sm" />}
           <MoreMenu label={t('published.table.more', { name: listing.name })} items={menu} />
         </div>
       </header>
@@ -245,6 +263,8 @@ function ListingDetail({
           </span>
         </div>
       )}
+
+      <RevokedNote listing={listing} />
 
       {closed && !listing.takenDown && (
         <div className="mx-note" data-tone="warn" role="status">
@@ -276,7 +296,8 @@ function ListingDetail({
 
           <section>
             <h2>{t('published.listing.versions')}</h2>
-            <div className="mx-list">
+            <div ref={glideListRows} className="mx-list">
+              <SourceDraftRows listing={listing} />
               {refused && (
                 <div className="mx-row" data-plain="">
                   <div className="mx-row__text">
@@ -288,6 +309,7 @@ function ListingDetail({
                       </span>
                     </b>
                     {refused.error && <small data-selectable="">{refused.error}</small>}
+                    <ProblemList problems={refused.problems} />
                   </div>
                   <div className="mx-row__end">
                     <Button size="sm" variant="secondary" onClick={openFix}>
@@ -318,6 +340,8 @@ function ListingDetail({
               <ChecksBox listing={listing} version={checksVersion} />
             </div>
           )}
+
+          <SourceBox listing={listing} />
 
           <div className="mx-box">
             <h3>{t('redesign.listing.whoCanFind')}</h3>
@@ -357,7 +381,6 @@ function ListingDetail({
       </div>
 
       <ListingDialogs dialog={dialog} onClose={() => setDialog(null)} />
-      <PublishFolderDialog choice={folder} onClose={() => setFolder(null)} />
     </ListingFrame>
   )
 }
@@ -510,6 +533,16 @@ function ListingVersionRow({
   } else if (!isCurrent && live && replacedBy) {
     detailParts.push(t('redesign.listing.replacedBy', { version: replacedBy }))
   }
+  if (version.source) {
+    // A private repository's name stays off the page, which can be on a shared screen.
+    const { repository, folder, tag, commit } = version.source
+    const named = listing.source?.private ? undefined : repository
+    detailParts.push(
+      [named && folder ? `${named}/${folder}` : named, tag, commit.slice(0, 7)]
+        .filter(Boolean)
+        .join(' · '),
+    )
+  }
 
   const showPrivateFindings =
     live && listing.visibility === 'private' && (version.findings?.length ?? 0) > 0
@@ -609,7 +642,10 @@ function checkText(
     case 'secrets':
       return {
         title: t('published.checks.secrets.title'),
-        detail: t('published.checks.secrets.detail', { count: version.files }),
+        detail:
+          version.files === 1
+            ? t('published.checks.secrets.detailSingle')
+            : t('published.checks.secrets.detail', { count: version.files }),
       }
     case 'package':
     case 'remote':

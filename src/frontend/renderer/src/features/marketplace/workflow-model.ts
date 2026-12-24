@@ -5,7 +5,6 @@ import type { AgentOptions } from '@shared/agent-host'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
-import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import type { ModelProvider } from '@shared/providers'
 import { findSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import {
@@ -24,9 +23,11 @@ import {
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   applyFastOption,
-  explicitFastFromValues,
+  applyStepTier,
   fallbackFastOptionId,
   fastValueFromConfig,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import {
   resolveProviderChoiceEffortLabel,
@@ -55,6 +56,14 @@ export function workflowState(entry: WireWorkflowEntry): WorkflowState {
 /** Whether the user still has to approve it, the only state Approve clears. */
 export function awaitsApproval(entry: WireWorkflowEntry): boolean {
   return entry.approval === 'pending' || entry.approval === 'changed'
+}
+
+/**
+ * Whether a new version waits beside a file the user may have edited, and they choose which to use.
+ * Never on an older host, which cannot keep theirs.
+ */
+export function choosesVersion(entry: WireWorkflowEntry): boolean {
+  return entry.pending?.keepable === true && entry.pending.edited !== false
 }
 
 /**
@@ -96,67 +105,6 @@ export function workflowDescription(
   locale: string,
 ): string | null {
   return entry.workflow ? workflowText(entry.workflow, locale).description.trim() || null : null
-}
-
-/** 在工作流的 locales 映射中按精确 locale -> 语言前缀顺序查找匹配的语言键。 */
-function matchWorkflowLocaleKey(
-  workflow: Pick<Workflow, 'locales'>,
-  locale: string,
-): string | null {
-  const normalized = locale.trim().replace(/_/g, '-')
-  const short = normalized.split('-')[0] ?? normalized
-  const candidates = short && short !== normalized ? [normalized, short] : [normalized]
-  for (const key of candidates) {
-    if (!key) continue
-    if (Object.hasOwn(workflow.locales, key)) return key
-    const lower = key.toLowerCase()
-    for (const candidate of Object.keys(workflow.locales)) {
-      if (candidate.toLowerCase() === lower) return candidate
-    }
-  }
-  return null
-}
-
-/**
- * 社区工作流条目的展示名称：已加载 workflow.yaml 且含目标语言翻译时优先复用 workflowName，
- * 否则按 communityName 解析 listing.locales，最后回退 workflowName 保证安装前后一致。
- */
-export function communityWorkflowName(
-  listing: Pick<CommunityItem, 'name' | 'locales'>,
-  workflow: Workflow | null | undefined,
-  locale: string,
-): string {
-  if (workflow) {
-    const matched = matchWorkflowLocaleKey(workflow, locale)
-    if (matched && workflow.locales[matched]?.name?.trim()) {
-      return workflowName({ workflow, name: listing.name }, matched)
-    }
-    const localized = communityName(listing, locale)
-    if (localized !== listing.name) return localized
-    return workflowName({ workflow, name: listing.name }, locale)
-  }
-  return communityName(listing, locale)
-}
-
-/**
- * 社区工作流条目的展示简介：已加载 workflow.yaml 且含目标语言翻译时优先复用 workflowDescription，
- * 否则按 communityDescription 解析 listing.locales，最后回退 workflowDescription。
- */
-export function communityWorkflowDescription(
-  listing: Pick<CommunityItem, 'description' | 'locales'>,
-  workflow: Workflow | null | undefined,
-  locale: string,
-): string | null {
-  if (workflow) {
-    const matched = matchWorkflowLocaleKey(workflow, locale)
-    if (matched && workflow.locales[matched]?.description?.trim()) {
-      return workflowDescription({ workflow }, matched)
-    }
-    const localized = communityDescription(listing, locale)
-    if (localized && localized !== (listing.description.trim() || null)) return localized
-    return workflowDescription({ workflow }, locale) ?? localized
-  }
-  return communityDescription(listing, locale)
 }
 
 /**
@@ -329,7 +277,9 @@ export function pinValues(entry: AgentOptions | undefined, pick: StepPick): Opti
     const speedOpt = entry ? speedOption(entry, pick.model) : undefined
     const speedConfig = speedOpt ? [speedOpt] : entry?.config
     const fallbackFast = fallbackFastOptionId(harnessOf(pick.agentId))
-    if (typeof pick.fast === 'boolean') {
+    if (pick.serviceTier) {
+      applyStepTier(values, entry, pick.model, pick.serviceTier, fallbackFast)
+    } else if (typeof pick.fast === 'boolean') {
       applyFastOption(values, speedConfig, pick.fast, fallbackFast)
     } else if (entry) {
       // Seed the effective speed value explicitly so AgentMenu reflects what will actually run
@@ -371,14 +321,12 @@ export function pinOf(
       (entry ? levelOption(entry, effectiveRaw)?.id : undefined)
     const effort =
       effortId && typeof values[effortId] === 'string' ? (values[effortId] as string) : null
-    const fast = isProviderModel
-      ? undefined
-      : explicitFastFromValues(values, undefined, fallbackFast)
+    const speed = isProviderModel ? {} : stepSpeedFromValues(values, undefined, fallbackFast)
     return {
       agentId,
       model: effectiveRaw,
       effort,
-      ...(fast !== undefined ? { fast } : {}),
+      ...speed,
     }
   }
   const effectiveValues =
@@ -388,12 +336,11 @@ export function pinOf(
   const config = startConfig(entry, effectiveValues)
   const chosen = config.find((o) => o.category === 'model' && o.type === 'select')?.value
   const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')?.value
-  const fast = fastValueFromConfig(config)
   return {
     agentId,
     model: typeof chosen === 'string' ? chosen : model,
     effort: typeof level === 'string' ? level : null,
-    ...(fast !== undefined ? { fast } : {}),
+    ...stepSpeedFromConfig(config),
   }
 }
 

@@ -6,13 +6,14 @@ import { gitPatch } from '../artifacts/entries'
 import type { GitEventDraft } from '../git/api'
 import { MAX_SESSION_PULL_REQUESTS } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import { dismissedReferenceKeys, githubReferenceKey } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { dismissedReferenceKeys, githubReferenceKey } from './pull-request-values'
+import type { Live } from './live'
 
 export class SessionPullRequests {
   /** Each session's pull requests as plugins were last told of them, by url: state and checks. */
-  private readonly pullRequestsTold = new Map<string, Map<string, string>>()
+  readonly pullRequestsTold = new Map<string, Map<string, string>>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'git' | 'plugins'>,
@@ -121,5 +122,25 @@ export class SessionPullRequests {
         this.tellPullRequests(id)
       }
     }
+  }
+
+  // For main.
+
+  /**
+   * Whether a loop, cron job or timer will wake the session again. After the user stopped its last
+   * turn, a job that ran once may be the one that woke that turn, and the agent reports its jobs
+   * only at a turn's own end, so only the ones that repeat or that it still lists count then.
+   */
+  wakesLater(live: Live): boolean {
+    const { status, background } = live.thread.session
+    if (status === 'closed' || status === 'failed') return false
+    const jobs =
+      live.record.lastTurn?.reason === 'cancelled' ? live.scheduledRecurring : live.scheduled
+    if (jobs > 0) return true
+    return (background ?? []).some(
+      (task) =>
+        task.status === 'running' &&
+        (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron'),
+    )
   }
 }

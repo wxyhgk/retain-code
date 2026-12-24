@@ -1,5 +1,6 @@
 // Host-side persistence and lifecycle management for non-blocking Agent inbox messages.
-// Backed by an atomic, versioned JsonFile with bounded open/done history and live change events.
+// Backed by an atomic, versioned JsonFile with a bounded history of finished items and live
+// change events.
 
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
@@ -23,11 +24,18 @@ import {
   type AgentInboxOption,
   type AgentInboxRenderKind,
 } from '@shared/agent-inbox'
-import { ALREADY_ANSWERED, type HostEvent, type LastTurn } from '@shared/agent-host'
+import {
+  ALREADY_ANSWERED,
+  type HostEvent,
+  type HostParams,
+  type LastTurn,
+} from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import { HostError, invalidParams, notFound } from '../errors'
 import { JsonFile, type LogFn, type Migration } from '../storage'
+import { fitItems, pageOfItems, type AgentInboxPage } from './pages'
+import { findRepeatedItem } from './repeats'
 
 export const AGENT_INBOX_FILE_VERSION = 1
 export const AGENT_INBOX_MIGRATIONS: Readonly<Record<number, Migration>> = {}
@@ -50,6 +58,7 @@ export interface CreateAgentInboxItemInput {
   agentName?: string
   harness?: string
   botId?: string
+  routineId?: string
   kind: AgentInboxKind
   renderKind?: AgentInboxRenderKind
   title: string
@@ -78,7 +87,6 @@ export interface AgentInboxStoreOptions {
   onChanged?(event: AgentInboxChangedEvent): void
   now?: () => number
   random?: () => string
-  maxOpenItems?: number
   maxDoneItems?: number
 }
 
@@ -99,6 +107,19 @@ function compareDone(a: AgentInboxItem, b: AgentInboxItem): number {
   const aAt = a.done?.at ?? a.updatedAt
   const bAt = b.done?.at ?? b.updatedAt
   return bAt - aAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+}
+
+function compareWithProtection(
+  compare: (a: AgentInboxItem, b: AgentInboxItem) => number,
+  protectedIds?: ReadonlySet<string>,
+): (a: AgentInboxItem, b: AgentInboxItem) => number {
+  if (!protectedIds || protectedIds.size === 0) return compare
+  return (a, b) => {
+    const aProtected = protectedIds.has(a.id)
+    const bProtected = protectedIds.has(b.id)
+    if (aProtected !== bProtected) return aProtected ? -1 : 1
+    return compare(a, b)
+  }
 }
 
 export function emptyAgentInboxFile(): AgentInboxFile {
@@ -143,14 +164,12 @@ export class AgentInboxStore {
   private readonly items = new Map<string, AgentInboxItem>()
   private readonly now: () => number
   private readonly random: () => string
-  private readonly maxOpenItems: number
   private readonly maxDoneItems: number
   private legacyAutoReportsArchivedAt: number | undefined
 
   constructor(private readonly options: AgentInboxStoreOptions) {
     this.now = options.now ?? Date.now
     this.random = options.random ?? randomId
-    this.maxOpenItems = Math.max(1, options.maxOpenItems ?? AGENT_INBOX_LIMITS.maxOpenItems)
     this.maxDoneItems = Math.max(1, options.maxDoneItems ?? AGENT_INBOX_LIMITS.maxDoneItems)
   }
 
@@ -198,12 +217,21 @@ export class AgentInboxStore {
     return item ? cloneItem(item) : null
   }
 
+  /** Answers `agentInbox.list`: a page for a client that asks for one, otherwise everything. */
+  read(params: HostParams<'agentInbox.list'>): AgentInboxPage {
+    if (params.page === undefined) {
+      return { items: fitItems(this.list(params), AGENT_INBOX_LIMITS.maxListBytes) }
+    }
+    const status = params.status ?? 'all'
+    const items = [...this.items.values()].filter(
+      (item) => status === 'all' || item.status === status,
+    )
+    const page = pageOfItems(items, params.page, params.cursor)
+    return { ...page, items: page.items.map(cloneItem) }
+  }
+
   list(filter: { status?: AgentInboxListStatus; limit?: number } = {}): AgentInboxItem[] {
     const status = filter.status ?? 'all'
-    const limit = Math.min(
-      Math.max(1, filter.limit ?? AGENT_INBOX_LIMITS.maxListLimit),
-      AGENT_INBOX_LIMITS.maxListLimit,
-    )
     const open: AgentInboxItem[] = []
     const done: AgentInboxItem[] = []
     for (const item of this.items.values()) {
@@ -216,7 +244,7 @@ export class AgentInboxStore {
     open.sort(compareOpen)
     done.sort(compareDone)
     const combined = status === 'open' ? open : status === 'done' ? done : [...open, ...done]
-    return combined.slice(0, limit).map(cloneItem)
+    return combined.slice(0, filter.limit).map(cloneItem)
   }
 
   /** Whether `sessionId` already has an inbox item for `turnId` (optionally matching `kinds`). */
@@ -224,6 +252,14 @@ export class AgentInboxStore {
     for (const item of this.items.values()) {
       if (item.sessionId !== sessionId || item.turnId !== turnId) continue
       if (!kinds || kinds.includes(item.kind)) return true
+    }
+    return false
+  }
+
+  /** Whether something the session posted still waits for the user. */
+  hasOpenFor(sessionId: string): boolean {
+    for (const item of this.items.values()) {
+      if (item.sessionId === sessionId && item.status === 'open') return true
     }
     return false
   }
@@ -238,10 +274,14 @@ export class AgentInboxStore {
     return hashes
   }
 
+  /** Posts an item, or updates the open one that already says the same. */
   add(input: CreateAgentInboxItemInput): AgentInboxItem {
     const at = this.now()
-    const id = `ibx-${this.random()}`
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
+    const repeated = findRepeatedItem(this.items.values(), { ...input, renderKind })
+    const id = repeated?.id ?? `ibx-${this.random()}`
+    // One put off until later stays put off, and says nothing new.
+    const laterAt = (repeated?.laterAt ?? 0) > at ? repeated?.laterAt : undefined
     const item: AgentInboxItem = {
       id,
       sessionId: input.sessionId,
@@ -251,6 +291,7 @@ export class AgentInboxStore {
       ...(input.agentName !== undefined ? { agentName: input.agentName } : {}),
       ...(input.harness !== undefined ? { harness: input.harness } : {}),
       ...(input.botId !== undefined ? { botId: input.botId } : {}),
+      ...(input.routineId !== undefined ? { routineId: input.routineId } : {}),
       kind: input.kind,
       renderKind,
       title: input.title,
@@ -258,7 +299,8 @@ export class AgentInboxStore {
       taskTitle: input.taskTitle,
       createdAt: at,
       updatedAt: at,
-      unread: input.unread ?? true,
+      unread: laterAt === undefined && (input.unread ?? true),
+      ...(laterAt !== undefined ? { laterAt } : {}),
       status: 'open',
       ...(input.options && input.options.length > 0
         ? { options: structuredClone(input.options) }
@@ -275,11 +317,7 @@ export class AgentInboxStore {
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
     }
     this.items.set(id, item)
-    const evicted = this.trim()
     this.persist()
-    for (const removedId of evicted) {
-      this.emit({ type: 'agentInbox.changed', removedId })
-    }
     const view = cloneItem(item)
     this.emit({ type: 'agentInbox.changed', item: view })
     return cloneItem(item)
@@ -344,7 +382,7 @@ export class AgentInboxStore {
     delete item.laterAt
     item.done = done
     item.updatedAt = at
-    const evicted = this.trim()
+    const evicted = this.trim(new Set([id]))
     this.persist()
     for (const removedId of evicted) {
       this.emit({ type: 'agentInbox.changed', removedId })
@@ -405,11 +443,7 @@ export class AgentInboxStore {
     delete item.laterAt
     if (changed) {
       item.updatedAt = at
-      const evicted = this.trim()
       this.persist()
-      for (const removedId of evicted) {
-        this.emit({ type: 'agentInbox.changed', removedId })
-      }
       const view = cloneItem(item)
       this.emit({ type: 'agentInbox.changed', item: view })
     }
@@ -441,7 +475,7 @@ export class AgentInboxStore {
         : {}),
     }
     item.updatedAt = at
-    const evicted = this.trim()
+    const evicted = this.trim(new Set([id]))
     this.persist()
     for (const removedId of evicted) {
       this.emit({ type: 'agentInbox.changed', removedId })
@@ -477,7 +511,7 @@ export class AgentInboxStore {
       archived.push(item)
     }
     if (archived.length === 0) return 0
-    const evicted = this.trim()
+    const evicted = this.trim(new Set(archived.map((item) => item.id)))
     const evictedSet = new Set(evicted)
     this.persist()
     for (const removedId of evicted) {
@@ -583,7 +617,7 @@ export class AgentInboxStore {
       resolved.push(item)
     }
     if (resolved.length === 0) return []
-    const evicted = this.trim()
+    const evicted = this.trim(new Set(resolved.map((item) => item.id)))
     const evictedSet = new Set(evicted)
     this.persist()
     for (const removedId of evicted) {
@@ -639,28 +673,13 @@ export class AgentInboxStore {
     return item
   }
 
-  private trim(): string[] {
-    const open: AgentInboxItem[] = []
-    const done: AgentInboxItem[] = []
-    for (const item of this.items.values()) {
-      if (item.status === 'open') open.push(item)
-      else done.push(item)
-    }
-    const evicted: string[] = []
-    if (open.length > this.maxOpenItems) {
-      open.sort(compareOpen)
-      for (const drop of open.slice(this.maxOpenItems)) {
-        this.items.delete(drop.id)
-        evicted.push(drop.id)
-      }
-    }
-    if (done.length > this.maxDoneItems) {
-      done.sort(compareDone)
-      for (const drop of done.slice(this.maxDoneItems)) {
-        this.items.delete(drop.id)
-        evicted.push(drop.id)
-      }
-    }
+  /** Drops the finished items beyond the limit, the oldest first; open ones always stay. */
+  private trim(protectedIds?: ReadonlySet<string>): string[] {
+    const done = [...this.items.values()].filter((item) => item.status === 'done')
+    if (done.length <= this.maxDoneItems) return []
+    done.sort(compareWithProtection(compareDone, protectedIds))
+    const evicted = done.slice(this.maxDoneItems).map((item) => item.id)
+    for (const id of evicted) this.items.delete(id)
     return evicted
   }
 
@@ -706,6 +725,8 @@ export function isAutoFailureSupersededByLastTurn(
 
 export interface ReconcileOpenInboxContext {
   hasSession(sessionId: string): boolean
+  /** Not in the session list, but perhaps one of its entries that did not read: its items stay. */
+  isUnreadable?(sessionId: string): boolean
   sessionSummary(sessionId: string): {
     archivedAt: number | null
     task?: { taskId: string } | null
@@ -739,7 +760,7 @@ export function reconcileOpenAgentInbox(
 
   for (const item of openItems) {
     if (!context.hasSession(item.sessionId)) {
-      missingSessionIds.add(item.sessionId)
+      if (!context.isUnreadable?.(item.sessionId)) missingSessionIds.add(item.sessionId)
       continue
     }
     const summary = context.sessionSummary(item.sessionId)

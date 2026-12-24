@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import type { SlashCommand } from './thread'
+import type { KettuCommand } from './agent-host'
 import {
+  parseCommandInvocation,
+  qualifiedCommandName,
+  type CommandOrigin,
+  type SlashCommand,
+} from './thread'
+import {
+  applySlashChoice,
+  botDraftSlashCommands,
+  isMultiAgentSlashCommand,
   keepsCompletedSlash,
+  leadingCommands,
+  mergeCommands,
   nextSlashPopoverState,
+  orderSlashMatches,
   slashAt,
+  slashKeys,
   slashPopoverAt,
   SlashPopoverTracker,
   type SlashPopoverTrackerState,
@@ -181,5 +194,292 @@ describe('slashPopoverAt and active-typing slash completion (#6165)', () => {
     tracker.reset('draft-1', '/cs review', 4)
     expect(tracker.sync('draft-1', '/cs review', 3, COMMANDS, { start: 0, name: 'cs' })).toBeNull()
     expect(tracker.sync('draft-1', '/cs review', 3, COMMANDS, null)).toBeNull()
+  })
+})
+
+describe('mergeCommands and command invocation disambiguation (#7487)', () => {
+  const alphaOrigin: CommandOrigin = {
+    kind: 'plugin',
+    id: 'p111111111111',
+    name: 'kit',
+    title: 'Alpha',
+  }
+  const betaOrigin: CommandOrigin = {
+    kind: 'plugin',
+    id: 'p222222222222',
+    name: 'kit',
+    title: 'Beta',
+  }
+  const otherOrigin: CommandOrigin = {
+    kind: 'plugin',
+    id: 'p333333333333',
+    name: 'other',
+    title: 'Other',
+  }
+
+  it('parses bare, qualified, disambiguated, and malformed slash invocations safely', () => {
+    expect(parseCommandInvocation('review')).toEqual({
+      qualifier: null,
+      name: 'review',
+      pluginId: null,
+    })
+    expect(parseCommandInvocation('kit:review')).toEqual({
+      qualifier: 'kit',
+      name: 'review',
+      pluginId: null,
+    })
+    expect(parseCommandInvocation('kit:review#p222222222222')).toEqual({
+      qualifier: 'kit',
+      name: 'review',
+      pluginId: 'p222222222222',
+    })
+    expect(parseCommandInvocation('kit:review#')).toEqual({
+      qualifier: 'kit',
+      name: 'review#',
+      pluginId: null,
+    })
+    expect(parseCommandInvocation('kit:#p222222222222')).toEqual({
+      qualifier: 'kit',
+      name: '#p222222222222',
+      pluginId: null,
+    })
+    expect(parseCommandInvocation(':review')).toEqual({
+      qualifier: null,
+      name: ':review',
+      pluginId: null,
+    })
+    expect(qualifiedCommandName('review', alphaOrigin, false)).toBe('kit:review')
+    expect(qualifiedCommandName('review', alphaOrigin, true)).toBe('kit:review#p111111111111')
+    expect(qualifiedCommandName('review', { kind: 'user' }, true)).toBe('user:review')
+  })
+
+  it('only appends #pluginId when multiple commands share qualifier:name or collide with agent/builtin', () => {
+    const kettu: KettuCommand[] = [
+      { name: 'review', description: 'Alpha', origin: alphaOrigin },
+      { name: 'review', description: 'Beta', origin: betaOrigin },
+      { name: 'review', description: 'Other', origin: otherOrigin },
+      { name: 'deploy', description: 'Unique deploy', origin: alphaOrigin },
+    ]
+    const merged = mergeCommands({ builtin: [], kettu, agent: [] })
+    expect(merged.map((c) => c.name)).toEqual([
+      'kit:review#p111111111111',
+      'kit:review#p222222222222',
+      'other:review',
+      'deploy',
+    ])
+    expect(new Set(slashKeys(merged).values()).size).toBe(merged.length)
+
+    // When an agent already owns both `review` and `kit:review`, a single plugin `kit` still
+    // disambiguates so it is not shadowed by the agent's `kit:review`.
+    const agentShadowed = mergeCommands({
+      builtin: [],
+      kettu: [{ name: 'review', description: 'Alpha', origin: alphaOrigin }],
+      agent: [
+        { name: 'review', description: 'Agent review' },
+        { name: 'kit:review', description: 'Agent namespaced review' },
+      ],
+    })
+    expect(agentShadowed.map((c) => c.name)).toEqual([
+      'kit:review#p111111111111',
+      'review',
+      'kit:review',
+    ])
+  })
+
+  it('replaces a previously chosen disambiguated command cleanly when switching plugins via applySlashChoice', () => {
+    const kettu: KettuCommand[] = [
+      { name: 'review', description: 'Alpha', origin: alphaOrigin },
+      { name: 'review', description: 'Beta', origin: betaOrigin },
+    ]
+    const merged = mergeCommands({ builtin: [], kettu, agent: [] })
+    const [alpha, beta] = merged
+    const pickedAlpha = applySlashChoice('/rev', { start: 0, query: 'rev' }, alpha!, merged)
+    expect(pickedAlpha.text).toBe('/kit:review#p111111111111 ')
+
+    const withMidSlash = `${pickedAlpha.text}check /rev`
+    const switchedToBeta = applySlashChoice(
+      withMidSlash,
+      { start: withMidSlash.indexOf('/rev'), query: 'rev' },
+      beta!,
+      merged,
+    )
+    expect(switchedToBeta.text).toBe('/kit:review#p222222222222 check ')
+  })
+
+  it('merges agent skills and Kettu commands for blank Bot draft chats while omitting /btw (#7486)', () => {
+    const merged = botDraftSlashCommands({
+      kettu: [
+        { name: 'btw', description: 'User btw', origin: { kind: 'user' } },
+        { name: 'deploy', description: 'Deploy flow', origin: alphaOrigin },
+      ],
+      agent: [
+        { name: 'btw', description: 'Side question' },
+        { name: 'compact', description: 'Compact context' },
+        { name: 'my-skill', description: 'Agent skill', kind: 'skill' },
+        {
+          name: 'kettu-skill',
+          description: 'Kettu tool skill',
+          kind: 'skill',
+          source: { kind: 'kettu' },
+        },
+      ],
+    })
+    expect(merged.map((c) => c.name)).toEqual(['deploy', 'compact', 'my-skill', 'kettu-skill'])
+    expect(merged.filter((c) => c.kind === 'skill').map((c) => c.name)).toEqual([
+      'my-skill',
+      'kettu-skill',
+    ])
+
+    // Even when a host has no Kettu user/plugin commands, blank Bot chats still expose skills.
+    const skillsOnly = botDraftSlashCommands({
+      kettu: [],
+      agent: [
+        { name: '$codex-skill', description: 'Codex skill', kind: 'skill' },
+        { name: 'btw', description: 'Side question' },
+      ],
+    })
+    expect(skillsOnly).toEqual([
+      { name: '$codex-skill', description: 'Codex skill', kind: 'skill' },
+    ])
+  })
+})
+
+describe('commands that stack at the start of a message', () => {
+  const stack = (name: string): SlashCommand => ({ name, description: name, stackable: true })
+  const PLAN = stack('plan')
+  const GRILL = stack('grill-me')
+  const LEARN = stack('learn')
+  const USAGE: SlashCommand = { name: 'usage', description: 'Usage' }
+  const AGY = [PLAN, GRILL, LEARN, COMPACT, USAGE, REVIEW_SKILL]
+  const NAMES = ['plan', 'grill-me', 'learn', 'compact', 'usage']
+  const STACKABLE = ['plan', 'grill-me', 'learn']
+
+  /** `text` with the word at `|` replaced by the choice, and `|` where the caret goes. */
+  const pick = (text: string, chosen: SlashCommand, commands: readonly SlashCommand[] = AGY) => {
+    const caret = text.indexOf('|')
+    const typed = text.replace('|', '')
+    const next = applySlashChoice(typed, slashAt(typed, caret)!, chosen, commands)
+    expect(next.text.startsWith(`/${chosen.name}`, next.start)).toBe(true)
+    return `${next.text.slice(0, next.caret)}|${next.text.slice(next.caret)}`
+  }
+  const leading = (text: string, stackable: readonly string[] = STACKABLE) =>
+    leadingCommands(text, NAMES, stackable).map((command) => {
+      expect(text.slice(command.from, command.to)).toBe(`/${command.name}`)
+      return command.name
+    })
+
+  it('reads the leading commands of a typed or pasted text in order', () => {
+    expect(leading('/plan /grill-me add a cache')).toEqual(['plan', 'grill-me'])
+    expect(leading('/grill-me  /plan')).toEqual(['grill-me', 'plan'])
+    expect(leading('/plan /plan x')).toEqual(['plan', 'plan'])
+    expect(leading('/plan\n/grill-me x')).toEqual(['plan'])
+    expect(leading('/plan first /grill-me x')).toEqual(['plan'])
+    expect(leading('/plan /compact x')).toEqual(['plan'])
+    expect(leading('/compact /plan x')).toEqual(['compact'])
+    expect(leading('/plan /grill-meow x')).toEqual(['plan'])
+    expect(leading('/plan /grill-me x', [])).toEqual(['plan'])
+    expect(leading('add /plan x')).toEqual([])
+  })
+
+  it('adds a chosen command after those already there and keeps the task', () => {
+    expect(pick('/pl|', PLAN)).toBe('/plan |')
+    expect(pick('/plan /gri|', GRILL)).toBe('/plan /grill-me |')
+    expect(pick('/plan /gri| add a cache', GRILL)).toBe('/plan /grill-me |add a cache')
+    expect(pick('/gri| /plan add a cache', GRILL)).toBe('/grill-me |/plan add a cache')
+    expect(pick('/plan add a cache /gri|', GRILL)).toBe('/plan /grill-me add a cache |')
+    expect(pick('/plan /grill-me add /le| tests', LEARN)).toBe('/plan /grill-me /learn add |tests')
+    expect(pick('/plan\n/gri|', GRILL)).toBe('/plan /grill-me\n|')
+    expect(pick('add a cache /pl|', PLAN)).toBe('/plan add a cache |')
+    expect(pick('/plan /code-review /gri|', GRILL)).toBe('/plan /grill-me /code-review |')
+  })
+
+  it('adds a command that is already there only once', () => {
+    expect(pick('/plan /pl|', PLAN)).toBe('/plan |')
+    expect(pick('/plan /grill-me /pl|', PLAN)).toBe('/plan /grill-me |')
+    expect(pick('/plan add a cache /pl|', PLAN)).toBe('/plan add a cache |')
+    expect(pick('/pla|n /grill-me x', PLAN)).toBe('/plan |/grill-me x')
+  })
+
+  it('keeps a command that does not stack alone, whichever is chosen first', () => {
+    expect(pick('/compact /pl|', PLAN)).toBe('/plan |')
+    expect(pick('/pl| /compact keep the API', PLAN)).toBe('/plan |keep the API')
+    expect(pick('/plan /grill-me keep the API /comp|', COMPACT)).toBe('/compact keep the API |')
+    expect(pick('/comp| /plan /grill-me keep the API', COMPACT)).toBe('/compact |keep the API')
+    expect(pick('/plan /us| /grill-me', USAGE)).toBe('/usage |')
+  })
+
+  it('replaces only the first command for an agent that stacks none', () => {
+    const plain = AGY.map((command): SlashCommand => ({
+      name: command.name,
+      description: command.description,
+    }))
+    expect(pick('/plan /gri|', plain[1]!, plain)).toBe('/grill-me |')
+    expect(pick('/plan /grill-me x /us|', plain[4]!, plain)).toBe('/usage /grill-me x |')
+  })
+
+  it('does not reopen the list on a stacked command the caret moves back to', () => {
+    const text = '/plan /grill-me x'
+    expect(slashPopoverAt(text, '/plan /grill-me'.length, AGY)).toBeNull()
+    expect(slashPopoverAt('/plan x /grill-me y', '/plan x /grill-me'.length, AGY)).not.toBeNull()
+  })
+})
+
+describe('commands whose name holds a space', () => {
+  const BOARD: SlashCommand = { name: 'swarm board', description: 'Open the board' }
+  const SWARM: SlashCommand = { name: 'swarm', description: 'Start a swarm' }
+  const BTW: SlashCommand = { name: 'btw', description: 'Side question' }
+  const ALONE = [BOARD, BTW, REVIEW_SKILL]
+  const BOTH = [BOARD, BTW, SWARM, REVIEW_SKILL]
+  const pick = (text: string, chosen: SlashCommand, commands: readonly SlashCommand[]) => {
+    const caret = text.indexOf('|')
+    const typed = text.replace('|', '')
+    return applySlashChoice(typed, slashAt(typed, caret)!, chosen, commands).text
+  }
+
+  it('reads the longest name the text starts with', () => {
+    for (const names of [
+      ['swarm', 'swarm board'],
+      ['swarm board', 'swarm'],
+    ]) {
+      const read = (text: string) => leadingCommands(text, names).map((command) => command.name)
+      expect(read('/swarm board')).toEqual(['swarm board'])
+      expect(read('/swarm board x')).toEqual(['swarm board'])
+      expect(read('/swarm boards')).toEqual(['swarm'])
+      expect(read('/swarm fix it')).toEqual(['swarm'])
+      expect(read('/swarms')).toEqual([])
+    }
+  })
+
+  it('replaces the whole command with the one chosen next (#9510)', () => {
+    for (const commands of [ALONE, BOTH]) {
+      expect(pick('/swarm board /bt|', BTW, commands)).toBe('/btw ')
+      expect(pick('/swarm board why /bt|', BTW, commands)).toBe('/btw why ')
+      expect(pick('/swarm| board', BTW, commands)).toBe('/btw ')
+      expect(pick('/swa|rm board why', BTW, commands)).toBe('/btw why')
+      expect(pick('/swarm| board', BOARD, commands)).toBe('/swarm board ')
+      expect(pick('/swarm| board why', REVIEW_SKILL, commands)).toBe('/code-review why')
+    }
+    expect(pick('/swarm| board', SWARM, BOTH)).toBe('/swarm ')
+    expect(pick('/swarm| the board', BTW, BOTH)).toBe('/btw the board')
+  })
+
+  it('keeps each group of the list together, the best match first (#9511)', () => {
+    const list = [BOARD, BTW, SWARM, { name: 'debug', description: 'Debug' }]
+    const shown = (query: string) =>
+      orderSlashMatches(list, query).map((command) => [
+        command.name,
+        isMultiAgentSlashCommand(command),
+      ])
+    expect(shown('b')).toEqual([
+      ['btw', false],
+      ['debug', false],
+      ['swarm board', true],
+    ])
+    expect(shown('sw')).toEqual([
+      ['swarm board', true],
+      ['swarm', true],
+    ])
+    expect(shown('').map(([name]) => name)).toEqual(['swarm board', 'swarm', 'btw', 'debug'])
+    expect(shown('none')).toEqual([])
   })
 })

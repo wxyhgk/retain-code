@@ -61,7 +61,6 @@ export const CONTROL_SETTINGS = [
   'appearance.sidebar-hover',
   'appearance.sidebar-auto-follow',
   'appearance.close-side-panel-with-last-tab',
-  'appearance.sidebar-pins',
   'appearance.sidebar-overview',
   'appearance.sidebar-artifacts',
   'appearance.sidebar-routines',

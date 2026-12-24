@@ -1,11 +1,15 @@
-// The arguments of the session tools, checked as the schemas say.
-
 import { START_MODE_CHARS } from '@shared/agents'
 import { longer } from '@shared/artifacts'
 import { type BotWorkVisibility, isBotWorkVisibility } from '@shared/bots'
 import { type AgentId, isAgentId } from '@shared/thread'
 import { folded } from '../artifacts/tools'
+import { invalid } from './errors'
+// Reading one argument of a tool call.
+
+import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import {
+  MAX_START_REPOSITORIES,
+  MAX_BATCH_IDS,
   HOST_CHARS,
   ID_CHARS,
   OPTION_CHARS,
@@ -13,8 +17,9 @@ import {
   QUERY_CHARS,
   TEXT_CHARS,
   TITLE_CHARS,
-} from './definitions'
-import { invalid } from './errors'
+} from './limits'
+
+// Arguments, checked as the schemas say.
 
 export type Args = Record<string, unknown>
 
@@ -27,9 +32,17 @@ export function args(value: unknown, allowed: readonly string[]): Args {
   return o as Args
 }
 
+/**
+ * Whether an optional argument was left out. Some models must fill in every field and can only send
+ * an empty string for one they do not want, so blank text counts as left out.
+ */
+export function omitted(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+}
+
 export function id(o: Args, required = false): string | undefined {
   const value = o.id
-  if (value === undefined || value === null) {
+  if (required ? value === undefined || value === null : omitted(value)) {
     if (required) throw invalid('id is needed.')
     return undefined
   }
@@ -77,8 +90,6 @@ export function worktreeArg(o: Args): boolean {
   return value
 }
 
-const MAX_START_REPOSITORIES = 64
-
 export function repositoriesArg(o: Args): string[] | undefined {
   const value = o.repositories
   if (value === undefined || value === null) return undefined
@@ -104,6 +115,21 @@ export function repositoriesArg(o: Args): string[] | undefined {
     list.push(trimmed)
   }
   return list
+}
+
+export function baseBranchArg(o: Args): string | undefined {
+  const value = o.baseBranch
+  if (omitted(value)) return undefined
+  if (typeof value !== 'string') {
+    throw invalid('baseBranch must be a non-empty git branch or ref string.')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed !== value || baseRefProblem(trimmed) !== null) {
+    throw invalid(
+      `baseBranch must be a valid git branch or ref (1 to ${MAX_BASE_REF_LENGTH} chars, no leading "-" or revision operators).`,
+    )
+  }
+  return trimmed
 }
 
 export function title(o: Args): string {
@@ -147,16 +173,23 @@ export function includeArchived(o: Args): boolean {
   return value
 }
 
+export function limitsArg(o: Args): boolean {
+  const value = o.limits
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('limits must be true or false.')
+  return value
+}
+
 export function agent(o: Args): AgentId | undefined {
   const value = o.agent
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (!isAgentId(value)) throw invalid('agent must be an agent id, as list_agents names it.')
   return value
 }
 
 export function option(o: Args, key: 'model' | 'effort' | 'service_tier'): string | undefined {
   const value = o[key]
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, OPTION_CHARS)) {
     throw invalid(`${key} must be an id, as list_agents gives it.`)
   }
@@ -165,7 +198,7 @@ export function option(o: Args, key: 'model' | 'effort' | 'service_tier'): strin
 
 export function retryOfArg(o: Args): string | undefined {
   const value = o.retry_of
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
     throw invalid('retry_of must be a request id, as read_bot_work gives it.')
   }
@@ -174,7 +207,7 @@ export function retryOfArg(o: Args): string | undefined {
 
 export function afterArg(o: Args): string | undefined {
   const value = o.after
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
     throw invalid('after must be a request id, as start_session or read_bot_work gives it.')
   }
@@ -183,7 +216,7 @@ export function afterArg(o: Args): string | undefined {
 
 export function visibilityArg(o: Args, required = false): BotWorkVisibility | undefined {
   const value = o.visibility
-  if (value === undefined || value === null) {
+  if (required ? value === undefined || value === null : omitted(value)) {
     if (required) throw invalid('visibility must be "bot_private" or "project".')
     return undefined
   }
@@ -192,8 +225,6 @@ export function visibilityArg(o: Args, required = false): BotWorkVisibility | un
   }
   return value
 }
-
-const MAX_BATCH_IDS = 50
 
 function sessionIdListArg(
   value: unknown,
@@ -251,7 +282,7 @@ export function includeFailedArg(o: Args): boolean {
 
 export function roleRef(o: Args): string | undefined {
   const value = o.role
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
     throw invalid('role must be a role id, as list_agents gives it.')
   }
@@ -260,7 +291,7 @@ export function roleRef(o: Args): string | undefined {
 
 export function mode(o: Args): string | undefined {
   const value = o.mode
-  if (value === undefined || value === null) return undefined
+  if (omitted(value)) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, START_MODE_CHARS)) {
     throw invalid('mode must be a mode id, as list_agents gives it.')
   }
@@ -271,6 +302,13 @@ export function report(o: Args): boolean {
   const value = o.report
   if (value === undefined || value === null) return true
   if (typeof value !== 'boolean') throw invalid('report must be true or false.')
+  return value
+}
+
+export function detachArg(o: Args): boolean {
+  const value = o.detach
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('detach must be true or false.')
   return value
 }
 
@@ -285,5 +323,12 @@ export function cascadeArg(o: Args): boolean {
   const value = o.cascade
   if (value === undefined || value === null) return true
   if (typeof value !== 'boolean') throw invalid('cascade must be true or false.')
+  return value
+}
+
+export function summarizeArg(o: Args): boolean {
+  const value = o.summarize
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('summarize must be true or false.')
   return value
 }

@@ -1,19 +1,29 @@
 import { createContext, useContext, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import { mediaKindOfName } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
   classifyReplyProjectRef,
+  collectReplyFileCandidates,
   insideProjectRoot,
+  isPathInRoot,
   lookupReplyPathCheck,
+  parseOutsideFileRef,
   parseReplyFileRef,
+  resolveBotGrantedFileRoots,
   safeDecodePercent,
   shouldVerifyReplyLink,
   type ParsedReplyFileRef,
   type ReplyPathCheck,
   type ReplyProjectIndex,
 } from '@shared/reply-file-link'
+import { hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { ReplyContext } from '@renderer/features/session'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   agentFolderKey,
   ensureAgentFolder,
@@ -24,6 +34,12 @@ import {
   type ProjectFiles,
 } from '@renderer/stores/files'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import {
+  ensureOutsideFile,
+  outsideFileKey,
+  useOutsideFilesStore,
+} from '@renderer/stores/outside-files'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
 /** The project of the thread being shown, for telling which references in it name its files. */
@@ -35,6 +51,43 @@ export const FileIconProjectContext = createContext<string | null>(null)
 /** All active workspace folders of the shown session (primary first, followed by added folders). */
 export const WorkspaceFoldersContext = createContext<readonly string[] | null>(null)
 
+/** Additional root directories explicitly granted to the shown session's Bot on the matching host. */
+export const BotGrantedFoldersContext = createContext<readonly string[] | null>(null)
+
+const EMPTY_ROOTS: readonly string[] = []
+
+/**
+ * Resolves the Bot-granted project and extra-folder roots on `sessionHostId` for `summary` when
+ * the session belongs to a Bot living on that same host; empty for regular or cross-host sessions.
+ */
+export function useBotGrantedFileRoots(
+  summary: Pick<SessionSummary, 'bot'> | undefined,
+  sessionHostId: string | null,
+): readonly string[] {
+  const botId = summary?.bot?.botId ?? null
+  const grants = useBotsStore((s) => (botId ? s.byId[botId]?.grants : undefined))
+  const botHomeHostId = useBotsStore((s) =>
+    botId ? (s.homes[botId] ?? hostOfBotKey(botId)) : null,
+  )
+  const remotePlatform = useHostPlatformsStore((s) =>
+    sessionHostId === null ? undefined : hostPlatformById(s, sessionHostId),
+  )
+  const platform = sessionHostId === null ? localHostPlatform() : remotePlatform
+  return useProjectsStore(
+    useShallow((s) =>
+      botId && grants && grants.length > 0
+        ? resolveBotGrantedFileRoots({
+            sessionHostId,
+            botHomeHostId,
+            grants,
+            projects: s.projects,
+            platform,
+          })
+        : EMPTY_ROOTS,
+    ),
+  )
+}
+
 export interface FileRef {
   /** Relative to the project's (or `root`'s) root, with `/`. */
   path: string
@@ -43,8 +96,10 @@ export interface FileRef {
   endLine?: number | null
   /** Whether this reference targets a folder (Markdown links only). */
   folder?: boolean
-  /** Added workspace root when the target lives outside the panel's primary `projectPath`. */
+  /** Added workspace root or Bot-granted root when the target lives outside the panel's primary `projectPath`. */
   root?: string
+  /** True when matched via the current session's Bot grants rather than the session's workspace folders. */
+  granted?: boolean
 }
 
 /** A reference as a reply wrote it, and whether it named the file by its full path. */
@@ -71,7 +126,8 @@ function platformForRoot(root: string): Platform | undefined {
 /** The path a `file:` URI names on this computer; null for another host's or a malformed one. */
 function fileUriPath(uri: string): string | null {
   const url = URL.parse(uri)
-  if (!url || (url.host !== '' && url.host.toLowerCase() !== 'localhost')) return null
+  if (!url || url.protocol !== 'file:') return null
+  if (url.host !== '' && url.host.toLowerCase() !== 'localhost') return null
   const decoded = safeDecodePercent(url.pathname)
   return ROOTED_DRIVE.test(decoded) ? decoded.slice(1) : decoded
 }
@@ -104,28 +160,50 @@ export const PreviewFileContext = createContext<PreviewFile | null>(null)
 /**
  * The project file an image of the Markdown file `file` names, relative to the project's root with
  * `/`: a path relative to the Markdown file's folder, with `/` or `\` between segments, or an
- * absolute path or a `file:` URI inside the project. Null for anything else, such as a path that
- * climbs above the project's root; the host checks where the file really is.
+ * absolute path or a `file:` URI inside the project. Separates URL query (`?...`) and fragment
+ * (`#...`) suffixes before percent-decoding so encoded `#` (`%23`) or `?` (`%3F`) in filenames
+ * remain intact. Null for anything else, such as external URLs or a path that climbs above the
+ * project's root; the host checks where the file really is.
  */
 export function previewImagePath(written: string, file: PreviewFile): string | null {
   let value = written.trim()
+  if (
+    !value ||
+    value.includes('\0') ||
+    value.startsWith('#') ||
+    value.startsWith('?') ||
+    value.startsWith('//')
+  ) {
+    return null
+  }
+  // Reject mixed-slash network-path forms such as `/\host/a.png` or `\/host/a.png`.
+  if (/^[/\\]{2}/.test(value) && !value.startsWith('\\\\')) return null
   if (FILE_URI.test(value)) {
     const path = fileUriPath(value)
     if (path === null) return null
     value = path
   } else {
     if (SCHEME.test(value) && !DRIVE.test(value)) return null
+    // Strip fragment first, then query, before percent-decoding so `%23` and `%3F` survive.
+    const hashIdx = value.indexOf('#')
+    if (hashIdx >= 0) value = value.slice(0, hashIdx)
+    const queryIdx = value.indexOf('?')
+    if (queryIdx >= 0) value = value.slice(0, queryIdx)
+    if (!value) return null
     value = safeDecodePercent(value)
     if (ROOTED_DRIVE.test(value)) value = value.slice(1)
   }
-  if (/^~[\\/]/.test(value)) return null
+  if (!value || value.includes('\0') || /^~(?:[\\/]|$)/.test(value)) return null
+  const rawSegments = value.split(/[\\/]/)
+  const tail = rawSegments[rawSegments.length - 1]
+  if (tail === '' || tail === '.' || tail === '..') return null
   let segments: string[]
   if (value.startsWith('/') || value.startsWith('\\') || DRIVE.test(value)) {
     const inside = insideProjectRoot(value, file.projectPath, platformForRoot(file.projectPath))
     if (inside === null) return null
     segments = inside.split(/[\\/]/)
   } else {
-    segments = [...file.path.split('/').slice(0, -1), ...value.split(/[\\/]/)]
+    segments = [...file.path.split('/').slice(0, -1), ...rawSegments]
   }
   const resolved: string[] = []
   for (const segment of segments) {
@@ -134,6 +212,26 @@ export function previewImagePath(written: string, file: PreviewFile): string | n
     else if (resolved.pop() === undefined) return null
   }
   return resolved.length > 0 ? resolved.join('/') : null
+}
+
+/**
+ * Resolves unique readable project image paths for the written image URLs collected from a
+ * Markdown preview, grouping distinct raw `written` strings (such as `./cat.png?v=2` and
+ * `./cat.png#cover`) that resolve to the same project file path so each file is read once.
+ */
+export function previewImageReadTargets(
+  sources: readonly string[],
+  preview: PreviewFile,
+): ReadonlyMap<string, readonly string[]> {
+  const targets = new Map<string, string[]>()
+  for (const written of new Set(sources)) {
+    const path = previewImagePath(written, preview)
+    if (path === null || mediaKindOfName(path) !== 'image') continue
+    const list = targets.get(path)
+    if (list) list.push(written)
+    else targets.set(path, [written])
+  }
+  return targets
 }
 
 /**
@@ -171,17 +269,12 @@ export function classifyProjectRef(
   )
 }
 
-interface ParsedCandidate {
-  root: string
-  ref: ParsedRef
-  platform: Platform | undefined
-}
-
 /**
- * The reference when it names one of the shown project's (or its added workspace folders') files
- * or folders, else null. `link`: the text is a link's target, which also matches known project
- * folders, gitignored files/folders, explicit `./` paths, or full paths inside the project even
- * when the tracked file list leaves them out (such as freshly generated files or build output).
+ * The reference when it names one of the shown project's (or its added workspace folders', or for
+ * absolute/`file://`/`~/` references, the session Bot's granted) files or folders, else null.
+ * `link`: the text is a link's target, which also matches known project folders, gitignored
+ * files/folders, explicit `./` paths, or full paths inside authorized roots even when the tracked
+ * file list leaves them out (such as freshly generated files or build output).
  */
 export function useFileRef(
   text: string | null,
@@ -189,6 +282,7 @@ export function useFileRef(
 ): (FileRef & { projectPath: string }) | null {
   const projectPath = useContext(ProjectPathContext)
   const workspaceFolders = useContext(WorkspaceFoldersContext)
+  const botGrantedFolders = useContext(BotGrantedFoldersContext)
   const primaryHostId = projectPath ? hostOfPath(projectPath) : null
   const primaryRemotePlatform = useHostPlatformsStore((s) => hostPlatformById(s, primaryHostId))
 
@@ -201,26 +295,30 @@ export function useFileRef(
         ? [projectPath]
         : []
 
-  const candidates: ParsedCandidate[] = []
-  if (text && roots.length > 0) {
-    for (const root of roots) {
-      const rootHostId = hostOfPath(root)
-      const platform =
-        rootHostId === null
-          ? localHostPlatform()
-          : rootHostId === primaryHostId
-            ? primaryRemotePlatform
-            : hostPlatformById(useHostPlatformsStore.getState(), rootHostId)
-      const ref = parseReplyFileRef(text, root, link, platform)
-      if (ref) candidates.push({ root, ref, platform })
-    }
-  }
+  const candidates =
+    text && (roots.length > 0 || (botGrantedFolders && botGrantedFolders.length > 0))
+      ? collectReplyFileCandidates({
+          text,
+          workspaceRoots: roots,
+          grantedRoots: botGrantedFolders ?? undefined,
+          link,
+          platformForRoot: (root) => {
+            const rootHostId = hostOfPath(root)
+            if (rootHostId === null) return localHostPlatform()
+            if (rootHostId === primaryHostId) return primaryRemotePlatform
+            return hostPlatformById(useHostPlatformsStore.getState(), rootHostId)
+          },
+        })
+      : []
 
-  // Return a primitive token so Zustand compares by `===` without allocating objects per store tick.
-  const matched = useFilesStore((s): string | null => {
+  // Single primitive-tagged selector covering match resolution, unindexed inline-code root loads,
+  // and on-demand link verification (mutually exclusive states) to keep Zustand subscriptions at 1.
+  const resolution = useFilesStore((s): string | null => {
+    if (candidates.length === 0) return null
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i]!
-      const allowUnindexed = i === 0 && candidate.root === (projectPath ?? roots[0])
+      const allowUnindexed =
+        candidate.source === 'workspace' && i === 0 && candidate.root === (projectPath ?? roots[0])
       const result = classifyReplyProjectRef(
         candidate.ref,
         s.byProject[candidate.root],
@@ -230,38 +328,21 @@ export function useFileRef(
         candidate.platform,
         s.linkChecks[candidate.root],
       )
-      if (result !== null) return `${i}\0${result.kind}\0${result.path}`
+      if (result !== null) return `m\0${i}\0${result.kind}\0${result.path}`
     }
-    return null
-  })
-
-  // When an inline code candidate misses only because its project index has never loaded yet (such
-  // as in Overview or Task views outside SessionView), trigger one initial index load.
-  const unindexedInlineRoots = useFilesStore((s): string => {
-    if (matched !== null || link || candidates.length === 0) return ''
-    let out = ''
-    for (const candidate of candidates) {
-      if (!s.byProject[candidate.root]) {
-        out = out ? `${out}\0${candidate.root}` : candidate.root
+    if (!link) {
+      let out = ''
+      for (const candidate of candidates) {
+        if (candidate.source !== 'workspace') continue
+        if (!s.byProject[candidate.root]) {
+          out = out ? `${out}\0${candidate.root}` : candidate.root
+        }
       }
+      return out ? `u\0${out}` : null
     }
-    return out
-  })
-
-  useEffect(() => {
-    if (!unindexedInlineRoots) return
-    for (const root of unindexedInlineRoots.split('\0')) {
-      if (root) ensureFiles(root)
-    }
-  }, [unindexedInlineRoots])
-
-  // When a local Markdown link is not in the cached index yet (for example a file just generated
-  // during a turn while the Files pane is closed or before `files.list` refreshes), verify its
-  // existence on demand within project boundaries so real targets upgrade without false positives.
-  const pendingLinkChecks = useFilesStore((s): string => {
-    if (matched !== null || !link || candidates.length === 0) return ''
     let out = ''
     for (const candidate of candidates) {
+      if (candidate.source !== 'workspace') continue
       if (!shouldVerifyReplyLink(candidate.ref)) continue
       if (
         lookupReplyPathCheck(s.linkChecks[candidate.root], candidate.ref.path, candidate.platform)
@@ -271,8 +352,22 @@ export function useFileRef(
       const entry = `${candidate.root}\x01${candidate.ref.path}\x01${candidate.platform ?? ''}`
       out = out ? `${out}\0${entry}` : entry
     }
-    return out
+    return out ? `p\0${out}` : null
   })
+
+  const matched = resolution !== null && resolution.startsWith('m\0') ? resolution.slice(2) : null
+  const unindexedInlineRoots =
+    resolution !== null && resolution.startsWith('u\0') ? resolution.slice(2) : ''
+  const pendingLinkChecks =
+    resolution !== null && resolution.startsWith('p\0') ? resolution.slice(2) : ''
+
+  useEffect(() => {
+    if (!unindexedInlineRoots) return
+    for (const root of unindexedInlineRoots.split('\0')) {
+      if (root) ensureFiles(root)
+    }
+  }, [unindexedInlineRoots])
+
   useEffect(() => {
     if (!pendingLinkChecks) return
     for (const entry of pendingLinkChecks.split('\0')) {
@@ -298,13 +393,14 @@ export function useFileRef(
   const resolvedPath = matched.slice(secondSep + 1)
   const candidate = candidates[index]
   if (!candidate) return null
-  const { ref, root } = candidate
+  const { ref, root, source } = candidate
   return {
     path: resolvedPath,
     line: kind === 'folder' ? null : ref.line,
     ...(kind !== 'folder' && ref.endLine != null && { endLine: ref.endLine }),
     ...(kind === 'folder' && { folder: true }),
     ...(root !== projectPath && { root }),
+    ...(source === 'bot_grant' && { granted: true }),
     projectPath,
   }
 }
@@ -362,4 +458,53 @@ export function useAgentFileRef(text: string | null): AgentFileRef | null {
   const platform = hostId === null ? localHostPlatform() : remotePlatform
   const ref = agentFileRef(text, folder, platform)
   return ref && { ...ref, projectPath, sessionId, agentId }
+}
+
+/** An existing file or folder outside the session's folders: it can be located, never opened. */
+export interface OutsideFile {
+  /** Absolute on the session's host, as that host writes it. */
+  path: string
+  line: number | null
+  endLine: number | null
+  folder: boolean
+  /** Whether the session runs on another computer, whose files this one cannot show. */
+  remote: boolean
+}
+
+/**
+ * The reference when an agent's reply in a regular session names a file or folder that exists
+ * outside the session's folders, else null. A Bot's sessions keep to the folders it was granted.
+ */
+export function useOutsideFile(text: string | null, link = false): OutsideFile | null {
+  const projectPath = useContext(ProjectPathContext)
+  const workspaceFolders = useContext(WorkspaceFoldersContext)
+  const replySession = useContext(ReplyContext)
+  const regular = useSessionsStore((s) => {
+    const summary = replySession ? s.byId[replySession] : undefined
+    return summary !== undefined && !summary.bot
+  })
+  const hostId = projectPath ? hostOfPath(projectPath) : null
+  const remotePlatform = useHostPlatformsStore((s) => hostPlatformById(s, hostId))
+  const platform = hostId === null ? localHostPlatform() : remotePlatform
+  const roots = projectPath ? [projectPath, ...(workspaceFolders ?? [])] : []
+  const ref =
+    text !== null && projectPath && regular
+      ? parseOutsideFileRef(text, roots, link, platform)
+      : null
+  const path = ref?.path ?? null
+  const found = useOutsideFilesStore((s) =>
+    path === null ? undefined : s.found[outsideFileKey(hostId, path)],
+  )
+  useEffect(() => {
+    if (path !== null && projectPath) return ensureOutsideFile(projectPath, path)
+  }, [projectPath, path])
+  if (!ref || !found || roots.some((root) => isPathInRoot(found.path, root, platform))) return null
+  const folder = found.kind === 'folder'
+  return {
+    path: found.path,
+    line: folder ? null : ref.line,
+    endLine: folder ? null : ref.endLine,
+    folder,
+    remote: hostId !== null || window.kettu.client === 'web',
+  }
 }

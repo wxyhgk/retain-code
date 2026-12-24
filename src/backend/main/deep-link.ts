@@ -1,6 +1,8 @@
 // Handles `kettu://` custom protocol registration and sanitized deep-link dispatch in main.
 
 import type { AppCommand } from '@shared/ipc'
+import { parseNavigationDeepLink } from '@shared/deep-links'
+import { parseMarketplaceLink } from '@shared/marketplace-links'
 import {
   KETTU_URL_SCHEME,
   extractDeepLinkSecrets,
@@ -97,6 +99,49 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
       }
 
       const safeUrl = redactKettuDeepLink(rawUrl)
+      const listing = parseMarketplaceLink(rawUrl)
+      if (listing !== null) {
+        options.log.info('Received Marketplace listing deep link', { url: safeUrl })
+        dispatch({ kind: 'open-marketplace-listing', address: listing })
+        return true
+      }
+      const navigation = parseNavigationDeepLink(rawUrl)
+      if (navigation.ok) {
+        if (navigation.target.kind === 'session') {
+          options.log.info('Received session navigation deep link', {
+            url: safeUrl,
+            hasHost: Boolean(navigation.target.hostId),
+          })
+          dispatch({
+            kind: 'open-session',
+            sessionId: navigation.target.sessionId,
+            ...(navigation.target.hostId ? { hostId: navigation.target.hostId } : {}),
+            fromDeepLink: true,
+          })
+          return true
+        }
+        options.log.info('Received project navigation deep link', {
+          url: safeUrl,
+          by: navigation.target.path ? 'path' : 'id',
+          hasHost: Boolean(navigation.target.hostId),
+        })
+        dispatch({
+          kind: 'open-project-target',
+          ...(navigation.target.path ? { path: navigation.target.path } : {}),
+          ...(navigation.target.id ? { id: navigation.target.id } : {}),
+          ...(navigation.target.hostId ? { hostId: navigation.target.hostId } : {}),
+        })
+        return true
+      }
+
+      if (navigation.reason !== 'not_navigation_link') {
+        options.log.warn('Rejected invalid navigation deep link', {
+          url: safeUrl,
+          reason: navigation.reason,
+        })
+        return false
+      }
+
       const parsed = parseProviderImportLink(rawUrl)
       if (parsed.ok) {
         options.log.info('Received provider import deep link', {

@@ -11,22 +11,14 @@ import {
   isBotDefaultCandidate,
 } from '@shared/bots'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
-
-/** 派发或返工自动更新对话标题时的回滚令牌与原标题快照。 */
-export interface BotChatTitleRollback {
-  botId: string
-  chatId: string
-  sessionId: string | null
-  previousTitle: string
-  appliedTitle: string
-  token: symbol
-}
+import type { BotManagerDeps } from '../manager-deps'
+import { cutText } from '@shared/whole-text'
+import type { BotChatTitleRollback } from '../manager-state'
 
 export class BotChatTitles {
   /** 记录每个 Bot 对话最近一次由任务自动改名的令牌，用于失败回滚与并发防覆盖。 */
-  private readonly chatTitleTokens = new Map<string, symbol>()
+  readonly chatTitleTokens = new Map<string, symbol>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions' | 'settings'>,
@@ -41,7 +33,7 @@ export class BotChatTitles {
   async syncChatRenamedFromSession(sessionId: string, title: string | null): Promise<void> {
     await this.parts.lifecycle.load()
     if (this.core.disposed) return
-    const clean = title?.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS) ?? ''
+    const clean = cutText(title?.trim().replace(/\s+/g, ' ') ?? '', BOT_CHAT_TITLE_CHARS)
     for (const bot of this.core.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
       if (!chat) continue
@@ -63,7 +55,7 @@ export class BotChatTitles {
     }
   }
 
-  private chatTitleKey(botId: string, chatId: string): string {
+  chatTitleKey(botId: string, chatId: string): string {
     return `${botId}::${chatId}`
   }
 
@@ -109,7 +101,7 @@ export class BotChatTitles {
     await this.parts.lifecycle.load()
     if (this.core.disposed) return false
     if (source === 'auto' && !this.deps.settings().sessionTitles) return false
-    const clean = title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    const clean = cutText(title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!clean) return false
     for (const bot of this.core.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
@@ -175,7 +167,7 @@ export class BotChatTitles {
   ): Promise<{ bot: Bot; rollback?: BotChatTitleRollback }> {
     const latest = this.core.bots.get(bot.id) ?? bot
     if (this.core.disposed) return { bot: latest }
-    const clean = request.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    const clean = cutText(request.title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!clean) return { bot: latest }
     const chat = this.resolveAutoTitleChat(latest, request)
     if (!chat || chat.title === clean) return { bot: latest }

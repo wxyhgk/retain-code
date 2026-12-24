@@ -47,7 +47,11 @@ import {
   type CommentAuthor,
   type CommentThread,
 } from '@shared/artifact-comments'
+import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
+import { pluginOfStarter } from '@shared/plugin-caller'
+import type { OfficeLossKind } from '@shared/artifact-office-file'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -60,11 +64,13 @@ import type { Declaration } from './runtime/calls'
 import { countPages } from './pages'
 import { readSource, SourceError } from './sources'
 import { HostError } from '../errors'
+import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
+import { prepareDiagram } from './diagram-files'
 import { readSheetFile, readSlidesFile } from './import'
-import { changedPlaces, placeFields, placesOf, placesText } from './places'
+import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
 export const EDITS = 50
@@ -101,8 +107,15 @@ export interface ExternalCallerInfo {
   starterId: string
   /** 客户端展示名（如 `claude-code`、`cursor` 或 `External MCP`）。 */
   label: string
-  /** 接入传输类型。 */
-  transport: 'bridge' | 'http'
+  /** 接入传输类型；`plugin` 为插件脚本经 `tools.call` 发起。 */
+  transport: 'bridge' | 'http' | 'plugin'
+}
+
+/** How a caller without a session says which project a tool works in, for the error that asks. */
+export function projectHint({ transport }: ExternalCallerInfo): string {
+  return transport === 'plugin'
+    ? 'Name the project in the call: tools.call(name, input, { project }).'
+    : 'Connect from a registered project folder (stdio bridge) or pass the X-Kettu-Project HTTP header.'
 }
 
 /**
@@ -124,6 +137,8 @@ export interface ArtifactToolsDeps {
   store: ArtifactStore
   /** A session's title, null for one without a title, or undefined for one Kettu forgot. */
   sessionTitle(sessionId: string): string | null | undefined
+  /** The title of the plugin that wrote an artifact; null for one that is gone. */
+  pluginTitle?(pluginId: string): string | null
   /**
    * The session's running turn, compared by identity, so that what it reads or writes counts as
    * using the artifact only while that same turn runs. Null between turns.
@@ -213,7 +228,7 @@ function filesSchema(mode: 'create' | 'update' | 'typed'): Schema {
       mode === 'update'
         ? 'Files to add, replace or remove, each with one of content, source or remove.'
         : mode === 'typed'
-          ? 'Content files for the type (document.md, slides.json, workbook.json) and images, each with content or source.'
+          ? 'Content files for the type (document.md, slides.json, workbook.json, or diagram.json or a .mmd) and images, each with content or source.'
           : `Files with content or source: ${ARTIFACT_ENTRY} (unless html gives it), or ${CANVAS_FILE} + page files (avoid ${ARTIFACT_ENTRY}).`,
   }
 }
@@ -257,14 +272,15 @@ const PLACE_LIST: Schema = {
   items: {
     type: 'object',
     properties: {
-      kind: { type: 'string', enum: ['frame', 'section', 'slide'] },
+      kind: { type: 'string', enum: ['frame', 'section', 'slide', 'sheet', 'page', 'node'] },
       name: { type: 'string' },
       link: { type: 'string' },
     },
     required: ['kind', 'name', 'link'],
   },
   description:
-    "A canvas's frames, a document's sections or a deck's slides, each with the link to write in " +
+    "A canvas's frames, a document's sections, a deck's slides, a workbook's sheets or a " +
+    "diagram's pages and nodes, each with the link to write in " +
     'a reply as [name](link) to point the user at it.',
 }
 const PLACES_MORE: Schema = {
@@ -387,37 +403,44 @@ export const TOOLS: Tool[] = [
       },
       ['id'],
     ),
-    outputSchema: output({
-      id: ID,
-      title: TITLE,
-      version: VERSION,
-      head: VERSION,
-      pages: PAGES,
-      updated_at: TIME,
-      files: FILE_LIST,
-      capabilities: { type: 'array', items: { type: 'string' } },
-      path: PATH,
-      text: {
-        type: ['string', 'null'],
-        description: 'The text from offset on; null for a binary file.',
+    outputSchema: output(
+      {
+        id: ID,
+        title: TITLE,
+        version: VERSION,
+        head: VERSION,
+        pages: PAGES,
+        updated_at: TIME,
+        files: FILE_LIST,
+        capabilities: { type: 'array', items: { type: 'string' } },
+        path: PATH,
+        text: {
+          type: ['string', 'null'],
+          description: 'The text from offset on; null for a binary file.',
+        },
+        offset: { type: 'integer' },
+        next_offset: {
+          type: ['integer', 'null'],
+          description: 'Where the rest of the text starts; null when this is its end.',
+        },
+        unsaved_edits: {
+          type: 'boolean',
+          description: 'True when the user has newer edits that are not saved, so not in it.',
+        },
+        type: {
+          type: ['string', 'null'],
+          description: 'The type it was made from, such as document; null for a page.',
+        },
+        format: {
+          type: ['integer', 'null'],
+          description: "The version of its type's content format; null for a page.",
+        },
+        link: LINK,
+        places: PLACE_LIST,
+        places_more: PLACES_MORE,
       },
-      offset: { type: 'integer' },
-      next_offset: {
-        type: ['integer', 'null'],
-        description: 'Where the rest of the text starts; null when this is its end.',
-      },
-      type: {
-        type: ['string', 'null'],
-        description: 'The type it was made from, such as document; null for a page.',
-      },
-      format: {
-        type: ['integer', 'null'],
-        description: "The version of its type's content format; null for a page.",
-      },
-      link: LINK,
-      places: PLACE_LIST,
-      places_more: PLACES_MORE,
-    }),
+      ['unsaved_edits'],
+    ),
     annotations: { ...ON_ARTIFACTS, readOnlyHint: true },
   },
   {
@@ -572,7 +595,8 @@ export const TOOLS: Tool[] = [
     name: 'list_artifact_types',
     title: 'List artifact types',
     description:
-      'Lists the types an artifact can be made from, such as a document, a slide deck or a sheet, which ' +
+      'Lists the types an artifact can be made from, such as a document, a slide deck, a sheet or a ' +
+      'diagram, which ' +
       "Kettu shows with a viewer of its own and exports, and the templates of the user's plugins, " +
       'each of a type and marked with its plugin; read_artifact_type explains one.',
     inputSchema: object({}),
@@ -697,7 +721,7 @@ TOOLS.push(
               description:
                 'The element: its tag, the offset of its start tag in path, and the start of ' +
                 'its text; null for the page itself. gone is true when no element of the ' +
-                'latest version matches.',
+                'latest version matches. On a diagram, nodes lists the ids of the nodes meant.',
             },
             comments: {
               type: 'array',
@@ -1050,6 +1074,8 @@ interface Draft {
   canvas: boolean
   /** Where the write changes something, for the writer's pointer; null for the document alone. */
   focus: ArtifactFocus | null
+  /** What the write's conversion left out or drew otherwise, for its answer. */
+  notes: string[]
 }
 
 /**
@@ -1102,6 +1128,14 @@ function pagesText(pages: number, canvas = false): string {
   return canvas || pages >= 2
     ? `a canvas of ${pages} page${pages === 1 ? '' : 's'}`
     : 'a single page'
+}
+
+/** What an updated artifact is, a diagram with as many pages as its places show. */
+function kindText(type: ArtifactTypeInfo | null, draft: Draft, places: readonly Place[]): string {
+  if (!type) return pagesText(draft.pages, draft.canvas)
+  if (type.name !== 'diagram') return `a ${type.name}`
+  const pages = Math.max(1, places.filter((place) => place.kind === 'page').length)
+  return `a diagram of ${count(pages, 'page', 'pages')}`
 }
 
 function filesText(files: number): string {
@@ -1197,9 +1231,20 @@ export class ArtifactTools {
       settle?.(false)
       if (error instanceof ToolError) return failure(error)
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
+      if (error instanceof CanvasUnsavedError) {
+        return failure(new ToolError('conflict', error.english))
+      }
       // A canvas the live document refused, such as an operation that would break it.
       if (error instanceof HostError && error.code === 'invalid_params') {
-        return failure(invalid(error.message))
+        const reason =
+          typeof error.data === 'object' && error.data !== null
+            ? (error.data as { reason?: unknown }).reason
+            : undefined
+        return failure(
+          reason === 'too_large'
+            ? new ToolError('too_large', error.message)
+            : invalid(error.message),
+        )
       }
       throw error
     }
@@ -1298,7 +1343,10 @@ export class ArtifactTools {
 
   private sessionName(sessionId: string | null): string {
     if (sessionId === null || sessionId === NO_SESSION) return 'user'
+    if (sessionId === CLI_AGENTS_STARTER) return CLI_AGENTS_DEFAULT_LABEL
     if (isExternalStarter(sessionId)) return 'External MCP'
+    const pluginId = pluginOfStarter(sessionId)
+    if (pluginId !== null) return this.deps.pluginTitle?.(pluginId) ?? 'A plugin'
     const known = this.deps.sessionTitle(sessionId)
     if (known === undefined) return 'Deleted session'
     return known ?? 'Untitled session'
@@ -1316,8 +1364,7 @@ export class ArtifactTools {
   private requireProject(caller: Caller): string {
     if (caller.external && caller.project === '') {
       throw invalid(
-        'Creating an artifact from external MCP requires a project directory. Connect from a ' +
-          'registered project folder (stdio bridge) or pass the X-Kettu-Project HTTP header.',
+        `Creating an artifact outside a session needs a project. ${projectHint(caller.external)}`,
       )
     }
     return caller.project
@@ -1478,6 +1525,7 @@ export class ArtifactTools {
     }
     if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
     if (type?.name === 'slides') await slidesFromFile(sizes, changed)
+    const notes = type?.name === 'diagram' ? await this.diagram(base, sizes, changed) : []
     if (type) await this.checkType(type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
@@ -1493,6 +1541,7 @@ export class ArtifactTools {
       files: sizes.size,
       canvas: doc !== null,
       focus: focusOf(changed, texts, firstEdit),
+      notes,
     }
   }
 
@@ -1503,7 +1552,7 @@ export class ArtifactTools {
    */
   private async canvasDoc(
     base: FoundVersion | null,
-    sizes: ReadonlyMap<string, number>,
+    sizes: Map<string, number>,
     changed: Map<string, Buffer | null>,
   ): Promise<CanvasDoc> {
     const stored = base?.files.find((file) => file.path === CANVAS_FILE)
@@ -1511,12 +1560,19 @@ export class ArtifactTools {
       ? changed.get(CANVAS_FILE)!
       : await this.deps.store.bytes(base!, stored!)
     let doc: CanvasDoc
+    let encoded: Buffer | null = null
     try {
       const text = utf8(bytes)
       if (text === null) throw invalid(`${CANVAS_FILE} is not UTF-8 text.`)
       doc = parseCanvasDoc(text)
+      if (changed.has(CANVAS_FILE)) encoded = Buffer.from(stringifyCanvasDoc(doc), 'utf8')
     } catch (error) {
-      if (error instanceof CanvasError) throw invalid(`${CANVAS_FILE}: ${error.message}.`)
+      if (error instanceof CanvasError) {
+        throw new ToolError(
+          error.code === 'too_large' ? 'too_large' : 'invalid',
+          `${CANVAS_FILE}: ${error.message}.`,
+        )
+      }
       throw error
     }
     const missing = missingPageFiles(doc, (path) => sizes.has(path))
@@ -1526,9 +1582,24 @@ export class ArtifactTools {
           'each page file in the same call, or remove its page.',
       )
     }
-    if (changed.has(CANVAS_FILE))
-      changed.set(CANVAS_FILE, Buffer.from(stringifyCanvasDoc(doc), 'utf8'))
+    if (encoded) {
+      sizes.set(CANVAS_FILE, encoded.length)
+      changed.set(CANVAS_FILE, encoded)
+    }
     return doc
+  }
+
+  /** Turns Mermaid into the diagram it draws and places its nodes; what it left out, as notes. */
+  private async diagram(
+    base: FoundVersion | null,
+    sizes: Map<string, number>,
+    changed: Map<string, Buffer | null>,
+  ): Promise<string[]> {
+    const file = base?.files.find((each) => each.path === CONTENT_ENTRIES.diagram)
+    const before = file && base ? (await this.deps.store.bytes(base, file)).toString('utf8') : null
+    const done = prepareDiagram(sizes, changed, before)
+    if ('refused' in done) throw invalid(done.refused)
+    return done.notes
   }
 
   /** Refuses a typed version whose content does not fit its format, saying what to fix. */
@@ -1565,8 +1636,7 @@ export class ArtifactTools {
     if (caller.external && dir === '') {
       throw new ToolError(
         'invalid',
-        `${path}: reading local source files requires a working directory (connect from a ` +
-          'project folder or set the X-Kettu-Project HTTP header).',
+        `${path}: reading a source file needs a project’s folder. ${projectHint(caller.external)}`,
       )
     }
     try {
@@ -1619,6 +1689,11 @@ export class ArtifactTools {
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
+    if (version === undefined) {
+      await this.deps.store.canvases.beforeRead(artifactId, () =>
+        this.deps.store.get(artifactId, this.projectReach(caller)),
+      )
+    }
     const found = await this.deps.store.read(artifactId, {
       ...this.projectReach(caller),
       ...(version === undefined ? {} : { version }),
@@ -1684,9 +1759,15 @@ export class ArtifactTools {
         ? [`Capabilities: ${declared.capabilities.join(', ')}`]
         : []),
     ]
+    // The user's edits an open viewer has not saved cannot be waited for here, so it is said.
+    const unsaved = n === artifact.head && this.deps.store.edits.has(artifactId)
+    const newer = unsaved
+      ? ' The user has made newer edits in an open viewer that are not saved yet, so this version ' +
+        'is without them; read it again in a moment to see them.'
+      : ''
     const summary =
       `${artifactId}, "${artifact.title}", version ${n} of ${artifact.head}, ` +
-      `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
+      `${kind}${filesText(found.files.length)}. ${about}.${looking}${newer}` +
       placesText(artifactId, places, 'Its places')
     const header = `${summary}\n${metaLines.join('\n')}`
     const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
@@ -1703,6 +1784,7 @@ export class ArtifactTools {
       text,
       offset,
       next_offset: nextOffset,
+      ...(unsaved ? { unsaved_edits: true } : {}),
       type: found.type?.name ?? null,
       format: found.type?.format ?? null,
       ...placeFields(artifactId, places),
@@ -1873,11 +1955,13 @@ export class ArtifactTools {
       const changes = await store
         .changes(artifactId, version - 1, version, this.projectReach(caller))
         .catch(() => null)
-      const changed = changedPlaces(await placesOf(store, written), changes)
+      const places = await placesOf(store, written)
+      const changed = changedPlaces(places, changes)
       return result(
-        `Updated ${artifactId} to version ${version}, ${pagesText(draft.pages, draft.canvas)}` +
+        `Updated ${artifactId} to version ${version}, ${kindText(base.type, draft, places)}` +
           `${filesText(draft.files)}.` +
-          placesText(artifactId, changed, 'The places it changed'),
+          placesText(artifactId, changed, 'The places it changed') +
+          notesText(draft.notes),
         { id: artifactId, version, pages: draft.pages, ...placeFields(artifactId, changed) },
       )
     }
@@ -2020,6 +2104,7 @@ export class ArtifactTools {
               offset: t.anchor.missing ? null : t.anchor.offset,
               text: t.anchor.text,
               gone: t.anchor.missing,
+              ...(t.anchor.nodes && { nodes: t.anchor.nodes.ids }),
             },
       comments: t.comments.map((c) => ({
         author: this.author(c.author),
@@ -2035,6 +2120,7 @@ export class ArtifactTools {
       const anchor = t.element
         ? `, <${t.element.tag ?? 'element'}>` +
           `${t.element.offset !== null ? ` @${t.element.offset}` : ''}` +
+          `${t.element.nodes ? ` ${t.element.nodes.join(', ')}` : ''}` +
           `${t.element.gone ? ' (gone)' : ''}` +
           `${t.element.text ? ` "${t.element.text.slice(0, 80)}"` : ''}`
         : ''
@@ -2251,6 +2337,7 @@ export class ArtifactTools {
           `${template ? ` and the template ${template.id} of the plugin ${template.plugin}` : ''}` +
           `${filesText(draft.files)}. Kettu shows it with its viewer; change it with ` +
           `update_artifact.${placesText(id, places, 'Its places')}` +
+          notesText(draft.notes) +
           (projectFile
             ? ` Kettu also saved it in the project as ${projectFile}, with its pictures under ` +
               `images/ beside it, and writes every new version of the artifact there; change ` +
@@ -2268,6 +2355,13 @@ export class ArtifactTools {
     })
   }
 }
+
+function notesText(notes: readonly string[]): string {
+  return notes.length > 0 ? ` Not taken as written: ${notes.join(' ')}` : ''
+}
+
+/** What an agent is told of rather than left without: it can split the file. */
+const PAST_LIMITS: readonly OfficeLossKind[] = ['rows', 'columns', 'cells', 'sheets', 'texts']
 
 /**
  * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
@@ -2288,6 +2382,15 @@ async function sheetFromFile(
   }
   const [path, bytes] = given[0]!
   const read = await readSheetFile(path, bytes)
+  const over =
+    read && 'failed' in read
+      ? read.failed === 'too_large'
+      : read?.lost?.some(({ kind }) => PAST_LIMITS.includes(kind))
+  if (over) {
+    throw invalid(
+      `${path} is over the most a sheet holds: ${SHEET_LIMITS.sheets} sheets, ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
+    )
+  }
   if (!read || 'failed' in read) {
     throw invalid(
       `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,

@@ -65,6 +65,7 @@ async function setup(
     laptopRelay?: { urls: string[]; pin?: string }
     hostName?: string
     systemName?: string
+    hostDeviceId?: string
     hostClientId?: string | null
     relayClientId?: string
     /** The account's pairing key as the host and the laptop hold it, none unless given. */
@@ -119,6 +120,7 @@ async function setup(
       platform: 'darwin',
       version: '0.0.0-test',
       ...(options.systemName ? { systemName: options.systemName } : {}),
+      ...(options.hostDeviceId ? { deviceId: options.hostDeviceId } : {}),
     },
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => memoryPorts()[0],
@@ -434,6 +436,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     const t = await setup('laptop-token', {
       hostName: 'AmigoerdeMac-Mini.local',
       systemName: 'AmigoerdeMac-Mini.local',
+      hostDeviceId: 'ab'.repeat(16),
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
@@ -444,6 +447,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
 
     const hostId = t.client.list()[0].id
     expect(t.client.list()[0].systemName).toBe('AmigoerdeMac-Mini.local')
+    expect(t.client.list()[0].deviceId).toBe('ab'.repeat(16))
 
     // Simulate a legacy desktop-only local alias, then receive a canonical host.renamed broadcast.
     expect(t.client.setDisplayName(hostId, 'Old Local Alias')).toBe(true)
@@ -868,7 +872,11 @@ describe('pairing by the key of an account that signs in with a password', () =>
   it('does not take a host that welcomes without proving the key or a matched code', async () => {
     const t = await setup('laptop-token', { laptopAccountKey: key(1) })
     // A host of someone else's, as a relay could list: it adds every device without a word.
-    vi.spyOn(t.discovery, 'ask').mockImplementation(async () => ({ add: true, name: 'Laptop' }))
+    vi.spyOn(t.discovery, 'ask').mockImplementation(async () => ({
+      add: true,
+      name: 'Laptop',
+      ended: new Promise<never>(() => {}),
+    }))
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('failed')
     expect(t.client.list()).toEqual([])

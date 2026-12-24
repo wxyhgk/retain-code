@@ -1,27 +1,21 @@
 // The child-session slots a session holds while it starts or unarchives sessions, and the tasks of
 // the sessions it started: the limits on started sessions and the refusal of a repeated task.
 
+import type { SessionToolParts } from './parts'
 import type { SessionUsage } from '@shared/thread'
 import { similarTasks } from '../turns/similar-task'
-import { MAX_IDLE_CHILD_SUMMARIES } from './definitions'
-import type { SessionToolsDeps, ToolSession } from './deps'
 import { limitError, SessionToolError } from './errors'
-import { contextUsageOf, count, idleChildLine, iso, titleOf } from './results'
-import {
-  type IdleChildSummary,
-  type StartCandidate,
-  startLimit,
-  type StartLimitInfo,
-  toolStatus,
-  WORKING,
-} from './rules'
-
-export interface ChildSlotReservation {
-  ownerId: string
-  kind: 'start' | 'unarchive'
-  replacingIds: Set<string>
-  task?: StartedTask
-}
+import { MAX_IDLE_CHILD_SUMMARIES } from './limits'
+import type {
+  SessionToolsDeps,
+  ToolSession,
+  IdleChildSummary,
+  StartCandidate,
+  StartLimitInfo,
+  ChildSlotReservation,
+} from './types'
+import { contextUsageOf, count, idleChildLine, iso, titleOf, sessionActiveWork } from './text'
+import { startLimit, toolStatus, WORKING } from './status'
 
 /** What a started session was asked, and where: the same task elsewhere is another one. */
 export interface StartedTask {
@@ -40,6 +34,7 @@ export class ChildSlots {
       SessionToolsDeps,
       'autoArchiveSettings' | 'dispatcher' | 'limits' | 'started' | 'usages'
     >,
+    private readonly parts: Pick<SessionToolParts, 'botMainStarts'>,
   ) {}
 
   private inFlightStartCandidates(ownerId: string): StartCandidate[] {
@@ -237,7 +232,13 @@ export class ChildSlots {
       ? 'You already have'
       : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
-      .filter((session) => !session.archived && !WORKING.has(session.status))
+      .filter(
+        (session) =>
+          !session.archived &&
+          !WORKING.has(session.status) &&
+          sessionActiveWork(session, this.parts.botMainStarts.localWork(session.id)).runningWork
+            .length === 0,
+      )
       .sort(
         (a, b) =>
           b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id),

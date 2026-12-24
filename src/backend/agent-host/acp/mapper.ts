@@ -5,9 +5,15 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
 import { compactDiffItem } from '@shared/diff-hunks'
+import {
+  formatRawToolFailureOutput,
+  parseHookFailureTitle,
+  rawOutputHookCommand,
+} from '@shared/hook-failure'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import {
+  isSkillCommand,
   isToolContent,
   type AgentId,
   type ConfigOption,
@@ -30,6 +36,7 @@ import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
 import { normalizeLocalPath } from '../../../common/node/paths'
+import { extractMutationInputPaths } from '../patch-paths'
 import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,
@@ -587,17 +594,46 @@ function mapToolCall(
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
   const platform = ctx.platform ?? (process.platform as Platform)
+  const effectiveToolKind =
+    changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
+  const derivedDiffLocations: ToolEntry['locations'] = []
+  const derivedDiffSeen = new Set<string>()
   if (update.content != null) {
-    const effectiveToolKind =
-      changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
     changes.content = update.content.map((item) => {
       const mapped = toolContent(item, platform)
+      if (mapped.type === 'diff' && mapped.path !== '' && !derivedDiffSeen.has(mapped.path)) {
+        derivedDiffSeen.add(mapped.path)
+        derivedDiffLocations.push({ path: mapped.path })
+      }
       return mapped.type === 'diff'
         ? compactDiffItem(mapped, { toolKind: effectiveToolKind })
         : mapped
     })
   }
-  if (update.locations != null) changes.locations = toolLocations(update.locations, platform)
+  const explicitLocations =
+    update.locations != null ? toolLocations(update.locations, platform) : undefined
+  const isFileMutation =
+    effectiveToolKind === 'edit' || effectiveToolKind === 'delete' || effectiveToolKind === 'move'
+  if (explicitLocations !== undefined && (explicitLocations.length > 0 || !isFileMutation)) {
+    changes.locations = explicitLocations
+  } else if (
+    isFileMutation &&
+    (!existing || (existing.kind === 'tool' && existing.locations.length === 0))
+  ) {
+    if (derivedDiffLocations.length > 0) {
+      changes.locations = derivedDiffLocations
+    } else if (update.rawInput != null) {
+      const inferred = extractMutationInputPaths(effectiveToolKind, update.rawInput).map(
+        (target) => ({ path: normalizeLocalPath(target, platform) }),
+      )
+      if (inferred.length > 0) changes.locations = inferred
+      else if (explicitLocations !== undefined) changes.locations = explicitLocations
+    } else if (explicitLocations !== undefined) {
+      changes.locations = explicitLocations
+    }
+  } else if (explicitLocations !== undefined) {
+    changes.locations = explicitLocations
+  }
   const raw = rawInputText(update.rawInput)
   if (raw !== undefined) changes.rawInput = raw
   const description = commandDescription(update.rawInput)
@@ -619,6 +655,28 @@ function mapToolCall(
     const own = acpWorkflowStructured(effectiveTitle, update.rawOutput, effectiveRawInput)
     if (own) changes.structured = own
   }
+  const rawOutputCommand = rawOutputHookCommand(update.rawOutput)
+  if (
+    rawOutputCommand &&
+    !changes.rawInput &&
+    !(existing?.kind === 'tool' && existing.rawInput) &&
+    effectiveTitle &&
+    parseHookFailureTitle(effectiveTitle) !== null
+  ) {
+    changes.rawInput = toLf(rawOutputCommand)
+  }
+  const effectiveContent = changes.content ?? (existing?.kind === 'tool' ? existing.content : [])
+  if (effectiveStatus === 'failed' && effectiveContent.length === 0 && update.rawOutput != null) {
+    const hasRawCommand = Boolean(
+      changes.rawInput ?? (existing?.kind === 'tool' ? existing.rawInput : undefined),
+    )
+    const failureText = formatRawToolFailureOutput(update.rawOutput, {
+      includeCommand: !hasRawCommand,
+    })
+    if (failureText !== null) {
+      changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
+    }
+  }
   if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
 
   if (existing?.kind === 'tool') {
@@ -638,7 +696,7 @@ function mapToolCall(
     locations: changes.locations ?? [],
     permission: null,
     permissionResult: null,
-    ...(raw !== undefined ? { rawInput: raw } : {}),
+    ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(autoReview ? { autoReview } : {}),
     ...(question !== undefined ? { question } : {}),
@@ -740,30 +798,62 @@ export function mapConfig(
   return mapped
 }
 
-function isAcpSkill(command: acp.AvailableCommand, skills?: ReadonlySet<string>): boolean {
+/** Whether an ACP command carries skill metadata or matches a discovered skill name. */
+export function isAcpCommandSkill(
+  command: { readonly name: string; readonly _meta?: unknown },
+  skills?: ReadonlySet<string>,
+): boolean {
   if (skills?.has(command.name)) return true
-  const meta = (command as { _meta?: unknown })._meta
+  const meta = command._meta
   if (typeof meta !== 'object' || meta === null) return false
   const record = meta as Record<string, unknown>
-  return record.kind === 'skill' || record.source === 'skill'
+  return (
+    record.kind === 'skill' ||
+    record.source === 'skill' ||
+    record.type === 'skill' ||
+    record.category === 'skill' ||
+    record.isSkill === true ||
+    record.skill === true
+  )
 }
 
 /** Each name once, the first sent: agy sends a skill once for each folder it found it in. */
 export function mapCommands(
   commands: readonly acp.AvailableCommand[],
   skills?: ReadonlySet<string>,
+  stackable?: readonly string[],
 ): SlashCommand[] {
   const listed = new Map<string, SlashCommand>()
   for (const command of commands) {
-    if (listed.has(command.name)) continue
+    const isSkill = isAcpCommandSkill(command, skills)
+    const existing = listed.get(command.name)
+    if (existing) {
+      if (isSkill && existing.kind !== 'skill') {
+        listed.set(command.name, { ...existing, kind: 'skill' })
+      }
+      continue
+    }
     listed.set(command.name, {
       name: command.name,
       description: command.description,
       ...(command.input?.hint ? { inputHint: command.input.hint } : {}),
-      ...(isAcpSkill(command, skills) ? { kind: 'skill' as const } : {}),
+      ...(isSkill ? { kind: 'skill' as const } : {}),
     })
   }
-  return [...listed.values()]
+  return markStackable([...listed.values()], stackable)
+}
+
+/** The commands with those `names` lists, what their agent stacks, marked; a skill already stacks. */
+export function markStackable(
+  commands: SlashCommand[],
+  names: readonly string[] | undefined,
+): SlashCommand[] {
+  if (!names || names.length === 0) return commands
+  return commands.map((command) =>
+    names.includes(command.name) && !isSkillCommand(command)
+      ? { ...command, stackable: true }
+      : command,
+  )
 }
 
 function parseTime(value: string | null | undefined, fallback: number): number {
@@ -1114,6 +1204,7 @@ export function mapSessionUpdate(
   update: acp.SessionUpdate,
   ctx: MapperContext,
   skills?: ReadonlySet<string>,
+  stackable?: readonly string[],
 ): MapperOutput {
   const out = new Output()
   switch (update.sessionUpdate) {
@@ -1136,7 +1227,7 @@ export function mapSessionUpdate(
     case 'available_commands_update':
       out.patches.push({
         op: 'session.update',
-        changes: { commands: mapCommands(update.availableCommands, skills) },
+        changes: { commands: mapCommands(update.availableCommands, skills, stackable) },
       })
       break
     case 'config_option_update':

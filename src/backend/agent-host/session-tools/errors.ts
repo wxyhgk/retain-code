@@ -1,11 +1,11 @@
-// The refusals of the session tools, each a tool error whose text says what to do next.
-
 import type { RunningWork } from '@shared/agent-host'
 import { HostError } from '../errors'
-import type { ToolSession } from './deps'
-import { count, listed, titleOf } from './results'
-import { type StartLimitInfo, toolStatus } from './rules'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
+// The tools' errors, and the host's errors as theirs.
+
+import type { ToolSession, StartLimitInfo } from './types'
+import { count, titleOf } from './text'
+import { toolStatus } from './status'
 
 export type SessionToolErrorCode =
   'not_found' | 'not_allowed' | 'busy' | 'limit' | 'invalid' | 'unavailable' | 'failed'
@@ -100,6 +100,12 @@ export function workNames(
     if (item.unnamed) out.push(`background work${where}`)
   }
   return out
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listed(items: readonly string[]): string {
+  if (items.length <= 1) return items.join('')
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }
 
 export function limitError(limit: Extract<StartLimitInfo, { kind: 'working' }>): SessionToolError {
@@ -206,4 +212,36 @@ export function mapHostError(
     throw new SessionToolError('failed', message, extra)
   }
   throw error
+}
+
+const NON_STORM_HOST_CODES: ReadonlySet<string> = new Set([
+  'invalid_params',
+  'not_found',
+  'restricted',
+  'forbidden',
+  'terminal_not_allowed',
+  'git_error',
+  'busy',
+  'conflict',
+])
+
+const NON_STORM_TOOL_CODES: ReadonlySet<SessionToolErrorCode> = new Set([
+  'invalid',
+  'not_found',
+  'not_allowed',
+  'busy',
+  'limit',
+])
+
+export function isStartupStormFailure(error: unknown): boolean {
+  if (error instanceof SessionToolError) return !NON_STORM_TOOL_CODES.has(error.code)
+  if (error instanceof HostError) return !NON_STORM_HOST_CODES.has(error.code)
+  if (isPortError(error)) return !NON_STORM_HOST_CODES.has(error.code)
+  return true
+}
+
+export function summarizeStartFailure(error: unknown): string {
+  const raw = formatPortErrorMessage(error).trim()
+  if (!raw || raw === '[object Object]') return ''
+  return raw.length > 240 ? `${raw.slice(0, 237)}...` : raw
 }

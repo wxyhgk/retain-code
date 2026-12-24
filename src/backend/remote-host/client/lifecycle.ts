@@ -51,7 +51,7 @@ export class ClientLifecycle {
   constructor(
     private readonly options: Pick<
       HostClientOptions,
-      'hosts' | 'log' | 'networkCheckMs' | 'networkInterfaces' | 'relay'
+      'disconnected' | 'hosts' | 'log' | 'networkCheckMs' | 'networkInterfaces' | 'relay'
     >,
     private readonly core: ClientCore,
     private readonly parts: Pick<
@@ -70,7 +70,10 @@ export class ClientLifecycle {
 
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
-    for (const host of this.options.hosts.list()) this.parts.hosts.linkFor(host.id).start()
+    for (const host of this.options.hosts.list()) {
+      const link = this.parts.hosts.linkFor(host.id)
+      if (!this.options.disconnected?.includes(host.id) || !link.disconnect()) link.start()
+    }
     this.parts.account.startPairing()
     const ownRelays = this.parts.ownRelays.knownOwnRelays()
     if (ownRelays.length > 0) {

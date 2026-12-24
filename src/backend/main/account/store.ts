@@ -8,7 +8,13 @@ import { dirname, join, resolve } from 'node:path'
 import { ACCOUNT_URL, DAEMON_CLIENT, normalizeDeviceId } from '@shared/account-api'
 import { encodeAccountKeys, parseAccountKeys, type AccountKeys } from '@shared/account-key'
 import type { IdentityCipher } from '../../../common/node/remote-identity'
-import { quarantineFile, readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
+import {
+  quarantineFile,
+  readJsonFile,
+  writeFileAtomic,
+  UnreadFileError,
+} from '../../../common/node/json-file'
+import { forgetUnread } from '../../../common/node/unread-files'
 
 const VERSION = 1
 const DEVICE_ID_VERSION = 1
@@ -80,6 +86,7 @@ export function loadAccountDeviceId(
   if (pending) return pending
   const load = (async (): Promise<string> => {
     const read = await readJsonFile(path)
+    if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
     if (read.kind === 'ok') {
       const parsed = parseDeviceIdFile(read.value)
       if (parsed) return parsed
@@ -142,13 +149,17 @@ function isStoredKeys(value: unknown): value is NonNullable<StoredAccount['keys'
   return isText(keys.value, MAX_STORED_CHARS) && typeof keys.encrypted === 'boolean'
 }
 
-/** The stored account, or null when none is; a file that is not one is moved aside. */
+/**
+ * The stored account, or null when none is; a file that is not one is moved aside. Rejects with an
+ * `UnreadFileError` when it could not be read, which does not mean signed out.
+ */
 export async function readAccount(
   path: string,
   warn: (message: string) => void,
 ): Promise<StoredAccount | null> {
   const read = await readJsonFile(path)
   if (read.kind === 'missing') return null
+  if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
     if (typeof version === 'number' && version > VERSION) {
@@ -205,10 +216,14 @@ export async function openKeys(
 export async function writeAccount(path: string, stored: StoredAccount): Promise<void> {
   const file = { version: VERSION, ...stored }
   await writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`, FILE_MODE)
+  forgetUnread(path)
 }
 
 export type AccountPeekResult =
-  { kind: 'ok'; account: StoredAccount } | { kind: 'missing' } | { kind: 'unreadable' }
+  | { kind: 'ok'; account: StoredAccount }
+  | { kind: 'missing' }
+  | { kind: 'newer-version' }
+  | { kind: 'unreadable' }
 
 /**
  * Reads the stored account without quarantining on transient read errors, for re-checking whether
@@ -219,7 +234,7 @@ export async function peekAccount(path: string): Promise<AccountPeekResult> {
   if (read.kind === 'missing') return { kind: 'missing' }
   if (read.kind !== 'ok') return { kind: 'unreadable' }
   const version = (read.value as { version?: unknown } | null)?.version
-  if (typeof version === 'number' && version > VERSION) return { kind: 'unreadable' }
+  if (typeof version === 'number' && version > VERSION) return { kind: 'newer-version' }
   const stored = parse(read.value)
   return stored ? { kind: 'ok', account: stored } : { kind: 'unreadable' }
 }

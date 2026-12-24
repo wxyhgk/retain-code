@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SANDBOX_FRAME_PATHS } from '@shared/artifact-policy'
@@ -9,16 +10,23 @@ import {
   type FileEditorHostMessage,
 } from '@shared/file-editors'
 import type { FileContent } from '@shared/files'
+import type { GenUiHostTheme } from '@shared/genui'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { PaneEmpty } from '@renderer/features/shell/panel-button'
 import { readFileBytes } from '@renderer/lib/file-bytes'
 import { bytes as formatBytes } from '@renderer/lib/format'
-import { onHostThemeChange, readHostTheme } from '@renderer/lib/frame-theme'
+import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
 import { errorMessage } from '@renderer/lib/host'
+import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import type { FileEditor } from '@renderer/stores/file-editors'
 import { autoSaveFile, getBuffer, saveFile, type OpenFile } from '@renderer/stores/files'
 import { holdLiveDoc, liveKey } from '../kept-docs'
 import { nameOf } from '../paths'
+
+function readHostTheme(): GenUiHostTheme {
+  const { mode, tokens } = readFrameTheme(THEME_COLOR_TOKENS)
+  return { mode, vars: tokens }
+}
 
 /** How long a page may take to start before the pane says it did not. */
 const START_MS = 10_000
@@ -58,7 +66,7 @@ export default function FileEditorFrame({
 }) {
   const { t, i18n } = useTranslation(['files', 'common'])
   const frame = useRef<HTMLIFrameElement>(null)
-  const [token] = useState(() => crypto.randomUUID())
+  const [token] = useState(() => randomId())
   const [source, setSource] = useState<{ url: string; html: string | null } | null>(null)
   const [ready, setReady] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -187,7 +195,7 @@ export default function FileEditorFrame({
     }
     window.addEventListener('message', onMessage)
     window.addEventListener('focus', onFocus)
-    const stop = onHostThemeChange(() =>
+    const stop = watchFrameTheme(() =>
       post({ channel: 'kettu-editor-host', token, type: 'theme', theme: readHostTheme() }),
     )
     return () => {

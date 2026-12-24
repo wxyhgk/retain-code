@@ -7,7 +7,7 @@ import type { LaunchSpec } from '../catalog'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { AgentManagerDeps } from './deps'
-import { type Harness, InstallCancelled } from './harness'
+import { type Harness, InstallCancelled } from './slot'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
@@ -16,10 +16,13 @@ export class AdapterInstalls {
   constructor(
     private readonly deps: Pick<
       AgentManagerDeps,
-      'adaptersDir' | 'diagnostics' | 'env' | 'install' | 'platform'
+      'adaptersDir' | 'diagnostics' | 'install' | 'platform'
     >,
     private readonly core: AgentCore,
-    private readonly parts: Pick<AgentParts, 'detection' | 'launch' | 'processes' | 'status'>,
+    private readonly parts: Pick<
+      AgentParts,
+      'detection' | 'installs' | 'launch' | 'processes' | 'status'
+    >,
   ) {}
 
   /**
@@ -83,7 +86,7 @@ export class AdapterInstalls {
         npm: adapter.npm,
         nodeVersion: adapter.nodeVersion,
         platform,
-        env: this.deps.env.agentEnv(),
+        env: await this.parts.installs.network.toolEnv(harnessId),
         timeoutMs: this.core.timings.installMs,
         signal: abort.signal,
         onOutput: (text) => this.parts.launch.onProgress(slot, text),

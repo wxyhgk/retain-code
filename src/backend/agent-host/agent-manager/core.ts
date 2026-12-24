@@ -2,37 +2,26 @@
 // whether the host is stopping, the session layer's hooks and the proxied fetch, with the lookups
 // every part makes of an agent.
 
-import type { HostSettings } from '@shared/settings'
-import { type AgentId, AUTO_AGENT_HARNESSES, type HarnessId, harnessOf } from '@shared/thread'
+import { type AgentId, harnessOf } from '@shared/thread'
 import { carriesAgents } from '../catalog'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
-import { type Fetch, proxyFetch } from '../system/proxy-fetch'
 import {
   AGENT_TIMINGS,
   type AgentManagerDeps,
   type AgentSessionHooks,
   type AgentTimings,
 } from './deps'
-import { Harness } from './harness'
-import { Slot } from './slot'
-
-/**
- * A default agent is registered when the user added it. The fake agent exists only in development
- * builds and is on unless it was removed.
- */
-export function registeredByDefault(harnessId: HarnessId, agents: HostSettings['agents']): boolean {
-  const enabled = agents[harnessId]?.enabled
-  return enabled === true || (AUTO_AGENT_HARNESSES.includes(harnessId) && enabled !== false)
-}
+import { Harness, Slot } from './slot'
+import { registeredByDefault } from './program'
+import { agentGone } from './errors'
 
 export class AgentCore {
-  readonly harnesses = new Map<HarnessId, Harness>()
+  /** By the harness's id, and by its agent's for one a plugin added. */
+  readonly harnesses = new Map<AgentId, Harness>()
   readonly slots = new Map<AgentId, Slot>()
   readonly timings: AgentTimings
   stopped = false
-  /** The host's requests to the internet, through the agents' proxy as it is at each one. */
-  readonly net: Fetch
   hooks: AgentSessionHooks = {
     liveSessions: () => 0,
     agentExited: () => {},
@@ -43,14 +32,8 @@ export class AgentCore {
     configChanged: () => {},
   }
 
-  constructor(
-    private readonly deps: Pick<
-      AgentManagerDeps,
-      'catalog' | 'env' | 'platform' | 'settings' | 'timings'
-    >,
-  ) {
+  constructor(private readonly deps: Pick<AgentManagerDeps, 'catalog' | 'settings' | 'timings'>) {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
-    this.net = proxyFetch(() => deps.env.agentEnv(), deps.platform)
     for (const def of deps.catalog) {
       const h = new Harness(def)
       this.harnesses.set(def.id, h)
@@ -60,11 +43,13 @@ export class AgentCore {
 
   has(agentId: AgentId): boolean {
     const slot = this.slots.get(agentId)
-    return !!slot && (!!slot.added || registeredByDefault(slot.def.id, this.deps.settings().agents))
+    if (!slot) return false
+    if (slot.added || slot.def.plugin) return true
+    return registeredByDefault(slot.def.id, this.deps.settings().agents)
   }
 
   registeredSlot(agentId: AgentId): Slot {
-    if (!this.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.has(agentId)) throw agentGone(agentId)
     return this.slot(agentId)
   }
 
@@ -101,7 +86,7 @@ export class AgentCore {
 
   /** The harness's default agent, whose folder detection, installs and updates run with. */
   home(h: Harness): Slot {
-    return this.slot(h.def.id)
+    return this.slot(h.home)
   }
 
   /**

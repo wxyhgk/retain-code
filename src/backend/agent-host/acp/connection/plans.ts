@@ -48,9 +48,11 @@ interface AgyPlan {
 
 export class AcpPlans {
   /** agy's plan files, by session. */
-  private readonly agyPlans = new Map<string, AgyPlans>()
+  readonly agyPlans = new Map<string, AgyPlans>()
+
+  readonly agyPlanTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** The mode each agy session was in before it entered Plan mode, which a plan builds in. */
-  private readonly agyBuildModes = new Map<string, string>()
+  readonly agyBuildModes = new Map<string, string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -141,7 +143,19 @@ export class AcpPlans {
     target.apply(out)
     const plan = { entryId, toolCallId: written.toolCallId, file: written.file, markdown, options }
     // The host ends the turn once the prompt has answered.
-    setTimeout(() => void this.proposePlan(sessionId, target, plan), 0)
+    this.clearAgyPlanTimer(sessionId)
+    const timer = setTimeout(() => {
+      if (this.agyPlanTimers.get(sessionId) === timer) this.agyPlanTimers.delete(sessionId)
+      void this.proposePlan(sessionId, target, plan)
+    }, 0)
+    this.agyPlanTimers.set(sessionId, timer)
+  }
+
+  clearAgyPlanTimer(sessionId: string): void {
+    const timer = this.agyPlanTimers.get(sessionId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.agyPlanTimers.delete(sessionId)
   }
 
   /**
@@ -220,6 +234,12 @@ export class AcpPlans {
   /** Forgets a session Kettu let go of. */
   forget(sessionId: string): void {
     this.agyPlans.delete(sessionId)
+    this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
+  }
+
+  close(): void {
+    for (const timer of this.agyPlanTimers.values()) clearTimeout(timer)
+    this.agyPlanTimers.clear()
   }
 }

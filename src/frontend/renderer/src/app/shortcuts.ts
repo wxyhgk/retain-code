@@ -4,7 +4,9 @@ import { canTriggerPromptStashShortcut, isPromptStashShortcutEvent } from '@shar
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
   CUSTOMIZABLE_SHORTCUT_IDS,
+  canTriggerFindInSession,
   isCustomizedShortcut,
+  isTerminalControlKey,
   matchesShortcutEvent,
   pageHandlesCustomizableShortcut,
   parseShortcut,
@@ -24,15 +26,22 @@ import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/l
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import {
+  parseShownProjectBotIds,
+  resolveShownBotChatSession,
+  shownProjectBotIdsKey,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSideChatFocus } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import {
   focusPaneAt,
   openSession,
@@ -51,13 +60,15 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { showZoomHint } from '@renderer/stores/zoom-hint'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from '@renderer/stores/history'
-import { usedPane } from './used-pane'
+import { usedPane, sidePanelUsed } from './used-pane'
+import { attachWheelZoom } from './wheel-zoom'
 
 /**
  * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
@@ -130,7 +141,7 @@ function isTextFormControl(target: EventTarget | null): boolean {
 function collectFocusContext(
   target: EventTarget | null,
   activeElement: Element | null,
-): { focus: ShortcutFocusContext; terminalHost: Element | null } {
+): { focus: ShortcutFocusContext; terminalHost: Element | null; inSideChat: boolean } {
   const terminalHost =
     closestElement(activeElement, '[data-terminal]') ?? closestElement(target, '[data-terminal]')
   const inTerminal =
@@ -139,15 +150,19 @@ function collectFocusContext(
     closestMatch(target, '[data-bottom-terminal]')
   const inCodeEditor =
     closestMatch(target, '[data-code-editor]') || closestMatch(activeElement, '[data-code-editor]')
+  const inSideChat = closestMatch(activeElement, '[data-side-chat-input]')
+  // The side chat's input is a composer too, and lets the same shortcuts through.
   const inComposer =
     !inCodeEditor &&
-    (closestMatch(target, '.cm-content, .cm-editor') ||
+    (inSideChat ||
+      closestMatch(target, '.cm-content, .cm-editor') ||
       closestMatch(activeElement, '.cm-content, .cm-editor'))
   const inTextInput =
     !inCodeEditor && !inComposer && (isTextFormControl(target) || isTextFormControl(activeElement))
 
   return {
     terminalHost,
+    inSideChat,
     focus: {
       recording: isShortcutRecordingActive(),
       inTerminal,
@@ -235,23 +250,27 @@ function compiledShortcutsFor(
 
 /**
  * 全局应用快捷键分发器：
- * - 核心 15 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
+ * - 核心 16 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
  * - 录制态、IME 输入法组合态、内置终端、代码编辑器及表单输入框按焦点上下文隔离，避免劫持输入或终端控制键；
  * - 未自定义的 macOS 原生菜单快捷键保持由系统菜单处理，自定义或非 Mod 键由页面统一接管。
  */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const client = window.kettu.client
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (event: KeyboardEvent, fromBrowserPage = false) => {
       if (event.defaultPrevented) return
+      // Another computer's screen takes every key while it captures them, the app's shortcuts too.
+      if (closestMatch(event.target, '[data-captures-keys]')) return
       if (event.isComposing || event.keyCode === 229) {
         // The input method has had the key by now, so preventing it leaves the composition be.
         if (keepHistoryKey(event, platform)) event.preventDefault()
         return
       }
-      const { focus, terminalHost } = collectFocusContext(
+      const { focus, terminalHost, inSideChat } = collectFocusContext(
         eventOriginTarget(event),
-        deepActiveElement(),
+        // While a browser page has the keyboard, the window's active element is only where the
+        // focus was before, such as a terminal. macOS lets the menu's keys through a terminal.
+        fromBrowserPage && !isMac ? null : deepActiveElement(),
       )
       // 快捷键录制态期间绝不触发任何应用快捷键。
       if (focus.recording) return
@@ -267,6 +286,23 @@ export function useKeyboardShortcuts(): void {
         event.preventDefault()
         void window.kettu?.themes?.enterSafeMode?.()
         return
+      }
+
+      // Quick browser lock shortcut on web client: Mod+Shift+L locks immediately when enabled.
+      if (
+        client === 'web' &&
+        !event.repeat &&
+        useWebLockStore.getState().enabled &&
+        matchesShortcutEvent(event, 'Mod+Shift+L', platform)
+      ) {
+        event.preventDefault()
+        triggerWebLock()
+        return
+      }
+
+      // The folder dialog is over everything else Mod+L goes to, and has a path to type into.
+      if (isFolderPathKey(event)) {
+        return run(event, () => emitAppEvent({ kind: 'edit-folder-path' }))
       }
 
       const view = useViewStore.getState()
@@ -307,6 +343,21 @@ export function useKeyboardShortcuts(): void {
           return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
+      }
+
+      // The user chose this key for the desktop as a whole, so it works in any field; only a
+      // terminal keeps its control keys. With the background switch on, the system takes it first.
+      const captureArea = useSettingsStore.getState().settings.shortcuts?.captureArea
+      if (
+        client === 'desktop' &&
+        isMac &&
+        captureArea &&
+        matchesShortcutEvent(event, captureArea, platform) &&
+        !(inTerminal && isTerminalControlKey(captureArea, platform))
+      ) {
+        return run(event, () => {
+          if (!event.repeat) void window.kettu.areaCapture.start()
+        })
       }
 
       // 1. 切换终端（可自定义，默认 Ctrl+`）。
@@ -462,6 +513,13 @@ export function useKeyboardShortcuts(): void {
       if (matchCustom('toggleSidebar')) {
         return run(event, toggleSidebar)
       }
+      if (matchCustom('toggleSidePanel')) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, toggleActiveSidePanel)
+      }
 
       // 10. 可自定义：上一会话 / 下一会话。
       if (matchCustom('previousSession')) {
@@ -503,7 +561,8 @@ export function useKeyboardShortcuts(): void {
         canTriggerPromptStashShortcut({
           inTerminal: focus.inTerminal,
           inCodeEditor: focus.inCodeEditor,
-          inTextInput: focus.inTextInput,
+          // It would put away the session's draft, not the question being typed.
+          inTextInput: focus.inTextInput || inSideChat,
           settingsOpen: view.settings.open,
           layerOpen: layerOpen(),
           composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
@@ -606,6 +665,11 @@ export function useKeyboardShortcuts(): void {
         const terminalId = terminalHost.getAttribute('data-terminal') || undefined
         return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
       }
+      // Finding in a long text of a code block, by the focus in the block, or in the side panel.
+      if (key === 'f' && !event.shiftKey && !editing && !inTerminal && !view.settings.open) {
+        const target = longCodeInUse(event.target)
+        if (target) return run(event, () => emitAppEvent({ kind: 'find-in-code', target }))
+      }
       // Finding in the built-in browser when the browser panel was used last or holds focus.
       if (
         key === 'f' &&
@@ -648,19 +712,46 @@ export function useKeyboardShortcuts(): void {
           return run(event, () => emitAppEvent({ kind: 'find-in-file', target }))
         }
       }
-      // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
-      // the key when they were used last, and Settings has its own search.
-      if (
-        key === 'f' &&
-        !event.shiftKey &&
-        !editing &&
-        !inTerminal &&
-        view.main.kind === 'session' &&
-        !view.settings.open &&
-        !usedPane() &&
-        !layerOpen()
-      ) {
-        return run(event, () => emitAppEvent({ kind: 'find-in-session' }))
+      // Finding in the session or active Bot chat on screen; the Files pane's editor, a terminal,
+      // the browser, Bot sub-views, and Settings keep the key when active.
+      if (key === 'f') {
+        const bot =
+          view.main.kind === 'bot'
+            ? (() => {
+                const { botId } = view.main
+                const botPanelState = useBotPanelStore.getState()
+                const botsState = useBotsStore.getState()
+                const chatSessionId = resolveShownBotChatSession(
+                  botsState.byId[botId],
+                  botsState.chatShown,
+                )
+                return {
+                  manageBotId: view.botManage?.botId ?? null,
+                  memoryDocBotId: botPanelState.memoryDoc?.botId ?? null,
+                  recordBotId: botPanelState.record,
+                  diffPreviewBotId: botPanelState.diffPreview?.botId ?? null,
+                  chatSessionId,
+                  hasChatSummary:
+                    chatSessionId !== null &&
+                    Boolean(useSessionsStore.getState().byId[chatSessionId]),
+                }
+              })()
+            : undefined
+        if (
+          canTriggerFindInSession({
+            shiftKey: event.shiftKey,
+            inCodeEditor: editing,
+            inTerminal,
+            inBrowser,
+            settingsOpen: view.settings.open,
+            hasUsedPane: usedPane() !== null,
+            layerOpen: layerOpen(),
+            main: view.main,
+            bot,
+          })
+        ) {
+          return run(event, () => emitAppEvent({ kind: 'find-in-session' }))
+        }
       }
       if (
         key === 'a' &&
@@ -690,12 +781,15 @@ export function useKeyboardShortcuts(): void {
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keydown', onHistoryKey)
     window.addEventListener('mouseup', onMouseUp)
+    // A browser zooms its own page with the wheel.
+    const zoomNow = () => useSettingsStore.getState().settings.appearance.zoom
+    const offWheelZoom = client === 'desktop' ? attachWheelZoom(isMac, zoomNow, zoomBy) : undefined
     // An artifact's page keeps the keys typed in it; main passes on the app's own shortcuts.
     const offForwarded = window.kettu.app.onShortcut((key) => {
       const event = new KeyboardEvent('keydown', { ...key, cancelable: true })
       // Mod+L in a browser page goes to that page's address, as in a browser.
       const address = key.key.toLowerCase() === 'l' && isMod(event) && !key.shiftKey
-      if (key.browserSession && address && !key.altKey) {
+      if (key.browserSession && address && !key.altKey && !isFolderPathKey(event)) {
         emitAppEvent({ kind: 'focus-browser-address', sessionId: key.browserSession })
         return
       }
@@ -706,24 +800,13 @@ export function useKeyboardShortcuts(): void {
         emitAppEvent({ kind: 'find-in-browser', sessionId: key.browserSession })
         return
       }
-      // 内置浏览器聚焦时主窗口的 activeElement 可能仍停留在终端上，这里直接响应 Windows/Linux 的 Ctrl+Q。
-      if (
-        key.browserSession &&
-        pageHandlesQuitKey(platform, client) &&
-        isQuitKey(event, platform)
-      ) {
-        if (!key.repeat && !isShortcutRecordingActive()) {
-          recordAction('shortcut', { key: 'q', mod: true, shift: false, alt: false })
-          window.kettu.app.quitByShortcut()
-        }
-        return
-      }
-      onKeyDown(event)
+      onKeyDown(event, key.browserSession !== undefined)
     })
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keydown', onHistoryKey)
       window.removeEventListener('mouseup', onMouseUp)
+      offWheelZoom?.()
       offForwarded()
     }
   }, [])
@@ -788,6 +871,13 @@ function historyKeys(event: HistoryKeyEvent, platform: string): 'back' | 'forwar
   return (mac ? BRACKETS : ARROWS)[event.code] ?? null
 }
 
+/** Whether the key is Mod+L with the folder dialog open, which edits the path it shows. */
+function isFolderPathKey(event: KeyboardEvent): boolean {
+  return (
+    matchesShortcutEvent(event, 'Mod+L', platform) && hasVisibleOverlay('[data-folder-path-bar]')
+  )
+}
+
 function run(event: KeyboardEvent, action: () => void): void {
   event.preventDefault()
   event.stopPropagation()
@@ -827,9 +917,24 @@ function zoomStep(key: string): ZoomStep | null {
 
 function zoomBy(step: ZoomStep): void {
   const { settings, update } = useSettingsStore.getState()
-  update({ appearance: { zoom: stepZoom(settings.appearance.zoom, step) } }).catch(
+  const zoom = stepZoom(settings.appearance.zoom, step)
+  update({ appearance: { zoom } }).then(
+    () => showZoomHint(zoom),
     (error: unknown) => console.warn(`Could not change the zoom: ${errorMessage(error)}`),
   )
+}
+
+/** The long text Mod+F finds in: the focused block's, else the whole request the side panel shows. */
+function longCodeInUse(target: EventTarget | null): string | null {
+  const block =
+    closestElement(target, '[data-block-frame]') ??
+    closestElement(document.activeElement, '[data-block-frame]')
+  const code =
+    block?.querySelector<HTMLElement>('[data-long-code]') ??
+    (sidePanelUsed() && !layerOpen()
+      ? document.querySelector<HTMLElement>('[data-side-panel] .kr-raw [data-long-code]')
+      : null)
+  return code?.dataset.longCode ?? null
 }
 
 function closestElement(target: EventTarget | null, selector: string): Element | null {
@@ -914,7 +1019,7 @@ function stepSession(delta: -1 | 1): void {
       ...view,
       hosts: sidebarHosts(),
       away: awayHosts(),
-      globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
+      flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
       shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     },
     byId,

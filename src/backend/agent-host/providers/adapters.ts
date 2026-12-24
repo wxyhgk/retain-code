@@ -17,15 +17,18 @@ import type {
   AgentProviderBinding,
   DiscoveredConfigProvider,
   ProviderRoute,
+  RouteModel,
 } from '@shared/agent-providers'
 import {
   checkHarnessProviderCompatibility,
   providerModelEffortLevels,
   resolveProviderRoute,
 } from '@shared/agent-providers'
+import { piClaudeTraits, piThinkingLevels } from '@shared/pi-levels'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
+  normalizeProtocolEndpointUrl,
   splitGeminiEndpoint,
   type ModelProvider,
   type ModelReasoningLevel,
@@ -43,6 +46,7 @@ import {
 } from '../codex/originator'
 import type { SealedConfigBackups } from '../agent-config/config-backup'
 import { getEnv, type Env } from '../../../common/node/find-command'
+import { isKettuCatalog, setCatalog, type CodexWindow } from '../codex/model-catalog'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
 import { piAgentDir } from '../pi/session-files'
 import { isObject, readSettings } from '../agent-config/settings-file'
@@ -51,7 +55,7 @@ import {
   hostLabelOf,
   managedProviderKey,
   matchPresetByEndpoint,
-  matchesEndpointMap,
+  matchExistingProvider,
   parseAnthropicCustomHeaders,
   redactKeyLast4,
   sanitizeCustomHeaders,
@@ -59,6 +63,17 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
+import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
+import type { ProviderDaemon } from './hermes-gateway'
+import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
+import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
+import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
+import { appendUrlPath, KEYLESS, withVersion } from './acp-launch-common'
+import {
+  PROVIDER_EXTENSION_FILE,
+  PROVIDER_EXTENSION_SOURCE,
+  PROVIDER_EXTENSION_VARIABLE,
+} from './provider-extension'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -91,6 +106,10 @@ export interface SessionProviderLaunchInput {
   baseUrl: string
   /** 解密后的真实 API Key / 本机反代令牌；免鉴权服务为 null。 */
   apiKey: string | null
+  /** Where the agent's own folders are, for a harness that is given a mirror of one. */
+  user?: ProviderUserContext
+  /** What the user wrote for this provider in Pi's own `models.json`. */
+  piUserCompat?: PiUserCompat
 }
 
 export type PiThinkingLevelKey = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -114,6 +133,7 @@ export interface PiRegisteredProviderPayload {
     cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
     contextWindow: number
     maxTokens: number
+    compat?: Record<string, unknown>
   }[]
 }
 
@@ -144,6 +164,14 @@ export interface DshProviderLaunchPayload {
 export interface SessionBridgeLease {
   readonly token: string
   readonly upstreamProtocol: ProviderProtocol
+  /** Bridge origin baked into the session launch configuration when the lease was issued. */
+  readonly launchOrigin?: string
+  /** Live loopback origin of the local protocol bridge; updates if an unavoidable port fallback happens. */
+  readonly origin?: string
+  /** Live protocol-formatted base URL on the local bridge; updates alongside `origin`. */
+  readonly baseUrl?: string
+  /** Subscribes to unavoidable bridge origin changes while this lease remains active. */
+  onOriginChange?: (listener: (nextOrigin: string, previousOrigin: string) => void) => () => void
   release(): void
 }
 
@@ -153,6 +181,21 @@ export interface SessionProviderLaunchSpec {
   env: Record<string, string>
   /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
   args?: string[]
+  /** Arguments that go before the harness's own launch arguments, ahead of its subcommand. */
+  argsBefore?: string[]
+  /**
+   * Files the process reads, by path relative to a folder of its own that only the user can read
+   * and Kettu removes when it ends; `PRIVATE_DIR_TOKEN` in `env` and `args` stands for that folder.
+   */
+  files?: Record<string, string>
+  /** Mirrors of the user's own harness folders in that folder, with the files the launch overlays. */
+  mirrors?: PrivateRunMirror[]
+  /** Files of the user's that the start is refused over, since they would send the session elsewhere. */
+  checks?: PrivateRunCheck[]
+  /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
+  acpModel?: string
+  /** A process the harness starts on its own and leaves running, which the session stops as it ends. */
+  daemon?: ProviderDaemon
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -160,6 +203,8 @@ export interface SessionProviderLaunchSpec {
     modelProvider: string
     model: string
     config: Record<string, unknown>
+    /** The model's context window, which `config` alone cannot give every model. */
+    window?: CodexWindow
   }
   /** OpenCode 对应的 provider 键、目标模型引用与配置段（供 OPENCODE_CONFIG_CONTENT 注入）。 */
   opencodeProviderEntry?: {
@@ -171,6 +216,10 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** The model API a ZCode session runs on, which its connection writes to a private file. */
+  zcodeProvider?: ZCodeProviderPayload
+  /** The model API a Cline session runs on, which stays in the memory of the process that runs its SDK. */
+  clineProvider?: ClineModelApi
   /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
   effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
@@ -197,6 +246,8 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
+  /** Writes the catalog Codex needs for the model's window; null without one. */
+  codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
 }
 
 export interface TerminalClearParams extends TerminalConfigContext {
@@ -208,6 +259,10 @@ export interface TerminalClearParams extends TerminalConfigContext {
 export interface DiscoverContext extends TerminalConfigContext {
   presets: readonly ProviderPresetHint[]
   existingProviders: readonly ModelProvider[]
+  /** Reads a provider's key, to tell those sharing an address apart. */
+  readProviderKey?: (providerId: string) => Promise<string | null>
+  /** The providers the agent already uses. */
+  boundProviderIds?: readonly string[]
 }
 
 export interface DiscoveredSecret {
@@ -280,6 +335,19 @@ export function resolveBindingContextWindow(
   return null
 }
 
+/** `resolveBindingContextWindow` for Codex, with whether anyone but public data says so. */
+export function codexWindow(
+  provider: ModelProvider,
+  binding: AgentProviderBinding,
+  modelId: string,
+): CodexWindow | null {
+  const tokens = resolveBindingContextWindow(provider, binding, modelId)
+  if (tokens === null) return null
+  const chosen = typeof binding.contextWindow === 'number' && binding.contextWindow > 0
+  const filled = provider.models.find((model) => model.id === modelId)?.contextFilled === true
+  return { tokens, guessed: !chosen && filled }
+}
+
 function piApiForProtocol(
   protocol: ProviderProtocol,
 ): 'anthropic-messages' | 'openai-completions' | 'openai-responses' {
@@ -299,12 +367,13 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
 // for `@anthropic-ai/sdk` consumers (Claude Code, Pi, DeepSeek Harness). Append `/v1`
 // unless the path already ends with a version segment so gateways receive `/v1/messages`.
 function normalizeOpenCodeBaseUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  if (protocol !== 'anthropic') return baseUrl
-  const parsed = new URL(baseUrl)
+  const normalized = normalizeProtocolEndpointUrl(baseUrl, protocol)
+  if (protocol !== 'anthropic') return normalized
+  const parsed = new URL(normalized)
   const cleanPath = parsed.pathname.replace(/\/+$/, '')
-  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return baseUrl
+  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return normalized
   parsed.pathname = `${cleanPath}/v1`
-  return parsed.toString().replace(/\/+$/, '')
+  return parsed.toString()
 }
 
 const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
@@ -388,12 +457,49 @@ function resolvePiMaxTokens(
   )
 }
 
+/** The `compat` fields a user added to a managed provider in Pi's `models.json`. */
+export interface PiUserCompat {
+  provider: Record<string, unknown>
+  models: ReadonlyMap<string, Record<string, unknown>>
+}
+
+function piUserCompatOf(entry: unknown): PiUserCompat {
+  const provider = isObject(entry) ? entry : {}
+  const models = new Map<string, Record<string, unknown>>()
+  for (const model of Array.isArray(provider.models) ? (provider.models as unknown[]) : []) {
+    if (!isObject(model) || typeof model.id !== 'string' || !isObject(model.compat)) continue
+    // Fields as Kettu writes them are its own from an earlier write, not the user's.
+    const written: Record<string, unknown> = { ...piClaudeTraits(model.id)?.compat }
+    const own = Object.entries(model.compat).filter(([key, value]) => written[key] !== value)
+    if (own.length > 0) models.set(model.id, Object.fromEntries(own))
+  }
+  return { provider: isObject(provider.compat) ? provider.compat : {}, models }
+}
+
+/** Reads the user's own `compat` for a managed provider; none when the file cannot be read. */
+export async function readPiUserCompat(
+  ctx: TerminalConfigContext,
+  providerId: string,
+): Promise<PiUserCompat | undefined> {
+  const file = terminalConfigPath(ctx)
+  if (ctx.harnessId !== 'pi' || !file) return undefined
+  try {
+    const { providers } = parseJsoncObject(file, await readTextOrEmpty(file))
+    return piUserCompatOf(isObject(providers) ? providers[managedProviderKey(providerId)] : null)
+  } catch {
+    // Pi reports a broken file itself.
+    return undefined
+  }
+}
+
 function buildPiModelEntry(
   m: Pick<ProviderModel, 'id' | 'name' | 'maxOutputTokens' | 'reasoning' | 'reasoningLevels'> & {
     contextWindow?: number | null
   },
   selectedModel: string,
   contextWindow: number | null,
+  protocol: ProviderProtocol,
+  userCompat?: PiUserCompat,
 ): PiRegisteredProviderPayload['models'][number] {
   const ctx =
     (m.id === selectedModel ? positiveSafeInt(contextWindow) : null) ??
@@ -402,7 +508,14 @@ function buildPiModelEntry(
   const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
   const piLevels =
     m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
-  const thinkingLevelMap = piLevels.length > 0 ? buildPiThinkingLevelMap(piLevels) : undefined
+  const claude = protocol === 'anthropic' ? piClaudeTraits(m.id) : null
+  const thinkingLevelMap =
+    piLevels.length > 0
+      ? buildPiThinkingLevelMap(piLevels)
+      : m.reasoning !== false
+        ? claude?.thinkingLevelMap
+        : undefined
+  const compat = { ...claude?.compat, ...userCompat?.provider, ...userCompat?.models.get(m.id) }
   return {
     id: m.id,
     name: m.name ?? m.id,
@@ -412,6 +525,7 @@ function buildPiModelEntry(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: ctx,
     maxTokens: resolvePiMaxTokens(ctx, m.maxOutputTokens),
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
   }
 }
 
@@ -439,7 +553,10 @@ export function buildOpenCodeProviderEntry(params: {
   modelRef: { providerID: string; id: string }
   config: Record<string, unknown>
 } {
-  const baseUrl = normalizeOpenCodeBaseUrl(validateBaseUrl(params.baseUrl), params.protocol)
+  const baseUrl = normalizeOpenCodeBaseUrl(
+    validateBaseUrl(params.baseUrl, params.protocol),
+    params.protocol,
+  )
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
@@ -509,6 +626,168 @@ export function buildOpenCodeProviderEntry(params: {
   }
 }
 
+const KILO_KEY_VARIABLE = 'KETTU_PROVIDER_KEY'
+const KILO_KEY_REFERENCE = `{env:${KILO_KEY_VARIABLE}}`
+
+/**
+ * Kilo Code's launch on a provider: its inline config, in the shape OpenCode takes, which makes the
+ * provider the only one the session has and its model the session's own. The key stays in the
+ * environment, which the config names, and each auth scheme is sent as it is: Anthropic's bearer
+ * token alone, `x-api-key` on the OpenAI protocols as a header.
+ */
+/** What Kilo asks for when a model has no limit of its own. */
+const KILO_OUTPUT_TOKENS = 32_000
+
+/** Kilo drops a model whose `limit` has a context but no output, and a provider left with no model fails every prompt. */
+function withOutputLimits(models: unknown): unknown {
+  if (typeof models !== 'object' || models === null) return models
+  return Object.fromEntries(
+    Object.entries(models as Record<string, Record<string, unknown>>).map(([id, entry]) => {
+      const limit = entry.limit as { context?: unknown; output?: unknown } | undefined
+      if (typeof limit?.context !== 'number' || limit.output !== undefined) return [id, entry]
+      const output = Math.max(1, Math.min(KILO_OUTPUT_TOKENS, Math.floor(limit.context / 2)))
+      return [id, { ...entry, limit: { ...limit, output } }]
+    }),
+  )
+}
+
+function buildKiloLaunch(params: {
+  provider: ModelProvider
+  binding: AgentProviderBinding
+  protocol: ProviderProtocol
+  baseUrl: string
+  token: string | null
+  model: string
+}): SessionProviderLaunchSpec {
+  const { provider, protocol, token } = params
+  const built = buildOpenCodeProviderEntry({
+    provider,
+    binding: params.binding,
+    protocol,
+    baseUrl: params.baseUrl,
+    apiKey: null,
+    model: params.model,
+  })
+  const options = { ...(built.config.options as Record<string, unknown>) }
+  const headers: Record<string, string> = {
+    ...((options.headers as Record<string, string> | undefined) ?? {}),
+  }
+  const keyed = token !== null && provider.authKind !== 'none'
+  if (protocol === 'anthropic') {
+    // Its SDK refuses a request without a key, which a keyless endpoint gets a placeholder for.
+    if (!keyed) options.apiKey = 'local-no-key'
+    else if (provider.authKind === 'bearer') options.authToken = KILO_KEY_REFERENCE
+    else options.apiKey = KILO_KEY_REFERENCE
+  } else if (keyed) {
+    if (provider.authKind === 'bearer') options.apiKey = KILO_KEY_REFERENCE
+    else if (!findHeaderInsensitive(headers, 'x-api-key')) headers['x-api-key'] = KILO_KEY_REFERENCE
+  }
+  if (Object.keys(headers).length > 0) options.headers = headers
+  const content = {
+    provider: {
+      [built.providerKey]: {
+        ...built.config,
+        options,
+        models: withOutputLimits(built.config.models),
+      },
+    },
+    model: `${built.modelRef.providerID}/${built.modelRef.id}`,
+    // Without it Kilo's own gateway is asked for its models when a session opens.
+    enabled_providers: [built.providerKey],
+  }
+  return {
+    env: {
+      KILO_CONFIG_CONTENT: JSON.stringify(content),
+      // A session on a model API of the user's own neither reports usage nor asks for a catalog.
+      KILO_TELEMETRY_LEVEL: 'off',
+      KILO_DISABLE_MODELS_FETCH: '1',
+      ...(keyed ? { [KILO_KEY_VARIABLE]: token } : {}),
+    },
+  }
+}
+
+const EXTENSION_KEY_VARIABLE = 'KETTU_PROVIDER_KEY'
+
+type ExtensionModel = PiRegisteredProviderPayload['models'][number] & {
+  /** The levels the user listed, which OMP takes in place of Pi's `thinkingLevelMap`. */
+  thinking?: { efforts: string[] }
+}
+
+type ExtensionProviderPayload = Omit<PiRegisteredProviderPayload, 'api' | 'models'> & {
+  api: PiRegisteredProviderPayload['api'] | 'google-generative-ai'
+  models: ExtensionModel[]
+}
+
+/**
+ * The launch of a Pi-family harness that loads Kettu's provider extension with `-e` and takes
+ * its model by flag. The key is named in the payload and held in a variable of its own, which
+ * the harness resolves when it sends a request, so it is in no argument and no file.
+ */
+function buildExtensionLaunch(params: {
+  provider: ModelProvider
+  protocol: ProviderProtocol
+  baseUrl: string
+  token: string | null
+  model: string
+  contextWindow: number | null
+  customHeaders: Readonly<Record<string, string>>
+}): SessionProviderLaunchSpec {
+  const { provider, protocol, model, contextWindow } = params
+  const providerKey = managedProviderKey(provider.id)
+  const listed =
+    provider.models.length > 0
+      ? provider.models
+      : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
+  const entryOf = (m: Parameters<typeof buildPiModelEntry>[0]): ExtensionModel => {
+    const entry = buildPiModelEntry(m, model, contextWindow, protocol)
+    if (!m.reasoningLevels?.length) return entry
+    const efforts = providerModelEffortLevels('omp', m).filter((level) => level !== 'off')
+    return efforts.length > 0 ? { ...entry, thinking: { efforts } } : entry
+  }
+  const models = listed.map(entryOf)
+  if (!models.some((m) => m.id === model)) {
+    models.unshift(entryOf({ id: model, name: model, contextWindow }))
+  }
+  const keyed = params.token !== null && provider.authKind !== 'none'
+  const headers: Record<string, string> = { ...params.customHeaders }
+  // It always sends the key as a bearer token; a gateway that reads `x-api-key` gets that too,
+  // by the name of the variable, which it resolves in a header's value as in the key.
+  if (keyed && provider.authKind === 'x-api-key' && protocol !== 'gemini') {
+    if (!findHeaderInsensitive(headers, 'x-api-key')) headers['x-api-key'] = EXTENSION_KEY_VARIABLE
+  }
+  let baseUrl = params.baseUrl
+  if (protocol === 'gemini') {
+    // Its Google client takes the version as part of the base.
+    const { base, version } = splitGeminiEndpoint(baseUrl)
+    baseUrl = appendUrlPath(base, version)
+  }
+  const payload: ExtensionProviderPayload = {
+    providerKey,
+    name: provider.name,
+    baseUrl,
+    apiKey: EXTENSION_KEY_VARIABLE,
+    api: protocol === 'gemini' ? 'google-generative-ai' : piApiForProtocol(protocol),
+    model,
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    models,
+  }
+  return {
+    env: {
+      [PROVIDER_EXTENSION_VARIABLE]: JSON.stringify([payload]),
+      [EXTENSION_KEY_VARIABLE]: keyed ? params.token! : 'local-no-key',
+    },
+    // The provider extension and the model go before the harness's own words, which end in its
+    // subcommand or mode flag.
+    argsBefore: [
+      '--model',
+      `${providerKey}/${model}`,
+      '-e',
+      `${PRIVATE_DIR_TOKEN}/${PROVIDER_EXTENSION_FILE}`,
+    ],
+    files: { [PROVIDER_EXTENSION_FILE]: PROVIDER_EXTENSION_SOURCE },
+  }
+}
+
 /**
  * 为显式选用模型服务商的 Kettu 会话构建纯静态直连覆盖参数。
  * 严格遵循服务商声明的 `authKind`（bearer / x-api-key / none）与 `headers`，
@@ -527,10 +806,10 @@ export function buildSessionProviderLaunch(
     ? validateModelId(input.binding.subagentModel)
     : model
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
-  const baseUrl = validateBaseUrl(input.baseUrl)
+  const baseUrl = validateBaseUrl(input.baseUrl, input.protocol)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
   const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
-  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
+  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta ?? { id: model })
   const providerKey = managedProviderKey(input.provider.id)
   const customHeaders = sanitizeCustomHeaders(input.provider.headers)
 
@@ -549,8 +828,12 @@ export function buildSessionProviderLaunch(
                 ANTHROPIC_API_KEY: '',
               }
             : {
-                // 无鉴权或未填密钥的本机服务：清空两把鉴权变量，避免误传 shell 中的其它密钥。
-                ANTHROPIC_AUTH_TOKEN: '',
+                // Without either, Claude Code asks for its own sign-in, or sends the one it has to
+                // this provider. A provider that needs a key and has none is refused before this.
+                ANTHROPIC_AUTH_TOKEN:
+                  input.provider.authKind === 'none' || input.provider.isLocal
+                    ? 'local-no-key'
+                    : '',
                 ANTHROPIC_API_KEY: '',
               }
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
@@ -599,6 +882,7 @@ export function buildSessionProviderLaunch(
           : {}),
         ...(Object.keys(httpHeaders).length > 0 ? { http_headers: httpHeaders } : {}),
       }
+      const window = codexWindow(input.provider, input.binding, model)
       const config: Record<string, unknown> = {
         model_provider: providerKey,
         model,
@@ -615,6 +899,7 @@ export function buildSessionProviderLaunch(
           modelProvider: providerKey,
           model,
           config,
+          ...(window ? { window } : {}),
         },
         effortLevels,
       }
@@ -636,6 +921,37 @@ export function buildSessionProviderLaunch(
       }
     }
 
+    case 'kilo': {
+      if (input.protocol === 'gemini') {
+        throw new Error('kilo cannot use a gemini endpoint directly')
+      }
+      return {
+        ...buildKiloLaunch({
+          provider: input.provider,
+          binding: input.binding,
+          protocol: input.protocol,
+          baseUrl,
+          token,
+          model,
+        }),
+        effortLevels,
+      }
+    }
+
+    case 'omp':
+      return {
+        ...buildExtensionLaunch({
+          provider: input.provider,
+          protocol: input.protocol,
+          baseUrl,
+          token,
+          model,
+          contextWindow,
+          customHeaders,
+        }),
+        effortLevels,
+      }
+
     case 'pi': {
       const listed =
         input.provider.models.length > 0
@@ -647,11 +963,11 @@ export function buildSessionProviderLaunch(
                 contextWindow: contextWindow ?? undefined,
               },
             ]
-      const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+      const entryOf = (m: Parameters<typeof buildPiModelEntry>[0]) =>
+        buildPiModelEntry(m, model, contextWindow, input.protocol, input.piUserCompat)
+      const piModels = listed.map(entryOf)
       if (!piModels.some((m) => m.id === model)) {
-        piModels.unshift(
-          buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
-        )
+        piModels.unshift(entryOf({ id: model, name: model, contextWindow }))
       }
       const headers: Record<string, string> = { ...customHeaders }
       if (token && input.provider.authKind === 'bearer' && input.protocol === 'anthropic') {
@@ -680,7 +996,10 @@ export function buildSessionProviderLaunch(
       return {
         env: { [PI_PROVIDERS_ENV]: JSON.stringify([payload]) },
         piProvider: payload,
-        effortLevels,
+        // The levels the entry offers, unless the user listed the model's own.
+        effortLevels: modelMeta?.reasoningLevels?.length
+          ? effortLevels
+          : piThinkingLevels(piModels.find((m) => m.id === model)!),
       }
     }
 
@@ -810,8 +1129,133 @@ export function buildSessionProviderLaunch(
       }
     }
 
-    default:
-      return { env: {} }
+    case 'cline': {
+      const headers: Record<string, string> = { ...customHeaders }
+      let providerId: ClineApiProvider
+      let url = baseUrl
+      switch (input.protocol) {
+        case 'chat':
+          providerId = 'openai-compatible'
+          break
+        case 'responses':
+          providerId = 'openai-native'
+          break
+        case 'anthropic':
+          providerId = 'anthropic'
+          // The SDK joins `/messages` to the base as it is.
+          url = withVersion(baseUrl)
+          break
+        case 'gemini': {
+          const { base, version } = splitGeminiEndpoint(baseUrl)
+          providerId = 'gemini'
+          url = appendUrlPath(base, version)
+          break
+        }
+      }
+      // The SDK sends its key as a bearer token, `x-api-key` for Anthropic and `x-goog-api-key` for
+      // Gemini, and refuses to start without one, so a placeholder stands in for a missing key.
+      if (token && providerId === 'anthropic' && input.provider.authKind === 'bearer') {
+        if (!findHeaderInsensitive(headers, 'authorization')) {
+          headers.Authorization = `Bearer ${token}`
+        }
+      } else if (
+        token &&
+        providerId !== 'anthropic' &&
+        providerId !== 'gemini' &&
+        input.provider.authKind === 'x-api-key' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const listed = input.provider.models.filter((m) => m.enabled || m.id === model)
+      return {
+        env: {},
+        clineProvider: {
+          providerId,
+          name: input.provider.name.trim() || providerKey,
+          baseUrl: url,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models: listed.map((m) => {
+            const window = m.id === model && contextWindow ? contextWindow : m.contextWindow
+            return {
+              id: m.id,
+              name: m.name?.trim() || m.id,
+              ...(window ? { contextWindow: window } : {}),
+              ...(m.maxOutputTokens ? { maxTokens: m.maxOutputTokens } : {}),
+              reasoning: m.reasoning === true,
+              images: true,
+            }
+          }),
+        },
+      }
+    }
+
+    case 'zcode': {
+      const api = zcodeApiType(input.protocol)
+      if (!api) throw new Error(`ZCode cannot use a ${input.protocol} endpoint directly`)
+      const headers: Record<string, string> = { ...customHeaders }
+      // ZCode sends its key as a bearer token; the Anthropic protocol also as `x-api-key`.
+      if (
+        input.provider.authKind === 'x-api-key' &&
+        token &&
+        api !== 'anthropic-messages' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const models = input.provider.models
+        .filter((m) => m.enabled || m.id === model)
+        .map((m) => ({ id: m.id, name: m.name?.trim() || m.id }))
+      return {
+        env: {},
+        zcodeProvider: {
+          api,
+          providerName: input.provider.name.trim() || providerKey,
+          baseUrl,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models,
+        },
+      }
+    }
+
+    default: {
+      const modelEfforts: Record<string, readonly string[]> = {}
+      for (const entry of input.provider.models) {
+        if (!entry.enabled && entry.id !== model) continue
+        const levels = providerModelEffortLevels(input.harnessId, entry)
+        if (levels.length > 0) {
+          modelEfforts[entry.id] = levels
+        } else if (input.harnessId === 'hermes' && entry.reasoning === false) {
+          // Explicitly pin non-reasoning Hermes models to `none` so Hermes does not fall back to
+          // its full 8-level reasoning ladder on an empty per-model entry.
+          modelEfforts[entry.id] = ['none']
+        }
+      }
+      if (effortLevels.length > 0 && !(model in modelEfforts)) {
+        modelEfforts[model] = effortLevels
+      }
+      const launch = buildAcpProviderLaunch({
+        harnessId: input.harnessId,
+        protocol: input.protocol,
+        baseUrl,
+        token,
+        model,
+        headers: customHeaders,
+        modelIds: input.provider.models.filter((m) => m.enabled).map((m) => m.id),
+        maxOutputTokens: modelMeta?.maxOutputTokens ?? null,
+        contextWindow,
+        authKind: input.provider.authKind,
+        efforts: effortLevels,
+        ...(Object.keys(modelEfforts).length > 0 ? { modelEfforts } : {}),
+        ...(input.user ? { user: input.user } : {}),
+      })
+      if (!launch) return { env: {} }
+      return { ...launch, ...(effortLevels.length > 0 ? { effortLevels } : {}) }
+    }
   }
 }
 
@@ -980,7 +1424,7 @@ export async function writeTerminalProviderConfig(
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
-  const baseUrl = validateBaseUrl(params.baseUrl)
+  const baseUrl = validateBaseUrl(params.baseUrl, params.protocol)
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.binding.mainModel || fallbackModel)
@@ -994,6 +1438,8 @@ export async function writeTerminalProviderConfig(
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
+  const window = codexWindow(params.provider, params.binding, model)
+  const catalog = (await params.codexCatalog?.(model, window)) ?? null
 
   const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1058,6 +1504,7 @@ export async function writeTerminalProviderConfig(
           nextObj.model_provider = providerKey
           nextObj.model = model
           if (contextWindow) nextObj.model_context_window = contextWindow
+          setCatalog(nextObj, catalog)
           const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }
@@ -1083,7 +1530,10 @@ export async function writeTerminalProviderConfig(
         }
 
         case 'pi': {
-          parseJsoncObject(file, text)
+          const { providers } = parseJsoncObject(file, text)
+          const previous = isObject(providers) ? providers[providerKey] : null
+          const kept = isObject(previous) ? previous : {}
+          const userCompat = piUserCompatOf(previous)
           const listed =
             params.provider.models.length > 0
               ? params.provider.models
@@ -1094,7 +1544,17 @@ export async function writeTerminalProviderConfig(
                     contextWindow: contextWindow ?? undefined,
                   },
                 ]
-          const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+          const piModels = listed.map((m) => {
+            const entry = buildPiModelEntry(m, model, contextWindow, params.protocol, userCompat)
+            // The provider's own `compat` stays where the user wrote it.
+            const own = userCompat.models.get(m.id) ?? {}
+            const compat = Object.fromEntries(
+              Object.entries(entry.compat ?? {}).filter(
+                ([key]) => key in own || !(key in userCompat.provider),
+              ),
+            )
+            return { ...entry, compat: Object.keys(compat).length > 0 ? compat : undefined }
+          })
           const headers: Record<string, string> = { ...customHeaders }
           if (token && params.provider.authKind === 'bearer' && params.protocol === 'anthropic') {
             if (!findHeaderInsensitive(headers, 'authorization')) {
@@ -1114,6 +1574,8 @@ export async function writeTerminalProviderConfig(
             ...(token && params.provider.authKind !== 'none' ? { apiKey: token } : {}),
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
             api: piApiForProtocol(params.protocol),
+            ...(isObject(kept.compat) ? { compat: kept.compat } : {}),
+            ...(isObject(kept.modelOverrides) ? { modelOverrides: kept.modelOverrides } : {}),
             models: piModels,
           }
           return applyJsoncChanges(text, [
@@ -1213,6 +1675,10 @@ export async function clearManagedCodexProviderConfig(
         delete nextObj.model_context_window
         changed = true
       }
+      if (keepKeys.size === 0 && isKettuCatalog(nextObj.model_catalog_json)) {
+        delete nextObj.model_catalog_json
+        changed = true
+      }
       if (!changed) return null
       const next = patchToml(before, nextObj)
       return next.endsWith('\n') ? next : `${next}\n`
@@ -1279,6 +1745,7 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             changed = true
           }
           if (!changed) return null
+          setCatalog(nextObj, null)
           const next = patchToml(before, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }
@@ -1364,14 +1831,33 @@ function isOfficialAnthropicUrl(rawUrl: string): boolean {
   }
 }
 
-function enrichMatch(
+/**
+ * The key to tell providers apart by, or null when OpenCode's or Pi's file names a variable, file or
+ * command instead of holding the key itself.
+ */
+function comparableKey(key: string | null): string | null {
+  if (key === null) return null
+  const reference = /\{(?:env|file):|^[!$]|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
+  return reference.test(key) ? null : key
+}
+
+async function enrichMatch(
   baseUrl: string,
+  key: string | null,
   ctx: DiscoverContext,
-): Pick<
-  DiscoveredConfigProvider,
-  'matchedPresetId' | 'matchedPresetName' | 'matchedProviderId' | 'matchedProviderName'
+): Promise<
+  Pick<
+    DiscoveredConfigProvider,
+    'matchedPresetId' | 'matchedPresetName' | 'matchedProviderId' | 'matchedProviderName'
+  >
 > {
-  const existing = ctx.existingProviders.find((p) => matchesEndpointMap(baseUrl, p.endpoints))
+  const existing = await matchExistingProvider(
+    baseUrl,
+    key,
+    ctx.existingProviders,
+    ctx.readProviderKey ?? (async () => null),
+    ctx.boundProviderIds,
+  )
   const preset = matchPresetByEndpoint(baseUrl, ctx.presets)
   return {
     ...(preset ? { matchedPresetId: preset.id, matchedPresetName: preset.name } : {}),
@@ -1446,7 +1932,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             fastModel,
             subagentModel,
             contextWindow,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, rawKey, ctx)),
           },
           key: rawKey,
         })
@@ -1520,7 +2006,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             modelField: model ? 'model' : null,
             contextWindow: activeProvider === key ? contextWindow : null,
             configKey: key,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, rawKey, ctx)),
           },
           key: rawKey,
         })
@@ -1590,7 +2076,7 @@ export async function scanDiscoveredProvidersWithSecrets(
               model: models[0] ?? null,
               modelField: models[0] ? `provider.${key}.models` : null,
               configKey: key,
-              ...enrichMatch(baseUrl, ctx),
+              ...(await enrichMatch(baseUrl, comparableKey(rawKey), ctx)),
             },
             key: rawKey,
           })
@@ -1656,7 +2142,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             model: firstModel,
             modelField: firstModel ? `providers.${key}.models` : null,
             configKey: key,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, comparableKey(rawKey), ctx)),
           },
           key: rawKey,
         })
@@ -1696,7 +2182,7 @@ export function resolveRequiredProviderRoute(
   harnessId: HarnessId,
   provider: ModelProvider,
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RouteModel | null,
 ): Exclude<ProviderRoute, { kind: 'unavailable' }> {
   const route = resolveProviderRoute(harnessId, provider, binding, model)
   if (route.kind === 'unavailable') {

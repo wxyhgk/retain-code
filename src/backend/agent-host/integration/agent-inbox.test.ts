@@ -551,3 +551,65 @@ it('reconciles persisted open auto-failed inbox cards for superseded turns and m
     'Task removed',
   )
 })
+
+it('keeps a thousand open items over a restart, in pages and for a client that reads none', async () => {
+  const userDataPath = await tempFolder('kettu-inbox-pages-data-')
+  const projectDir = await tempFolder('kettu-inbox-pages-project-')
+  const { host, id } = await readySession({ userDataPath, projectDir })
+  await host.stop()
+  hosts.pop()
+
+  const baseAt = Date.now() - 100_000
+  const item = (index: number, changes: Partial<AgentInboxItem> = {}): AgentInboxItem => ({
+    id: `ibx-${String(index).padStart(4, '0')}`,
+    sessionId: id,
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: `Item ${index}`,
+    taskTitle: 'Queue fill',
+    // Three at a time share an instant.
+    createdAt: baseAt + Math.floor(index / 3),
+    updatedAt: baseAt + Math.floor(index / 3),
+    unread: true,
+    status: 'open',
+    ...changes,
+  })
+  const open = Array.from({ length: 1_000 }, (_, index) => item(index))
+  const done = Array.from({ length: 200 }, (_, index) =>
+    item(1_000 + index, {
+      status: 'done',
+      unread: false,
+      done: { answer: { text: 'Rolled out' }, at: baseAt + index, label: 'Rolled out' },
+    }),
+  )
+  await writeFile(
+    path.join(userDataPath, 'state', 'agent-inbox.json'),
+    JSON.stringify({ version: 1, legacyAutoReportsArchivedAt: baseAt, items: [...done, ...open] }),
+  )
+
+  const restarted = await startTestHost({ userDataPath, projectDir })
+  hosts.push(restarted)
+  const client = restarted.connect()
+  const all = [...open.reverse(), ...done.reverse()].map((entry) => entry.id)
+  // As the mobile apps and earlier versions ask.
+  const whole = await client.request('agentInbox.list', { status: 'all' })
+  expect(whole.items.map((entry) => entry.id)).toEqual(all)
+  expect(whole.nextCursor).toBeUndefined()
+
+  const read: string[] = []
+  let cursor: string | undefined
+  do {
+    const page = await client.request('agentInbox.list', {
+      status: 'all',
+      page: 150,
+      ...(cursor !== undefined ? { cursor } : {}),
+    })
+    expect(page.items.length).toBeLessThanOrEqual(150)
+    read.push(...page.items.map((entry) => entry.id))
+    cursor = page.nextCursor
+  } while (cursor !== undefined)
+  expect(read).toEqual(all)
+
+  const reopened = await client.request('agentInbox.reopen', { id: done[0]!.id })
+  expect(reopened.item.status).toBe('open')
+})

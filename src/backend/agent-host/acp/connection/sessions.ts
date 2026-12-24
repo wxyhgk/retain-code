@@ -1,6 +1,7 @@
 // Opening and closing sessions: new, loaded, resumed and forked ones, with the folder and servers
 // each agy session was opened with, and what is forgotten when one closes.
 
+import { AUTH_REQUIRED } from './core'
 import os from 'node:os'
 import {
   type McpServer as AcpMcpServer,
@@ -18,16 +19,19 @@ import {
   type SessionOptions,
   type SessionSetup,
   SideQuestionUnsupported,
+  ForkSubagentUnsupportedError,
+  RewindUnsupportedError,
 } from '../../connection'
 import { t } from '../../i18n'
 import { parseOmpModelRestoreError } from '../../omp/session-restore'
 import { HELD_MODE, mergePreservedConfig, SESSION_FLAG_META } from '../agy-access'
 import { WAIT_EXIT_META } from '../agy-clean'
-import { scanAgySkillsOnDisk } from '../agy-context'
+import { scanAgySkillsOnDisk, agySkillCommandNames } from '../agy-context'
 import {
   AGY_FORK_MIN_VERSION,
   isAgyForkInvalidPointError,
   isAgyForkUnsupportedError,
+  isAgyForkSubagentUnsupportedError,
 } from '../agy-fork'
 import { agyModelOptionOf } from '../agy-model'
 import { currentMode, MODE_OPTION } from '../agy-plan'
@@ -40,9 +44,9 @@ import { withModeValue } from './access'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
-import { ForkSubagentUnsupportedError, RewindUnsupportedError } from '../../connection'
-import { isAgyForkSubagentUnsupportedError } from '../agy-fork'
-import { agyStore, agyStoreFile } from '../agy-subagents'
+import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
+import { harnessOf } from '@shared/agents'
+import { devecoSignedOut } from '../deveco'
 
 /** Kettu's MCP servers as ACP's. */
 export function mcpServers(servers: readonly McpServer[] | undefined): AcpMcpServer[] {
@@ -64,18 +68,41 @@ export function mcpServers(servers: readonly McpServer[] | undefined): AcpMcpSer
   })
 }
 
+/** Cache lifetime for disk-scanned agy skill names before re-scanning for newly installed plugins. */
+const AGY_SKILL_SCAN_TTL_MS = 30_000
+
+/** Upper bound for awaiting a local agy disk skill scan before falling back to async re-tagging. */
+const AGY_SKILL_AWAIT_MS = 2_000
+
+function sameStringSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boolean {
+  if (!a || a.size !== b.size) return false
+  for (const item of b) {
+    if (!a.has(item)) return false
+  }
+  return true
+}
+
 export class AcpSessions {
-  private canCloseSession = false
+  canCloseSession = false
   /** agy takes a system prompt addition for a new session, once `initialize` has answered. */
-  private appendsSystemPrompt = false
+  appendsSystemPrompt = false
   /** Agent advertises `sessionCapabilities.additionalDirectories`, once `initialize` has answered. */
-  private supportsAdditionalDirectories = false
+  supportsAdditionalDirectories = false
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
-  private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
+  readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
+
+  /** Working directory recorded before session/load or session/resume so mid-resume commands tag immediately. */
+  readonly agySkillCwds = new Map<string, string>()
   /** Skill names discovered on disk for each agy working directory, to tag skills as stackable. */
-  private readonly agySkillNames = new Map<string, ReadonlySet<string>>()
+  readonly agySkillNames = new Map<string, { names: ReadonlySet<string>; scannedAt: number }>()
+
+  /** In-flight disk skill scans per agy working directory, to avoid duplicate concurrent scans. */
+  readonly agySkillScans = new Map<string, Promise<ReadonlySet<string> | undefined>>()
   /** Latest raw commands received per agy session, re-mapped once disk skill scan finishes. */
-  private readonly agyRawCommands = new Map<string, readonly AvailableCommand[]>()
+  readonly agyRawCommands = new Map<
+    string,
+    { commands: readonly AvailableCommand[]; skills: ReadonlySet<string> | undefined }
+  >()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -116,6 +143,7 @@ export class AcpSessions {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    this.parts.config.refuseDriverProvider(options)
     const started = this.core.meta(options)
     const grokMeta =
       this.core.grok && options.fullAccess === true && !options.hidden
@@ -131,19 +159,22 @@ export class AcpSessions {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.core.withCursorWorkspaceTrust(cwd, options, () =>
-        this.core.call(() =>
-          this.core.connection.agent.request(methods.agent.session.new, {
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.core.withCrowMcpDiagnostic(() =>
+          this.core.call(() =>
+            this.core.connection.agent.request(methods.agent.session.new, {
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
     let full =
       this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
     const noPersist = this.parts.access.hidesWithoutPersisting && options.hidden !== undefined
+    const skillScan = this.core.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full || noPersist)
@@ -154,13 +185,21 @@ export class AcpSessions {
       full = false
       response = await open(false)
     }
+    if (
+      this.deps.hooks.agentId &&
+      harnessOf(this.deps.hooks.agentId) === 'deveco' &&
+      devecoSignedOut(response.configOptions)
+    ) {
+      throw new AgentRequestError('auth_required', t('deveco.auth.required'), AUTH_REQUIRED)
+    }
     this.parts.auth.readPlan(response._meta)
     this.parts.commands.recordSessionProcess(response.sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(response.sessionId, options)
     if (options.hidden) {
       this.parts.hidden.openedHidden(response.sessionId, cwd)
+      if (this.core.agy) await this.finishAgySkillScan(response.sessionId, cwd, skillScan)
     } else {
-      this.openedAgy(response.sessionId, cwd, options)
+      await this.openedAgy(response.sessionId, cwd, options, skillScan)
       this.parts.metrics.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
@@ -179,9 +218,9 @@ export class AcpSessions {
       ensuredConfig,
       full,
     )
-    const config = await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedProviderModel(
       response.sessionId,
-      await this.parts.config.openedGemini(
+      await this.parts.config.openedHermes(
         response.sessionId,
         await this.parts.omp.openedOmp(
           response.sessionId,
@@ -189,9 +228,10 @@ export class AcpSessions {
           await this.parts.grok.openedGrok(response.sessionId, openedConfig, options),
           options,
         ),
+        hasNativeModelOption,
         options,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.parts.config.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -205,6 +245,7 @@ export class AcpSessions {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.parts.config.refuseDriverProvider(options)
     const grokMeta =
       this.core.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -222,16 +263,22 @@ export class AcpSessions {
     }
     const sendLoad = () =>
       this.core.withCursorWorkspaceTrust(cwd, options, () =>
-        this.core.call(() =>
-          this.core.connection.agent.request(methods.agent.session.load, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(meta ? { _meta: meta } : {}),
-          }),
+        this.core.withCrowMcpDiagnostic(() =>
+          this.core.call(() =>
+            this.core.connection.agent.request(methods.agent.session.load, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(meta ? { _meta: meta } : {}),
+            }),
+          ),
         ),
       )
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.core.agy) this.agySkillCwds.set(sessionId, cwd)
+    this.parts.permissions.rememberAgyMcpServers(sessionId, options)
+    const skillScan = this.core.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
     try {
@@ -239,7 +286,10 @@ export class AcpSessions {
     } catch (error) {
       this.parts.replies.clearAgyCleanResume(sessionId)
       const missingModel = this.core.omp ? parseOmpModelRestoreError(error) : null
-      if (!missingModel) throw error
+      if (!missingModel) {
+        if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+        throw error
+      }
       const recovered = await this.parts.omp.recoverOmpModelRestore(
         'load',
         sessionId,
@@ -248,7 +298,10 @@ export class AcpSessions {
         missingModel,
         sendLoad,
       )
-      if (!recovered) throw error
+      if (!recovered) {
+        if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+        throw error
+      }
       if (recovered.detached) return recovered.setup
       response = recovered.response
       modelFallback = recovered.modelFallback
@@ -258,7 +311,7 @@ export class AcpSessions {
     this.parts.auth.readPlan(response._meta)
     this.parts.commands.recordSessionProcess(sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(sessionId, options)
-    this.openedAgy(sessionId, cwd, options)
+    await this.openedAgy(sessionId, cwd, options, skillScan)
     this.parts.metrics.onExistingSession(sessionId)
     await this.parts.subagents.refreshSwarm(sessionId)
     await this.parts.subagents.replaySubagents(sessionId)
@@ -272,9 +325,9 @@ export class AcpSessions {
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const openedConfig = this.parts.access.opened(sessionId, cwd, options, ensuredConfig)
-    const config = await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedProviderModel(
       sessionId,
-      await this.parts.config.openedGemini(
+      await this.parts.config.openedHermes(
         sessionId,
         await this.parts.omp.openedOmp(
           sessionId,
@@ -282,9 +335,10 @@ export class AcpSessions {
           await this.parts.grok.openedGrok(sessionId, openedConfig, options),
           options,
         ),
+        hasNativeModelOption,
         options,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.parts.config.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return {
@@ -326,6 +380,7 @@ export class AcpSessions {
         sessionId,
         this.parts.config.config(response.configOptions, response.modes, response._meta),
         hasNativeModelOption,
+        options,
       ),
     }
   }
@@ -335,6 +390,7 @@ export class AcpSessions {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.parts.config.refuseDriverProvider(options)
     const grokMeta =
       this.core.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -347,14 +403,16 @@ export class AcpSessions {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.core.withCursorWorkspaceTrust(cwd, options, () =>
-        this.core.call(() =>
-          this.core.connection.agent.request(methods.agent.session.resume, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.core.withCrowMcpDiagnostic(() =>
+          this.core.call(() =>
+            this.core.connection.agent.request(methods.agent.session.resume, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
@@ -363,6 +421,10 @@ export class AcpSessions {
     if (this.core.agy && options.afterCleanIdleRelease === true) {
       this.parts.replies.markCleanResume(sessionId)
     }
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.core.agy) this.agySkillCwds.set(sessionId, cwd)
+    this.parts.permissions.rememberAgyMcpServers(sessionId, options)
+    const skillScan = this.core.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     let modelFallback: SessionSetup['modelFallback']
     try {
@@ -371,7 +433,10 @@ export class AcpSessions {
       if (!full) {
         this.parts.replies.clearAgyCleanResume(sessionId)
         const missingModel = this.core.omp ? parseOmpModelRestoreError(error) : null
-        if (!missingModel) throw error
+        if (!missingModel) {
+          if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+          throw error
+        }
         const recovered = await this.parts.omp.recoverOmpModelRestore(
           'resume',
           sessionId,
@@ -380,7 +445,10 @@ export class AcpSessions {
           missingModel,
           () => open(false),
         )
-        if (!recovered) throw error
+        if (!recovered) {
+          if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+          throw error
+        }
         if (recovered.detached) return recovered.setup
         response = recovered.response
         modelFallback = recovered.modelFallback
@@ -396,7 +464,10 @@ export class AcpSessions {
         } catch (fallbackError) {
           this.parts.replies.clearAgyCleanResume(sessionId)
           const missingModel = this.core.omp ? parseOmpModelRestoreError(fallbackError) : null
-          if (!missingModel) throw fallbackError
+          if (!missingModel) {
+            if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+            throw fallbackError
+          }
           const recovered = await this.parts.omp.recoverOmpModelRestore(
             'resume',
             sessionId,
@@ -405,7 +476,10 @@ export class AcpSessions {
             missingModel,
             () => open(false),
           )
-          if (!recovered) throw fallbackError
+          if (!recovered) {
+            if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+            throw fallbackError
+          }
           if (recovered.detached) return recovered.setup
           response = recovered.response
           modelFallback = recovered.modelFallback
@@ -415,7 +489,7 @@ export class AcpSessions {
     this.parts.auth.readPlan(response._meta)
     this.parts.commands.recordSessionProcess(sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(sessionId, options)
-    this.openedAgy(sessionId, cwd, options)
+    await this.openedAgy(sessionId, cwd, options, skillScan)
     this.parts.metrics.onExistingSession(sessionId)
     // Its process started again, without the sub-agents or background commands it ran.
     this.parts.commands.clearSessionCommands(sessionId)
@@ -446,9 +520,9 @@ export class AcpSessions {
       },
     )
     const openedConfig = this.parts.access.opened(sessionId, cwd, options, ensuredConfig, full)
-    const config = await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedProviderModel(
       sessionId,
-      await this.parts.config.openedGemini(
+      await this.parts.config.openedHermes(
         sessionId,
         await this.parts.omp.openedOmp(
           sessionId,
@@ -456,9 +530,10 @@ export class AcpSessions {
           await this.parts.grok.openedGrok(sessionId, openedConfig, options),
           options,
         ),
+        hasNativeModelOption,
         options,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.parts.config.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return {
@@ -468,36 +543,118 @@ export class AcpSessions {
   }
 
   /** Records the cwd and MCP servers for each agy session and discovers disk skills for tagging. */
-  private openedAgy(sessionId: string, cwd: string, options: SessionOptions): void {
+  private async openedAgy(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions,
+    skillScan: Promise<ReadonlySet<string> | undefined> | null = null,
+  ): Promise<void> {
     if (!this.core.agy) return
     this.agyOpened.set(sessionId, { cwd, options })
+    this.agySkillCwds.set(sessionId, cwd)
+    await this.finishAgySkillScan(sessionId, cwd, skillScan)
+  }
+
+  agySkillCwdOf(sessionId: string): string | undefined {
+    let id: string | undefined = sessionId
+    const seen = new Set<string>()
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      const cwd =
+        this.agyOpened.get(id)?.cwd ??
+        this.parts.hidden.hiddenCwds.get(id) ??
+        this.agySkillCwds.get(id)
+      if (cwd !== undefined) return cwd
+      id = this.parts.subagents.subagentParents.get(id)
+    }
+    return undefined
+  }
+
+  agySkillsForCwd(cwd: string): ReadonlySet<string> | undefined {
+    return this.agySkillNames.get(cwd)?.names
+  }
+
+  refreshAgySkillsIfStale(cwd: string): void {
+    if (!this.core.agy || this.core.isClosed) return
     const cached = this.agySkillNames.get(cwd)
-    if (cached) {
+    if (cached && Date.now() - cached.scannedAt < AGY_SKILL_SCAN_TTL_MS) return
+    void this.ensureAgySkills(cwd)
+  }
+
+  private retagAgyCommands(cwd: string, names: ReadonlySet<string>, onlyRoot?: string): void {
+    if (this.core.isClosed) return
+    for (const [id, entry] of this.agyRawCommands) {
+      if (entry.commands.length === 0) continue
+      if (entry.skills === undefined && names.size === 0) continue
+      if (sameStringSet(entry.skills, names)) continue
+      if (onlyRoot !== undefined && this.parts.subagents.agyRootOf(id) !== onlyRoot) continue
+      if (this.agySkillCwdOf(id) !== cwd) continue
+      const target = this.core.targets.get(id)
+      if (!target) continue
+      entry.skills = names
+      target.apply({
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              commands: mapCommands(entry.commands, names, this.deps.hooks.stackableCommands),
+            },
+          },
+        ],
+        effects: [],
+      })
+    }
+  }
+
+  private ensureAgySkills(cwd: string): Promise<ReadonlySet<string> | undefined> {
+    if (!this.core.agy || this.core.isClosed) return Promise.resolve(undefined)
+    const cached = this.agySkillNames.get(cwd)
+    if (cached && Date.now() - cached.scannedAt < AGY_SKILL_SCAN_TTL_MS) {
       this.agySkillNames.delete(cwd)
       this.agySkillNames.set(cwd, cached)
-      return
+      return Promise.resolve(cached.names)
     }
-    const home = this.deps.hooks.home ?? os.homedir()
-    void scanAgySkillsOnDisk(cwd, home)
+    const existing = this.agySkillScans.get(cwd)
+    if (existing) return existing
+    const home = this.core.agyHomeDir() ?? os.homedir()
+    const scan = scanAgySkillsOnDisk(cwd, home, this.deps.hooks.agyGeminiDir)
       .then((entries) => {
-        const names = new Set(entries.map((entry) => entry.name))
+        if (this.core.isClosed) return undefined
+        const names = agySkillCommandNames(entries)
         this.agySkillNames.delete(cwd)
-        this.agySkillNames.set(cwd, names)
+        this.agySkillNames.set(cwd, { names, scannedAt: Date.now() })
         while (this.agySkillNames.size > 64) {
           this.agySkillNames.delete(this.agySkillNames.keys().next().value!)
         }
-        if (names.size === 0 || this.core.isClosed) return
-        for (const [id, raw] of this.agyRawCommands) {
-          if (this.agyOpened.get(this.parts.subagents.agyRootOf(id))?.cwd !== cwd) continue
-          const target = this.core.targets.get(id)
-          if (!target) continue
-          target.apply({
-            patches: [{ op: 'session.update', changes: { commands: mapCommands(raw, names) } }],
-            effects: [],
-          })
-        }
+        this.retagAgyCommands(cwd, names)
+        return names
       })
-      .catch(() => {})
+      .catch(() => this.agySkillNames.get(cwd)?.names)
+      .finally(() => {
+        if (this.agySkillScans.get(cwd) === scan) this.agySkillScans.delete(cwd)
+      })
+    this.agySkillScans.set(cwd, scan)
+    return scan
+  }
+
+  private async finishAgySkillScan(
+    sessionId: string,
+    cwd: string,
+    skillScan: Promise<ReadonlySet<string> | undefined> | null,
+  ): Promise<void> {
+    if (!this.core.agy || this.core.isClosed) return
+    const pending = skillScan ?? this.ensureAgySkills(cwd)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const names = await Promise.race([
+      pending,
+      new Promise<ReadonlySet<string> | undefined>((resolve) => {
+        timer = setTimeout(() => resolve(this.agySkillsForCwd(cwd)), AGY_SKILL_AWAIT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+    if (names) this.retagAgyCommands(cwd, names, sessionId)
   }
 
   /** 构造 Antigravity 旧版 CLI 不支持原生 `session/fork` 的降级提示错误。 */
@@ -548,10 +705,18 @@ export class AcpSessions {
     }
     const store =
       this.deps.hooks.agyStore ??
-      agyStore(agyStoreFile(this.deps.hooks.home), (parentId) => {
-        const dir = this.parts.stores.agyAppDataDirOf(parentId)
-        return dir ? agyStoreFile(this.deps.hooks.home, dir) : undefined
-      })
+      agyStore(
+        this.deps.hooks.agyGeminiDir
+          ? agyStoreFileInGeminiDir(this.deps.hooks.agyGeminiDir)
+          : agyStoreFile(this.deps.hooks.home),
+        (parentId) => {
+          const dir = this.parts.stores.agyAppDataDirOf(parentId)
+          if (!dir) return undefined
+          return this.deps.hooks.agyGeminiDir
+            ? agyStoreFileInGeminiDir(this.deps.hooks.agyGeminiDir, dir)
+            : agyStoreFile(this.deps.hooks.home, dir)
+        },
+      )
     try {
       const rows = await store([sessionId])
       return rows.length === 0
@@ -570,6 +735,7 @@ export class AcpSessions {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
+    this.parts.config.refuseDriverProvider(options)
     const agyStoreMeta = this.core.agy
       ? await this.parts.stores.agySessionArgsMeta(sessionId, true)
       : undefined
@@ -597,19 +763,22 @@ export class AcpSessions {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
       return this.core.withCursorWorkspaceTrust(cwd, options, () =>
-        this.core.call(() =>
-          this.core.connection.agent.request(methods.agent.session.fork, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.core.withCrowMcpDiagnostic(() =>
+          this.core.call(() =>
+            this.core.connection.agent.request(methods.agent.session.fork, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
     let full =
       this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
+    const skillScan = this.core.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
@@ -656,10 +825,11 @@ export class AcpSessions {
     if (this.core.agy) {
       if (options.hidden) {
         this.parts.hidden.forkedAgyHidden(response.sessionId)
+        await this.finishAgySkillScan(response.sessionId, cwd, skillScan)
       } else {
         if (agyStoreDir !== null)
           this.parts.stores.rememberAgyAppDataDir(response.sessionId, agyStoreDir)
-        this.openedAgy(response.sessionId, cwd, options)
+        await this.openedAgy(response.sessionId, cwd, options, skillScan)
         this.parts.metrics.onExistingSession(response.sessionId)
       }
     }
@@ -689,9 +859,9 @@ export class AcpSessions {
       this.core.agy && !options.hidden
         ? this.parts.access.opened(response.sessionId, cwd, options, baseConfig, full)
         : baseConfig
-    const config = await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedProviderModel(
       response.sessionId,
-      await this.parts.config.openedGemini(
+      await this.parts.config.openedHermes(
         response.sessionId,
         await this.parts.omp.openedOmp(
           response.sessionId,
@@ -699,9 +869,10 @@ export class AcpSessions {
           await this.parts.grok.openedGrok(response.sessionId, forkedConfig, options),
           options,
         ),
+        hasNativeModelOption,
         options,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.parts.config.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -788,12 +959,18 @@ export class AcpSessions {
     this.parts.commands.forget(sessionId)
     this.parts.usage.forget(sessionId)
     this.agyOpened.delete(sessionId)
-    this.agyRawCommands.delete(sessionId)
+    this.dropAgySkills(sessionId)
     this.parts.subagents.forget(sessionId)
     this.parts.metrics.forget(sessionId)
     this.parts.waits.forget(sessionId)
     this.parts.replies.forget(sessionId)
     this.parts.turns.forget(sessionId)
+  }
+
+  /** Forgets where agy session `sessionId` reads its skills, and the commands it told of. */
+  dropAgySkills(sessionId: string): void {
+    this.agySkillCwds.delete(sessionId)
+    this.agyRawCommands.delete(sessionId)
   }
 
   /** Where agy session `sessionId` was opened, and how. */
@@ -805,14 +982,9 @@ export class AcpSessions {
     return this.agyOpened.has(sessionId)
   }
 
-  /** Keeps the commands agy reported for session `sessionId`, as it reported them. */
-  noteAgyCommands(sessionId: string, commands: readonly AvailableCommand[]): void {
-    this.agyRawCommands.set(sessionId, commands)
-  }
-
   /** The skills agy offers in `cwd`, once read. */
   agySkillNamesOf(cwd: string): ReadonlySet<string> | undefined {
-    return this.agySkillNames.get(cwd)
+    return this.agySkillNames.get(cwd)?.names
   }
 
   /** Notes what opening a session can ask for, once `initialize` answers. */

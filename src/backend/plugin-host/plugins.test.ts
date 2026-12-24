@@ -1,7 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { PluginRequestError, type PluginScript, type PluginStatus } from '@shared/plugin-host'
+import {
+  PLUGIN_MESSAGE_LIMIT_CHARS,
+  PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
+  PluginRequestError,
+  type PluginScript,
+  type PluginStatus,
+} from '@shared/plugin-host'
+import type { PluginAsked } from '@shared/plugin-asked'
+import { PLUGIN_SYNC_LIMITS, syncBackendTrigger } from '@shared/plugin-sync'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
 import type { EnvironmentLimits } from './environment'
@@ -33,21 +41,25 @@ interface Setup {
   logs: { pluginId: string; level: string; text: string }[]
   statuses: PluginStatus[][]
   forwarded: { pluginId: string; name: string; args: unknown[] }[]
+  /** The sessions each call of `agent.double` was for, by its number. */
+  askedFor: Record<number, string[]>
   clock: { now: number }
   wake(id: string, source: string): Promise<void>
 }
 
-function setup(extraFunctions: HostFunctions = {}): Setup {
+function setup(extraFunctions: HostFunctions = {}, limits: Partial<EnvironmentLimits> = {}): Setup {
   const scripts = new Map<string, string>()
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
   const forwarded: Setup['forwarded'] = []
+  const askedFor: Setup['askedFor'] = {}
   const clock = { now: 1_000_000 }
   const manager = new PluginManager({
     engine,
     functions: Object.freeze({ ...HOST_FUNCTIONS, ...extraFunctions }),
-    forward: async (pluginId, name, args) => {
+    forward: async (pluginId, name, args, asked) => {
       forwarded.push({ pluginId, name, args })
+      askedFor[args[0] as number] = asked.map(({ session }) => session).sort()
       if (name !== 'agent.double') throw new Error(`No host function "${name}"`)
       return (args[0] as number) * 2
     },
@@ -55,7 +67,7 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
     log: (pluginId, level, text) => logs.push({ pluginId, level, text }),
     onStatus: (plugins) => statuses.push(plugins),
     now: () => clock.now,
-    limits: LIMITS,
+    limits: { ...LIMITS, ...limits },
   })
   const plugin = (id: string): PluginScript => ({
     id,
@@ -67,6 +79,7 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
     logs,
     statuses,
     forwarded,
+    askedFor,
     clock,
     wake: (id, source) => {
       scripts.set(`/${id}.js`, source)
@@ -162,6 +175,156 @@ describe('what a plugin can reach', () => {
     )
     expect(state(manager, 'big')?.state).toBe('active')
   })
+
+  it('expands hostCall limit to 3 MiB only for syncBackend network.fetch calls (#7682)', async () => {
+    const scripts = new Map<string, string>()
+    const forwarded: { pluginId: string; name: string; args: unknown[] }[] = []
+    const manager = new PluginManager({
+      engine,
+      functions: HOST_FUNCTIONS,
+      forward: async (pluginId, name, args) => {
+        forwarded.push({ pluginId, name, args })
+        if (name === 'network.fetch') {
+          const [url, init] = args as [string, { body?: string } | undefined]
+          if (url.endsWith('/oversized-3mib')) {
+            return {
+              status: 200,
+              headers: {},
+              body: 'R'.repeat(PLUGIN_SYNC_MESSAGE_LIMIT_CHARS + 1),
+            }
+          }
+          if (url.endsWith('/oversized-1mib')) {
+            return { status: 200, headers: {}, body: 'R'.repeat(PLUGIN_MESSAGE_LIMIT_CHARS + 1) }
+          }
+          return { status: 200, headers: {}, body: init?.body ?? '' }
+        }
+        if (name === 'other.echo') {
+          const [mode] = args as [string]
+          if (mode === 'big-response') {
+            return 'R'.repeat(PLUGIN_MESSAGE_LIMIT_CHARS + 1)
+          }
+          return args[0] ?? null
+        }
+        throw new Error(`No host function "${name}"`)
+      },
+      readScript: async (path) => scripts.get(path)!,
+      log: () => {},
+      onStatus: () => {},
+      limits: { callMs: 2_000, answerMs: 5_000, memoryBytes: 64 * 1024 * 1024 },
+    })
+
+    const scriptSource = `
+      exports.fetchSize = async (size) => {
+        const res = await kettu.call('network.fetch', 'https://dav.example.com/item', {
+          method: 'PUT',
+          body: 'B'.repeat(size),
+        })
+        return res.body.length
+      }
+      exports.fetchErr = (size, path) =>
+        kettu.call('network.fetch', 'https://dav.example.com' + (path || '/item'), {
+          method: path ? 'GET' : 'PUT',
+          ...(path ? {} : { body: 'C'.repeat(size) }),
+        }).then(() => 'ok', (error) => error.message)
+      exports.otherErr = (arg) =>
+        kettu.call('other.echo', typeof arg === 'number' ? 'D'.repeat(arg) : arg)
+          .then(() => 'ok', (error) => error.message)
+      kettu.on('sync.putItem', async (req) => {
+        const envelope = JSON.stringify(req)
+        const res = await kettu.call('network.fetch', 'https://dav.example.com/item', {
+          method: 'PUT',
+          body: envelope,
+        })
+        return { uploadedBytes: res.body.length }
+      })
+    `
+    scripts.set('/sync.js', scriptSource)
+    scripts.set('/regular.js', scriptSource)
+    scripts.set('/invalid-sync.js', scriptSource)
+
+    await manager.activate(
+      { id: 'sync-plugin', scriptPath: '/sync.js', activation: [syncBackendTrigger('webdav')] },
+      syncBackendTrigger('webdav'),
+    )
+    await manager.activate(
+      { id: 'regular-plugin', scriptPath: '/regular.js', activation: ['event:test'] },
+      'event:test',
+    )
+    await manager.activate(
+      {
+        id: 'invalid-sync-plugin',
+        scriptPath: '/invalid-sync.js',
+        activation: ['syncBackend:INVALID_ID'],
+      },
+      'syncBackend:INVALID_ID',
+    )
+
+    const ciphertext2MiB = 'A'.repeat(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+    const hookReply = await manager.hook(
+      'sync-plugin',
+      'sync.putItem',
+      {
+        domain: 'skills',
+        itemId: 'large-skill',
+        generation: 1,
+        expectedEtag: null,
+        schemaVersion: 1,
+        ciphertextBase64: ciphertext2MiB,
+      },
+      'call',
+    )
+    expect(hookReply.errors).toEqual([])
+    expect(hookReply.answers).toEqual([{ uploadedBytes: expect.any(Number) }])
+    expect((hookReply.answers[0] as { uploadedBytes: number }).uploadedBytes).toBeGreaterThan(
+      PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes,
+    )
+
+    // Payloads above 1 MiB cross network.fetch for syncBackend plugins, both ways.
+    expect(
+      await manager.call(
+        'sync-plugin',
+        'fetchSize',
+        [PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes],
+        'call',
+      ),
+    ).toBe(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+
+    // Payloads exceeding PLUGIN_SYNC_MESSAGE_LIMIT_CHARS (3 MiB) are still rejected cleanly both ways.
+    expect(
+      await manager.call('sync-plugin', 'fetchErr', [PLUGIN_SYNC_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(await manager.call('sync-plugin', 'fetchErr', [0, '/oversized-3mib'], 'call')).toContain(
+      'too large',
+    )
+
+    // Non-network.fetch host calls on a syncBackend plugin remain strictly capped at 1 MiB both ways.
+    expect(
+      await manager.call('sync-plugin', 'otherErr', [PLUGIN_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(await manager.call('sync-plugin', 'otherErr', ['big-response'], 'call')).toContain(
+      'too large',
+    )
+
+    // Non-syncBackend plugins (and malformed syncBackend:* triggers) remain capped at 1 MiB on network.fetch.
+    expect(
+      await manager.call('regular-plugin', 'fetchErr', [PLUGIN_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(
+      await manager.call('regular-plugin', 'fetchErr', [0, '/oversized-1mib'], 'call'),
+    ).toContain('too large')
+    expect(
+      await manager.call(
+        'invalid-sync-plugin',
+        'fetchErr',
+        [PLUGIN_MESSAGE_LIMIT_CHARS + 1],
+        'call',
+      ),
+    ).toContain('The arguments are too large')
+
+    expect(state(manager, 'sync-plugin')?.state).toBe('active')
+    expect(state(manager, 'regular-plugin')?.state).toBe('active')
+    manager.clear()
+  })
 })
 
 describe('activation', () => {
@@ -221,6 +384,104 @@ describe('calls and events', () => {
     expect(await code(manager.call('slow', 'never', [], 'before-send'))).toBe('timeout')
     expect(performance.now() - started).toBeLessThan(500)
     expect(state(manager, 'slow')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+})
+
+describe('the sessions a host call is for', () => {
+  const by = (session: string): PluginAsked[] => [
+    { session, hold: { outside: true, level: 'read' } },
+  ]
+  const SCRIPT = `
+    const double = (n) => kettu.call('agent.double', n)
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+    const queue = []
+    const gates = {}
+    const queued = (n) => new Promise((done) => queue.push(() => double(n).then(done)))
+    exports.steps = async (n) => {
+      await double(n)
+      await sleep(5)
+      await Promise.resolve()
+      await double(n + 1)
+      setTimeout(() => double(n + 2), 20)
+    }
+    exports.waits = (gate) => new Promise((done) => (gates[gate] = done))
+    exports.open = (gate) => gates[gate]()
+    exports.queued = queued
+    exports.raced = (n) => Promise.race([queued(n), sleep(900)])
+    exports.polled = async (n) => {
+      let done = false
+      void queued(n).then(() => (done = true))
+      while (!done) await sleep(5)
+    }
+    exports.work = async () => { for (const job of queue.splice(0)) await job() }
+    exports.throws = (n) => { Promise.resolve().then(() => double(n)); throw new Error('no') }
+    exports.rejects = async () => { await sleep(5); throw new Error('no') }
+    exports.large = () => 'x'.repeat(2 * 1024 * 1024)
+    exports.never = () => new Promise(() => {})
+    exports.polls = async () => { for (;;) await sleep(5) }
+    exports.double = double
+  `
+
+  it('are those of the call it follows from, through answers and timers', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    // The last timer of each goes off once the next one runs.
+    await manager.call('one', 'steps', [10], 'call', by('a'))
+    await manager.call('one', 'steps', [20], 'call')
+    await manager.call('one', 'steps', [30], 'call', by('b'))
+    await expect.poll(() => Object.keys(askedFor)).toHaveLength(9)
+    for (const n of [10, 11]) expect(askedFor[n]).toEqual(['a'])
+    expect(askedFor[12]).toContain('a')
+    for (const n of [20, 21]) expect(askedFor[n]).toEqual([])
+    for (const n of [30, 31, 32]) expect(askedFor[n]).toEqual(['b'])
+  })
+
+  it.each(['queued', 'raced', 'polled'])(
+    'are also those of a call that has not ended, which is %s',
+    async (kind) => {
+      const { manager, askedFor, wake } = setup()
+      await wake('one', SCRIPT)
+      const waiting = manager.call('one', kind, [1], 'call', by('a'))
+      await manager.call('one', 'double', [2], 'call')
+      await manager.call('one', 'work', [], 'call')
+      await waiting
+      await manager.call('one', 'double', [3], 'call')
+      expect(askedFor).toEqual({ 1: ['a'], 2: ['a'], 3: [] })
+    },
+  )
+
+  it('are those of the calls still left when one of them ends', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    const first = manager.call('one', 'waits', ['a'], 'call', by('a'))
+    const second = manager.call('one', 'waits', ['b'], 'call', by('b'))
+    await manager.call('one', 'double', [1], 'call')
+    await manager.call('one', 'open', ['b'], 'call')
+    await second
+    await manager.call('one', 'double', [2], 'call')
+    await manager.call('one', 'open', ['a'], 'call')
+    await first
+    await manager.call('one', 'double', [3], 'call')
+    expect(askedFor).toEqual({ 1: ['a', 'b'], 2: ['a'], 3: [] })
+  })
+
+  it('leave nothing behind once a call failed or ran out of time', async () => {
+    const { manager, askedFor, wake } = setup({}, { answerMs: 50 })
+    await wake('one', SCRIPT)
+    expect(await code(manager.call('one', 'throws', [1], 'call', by('a')))).toBe('failed')
+    let n = 2
+    for (const [name, ended] of [
+      ['rejects', 'failed'],
+      ['large', 'too_large'],
+      ['none', 'failed'],
+      ['never', 'timeout'],
+      ['polls', 'timeout'],
+    ] as const) {
+      expect(await code(manager.call('one', name, [], 'call', by('b'))), name).toBe(ended)
+      await manager.call('one', 'double', [n], 'call')
+      expect(askedFor[n++], name).toEqual([])
+    }
+    expect(askedFor[1]).toEqual(['a'])
   })
 })
 
@@ -386,6 +647,20 @@ describe('limits', () => {
     expect(await manager.call('calm', 'fill', [], 'call')).toBe(100000)
   })
 
+  it('gives an answer time while one of Kettu’s own tools runs, and for nothing else', async () => {
+    const slow = () => new Promise((resolve) => setTimeout(() => resolve(null), 300))
+    const { manager, wake } = setup({ 'tools.call': slow, 'other.call': slow }, { answerMs: 100 })
+    await wake(
+      'patient',
+      `exports.tool = () => kettu.call('tools.call', 'terminal_wait').then(() => 'done')
+       exports.other = () => kettu.call('other.call').then(() => 'done')
+       exports.hang = () => kettu.call('tools.call', 'terminal_wait').then(() => new Promise(() => {}))`,
+    )
+    expect(await manager.call('patient', 'tool', [], 'call')).toBe('done')
+    expect(await code(manager.call('patient', 'other', [], 'call'))).toBe('timeout')
+    expect(await code(manager.call('patient', 'hang', [], 'call'))).toBe('timeout')
+  })
+
   it('treats deep recursion as an error of the plugin, not a crash', async () => {
     const { manager, wake } = setup()
     await wake('deep', `exports.dive = function dive() { return dive() + 1 }; exports.ok = () => 1`)
@@ -435,5 +710,93 @@ describe('crashes', () => {
     manager.restore([{ id: 'old', reason: 'memory' }])
     expect(await code(wake('old', HELPERS))).toBe('disabled')
     expect(state(manager, 'old')).toMatchObject({ state: 'disabled', reason: 'memory' })
+  })
+})
+
+describe('botChannel.send QuickJS hook contract (#7500)', () => {
+  it('returns structured delivery result, handles unsupported legacy plugins, and surfaces listener errors', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'chan-modern',
+      `kettu.on('botChannel.send', async (event) => {
+        if (event.chatId === 'dm-1') return { ok: true, messageId: 'tg-msg-42' }
+        return { ok: false, error: 'chat blocked' }
+      })`,
+    )
+    const sent = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { title: 'Notice', body: 'Upgrade complete' },
+      },
+      'call',
+    )
+    expect(sent).toEqual({ answers: [{ ok: true, messageId: 'tg-msg-42' }], errors: [] })
+
+    const failed = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-2',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Blocked' },
+      },
+      'call',
+    )
+    expect(failed).toEqual({ answers: [{ ok: false, error: 'chat blocked' }], errors: [] })
+
+    // Existing channel plugin that only listens to botChannel.reply returns empty answers/errors.
+    await wake('chan-legacy', `kettu.on('botChannel.reply', () => {})`)
+    const unsupported = await manager.hook(
+      'chan-legacy',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(unsupported).toEqual({ answers: [], errors: [] })
+
+    // Throwing listener surfaces its error separately from unsupported plugins.
+    await wake(
+      'chan-broken',
+      `kettu.on('botChannel.send', async () => { throw new Error('upstream 502') })`,
+    )
+    const errored = await manager.hook(
+      'chan-broken',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(errored.answers).toEqual([])
+    expect(errored.errors).toEqual(['Error: upstream 502'])
   })
 })

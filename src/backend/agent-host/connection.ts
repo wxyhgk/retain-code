@@ -16,6 +16,7 @@ import type {
   ConfigOption,
   DeclaredHook,
   FormValues,
+  InterSessionKind,
   PendingElicitation,
   PendingPermission,
   PendingQuestion,
@@ -28,7 +29,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import type { Shell } from './turns/command-safety'
-import type { AgySuggestMode } from './turns/next-message'
+import type { AgySuggestMode, CodexSuggestMode } from './turns/next-message'
 import type { MarkerSuggestStatus } from './turns/next-message-marker'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
@@ -41,6 +42,13 @@ export interface PermissionRequest {
   options: PendingPermission['options']
   /** An ask's questions, answered together; `options` then serves a client that lacks them. */
   questions?: PendingQuestion[]
+  /** The card shows all of `questions` at once, instead of one at a time. */
+  questionsTogether?: true
+  /**
+   * The user's own rules want this request asked, so no saved allow answers it and the card
+   * offers none.
+   */
+  mustAsk?: true
   /** A plan to approve, as Markdown; the host numbers it among the session's plans. */
   plan?: string
   /** An MCP server's request: a form, answered with its values, or a page to open. */
@@ -55,9 +63,10 @@ export interface PermissionRequest {
   autoReview?: ToolAutoReview
   /**
    * Authoritative MCP origin when this permission request is for a concrete MCP tool call
-   * (used for Bot-level persistent MCP tool authorization across harnesses).
+   * (used for Bot-level persistent MCP tool authorization across harnesses). Null when the call
+   * has no single configured server: no lasting grant is offered or applied.
    */
-  mcpTool?: { server: string; tool: string; rawInput?: unknown }
+  mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
@@ -65,14 +74,31 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** A plugin wants the user asked before the tool runs, so no permission mode answers it. */
+  askedByPlugin?: true
 }
+
+/**
+ * What became of a tool shown to plugins before it ran: the user approved it when one had them
+ * asked, or it does not run and the agent reads `stop` instead.
+ */
+export type ToolStop = { stop: string } | { approved: true }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
 export type PermissionAnswer =
   | { optionId: string; note?: string }
   | { answers: QuestionAnswer[] }
   | { values: FormValues }
+  | { unsupported: string }
   | 'cancelled'
+
+/** Error thrown by question-card bridges when interactive prompts are unavailable in the current turn. */
+export class UnsupportedQuestionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsupportedQuestionError'
+  }
+}
 
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
@@ -99,13 +125,20 @@ export interface SessionTarget {
   /** 当前会话是否存在订阅 `session.permissionRequested` 预检钩子的插件（用于 0 开销跳过未装插件会话）。 */
   hasPermissionPlugins?(): boolean
   /**
-   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：插件可拒绝但不能批准。
+   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：此处只返回拒绝；批准仅在请求将展示给用户时生效。
    * 未被插件拒绝时返回 null，被拒绝时记录插件拒绝条目并返回拒绝答复。
    */
   checkPermissionPlugin?(
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer | null>
+  /** Whether a plugin looks at every tool before it runs, so nothing is worked out when none does. */
+  hasToolPlugins?(): boolean
+  /**
+   * Shows a tool about to run to those plugins, whether or not it needs a permission; null lets it
+   * go on as it would. Only the agents in `TOOL_STOP_AGENTS` can wait for it.
+   */
+  beforeTool?(request: PermissionRequest, signal: AbortSignal): Promise<ToolStop | null>
   /**
    * Sends `text` as the user's own message, such as the note that sends a plan back: at once when
    * the session can start a turn, else behind its queue. With `approval`, the message is the
@@ -168,8 +201,18 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
+  /** Requests to the agent's own MCP servers, through its proxy. */
+  fetch?: typeof globalThis.fetch
   /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
   limitsObserved?(limits: PlanLimit[], now: number): void
+  /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
+  limitsAdminManaged?(now: number): void
+  /**
+   * Called when a shared agent process is confirmed unresponsive (for example, a liveness probe
+   * timed out while a control-plane RPC stayed wedged) and should be terminated and replaced.
+   * Returns whether that was done; a report nothing acted on is made again.
+   */
+  unresponsive?(reason: string): boolean
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -398,6 +441,8 @@ export interface SideAnswerEvents {
 }
 
 export interface SideAnswer {
+  /** The hidden session that answered, when it had one of its own. */
+  sessionId?: string
   text: string
   /** True when the agent gave a note in place of an answer. */
   synthetic: boolean
@@ -628,10 +673,20 @@ export interface LatestTurnReply {
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
-   * True for inter-session messages and child completion reports so harnesses that treat ordinary
-   * user prompts as turn boundaries can keep them inside the active user turn.
+   * True for inter-session messages and child completion reports so harnesses skip local slash
+   * command interception and apply inter-session wire handling.
    */
   interSession?: boolean
+  /**
+   * Delivery semantics when `interSession` is true:
+   * - `'notification'` (default when omitted): passive child completion reports and non-directive
+   *   notifications; Codex wraps text inputs in `<subagent_notification>` so they stay contextual
+   *   fragments inside the active user turn.
+   * - `'directive'`: active follow-up task instructions (e.g. `send_message`), sent unwrapped on
+   *   Codex as authoritative user-turn boundaries so context compaction preserves them instead of
+   *   subordinating them to round 1.
+   */
+  interSessionKind?: InterSessionKind
   /**
    * Original structured user content (carrying sent attachment/blob references) for steered
    * messages so a driver that returns unconsumed items from its own queue can restore them
@@ -686,6 +741,8 @@ export interface SessionOptions {
   botContext?: string
   /** Extra authorized directories outside `cwd` granted to this session. */
   additionalDirectories?: readonly string[]
+  /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
+  importedRemoteSessionId?: string
   /**
    * Kettu's guide and memory worded for an agent with `systemPromptAppend`, which adds them to the
    * system prompt of a session it starts; the agent keeps them with the session, so only
@@ -697,10 +754,29 @@ export interface SessionOptions {
    * agy's flag, which would otherwise cost a restart right after `session/new`.
    */
   fullAccess?: boolean
+  /**
+   * Explicit permission mode override chosen by Kettu (for example from Settings > Agents,
+   * an explicit user/session pick, or a restricted routine/Bot/sub-session ceiling). When
+   * omitted on a non-enforced session, harnesses such as Codex follow their own local
+   * configuration instead of overriding it with a hardcoded default.
+   */
+  initialMode?: string
+  /**
+   * Explicit initial model override when creating a fresh thread (for example when renewing a
+   * Codex thread onto a newly selected model so `thread/start` opens directly on that model).
+   */
+  initialModel?: string
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
   agySuggestRoute?: AgySuggestMode
+  /** Codex next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  codexSuggestRoute?: CodexSuggestMode
+  /**
+   * Standalone hidden-marker prompt instruction for agents that take developer instructions
+   * directly (e.g. Codex) when Kettu's own MCP server guide is not attached.
+   */
+  suggestMarkerPrompt?: string
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
@@ -720,10 +796,24 @@ export interface SessionOptions {
    */
   enforcedPermissionMode?: WorkflowPermissionMode
   /**
+   * Allows fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) inside the
+   * adapter's permission gate for user-owned enforced sessions without an outer `routineScope`
+   * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
+   */
+  enforcedSessionGrants?: boolean
+  /**
+   * Active workflow step `options.allowed_paths` allowlist (normalized relative paths). When
+   * non-empty, adapters must not short-circuit file-mutating tool calls via native auto-allow
+   * modes and must route out-of-scope or unverifiable mutations through `target.requestPermission`.
+   */
+  stepAllowedPaths?: readonly string[]
+  /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** The session's project was given another folder since the agent last had it. */
+  folderMoved?: boolean
   /** 单会话静态模型服务商直连启动参数（仅在会话显式选用服务商时设置）。 */
   providerLaunch?: SessionProviderLaunchSpec
   /**
@@ -748,6 +838,12 @@ export interface SessionOptions {
    * `computer_*` MCP tools.
    */
   disableNativeComputerUse?: boolean
+  /**
+   * Disables Codex's `features.default_mode_request_user_input` for delegated child sessions and
+   * automated runs (subagents and routines) so workers cannot emit out-of-band async user-input
+   * cards directly to the user instead of reporting back to their parent session.
+   */
+  disableDefaultModeRequestUserInput?: boolean
   /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.
@@ -805,12 +901,19 @@ export interface AgentConnection {
   readonly systemPromptAppend?: boolean
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
+  /**
+   * Explicitly reports whether this live connection supports native `/compact` (false overrides
+   * version-based assumptions when a runtime rejects the underlying RPC method).
+   */
+  readonly supportsCompact?: boolean
   readonly isClosed: boolean
   close(): void
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
   readAuthStatus?(options?: { force?: boolean }): Promise<void>
+  /** Drops the models it keeps, so the next session or options read asks the agent again. */
+  refreshModels?(): Promise<void>
   logout(): Promise<void>
 
   /**
@@ -820,6 +923,17 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * How an open session titles itself, when a specific session differs from the connection-wide
+   * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
+   * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
+   */
+  ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
+  /**
+   * Whether the user gave an open session this title in the agent itself, for an agent that stores
+   * its own titles and the user's alike; null when that cannot be read now.
+   */
+  titleRenamed?(sessionId: string, title: string): Promise<boolean | null>
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
@@ -859,7 +973,8 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
-  closeSession(sessionId: string): Promise<void>
+  /** `waitExit`: settles only once a process of the session's own has exited, or rejects. */
+  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void>
   deleteSession(sessionId: string): Promise<void>
   /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
   archiveSession?(sessionId: string): Promise<void>
@@ -1084,4 +1199,9 @@ export interface AgentConnection {
    * used to reconcile a turn whose thread ended with `agent_stopped` before its reply reached Kettu.
    */
   readLatestTurnReplies?(sessionId: string): Promise<LatestTurnReply[] | null>
+  /**
+   * Actively probes whether a shared agent process still answers lightweight local control-plane
+   * requests. Returns `true` when alive (or already closed) and `false` when the probe timed out.
+   */
+  probeLiveness?(timeoutMs?: number): Promise<boolean>
 }

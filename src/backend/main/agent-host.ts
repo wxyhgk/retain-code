@@ -1,4 +1,5 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { isAbsolute, join } from 'node:path'
@@ -19,7 +20,7 @@ import {
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
-import { formatPortErrorMessage } from '@shared/port-rpc'
+import { formatPortErrorMessage, type PortError } from '@shared/port-rpc'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -75,6 +76,8 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
+import type { Platform } from '@shared/platform'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -96,6 +99,7 @@ import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/system/process-tree'
 import { ContentCache } from './artifacts/content-cache'
+import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
 import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
@@ -104,7 +108,15 @@ import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
 import { createLogger } from '../../common/node/log'
+import { IslandHostPort } from './island/host-port'
+import type { AgentStatus } from '@shared/agent-host'
+import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
+import { ChangeHandover } from '../../common/node/change-handover'
+import { readRecallList } from '../../common/node/plugin-recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
+import type { PluginSystem } from './plugin-system'
+import type { SettingsStore } from './settings'
+import type { TerminalHost } from './terminal-host'
 import { updaterUserAgent } from './update-sources'
 import {
   queryUtilityHostBusy,
@@ -184,6 +196,8 @@ export interface AgentHostDeps {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
@@ -206,6 +220,10 @@ export interface AgentHostDeps {
   ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
   openBrowser?: (url: string) => Promise<void>
+  /** Brings the main desktop window back to the foreground after a browser OAuth callback settles. */
+  focusWindow?: () => void
+  /** Makes what does the things plugins ask of the system; `tell` says what the user did then. */
+  pluginSystem?: (tell: (event: PluginSystemEvent) => void) => PluginSystem
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -215,7 +233,7 @@ export interface AgentHostDeps {
   /** Relaunches Kettu to apply a newly granted macOS Full Disk Access permission. */
   reopenForFileAccess?: () => boolean
   /** An agent's settings tool reads or changes the settings. */
-  settingsCall?: (call: unknown) => SettingsCallAnswer
+  settingsCall?: (call: unknown) => SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via ThemeStore. */
   themeCall?: (call: unknown) => Promise<ThemeCallAnswer>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -227,11 +245,15 @@ export interface AgentHostDeps {
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
   /** 保存或清除（null）模型服务商 API Key；成功落盘后返回 null。 */
-  providerKey?: (providerId: unknown, value: unknown) => Promise<string | null>
+  providerKey?: (providerId: unknown, value: unknown, addresses: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  onAgentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones this process runs. */
+  onPluginRecalls?(list: PluginRecallList): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -255,6 +277,8 @@ export interface AgentHostDeps {
   onMediaGrant(grant: MediaGrantRecord): void
   /** A session's grants are gone, or every grant for null, as when the host stopped. */
   onMediaRevoke(sessionId: string | null): void
+  /** Projects given another folder: what this process stored by the old one follows. */
+  onProjectMoves(moves: ProjectFolderMove[]): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
   onBotWorkWorking(working: boolean): void
@@ -511,12 +535,31 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
   )
 }
 
+/** Tells what this process stores by a project's folder that projects got another one. */
+export function followProjectMoves(
+  settings: Pick<SettingsStore, 'followMoves'>,
+  browserOrigins: Pick<BrowserOriginStore, 'projectsMoved'>,
+  terminalHost: Pick<TerminalHost, 'projectsMoved'>,
+): (moves: ProjectFolderMove[]) => void {
+  const platform = process.platform as Platform
+  return (moves) => {
+    settings.followMoves(moves, platform)
+    browserOrigins.projectsMoved(moves, platform)
+    terminalHost.projectsMoved(moves)
+  }
+}
+
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
   private agentProcesses: ProcessId[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
+  private readonly deviceLeaseReconcileRequests = new Map<
+    number,
+    (endedSessionIds: string[] | null) => void
+  >()
+  private nextDeviceLeaseReconcileId = 1
   private readonly updateResumeRequests = new Map<
     number,
     (sessions: UpdateResumeSession[]) => void
@@ -528,6 +571,9 @@ export class AgentHost {
     (snapshot: HostSyncSnapshot | null) => void
   >()
   private nextSyncSnapshotId = 1
+  readonly syncedChanges = new ChangeHandover((requestId) =>
+    this.host.post({ type: 'host:sync-changes-request', requestId }),
+  )
   /** 等待 agent-host 回复的云同步落盘应用请求。 */
   private readonly syncApplyRequests = new Map<
     number,
@@ -578,8 +624,13 @@ export class AgentHost {
   private readonly windowPaces = new Map<number, number>()
   private liveActivityEnabled: boolean
 
+  private readonly pluginSystem: PluginSystem | undefined
+
   constructor(private readonly deps: AgentHostDeps) {
     this.liveActivityEnabled = deps.liveActivityEnabled?.() ?? true
+    this.pluginSystem = deps.pluginSystem?.((event) =>
+      this.host.post({ type: 'plugin-system-event', event }),
+    )
     this.host = new UtilityHost<MainToHost, HostToMain>({
       label: 'agent-host',
       channel: 'agent-host',
@@ -607,6 +658,8 @@ export class AgentHost {
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
+        appImagePath:
+          app.isPackaged && process.platform === 'linux' ? (process.env.APPIMAGE ?? null) : null,
         settings: deps.settings(),
         computer: computerHostOptions(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
@@ -650,6 +703,9 @@ export class AgentHost {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
       onReady: () => this.deps.onReady?.(),
       onExit: (clean) => this.exited(clean),
@@ -728,6 +784,24 @@ export class AgentHost {
     port1.close()
     port2.close()
     return null
+  }
+
+  /** The agents' statuses as the host has them now, asked over a port of main's own. */
+  async agentStatuses(): Promise<AgentStatus[]> {
+    const port = this.connectMain([])
+    if (!port) throw new Error(t('island.hostNotConnected'))
+    const client = new IslandHostPort(
+      port,
+      () => {},
+      () => {},
+    )
+    try {
+      return await client.request('agents.list', undefined)
+    } catch (error) {
+      throw new Error((error as PortError).message, { cause: error })
+    } finally {
+      client.close()
+    }
   }
 
   restart(): void {
@@ -817,6 +891,32 @@ export class AgentHost {
   async busy(timeoutMs: number): Promise<BusySession[]> {
     const result = await this.queryBusy(timeoutMs)
     return result.ok ? result.items : []
+  }
+
+  /**
+   * Asks the agent host which persisted device lease holders are archived, deleted, or ended.
+   * Returns null while the agent host is not ready or fails to answer in time.
+   */
+  reconcileDeviceLeases(sessionIds: string[], timeoutMs = 5_000): Promise<string[] | null> {
+    if (sessionIds.length === 0) return Promise.resolve([])
+    if (this.host.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextDeviceLeaseReconcileId++
+    return new Promise((resolve) => {
+      const done = (result: string[] | null): void => {
+        clearTimeout(timer)
+        this.deviceLeaseReconcileRequests.delete(requestId)
+        resolve(result)
+      }
+      const timer = setTimeout(() => {
+        log.warn(`No device lease reconcile answer within ${timeoutMs} ms`)
+        done(null)
+      }, timeoutMs)
+      timer.unref?.()
+      this.deviceLeaseReconcileRequests.set(requestId, done)
+      if (!this.host.post({ type: 'host:reconcile-device-leases', requestId, sessionIds })) {
+        done(null)
+      }
+    })
   }
 
   /**
@@ -979,6 +1079,11 @@ export class AgentHost {
       channel,
       payload,
     })
+  }
+
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.host.post({ type: 'protocol-bridge-stop' })
   }
 
   /** The floating label's buttons and the stop shortcut, for the session holding the computer. */
@@ -1302,6 +1407,11 @@ export class AgentHost {
         this.deps.onPluginThemes?.()
         break
       }
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.deps.onPluginRecalls?.(list)
+        break
+      }
       case 'host:plugin-state': {
         this.pluginSyncBackends = Array.isArray(message.syncBackends)
           ? message.syncBackends.filter(
@@ -1474,6 +1584,18 @@ export class AgentHost {
         void openExternalHttpUrl(url, this.deps.openBrowser).then((ok) =>
           this.host.post({ type: 'open-browser-result', callId, ok }),
         )
+        break
+      }
+      case 'host:plugin-system': {
+        const { callId, call } = message
+        if (!Number.isSafeInteger(callId)) break
+        void (this.pluginSystem?.run(call) ?? Promise.resolve(withoutDesktop(call))).then(
+          (answer) => this.host.post({ type: 'plugin-system-result', callId, answer }),
+        )
+        break
+      }
+      case 'host:focus-window': {
+        this.deps.focusWindow?.()
         break
       }
       case 'host:decision-render': {
@@ -1650,7 +1772,7 @@ export class AgentHost {
         const run = this.deps.providerKey
         void (
           run
-            ? run(message.providerId, message.value)
+            ? run(message.providerId, message.value, message.addresses)
             : Promise.resolve('This build keeps no API keys for model providers.')
         ).then((error) => this.host.post({ type: 'provider-key-result', callId, error }))
         break
@@ -1659,11 +1781,13 @@ export class AgentHost {
         const { callId } = message
         if (!Number.isSafeInteger(callId)) break
         const run = this.deps.settingsCall
-        this.host.post({
-          type: 'settings-result',
-          callId,
-          answer: run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
-        })
+        void Promise.resolve(
+          run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
+        )
+          .catch((error: unknown): SettingsCallAnswer => ({
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'settings-result', callId, answer }))
         break
       }
       case 'host:theme-call': {
@@ -1722,6 +1846,12 @@ export class AgentHost {
           )
         }
         break
+      case 'host:sync-local-changed':
+        this.deps.onSyncedDataChanged?.()
+        break
+      case 'host:sync-changes':
+        this.syncedChanges.answered(message.requestId)
+        break
       case 'host:projects':
         if (isStringList(message.paths)) this.deps.onProjects(message.paths)
         break
@@ -1740,6 +1870,9 @@ export class AgentHost {
         break
       case 'host:first-start':
         this.deps.onFirstStart?.(message.harnesses)
+        break
+      case 'host:agent-used':
+        this.deps.onAgentUsed?.(message.agentId)
         break
       case 'host:artifacts-changed':
         this.contents.clear()
@@ -1897,6 +2030,9 @@ export class AgentHost {
       case 'host:media-grant':
         if (isMediaGrant(message.grant)) this.deps.onMediaGrant(message.grant)
         break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) this.deps.onProjectMoves(message.moves)
+        break
       case 'host:media-revoke':
         if (message.sessionId === null || typeof message.sessionId === 'string') {
           this.deps.onMediaRevoke(message.sessionId)
@@ -1911,6 +2047,12 @@ export class AgentHost {
         ) {
           this.deps.onOriginDecided?.(sessionId, requestId, decision)
         }
+        break
+      }
+      case 'host:device-leases-reconciled': {
+        const resolve = this.deviceLeaseReconcileRequests.get(message.requestId)
+        if (!resolve) break
+        resolve(isStringList(message.endedSessionIds) ? message.endedSessionIds : [])
         break
       }
       case 'host:device-turn-ended':
@@ -2040,10 +2182,13 @@ export class AgentHost {
       resolve({ ok: false, reason: 'unavailable' })
     }
     this.busyRequests.clear()
+    for (const resolve of this.deviceLeaseReconcileRequests.values()) resolve(null)
+    this.deviceLeaseReconcileRequests.clear()
     for (const resolve of this.updateResumeRequests.values()) resolve([])
     this.updateResumeRequests.clear()
     for (const resolve of this.syncSnapshotRequests.values()) resolve(null)
     this.syncSnapshotRequests.clear()
+    this.syncedChanges.end()
     for (const resolve of this.syncApplyRequests.values()) resolve(null)
     this.syncApplyRequests.clear()
     for (const resolve of this.syncBackendRequests.values()) {
@@ -2090,6 +2235,7 @@ export class AgentHost {
     for (const resolve of this.frameRequests.values()) resolve(null)
     this.frameRequests.clear()
     this.deps.onComputerHold?.(null)
+    this.pluginSystem?.hostStopped()
     this.deps.onDown?.()
     const roots = this.agentProcesses
     this.agentProcesses = []
@@ -2099,7 +2245,7 @@ export class AgentHost {
     // They ran until the host died a moment ago.
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS).then(
+    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

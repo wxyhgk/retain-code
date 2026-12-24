@@ -3,8 +3,9 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { execFile } from 'node:child_process'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
@@ -21,7 +22,7 @@ import type {
   OwnRelayInit,
   SyncRelayInit,
 } from '@shared/host-control'
-import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { InboxAsk, InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ClientForwardTunnel, RemoteTransferItem } from '@shared/remote/transfers'
@@ -35,6 +36,8 @@ import {
   parseDiscoveryEvent,
   parseReverseGrant,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type PairGroup,
   type ReverseGrant,
@@ -53,6 +56,7 @@ import {
   parseHostPairingState,
   parseHostStatus,
   parseSshManageResult,
+  parseWslManageResult,
   type ClientRelayNodes,
   type HostPairingState,
   type HostRelayRoute,
@@ -60,6 +64,9 @@ import {
   type SshAddress,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
+  type WslStartupMode,
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import {
@@ -78,10 +85,13 @@ import type {
 import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
-import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
+import { electronNodeRuntime } from '@shared/node-runtime'
+import type { DirectSettings, ProxySettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
+import { answerProxyCall } from '../../common/node/proxy-call'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from '../../common/node/log'
+import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
 import type { RemoteIdentity } from '../../common/node/remote-identity'
 import { UtilityHost } from './utility-host'
@@ -125,6 +135,11 @@ export interface RemoteHostDeps {
   relayUrl: string
   /** The push gateway's origin, or null for none. */
   pushUrl: string | null
+  /** The proxy setting now, and the system's proxy for an address as Chromium answers it. */
+  network?: {
+    proxy(): ProxySettings
+    resolveSystemProxy(url: string): Promise<string | null>
+  }
   /**
    * The relays to sign in to, as the settings and per-ID access keys are now.
    */
@@ -201,6 +216,8 @@ export interface RemoteHostDeps {
   fileTransferEvent?(item: RemoteTransferItem): void
   /** 主机收件箱成功接收并校验通过一个文件时的通知。 */
   inboxReceived?(item: InboxRecentItem): void
+  /** The inbox offers that wait for the user changed: all of them, the first to answer first. */
+  inboxAsksChanged?(asks: InboxAsk[]): void
   /** 收到同账号在线主机热推的配置同步通知。 */
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 收到新设备发起的 Noise 密钥交接确认请求。 */
@@ -310,9 +327,12 @@ function isStatus(value: unknown): value is RemoteHostStatus {
 
 export class RemoteHost {
   private host: UtilityHost<MainToRemoteHost, RemoteHostToMain> | null = null
+  /** Live `wsl.exe` child PIDs reported by `remote-host` so Main can reap orphans if it crashes. */
+  private readonly activeWslPids = new Set<number>()
   private changes: Promise<void> = Promise.resolve()
   private latest: RemoteHostStatus | null = null
   private ownKey: string | null = null
+  private ownHostId: string | null = null
   private ownDeviceId: string | null = null
   private direct: string | null = null
   /** Whether devices may use the terminal, as the running process was last told. */
@@ -339,6 +359,8 @@ export class RemoteHost {
   private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
+  /** The inbox offers that wait for the user, in the order they came. */
+  private inboxAsks: InboxAsk[] = []
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
   /** The relay of the account sync goes by, as set last. */
@@ -359,6 +381,8 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private known = false
   private hostList: HostStatus[] | null = null
+  /** The hosts the user disconnected, told to the process when it starts again. */
+  private disconnectedHosts: string[] = []
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
    * True after a fresh process starts while a retained relay snapshot exists, until that process
@@ -417,6 +441,11 @@ export class RemoteHost {
     return this.ownKey
   }
 
+  /** This computer's host id as paired remote hosts know it, while remote access is enabled. */
+  get hostId(): string | null {
+    return this.enabled ? this.ownHostId : null
+  }
+
   /** This computer's client device id when connecting to paired remote hosts, once loaded. */
   get deviceId(): string | null {
     return this.ownDeviceId
@@ -429,7 +458,26 @@ export class RemoteHost {
 
   /** The discovery request the owner is asked about now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
+  }
+
+  /** The inbox offers that wait for the user, the first to answer first. */
+  pendingInboxAsks(): InboxAsk[] {
+    return this.inboxAsks
+  }
+
+  /** Takes or declines an offer; nothing when it was answered already or withdrawn. */
+  answerInboxAsk(askId: string, receive: boolean): void {
+    if (!this.inboxAsks.some((ask) => ask.askId === askId)) return
+    this.host?.post({ type: 'remote-host:inbox-answer', askId, receive })
+    this.closeInboxAsk(askId)
+  }
+
+  private closeInboxAsk(askId: string): void {
+    const left = this.inboxAsks.filter((ask) => ask.askId !== askId)
+    if (left.length === this.inboxAsks.length) return
+    this.inboxAsks = left
+    this.deps.inboxAsksChanged?.(left)
   }
 
   /**
@@ -502,6 +550,14 @@ export class RemoteHost {
     )
   }
 
+  /**
+   * Ends a device's connections without unpairing it; false while the host serves none. Only this
+   * app's own window asks for it: `HostAdmin` refuses it to every device.
+   */
+  disconnectDevice(id: string): boolean {
+    return this.toServer({ type: 'remote-host:disconnect-device', id })
+  }
+
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
   directChanged(): void {
     const direct = this.deps.direct()
@@ -513,6 +569,12 @@ export class RemoteHost {
   /** Tells the process the interface language changed, for the text it writes; each start reads it. */
   localeChanged(): void {
     this.host?.post({ type: 'remote-host:locale', locale: currentLocale() })
+  }
+
+  /** Passes the proxy setting on; each start reads it. */
+  proxyChanged(): void {
+    const { network } = this.deps
+    if (network) this.host?.post({ type: 'remote-host:proxy', proxy: network.proxy() })
   }
 
   /** Tells the process when devices may use the terminal or no longer may; each start reads it. */
@@ -594,19 +656,22 @@ export class RemoteHost {
     return answer.tunnel
   }
 
-  /** 关闭一条内置客户端端口隧道。 */
+  /** Closes a built-in client-side port tunnel. */
   async closeClientTunnel(tunnelId: string): Promise<void> {
     if (!this.host) return
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:client-tunnel-close', requestId, tunnelId }),
       5_000,
     )
-    if (answer?.type === 'remote-host:client-tunnel-result' && !answer.ok) {
+    if (answer?.type !== 'remote-host:client-tunnel-result') {
+      throw new Error('Timed out closing port tunnel')
+    }
+    if (!answer.ok) {
       throw new Error(answer.error || 'Could not close port tunnel')
     }
   }
 
-  /** 查询当前打开的内置客户端端口隧道列表。 */
+  /** Lists currently open built-in client-side port tunnels. */
   async listClientTunnels(hostId?: string): Promise<ClientForwardTunnel[]> {
     if (!this.host) return []
     const answer = await this.request(
@@ -618,7 +683,7 @@ export class RemoteHost {
       5_000,
     )
     if (answer?.type !== 'remote-host:client-tunnels-list' || !Array.isArray(answer.tunnels)) {
-      return []
+      throw new Error('Timed out listing port tunnels')
     }
     return answer.tunnels
   }
@@ -875,7 +940,7 @@ export class RemoteHost {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId || !this.serving) return false
     const answer = await this.request((requestId) => ({
@@ -1179,12 +1244,13 @@ export class RemoteHost {
     const window = BrowserWindow.fromWebContents(webContents)
     if (!window) return
     const windowId = window.id
-    this.eventWindows.set(windowId, webContents)
-    webContents.once('destroyed', () => {
-      if (this.eventWindows.get(windowId) === webContents) {
-        this.eventWindows.delete(windowId)
-      }
-    })
+    // A reloaded page connects again in the same window.
+    if (this.eventWindows.get(windowId) !== webContents) {
+      this.eventWindows.set(windowId, webContents)
+      onPageGone(webContents, () => {
+        if (this.eventWindows.get(windowId) === webContents) this.eventWindows.delete(windowId)
+      })
+    }
     if (this.host?.state === 'ready') {
       this.handOffWindowEvents(this.host, windowId, webContents)
     }
@@ -1326,6 +1392,27 @@ export class RemoteHost {
     return pairId
   }
 
+  /**
+   * Adds or links a local WSL 2 distribution on Windows, reporting progress under `pairId`;
+   * null when the device key cannot be read.
+   */
+  async addWslHost(
+    distro: string,
+    startup: WslStartupMode,
+    model: string,
+    listener: HostPairingListener,
+  ): Promise<number | null> {
+    if (!(await this.loadDevice())) return null
+    const pairId = this.nextPair++
+    this.hostPairings.set(pairId, listener)
+    await this.reconcile()
+    if (!this.hostPairings.has(pairId)) return pairId
+    if (!this.host?.post({ type: 'remote-host:add-wsl-host', pairId, distro, startup, model })) {
+      this.finishPairing(pairId, { state: 'failed', reason: 'wsl_failed' })
+    }
+    return pairId
+  }
+
   /** Add host closed: its pairing ends unless the host was added. */
   closeHostPairing(pairId: number): void {
     if (!this.hostPairings.delete(pairId)) return
@@ -1429,10 +1516,50 @@ export class RemoteHost {
     return parseSshManageResult(answer.result) ?? { ok: false, reason: 'ssh_failed' }
   }
 
+  /** Runs an action on a local WSL 2 host (wake, disconnect, startup policy, update, uninstall). */
+  async manageWslHost(id: string, action: WslManageAction): Promise<WslManageResult> {
+    if (!this.hostList?.some((entry) => entry.id === id && entry.wsl)) {
+      return { ok: false, reason: 'unknown_host' }
+    }
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:manage-wsl', requestId, id, action }),
+      MANAGE_SSH_TIMEOUT_MS,
+    )
+    if (answer?.type !== 'remote-host:wsl-managed') return { ok: false, reason: 'wsl_failed' }
+    return parseWslManageResult(answer.result) ?? { ok: false, reason: 'wsl_failed' }
+  }
+
+  /** Reaps any orphaned `wsl.exe` child PIDs left behind if `remote-host` exits unexpectedly. */
+  private reapWslPids(): void {
+    if (this.activeWslPids.size === 0) return
+    const pids = [...this.activeWslPids]
+    this.activeWslPids.clear()
+    for (const pid of pids) {
+      if (process.platform === 'win32') {
+        const systemRoot =
+          process.env.SystemRoot?.trim() || process.env.WINDIR?.trim() || 'C:\\Windows'
+        const taskkill = win32.join(systemRoot, 'System32', 'taskkill.exe')
+        execFile(taskkill, ['/T', '/F', '/PID', String(pid)], { windowsHide: true }, () => {})
+      } else {
+        try {
+          process.kill(pid)
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+  }
+
   /** Forgets a host here; false when it is not known. */
   removeHost(id: string): boolean {
     if (!this.hostList?.some((entry) => entry.id === id)) return false
     return this.host?.post({ type: 'remote-host:remove-host', id }) ?? false
+  }
+
+  /** Disconnects from a host until the user reconnects it; false when it is not known. */
+  disconnectHost(id: string): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:disconnect-host', id }) ?? false
   }
 
   /** A device's activity, newest first; none when it cannot be read. */
@@ -1458,6 +1585,9 @@ export class RemoteHost {
       const answer = await this.request((requestId) => ({ type: 'remote-host:reset', requestId }))
       if (!answer) throw new Error(t('remoteHost.resetFailed'))
       await this.stopServing()
+      this.ownKey = null
+      this.ownHostId = null
+      this.deps.hostsChanged?.()
       await this.deps.newIdentity()
       await this.deps.newRelayKey()
       this.relayIdentity = null
@@ -1600,16 +1730,29 @@ export class RemoteHost {
     }
   }
 
+  private async derivePublicKeyHostId(publicKeyBase64: string): Promise<string | null> {
+    try {
+      const raw = Buffer.from(publicKeyBase64, 'base64')
+      if (raw.length !== 32) return null
+      return await derivePublicKeyDeviceId(raw)
+    } catch {
+      return null
+    }
+  }
+
   /** The identity, or null when the system cannot decrypt it, which remote access then says. */
   private async loadIdentity(): Promise<RemoteIdentity | null> {
     try {
       this.identity = await this.deps.identity()
       this.failed = false
+      this.ownHostId = await this.deriveDeviceId(this.identity.privateKey)
     } catch (error) {
       log.error('Remote access cannot start without its key', error)
       this.identity = null
+      this.ownHostId = null
       this.failed = true
     }
+    this.deps.hostsChanged?.()
     if (this.identity) await this.loadRelayKey()
     return this.identity
   }
@@ -1664,6 +1807,7 @@ export class RemoteHost {
         this.latest = null
         this.awaitingRelayProbe = false
         this.unmeasuredRelayNodes = undefined
+        this.reapWslPids()
         this.lost()
       },
     })
@@ -1698,6 +1842,11 @@ export class RemoteHost {
         ? { blockedForwardPorts: this.deps.blockedForwardPorts() }
         : {}),
       relay: this.initRelay(identity !== null),
+      ...(this.deps.network
+        ? {
+            network: { proxy: this.deps.network.proxy(), nodeRuntime: electronNodeRuntime() },
+          }
+        : {}),
       push: this.deps.pushUrl,
       waiting: this.waiting,
       ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
@@ -1708,6 +1857,7 @@ export class RemoteHost {
       syncRelay: this.syncRelay,
       reverseHosts: true,
       directWindowEvents: true,
+      ...(this.disconnectedHosts.length > 0 ? { disconnectedHosts: this.disconnectedHosts } : {}),
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
@@ -1812,6 +1962,7 @@ export class RemoteHost {
     }
     this.voidCodes()
     this.deps.changed?.()
+    if (this.ownHostId !== null) this.deps.hostsChanged?.()
     await stopped
   }
 
@@ -1848,6 +1999,10 @@ export class RemoteHost {
     if (request) {
       const { requestId } = request
       this.deps.discoveryChanged?.({ requestId, request: { state: 'closed', reason: 'stopped' } })
+    }
+    if (this.inboxAsks.length > 0) {
+      this.inboxAsks = []
+      this.deps.inboxAsksChanged?.([])
     }
   }
 
@@ -2034,6 +2189,11 @@ export class RemoteHost {
     message: RemoteHostToMain,
   ): void {
     switch (message.type) {
+      case 'remote-host:resolve-proxy':
+        void answerProxyCall(message, this.deps.network?.resolveSystemProxy, (answer) =>
+          host.post(answer),
+        )
+        break
       case 'remote-host:open-port': {
         const device = parsePortDevice(message.device)
         if (!Number.isSafeInteger(message.requestId) || !device) {
@@ -2113,9 +2273,20 @@ export class RemoteHost {
         break
       case 'remote-host:status':
         if (this.host === host && this.serving && isStatus(message.status)) {
+          const prevKey = this.ownKey
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey
+          if (this.ownHostId === null || prevKey !== message.status.publicKey) {
+            const publicKey = message.status.publicKey
+            void this.derivePublicKeyHostId(publicKey).then((derived) => {
+              if (derived === null || this.ownKey !== publicKey || derived === this.ownHostId) {
+                return
+              }
+              this.ownHostId = derived
+              this.deps.hostsChanged?.()
+            })
+          }
           this.deps.changed?.()
         }
         break
@@ -2131,6 +2302,9 @@ export class RemoteHost {
           if (parsedNodes) this.applyRelayNodes(parsedNodes)
         }
         this.hostList = hosts as HostStatus[]
+        this.disconnectedHosts = this.hostList
+          .filter((host) => host.connection.state === 'offline' && host.connection.disconnected)
+          .map((host) => host.id)
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
         this.known = known
@@ -2180,6 +2354,15 @@ export class RemoteHost {
           this.deps.inboxReceived?.(message.item)
         }
         break
+      case 'remote-host:inbox-ask':
+        if (this.host === host && message.ask) {
+          this.inboxAsks = [...this.inboxAsks, message.ask]
+          this.deps.inboxAsksChanged?.(this.inboxAsks)
+        }
+        break
+      case 'remote-host:inbox-ask-closed':
+        if (this.host === host) this.closeInboxAsk(message.askId)
+        break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
           this.deps.fileTransferEvent?.(message.item)
@@ -2221,6 +2404,7 @@ export class RemoteHost {
       case 'remote-host:forwarding':
       case 'remote-host:browse-proxying':
       case 'remote-host:ssh-managed':
+      case 'remote-host:wsl-managed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':
       case 'remote-host:client-tunnel-result':
@@ -2250,6 +2434,12 @@ export class RemoteHost {
         break
       case 'remote-host:account-check':
         if (this.host === host) this.deps.accountCheck?.()
+        break
+      case 'remote-host:wsl-pid':
+        if (this.host === host && Number.isSafeInteger(message.pid) && message.pid > 0) {
+          if (message.alive) this.activeWslPids.add(message.pid)
+          else this.activeWslPids.delete(message.pid)
+        }
         break
       case 'remote-host:relay-unauthorized':
         if (

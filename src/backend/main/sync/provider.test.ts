@@ -24,6 +24,7 @@ import {
   prepareRoutineForApply,
   sanitizeBotPersona,
   sanitizeOwnRelay,
+  sanitizePluginItem,
   sanitizeSshBookmark,
   sanitizeSshCredential,
   scanForSensitiveLeaks,
@@ -176,13 +177,16 @@ describe('sync provider whitelist & sanitization', () => {
         openAtLogin: true,
         sessionTitleConstraints: 'Keep under 40 chars',
         scratchRoot: '/Users/alice/KettuScratch',
+        scratchSessionSubdirs: false,
         lightModel: { mode: 'pinned', agentId: 'claude-code~work', model: 'fast' },
         agentPasswords: true,
       },
       appearance: {
         theme: 'dark',
         colorTheme: 'nord',
+        macSyncAppBundleIcon: true,
         trayIconStyle: 'brand',
+        backgroundMotion: true,
         trayIconColor: '#3C85E9',
         textSize: 'large',
         codeSize: 'default',
@@ -190,6 +194,10 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        uiSize: 16,
+        sidebarStyle: 'activity',
+        sidebarArrangement: 'flat',
+        sidebarActivityTime: false,
         sidebarOrder: [
           'overview',
           'marketplace',
@@ -253,6 +261,10 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.uiSize']).toBeUndefined()
+    expect(portable['appearance.sidebarStyle']).toBe('activity')
+    expect(portable['appearance.sidebarArrangement']).toBe('flat')
+    expect(portable['appearance.sidebarActivityTime']).toBe(false)
     expect(portable['thread.promptCacheExpiryNotice']).toBe(false)
     expect(portable['terminal.fontSize']).toBe(13)
     expect(portable['git.backgroundFetch']).toBe(true)
@@ -277,12 +289,20 @@ describe('sync provider whitelist & sanitization', () => {
     // 严禁泄漏本机字段与随机添加 Agent ID
     expect(portable['updates.channel']).toBeUndefined()
     expect(portable['general.defaultAgent']).toBeUndefined()
+    expect(
+      extractPortableSettings({
+        general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: 'codex' },
+      }),
+    ).toEqual({ 'general.defaultAgent': null, 'general.defaultAgentUnset': 'last' })
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
+    expect(portable['appearance.macSyncAppBundleIcon']).toBeUndefined()
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
+    expect(portable['appearance.backgroundMotion']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
+    expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
     expect(portable['git.worktreeRoot']).toBeUndefined()
     const serialized = JSON.stringify(portable)
@@ -297,8 +317,8 @@ describe('sync provider whitelist & sanitization', () => {
 
     // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
-      general: { scratchRoot: '/home/bob/scratch' },
-      appearance: { theme: 'light', colorTheme: 'kettu' },
+      general: { scratchRoot: '/home/bob/scratch', scratchSessionSubdirs: true },
+      appearance: { theme: 'light', colorTheme: 'kettu', sidebarActivityTime: true },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
@@ -314,7 +334,9 @@ describe('sync provider whitelist & sanitization', () => {
       'updates.channel': 'beta',
     })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
+    expect(merged.general.scratchSessionSubdirs).toBe(true)
     expect(merged.appearance.theme).toBe('dark')
+    expect(merged.appearance.sidebarActivityTime).toBe(false)
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)
     expect(merged.git.worktreeRoot).toBe('/home/bob/wt')
     expect(merged.git.newSessionWorkspace).toBe('worktree')
@@ -579,6 +601,7 @@ describe('sync provider whitelist & sanitization', () => {
       options: [],
       trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 9 * * *' } },
       scope: { level: 'read', web: false },
+      reportPolicy: 'on_error',
       timeLimitMinutes: 30,
       keptRunSessions: 25,
       enabled: true,
@@ -716,6 +739,7 @@ describe('sync provider whitelist & sanitization', () => {
       expect(exportedRoutine.enabled).toBe(false)
       expect(exportedRoutine.projectName).toBe('kettu')
       expect(exportedRoutine.agentId).toBe('claude-code')
+      expect(exportedRoutine.reportPolicy).toBe('on_error')
       // 即使远端篡改 enabled=true，跨机应用时依然强制暂停
       const applied = prepareRoutineForApply(
         { ...exportedRoutine, enabled: true },
@@ -807,7 +831,7 @@ describe('sync provider whitelist & sanitization', () => {
     const exported = exportPortableWorkspace({
       settings: {
         general: { language: 'zh-CN', defaultAgent: 'codex', sendKey: 'enter' },
-        appearance: { theme: 'dark', zoom: 1 },
+        appearance: { theme: 'dark', zoom: 1, sidebarActivityTime: false },
       },
       memories: [
         {
@@ -882,6 +906,7 @@ describe('sync provider whitelist & sanitization', () => {
       fields: {
         'general.language': 'zh-CN',
         'appearance.theme': 'dark',
+        'appearance.sidebarActivityTime': false,
       },
     })
 
@@ -1453,5 +1478,337 @@ describe('sync provider whitelist & sanitization', () => {
     expect((relayPrefs as Record<string, unknown>).ownRelays).toBeUndefined()
     expect((relayPrefs as Record<string, unknown>).ownRelayEnabled).toBeUndefined()
     expect((relayPrefs as Record<string, unknown>).ownRelayUrl).toBeUndefined()
+  })
+
+  it('sets hasNativeBinary in sanitizePluginItem() when contents.native is true without stdio MCP (#7611)', () => {
+    const base = makeSamplePlugin()
+    const nativeOnly = makeSamplePlugin({
+      contents: {
+        ...base.contents,
+        native: true,
+        script: null,
+        permissions: [],
+        servers: [],
+      },
+    })
+    const sanitizedNative = sanitizePluginItem(nativeOnly)
+    expect(sanitizedNative).not.toBeNull()
+    expect(sanitizedNative?.hasScript).toBe(false)
+    expect(sanitizedNative?.hasNativeBinary).toBe(true)
+
+    const plain = makeSamplePlugin({
+      contents: {
+        ...base.contents,
+        script: null,
+        permissions: [],
+        servers: [],
+      },
+    })
+    const sanitizedPlain = sanitizePluginItem(plain)
+    expect(sanitizedPlain).not.toBeNull()
+    expect(sanitizedPlain?.hasNativeBinary).toBeUndefined()
+  })
+
+  it('allows non-sensitive plugin setting keys while stripping true secrets and keeping host-local guards (#7542)', () => {
+    const plugin = makeSamplePlugin({
+      values: {
+        endpoint: 'https://example.com/hook',
+        binaryPath: '/opt/my-plugin/bin/cli',
+        shellPath: '/bin/zsh',
+        configDir: '.my-plugin',
+        memory: true,
+        sessions: '10',
+        threads: '4',
+        accessToken: 'plain-access-token',
+        oauthToken: 'plain-oauth-token',
+        refreshToken: 'plain-refresh-token',
+        sshKey: 'plain-ssh-key',
+        secrets: 'plain-secrets-str',
+        secretValues: 'plain-secret-values',
+        apiKey: 'plain-api-key',
+        inlineBearer: 'Bearer secret_bearer_token_12345',
+      },
+      channelKinds: {
+        sessions: ['permission', 'error'],
+        threads: ['turnEnded'],
+        'auth-alerts': ['error'],
+      },
+    })
+
+    const exported = exportPortableWorkspace({
+      settings: { appearance: { theme: 'dark' } },
+      plugins: [plugin],
+    })
+
+    const clean = exported.plugins['kettu:publisher/demo-plugin']
+    expect(clean).toBeDefined()
+    expect(clean?.values).toEqual({
+      endpoint: 'https://example.com/hook',
+      binaryPath: '/opt/my-plugin/bin/cli',
+      shellPath: '/bin/zsh',
+      configDir: '.my-plugin',
+      memory: true,
+      sessions: '10',
+      threads: '4',
+    })
+    expect(clean?.channelKinds).toEqual({
+      sessions: ['permission', 'error'],
+      threads: ['turnEnded'],
+      'auth-alerts': ['error'],
+    })
+    expect(clean?.needsCredentials).toBe(true)
+
+    const dumped = JSON.stringify(clean)
+    expect(dumped).not.toContain('plain-access-token')
+    expect(dumped).not.toContain('plain-oauth-token')
+    expect(dumped).not.toContain('plain-refresh-token')
+    expect(dumped).not.toContain('plain-ssh-key')
+    expect(dumped).not.toContain('plain-secrets-str')
+    expect(dumped).not.toContain('plain-secret-values')
+    expect(dumped).not.toContain('plain-api-key')
+    expect(dumped).not.toContain('secret_bearer_token')
+
+    // Defense-in-depth scanner accepts legitimate plugin setting values, rejects secret keys,
+    // rejects non-primitive redline objects inside plugin values, and still rejects host-local
+    // keys everywhere outside plugin values.
+    expect(() => assertNoSensitiveLeak(clean, 'plugins/demo', { domain: 'plugins' })).not.toThrow()
+    expect(() =>
+      assertNoSensitiveLeak(
+        { ...clean, values: { ...clean?.values, accessToken: 'leaked-token' } },
+        'plugins/demo',
+        { domain: 'plugins' },
+      ),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak(
+        { ...clean, values: { ...clean?.values, memory: [{ id: 'm1', content: 'private' }] } },
+        'plugins/demo',
+        { domain: 'plugins' },
+      ),
+    ).toThrow()
+    expect(() => assertNoSensitiveLeak(clean, 'settings/spoofed', { domain: 'settings' })).toThrow()
+    expect(() => assertNoSensitiveLeak({ binaryPath: '/usr/local/bin/claude' })).toThrow()
+    expect(() => assertNoSensitiveLeak({ shellPath: '/bin/zsh' })).toThrow()
+    expect(() => assertNoSensitiveLeak({ configDir: '/Users/alice/.claude' })).toThrow()
+    expect(() => assertNoSensitiveLeak({ memory: ['item'] })).toThrow()
+  })
+
+  it('allows inline PEM mentions in prose and skips only offending free-text items with warnings (#7542)', () => {
+    const pemBlock = [
+      '```pem',
+      '-----BEGIN RSA PRIVATE KEY-----',
+      'MIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef0123456789abcdef',
+      '-----END RSA PRIVATE KEY-----',
+      '```',
+    ].join('\n')
+    const flattenedPem =
+      'key="-----BEGIN RSA PRIVATE KEY----- MIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef -----END RSA PRIVATE KEY-----"'
+
+    const exported = exportPortableWorkspace({
+      settings: { appearance: { theme: 'dark' } },
+      memories: [
+        {
+          kind: 'memory',
+          layer: 'global',
+          id: 'tls-prose',
+          title: 'TLS troubleshooting',
+          description: 'Inline prose mention',
+          body: 'Verify the file starts with `-----BEGIN RSA PRIVATE KEY-----` and ends with `-----END RSA PRIVATE KEY-----`.',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_001,
+        },
+        {
+          kind: 'memory',
+          layer: 'global',
+          id: 'tls-pem-block',
+          title: 'Example key block',
+          description: 'Contains multiline PEM',
+          body: `# Example\n${pemBlock}`,
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_002,
+        },
+        {
+          kind: 'memory',
+          layer: 'global',
+          id: 'tls-flat-key',
+          title: 'Single-line PEM key',
+          description: 'Contains flattened PEM',
+          body: `Do not share: ${flattenedPem}`,
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_003,
+        },
+      ],
+      skills: {
+        custom: [
+          {
+            id: 'clean-skill',
+            name: 'clean-skill',
+            description: 'Safe prose skill',
+            agents: 'all',
+            on: true,
+            files: [
+              {
+                relativePath: 'SKILL.md',
+                content: 'Check for `-----BEGIN OPENSSH PRIVATE KEY-----` headers in docs.',
+              },
+            ],
+          },
+          {
+            id: 'pem-skill',
+            name: 'pem-skill',
+            description: 'Skill with PEM block',
+            agents: 'all',
+            on: true,
+            files: [{ relativePath: 'SKILL.md', content: `# Guide\n${pemBlock}` }],
+          },
+        ],
+      },
+      workflows: [
+        { id: 'wf-clean', name: 'Clean WF', content: 'steps: []\n' },
+        { id: 'wf-pem', name: 'PEM WF', content: `# Example\n${pemBlock}` },
+      ],
+      commandsRoles: [
+        {
+          id: 'cmd-clean',
+          kind: 'command',
+          name: 'clean',
+          content: 'Verify `-----BEGIN RSA PRIVATE KEY-----` format.',
+        },
+        {
+          id: 'cmd-pem',
+          kind: 'command',
+          name: 'pem',
+          content: `# Debug\n${pemBlock}`,
+        },
+      ],
+    })
+
+    // Settings and all clean / inline-prose items export cleanly.
+    expect(exported.settings['appearance.theme']).toBe('dark')
+    expect(exported.memory['global:tls-prose']).toBeDefined()
+    expect(exported.skills['custom:clean-skill']).toBeDefined()
+    expect(exported.workflows['wf-clean']).toBeDefined()
+    expect(exported['commands-roles']['command:cmd-clean']).toBeDefined()
+
+    // Items containing line-start or real PEM private key blocks are skipped individually.
+    expect(exported.memory['global:tls-pem-block']).toBeUndefined()
+    expect(exported.memory['global:tls-flat-key']).toBeUndefined()
+    expect(exported.skills['custom:pem-skill']).toBeUndefined()
+    expect(exported.workflows['wf-pem']).toBeUndefined()
+    expect(exported['commands-roles']['command:cmd-pem']).toBeUndefined()
+
+    expect(exported.skippedSensitiveItems).toEqual([
+      { domain: 'skills', itemId: 'custom:pem-skill' },
+      { domain: 'workflows', itemId: 'wf-pem' },
+      { domain: 'commands-roles', itemId: 'command:cmd-pem' },
+      { domain: 'memory', itemId: 'global:tls-pem-block' },
+      { domain: 'memory', itemId: 'global:tls-flat-key' },
+    ])
+    expect(exported.warnings.length).toBe(5)
+
+    // No base64 key material leaks anywhere in the bundle or warnings.
+    const serialized = JSON.stringify(exported)
+    expect(serialized).not.toContain('MIIEpAIBAAKCAQEA')
+
+    // Standalone leak assertions still catch real PEM blocks (multiline, indented, blockquoted,
+    // escaped-newline, encrypted, or flattened), while allowing blockquoted prose and resisting ReDoS.
+    expect(() =>
+      assertNoSensitiveLeak({ text: '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret' }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({ text: '  -----BEGIN EC PRIVATE KEY-----\nsecret' }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({ text: '> -----BEGIN RSA PRIVATE KEY-----\n> secret' }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({
+        text: '> Confirm keys start with `-----BEGIN RSA PRIVATE KEY-----` in docs.',
+      }),
+    ).not.toThrow()
+    expect(() => assertNoSensitiveLeak({ text: flattenedPem })).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({
+        text: '{"key":"-----BEGIN PRIVATE KEY-----\\nMIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef"}',
+      }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({
+        text: '{"key":"-----BEGIN PRIVATE KEY-----\\r\\nMIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef"}',
+      }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({
+        text: 'key="-----BEGIN RSA PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\\n\\nMIIEpAIBAAKCAQEA0123456789abcdef"',
+      }),
+    ).toThrow()
+    expect(() =>
+      assertNoSensitiveLeak({
+        text: `note: -----BEGIN RSA PRIVATE KEY----- ${'Proc-Type: '.repeat(40)}done`,
+      }),
+    ).not.toThrow()
+  })
+
+  it('respects enabledDomains in exportPortableWorkspace and isolates disabled domains (#7542)', () => {
+    const exported = exportPortableWorkspace(
+      {
+        settings: {
+          general: { language: 'zh-CN' },
+          appearance: { theme: 'dark' },
+        },
+        memories: [
+          {
+            kind: 'memory',
+            layer: 'global',
+            id: 'pem-note',
+            title: 'PEM',
+            description: 'Has PEM',
+            body: '-----BEGIN RSA PRIVATE KEY-----\nsecret',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 100,
+          },
+        ],
+        secretsVault: {
+          sshSecrets: {
+            bad: {
+              privateKey: 'ok',
+              hostIdentityKey: 'forbidden-ed25519-private',
+            } as unknown as { privateKey: string },
+          },
+        },
+        themes: [{ id: 'plugin-theme', pluginId: 'p1', catalogVersion: '1.0.0' }],
+        plugins: [makeSamplePlugin()],
+      },
+      { enabledDomains: ['settings'] },
+    )
+
+    expect(exported.settings['general.language']).toBe('zh-CN')
+    expect(exported.settings['appearance.theme']).toBe('dark')
+    expect(exported.memory).toEqual({})
+    expect(exported.secrets).toEqual({})
+    expect(exported.plugins).toEqual({})
+    expect(exported.themes).toEqual({})
+    expect(exported['client-prefs']).toEqual({})
+    expect(exported.warnings).toEqual([])
+    expect(exported.skippedSensitiveItems).toBeUndefined()
+
+    // Enabling client-prefs without settings still exports CLIENT_PREFS_KEYS.
+    const clientPrefsOnly = exportPortableWorkspace(
+      {
+        settings: {
+          general: { language: 'zh-CN' },
+          appearance: { theme: 'dark' },
+        },
+      },
+      { enabledDomains: ['client-prefs'] },
+    )
+    expect(clientPrefsOnly.settings).toEqual({})
+    expect(clientPrefsOnly['client-prefs']['prefs:default']).toEqual({
+      kind: 'client_prefs',
+      fields: {
+        'general.language': 'zh-CN',
+        'appearance.theme': 'dark',
+      },
+    })
   })
 })

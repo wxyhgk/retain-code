@@ -18,6 +18,12 @@ import { useTranslation } from 'react-i18next'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { botDeliveryHasSteps, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
+import type { OverviewUndoableHold } from '@shared/home-inbox'
+import {
+  createImeCompositionGuard,
+  resolveOverviewBlockingCardCaptureKey,
+  shouldSubmitOnEnterKeyDown,
+} from '@shared/ime-guard'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -30,6 +36,8 @@ import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { deliveryBaseName } from '@renderer/features/bots'
+import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
@@ -44,11 +52,12 @@ import { WorkflowSuggestionCard } from '@renderer/features/session/entries/sugge
 import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
+import { sendNote } from './send-note'
 import { hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
-import { useBotsStore } from '@renderer/stores/bots'
 import {
   focusSession,
   registerLiveViewer,
@@ -58,6 +67,7 @@ import {
 import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { HomeFacts } from './home-agent-message'
 import { blockingFactsOf } from './home-helpers'
 import {
@@ -70,11 +80,10 @@ import {
 } from './inbox-model'
 import { useRowFacts } from './use-row-facts'
 
-export interface AnsweredHold {
+export interface AnsweredHold extends OverviewUndoableHold {
   key: string
   item: InboxEntryItem | InboxSuggestionItem | null
   index: number
-  sessionIds: string[]
   outcome: SettledOutcome
   batchCount?: number
   nextKey: string | null
@@ -121,6 +130,7 @@ export function StageActionDock({
   leftSlot?: ReactNode
   children: ReactNode
 }) {
+  const [noteIme] = useState(createImeCompositionGuard)
   return (
     <div className="k-ov-dock">
       <div className="k-ov-dock__inner">
@@ -139,9 +149,11 @@ export function StageActionDock({
               dir="auto"
               disabled={noteDisabled}
               onChange={(e) => onNoteChange(e.target.value)}
+              onBlur={() => noteIme.reset()}
+              onCompositionStart={() => noteIme.onCompositionStart()}
+              onCompositionEnd={() => noteIme.onCompositionEnd()}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter' && !e.shiftKey && onNoteEnter) {
+                if (onNoteEnter && shouldSubmitOnEnterKeyDown(e, { imeGuard: noteIme })) {
                   e.preventDefault()
                   e.stopPropagation()
                   onNoteEnter()
@@ -190,6 +202,7 @@ export function HomeBlockingEntryBody({
   const [noteText, setNoteText] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [cardIme] = useState(createImeCompositionGuard)
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -257,14 +270,13 @@ export function HomeBlockingEntryBody({
   const [planChoiceId, setPlanChoiceId] = useState('')
   const effectivePlanChoice = planChoiceId || planOptions?.defaultId || ''
 
+  const noteArrived = (sent: string) => setNoteText((now) => (now.trim() === sent ? '' : now))
+
   const sendOptionalFollowUpNote = async (text: string) => {
     const trimmed = text.trim()
     if (!trimmed) return
     try {
-      await host('sessions.prompt', {
-        sessionId: item.sessionId,
-        content: [{ type: 'text', text: trimmed }],
-      })
+      await sendNote(item.sessionId, trimmed)
     } catch {
       // Best-effort follow-up note after permission decision.
     }
@@ -667,9 +679,13 @@ export function HomeBlockingEntryBody({
           )}
 
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             data-risk={item.risk ?? undefined}
+            onCompositionStart={() => cardIme.onCompositionStart()}
+            onCompositionEnd={() => cardIme.onCompositionEnd()}
+            onBlur={() => cardIme.reset()}
             onClickCapture={(event) => {
               const btn = (event.target as HTMLElement | null)?.closest('button')
               if (!btn) return
@@ -677,14 +693,13 @@ export function HomeBlockingEntryBody({
               onMarkActed(buttonActionHint(event.target))
             }}
             onKeyDownCapture={(event) => {
-              if (isDecision) {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') onMarkActed()
-                return
-              }
-              if (event.key === 'Escape') onMarkActed('denied')
-              else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                onMarkActed('allowed')
-              }
+              const action = resolveOverviewBlockingCardCaptureKey(event, {
+                isDecision,
+                imeGuard: cardIme,
+              })
+              if (action === 'acted') onMarkActed()
+              else if (action === 'denied') onMarkActed('denied')
+              else if (action === 'allowed') onMarkActed('allowed')
             }}
           >
             {decisionEntry ? (
@@ -742,14 +757,11 @@ export function HomeBlockingEntryBody({
           if (!trimmed || busy) return
           setBusy(true)
           try {
-            await host('sessions.prompt', {
-              sessionId: item.sessionId,
-              content: [{ type: 'text', text: trimmed }],
-            })
+            await sendNote(item.sessionId, trimmed, noteArrived)
             setNoteText('')
             toast(t('home.replySentToast'))
           } catch (caught) {
-            toast(errorMessage(caught))
+            toast(sendErrorMessage(caught))
           } finally {
             setBusy(false)
           }
@@ -769,14 +781,11 @@ export function HomeBlockingEntryBody({
               if (!trimmed || busy) return
               setBusy(true)
               try {
-                await host('sessions.prompt', {
-                  sessionId: item.sessionId,
-                  content: [{ type: 'text', text: trimmed }],
-                })
+                await sendNote(item.sessionId, trimmed, noteArrived)
                 setNoteText('')
                 toast(t('home.replySentToast'))
               } catch (caught) {
-                toast(errorMessage(caught))
+                toast(sendErrorMessage(caught))
               } finally {
                 setBusy(false)
               }
@@ -814,6 +823,7 @@ export function HomeBlockingSuggestionBody({
         <div className="k-ov-stage-inner">
           {header}
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             onClickCapture={(event) => {
@@ -852,6 +862,7 @@ export function HomeBlockingTaskBody({
 }) {
   const { t } = useTranslation('overview')
   const facts = useRowFacts(item.row)
+  const question = item.task.steps.find((step) => step.question)?.question
   const shortcut = formatShortcut('Mod+Enter')
 
   return (
@@ -862,6 +873,7 @@ export function HomeBlockingTaskBody({
           <p className="k-ov-detail-lead" dir="auto">
             {facts.now}
           </p>
+          {question && <Markdown markdown={question} className="markdown-compact" />}
           {contextChips}
         </div>
       </div>
@@ -903,7 +915,6 @@ export function NativeBotDeliveryDetail({
 }) {
   const { t } = useTranslation('overview')
   const { t: tb } = useTranslation('bots')
-  const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)
   const [noteText, setNoteText] = useState('')
   const delivery = request.delivery!
@@ -916,12 +927,9 @@ export function NativeBotDeliveryDetail({
     setBusy(true)
     const note = noteText.trim()
     try {
-      await deliveryAction(request.id, action)
+      if (!(await answerDelivery(request, action))) return
       if (note && request.sessionId) {
-        await host('sessions.prompt', {
-          sessionId: request.sessionId,
-          content: [{ type: 'text', text: note }],
-        }).catch(() => {})
+        await sendNote(request.sessionId, note).catch(() => {})
       }
       setNoteText('')
       onActed(action, note || undefined)
@@ -949,7 +957,7 @@ export function NativeBotDeliveryDetail({
   }
   if (delivery.rule) {
     facts.push({
-      label: tb('delivery.ruleLabel', { defaultValue: 'Rule' }),
+      label: tb('delivery.ruleLabel'),
       value: delivery.rule,
     })
   }
@@ -961,7 +969,7 @@ export function NativeBotDeliveryDetail({
       ? t('workbench.stage.botDeliveryContinue')
       : primaryAction === 'merge'
         ? delivery.base
-          ? t('workbench.stage.botDeliveryMerge', { base: delivery.base })
+          ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(delivery.base) })
           : t('workbench.stage.botDeliveryMergeAny')
         : t('workbench.stage.botDeliveryPushPr')
 
@@ -1056,26 +1064,30 @@ export function NativeBotDeliveryDetail({
           <Icon icon={Delete02Icon} size={13} />
           <span>{t('workbench.stage.botDeliveryDiscard')}</span>
         </Button>
-        <Button
+        <DeliveryMergeButton
           variant="default"
           size="sm"
           data-ov-primary=""
+          className="max-w-60"
           disabled={busy}
           onClick={() => void runAction(primaryAction)}
+          base={primaryAction === 'merge' ? delivery.base : null}
+          icon={
+            <Icon
+              icon={
+                primaryAction === 'continue'
+                  ? PlayIcon
+                  : primaryAction === 'merge'
+                    ? GitMergeIcon
+                    : GitPullRequestIcon
+              }
+              size={13}
+            />
+          }
+          label={primaryLabel}
         >
-          <Icon
-            icon={
-              primaryAction === 'continue'
-                ? PlayIcon
-                : primaryAction === 'merge'
-                  ? GitMergeIcon
-                  : GitPullRequestIcon
-            }
-            size={13}
-          />
-          <span>{primaryLabel}</span>
           <kbd className="k-ov-kbd">{shortcut}</kbd>
-        </Button>
+        </DeliveryMergeButton>
       </StageActionDock>
     </div>
   )

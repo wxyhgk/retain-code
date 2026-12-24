@@ -6,12 +6,15 @@ import { DeviceAccessStore } from '../devices/access'
 import { SessionDraftStore } from '../lifecycle/session-drafts'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
+import { FileEncodingStore } from '../text-encoding/store'
 
 export class HostStores {
   private _deviceAccess!: DeviceAccessStore
   private _sessionDrafts!: SessionDraftStore
   /** Where each of the owner's devices last left each artifact. */
   private _artifactPositions!: ArtifactPositionStore
+
+  fileEncodings!: FileEncodingStore
 
   constructor(
     private readonly options: HostOptions,
@@ -37,5 +40,6 @@ export class HostStores {
     this._deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this._sessionDrafts = new SessionDraftStore(options.userDataPath, log)
     this._artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
+    this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
   }
 }

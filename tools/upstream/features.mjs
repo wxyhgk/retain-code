@@ -5,7 +5,9 @@
 //
 //   node tools/upstream/features.mjs
 //
-// Its output needs Prettier.
+// Its output needs Prettier. An index brings everything it exports with it, so list in
+// boundaries.json instead what a light page (tray, screen) uses and what the main window has no
+// need of as it starts, then check with `node tools/build/startup-size.mjs`.
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'

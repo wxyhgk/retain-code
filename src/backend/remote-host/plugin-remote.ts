@@ -19,7 +19,11 @@ import {
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { isValidPluginId, type LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, type PairedDevice } from '@shared/remote/device'
-import { sanitizeInboxFilename, type InboxRecentItem } from '@shared/remote/inbox'
+import {
+  INBOX_SEND_TIMEOUT_MS,
+  sanitizeInboxFilename,
+  type InboxRecentItem,
+} from '@shared/remote/inbox'
 import type { KeyPair } from '@shared/remote/noise'
 import { currentPrimitives } from '@shared/remote/primitives'
 import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
@@ -34,8 +38,6 @@ import { discoverRemoteLoopbackPorts } from './user-forwards'
 
 /** `stream.send` 在发送端半关闭后等待对端流结束的保护超时（毫秒）。 */
 const STREAM_SEND_CLOSE_WAIT_MS = 10_000
-/** Default host-side timeout for an in-flight plugin `inbox.send` transfer (120 s). */
-const DEFAULT_PLUGIN_INBOX_SEND_TIMEOUT_MS = 120_000
 const MAX_HOST_ID_CHARS = 128
 const PLUGIN_REMOTE_INBOX_MAX_BASE64_CHARS = Math.ceil(PLUGIN_REMOTE_INBOX_MAX_BYTES / 3) * 4
 const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
@@ -227,6 +229,9 @@ export class PluginRemoteBridge {
       isBlockedLocalPort: deps.isBlockedLocalPort,
       pluginNameOf: (pluginId) => this.titlesMap.get(pluginId) ?? pluginId,
       viaOfHost: deps.viaOfHost,
+      canOpen: (pluginId) =>
+        this.permissions.isEnabled(pluginId) &&
+        this.permissions.hasPermission(pluginId, 'remote.forward'),
       onChanged: deps.onForwardsChanged,
       log: deps.log,
     })
@@ -284,11 +289,18 @@ export class PluginRemoteBridge {
       }
     }
     // 兜底检查所有活跃隧道，确保即使首次同步前已存在的隧道也被同步校验
+    const trackedPluginIds = new Set<string>()
     for (const tunnel of this.forwards.listActiveAsUserForwards()) {
       const pid = tunnel.deviceId.startsWith('plugin:')
         ? tunnel.deviceId.slice('plugin:'.length)
         : ''
-      if (pid && !this.permissionsMap.get(pid)?.has('remote.forward')) {
+      if (pid) trackedPluginIds.add(pid)
+    }
+    for (const pid of this.forwards.listPendingPluginIds()) {
+      trackedPluginIds.add(pid)
+    }
+    for (const pid of trackedPluginIds) {
+      if (!this.permissionsMap.get(pid)?.has('remote.forward')) {
         this.forwards.closeByPlugin(pid, 'Plugin disabled, uninstalled, or lost remote.forward')
       }
     }
@@ -363,7 +375,7 @@ export class PluginRemoteBridge {
     this.senderProofCache.clear()
     this.receiverProofCache.clear()
     this.abortAllInboxTransfers('Remote host stopping')
-    this.forwards.closeAll('Remote host stopping')
+    this.forwards.dispose('Remote host stopping')
   }
 
   /** 分发执行一次来自 `agent-host` 的插件远程数据原语调用。 */
@@ -639,7 +651,7 @@ export class PluginRemoteBridge {
     }
     set.add(controller)
 
-    const timeoutMs = this.deps.inboxSendTimeoutMs ?? DEFAULT_PLUGIN_INBOX_SEND_TIMEOUT_MS
+    const timeoutMs = this.deps.inboxSendTimeoutMs ?? INBOX_SEND_TIMEOUT_MS
     let timer: ReturnType<typeof setTimeout> | null = null
     if (timeoutMs > 0) {
       timer = setTimeout(() => {

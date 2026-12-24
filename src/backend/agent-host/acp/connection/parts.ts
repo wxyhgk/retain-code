@@ -1,6 +1,7 @@
 // The parts an ACP connection is made of, each owning the state of one topic. A part names the
 // others it uses in its constructor and reaches what they all share through `AcpCore`.
 
+import { AgyAskPolicies } from '../agy-ask-rules'
 import { AgyAccessModes } from './access'
 import { AgyModels } from './agy-models'
 import { AcpAuth } from './auth'
@@ -27,6 +28,7 @@ import { AcpWaits } from './waits'
 import { AcpWire } from './wire'
 
 export interface AcpParts {
+  readonly agyAskPolicies: AgyAskPolicies
   readonly access: AgyAccessModes
   readonly agyModels: AgyModels
   readonly auth: AcpAuth
@@ -53,9 +55,9 @@ export interface AcpParts {
 
 /** Builds the parts. They hold each other through `parts`, so none may use another while it is built. */
 export function createAcpParts(deps: AcpDeps): { core: AcpCore; parts: AcpParts } {
-  const parts = {} as AcpParts
+  const parts = {} as { -readonly [K in keyof AcpParts]: AcpParts[K] }
   const core = new AcpCore(deps, parts)
-  const built: AcpParts = {
+  const built: Omit<AcpParts, 'agyAskPolicies'> = {
     access: new AgyAccessModes(deps, core, parts),
     agyModels: new AgyModels(deps, core, parts),
     auth: new AcpAuth(deps, core),
@@ -80,5 +82,13 @@ export function createAcpParts(deps: AcpDeps): { core: AcpCore; parts: AcpParts 
     wire: new AcpWire(deps, core, parts),
   }
   Object.assign(parts, built)
+  // Upstream's own parts take some of what they use as they are built, so they follow, in order.
+  parts.agyAskPolicies = new AgyAskPolicies({
+    home: deps.hooks.home,
+    adminFile: deps.hooks.agyAdminSettings,
+    platform: deps.hooks.platform,
+    env: deps.hooks.env,
+    log: (message) => deps.hooks.log('warn', message),
+  })
   return { core, parts }
 }

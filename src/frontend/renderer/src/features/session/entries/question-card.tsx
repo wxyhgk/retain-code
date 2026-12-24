@@ -1,28 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon, LockIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  AgentId,
-  AnsweredQuestion,
-  PendingQuestion,
-  PermissionOption,
-  ToolEntry,
-} from '@shared/thread'
+import type { AgentId, AnsweredQuestion, PermissionOption, ToolEntry } from '@shared/thread'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
-import {
-  ExperimentCard,
-  type ExperimentLabels,
-  type ExperimentMetric,
-} from '@renderer/components/affect/experiment-card'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { ExperimentCard, type ExperimentMetric } from '@renderer/components/affect/experiment-card'
 import { cn } from '@renderer/lib/utils'
-import { useBotsStore } from '@renderer/stores/bots'
-import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { hintOf, useChoiceCard } from './choice-card'
 import { codeSpans, respondToPermission, respondToQuestions } from './helpers'
 import {
   advance,
@@ -38,7 +24,13 @@ import {
   withDraft,
   type QuestionState,
 } from './question-state'
+import { QuestionText } from './question-text'
+import { splitQuestion } from './split-question'
 import { useAnswering } from './use-answering'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const glideReview = rowGlide('.ks-question-review__row')
+const glideAnswers = rowGlide('.ui-xcc__row', '[aria-checked="true"], [data-picked]')
 
 const OWN = 'other'
 const REVIEW = 'review'
@@ -48,61 +40,6 @@ const plainName = (name: string): string =>
   codeSpans(name)
     .map((part) => part.text)
     .join('')
-
-/** What every question card shares: the agent's mark, the waiting tag and the last row's words. */
-function useChoiceCard(
-  sessionId: string,
-  override?: { agentId?: AgentId | null; hostId?: string | null },
-) {
-  const { t } = useTranslation('session')
-  const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
-  const agentId = override?.agentId !== undefined ? override.agentId : sessionAgentId
-  const hostId = override?.hostId !== undefined ? override.hostId : sessionHostId
-  // A Bot's session asks as the Bot: its avatar and name in the agent's place (unless overridden for an escalated work card).
-  const botRef = useSessionsStore((s) =>
-    override?.agentId !== undefined ? null : (s.byId[sessionId]?.bot ?? null),
-  )
-  const bot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
-  const botName = bot?.name ?? botRef?.botName ?? null
-  const labels = useMemo<Partial<ExperimentLabels>>(
-    () => ({
-      pickOne: t('question.hint.one'),
-      pickAny: t('question.hint.any'),
-      picked: (count) => t('question.picked', { count }),
-      ownAnswer: t('question.ownAnswer'),
-      typing: t('question.typing'),
-    }),
-    [t],
-  )
-  return {
-    botName,
-    kind: 'choice' as const,
-    className: 'ks-question',
-    mark: bot ? (
-      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={16} />
-    ) : agentId ? (
-      <AgentMark agent={agentId} size={16} hostId={hostId} />
-    ) : undefined,
-    status: { label: t('question.asksYou'), tone: 'amber' as const },
-    lead: null,
-    trigger: 'click' as const,
-    defaultOpen: true,
-    closeOnOutside: false,
-    labels,
-  }
-}
-
-function hintOf(
-  t: ReturnType<typeof useTranslation<'session'>>['t'],
-  question: PendingQuestion,
-): string {
-  if (question.secret) return t('question.secretHint')
-  if (question.options.length === 0) return t('question.typing')
-  if (question.multiSelect)
-    return t(question.allowsText ? 'question.hint.anyOrOwn' : 'question.hint.any')
-  return t(question.allowsText ? 'question.hint.oneOrOwn' : 'question.hint.one')
-}
 
 /**
  * An agent's questions on affectUI's Experiment Card as a question: its switch steps through the
@@ -222,6 +159,7 @@ export function QuestionCard({
   }
 
   const question = questions[state.step]!
+  const asking = splitQuestion(question.question)
   const draft = state.drafts[state.step]!
   const own = ownOpen === state.step || draft.text.trim() !== ''
   const takesText = question.allowsText || question.options.length === 0
@@ -264,10 +202,16 @@ export function QuestionCard({
         }}
       >
         <ExperimentCard
+          rowsRef={glideAnswers}
           {...shared}
           {...switching}
           disabled={busy}
-          title={review ? t('question.review', { agent: agentName }) : question.question}
+          title={review ? t('question.review', { agent: agentName }) : asking.title}
+          detail={
+            !review && asking.body !== null ? (
+              <QuestionText key={state.step} text={asking.body} />
+            ) : undefined
+          }
           note={
             review
               ? `${agentName} · ${t('question.answered', { answered: given, total: count })}`
@@ -378,7 +322,12 @@ export function QuestionCard({
           }
         >
           {review ? (
-            <div className="ks-question-review" role="group" aria-label={t('question.reviewStep')}>
+            <div
+              ref={glideReview}
+              className="ks-question-review"
+              role="group"
+              aria-label={t('question.reviewStep')}
+            >
               {questions.map((asked, i) => {
                 const answer = answerOf(i)
                 const answered = answer !== null
@@ -395,7 +344,7 @@ export function QuestionCard({
                     <span className="ks-question-review__badge">{i + 1}</span>
                     <span className="ks-question-review__content">
                       <span className="ks-question-review__question" dir="auto">
-                        {asked.question}
+                        {splitQuestion(asked.question).title}
                       </span>
                       {answered ? (
                         asked.secret ? (
@@ -459,6 +408,7 @@ export function OptionQuestionCard({
   )
   const agentName = botName ?? agent
   const permission = entry.permission!
+  const asking = splitQuestion(entry.question ?? '')
   const [winner, setWinner] = useState<string | null>(null)
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -488,10 +438,12 @@ export function OptionQuestionCard({
     >
       <div ref={root} className="min-w-0">
         <ExperimentCard
+          rowsRef={glideAnswers}
           {...shared}
           metrics={[]}
           disabled={busy}
-          title={entry.question ?? ''}
+          title={asking.title}
+          detail={asking.body !== null ? <QuestionText text={asking.body} /> : undefined}
           note={agentName}
           variants={choices.map((option, i) => ({
             id: option.id,
@@ -518,12 +470,28 @@ export function OptionQuestionCard({
   )
 }
 
-function CardError({ error }: { error: string | null }) {
+export function CardError({ error }: { error: string | null }) {
   if (!error) return null
   return (
     <p role="alert" className="ks-card-error">
       {error}
     </p>
+  )
+}
+
+function AnsweredQuestionText({ question }: { question: string }) {
+  const { title, body } = splitQuestion(question)
+  return (
+    <>
+      <span data-selectable="" data-search-body="" className="ks-answered__question">
+        {title}
+      </span>
+      {body !== null && (
+        <div data-search-body="" className="min-w-0">
+          <QuestionText text={body} className="ks-question-text--answered" />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -553,9 +521,7 @@ export function AnsweredAsk({
       <ul className="ks-answered__list">
         {questions.map((asked, i) => (
           <li key={i}>
-            <span data-selectable="" data-search-body="" className="ks-answered__question">
-              {asked.question}
-            </span>
+            <AnsweredQuestionText question={asked.question} />
             {asked.answer !== undefined ? (
               <span data-selectable="" data-search-body="" className="ks-answered__answer">
                 {asked.answer}

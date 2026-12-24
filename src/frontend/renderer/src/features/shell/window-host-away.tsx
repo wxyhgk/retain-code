@@ -39,14 +39,19 @@ export function WindowHostAway({
     >
       <Glyph icon={WifiDisconnected01Icon} className="shrink-0 text-(--tone-amber)" />
       <span className="grid min-h-8 min-w-0 flex-1 content-center">
-        <b className="text-[13px] leading-5 font-medium text-primary">
+        <b className="text-[calc(13px*var(--ui-scale))] leading-5 font-medium text-primary">
           {t('windowHost.away', { name: host.name, state: connectionText(ts, host, now) })}
         </b>
         <small className="text-xs text-secondary">
           {t(read ? 'windowHost.lastRead' : 'windowHost.nothingRead')}
         </small>
       </span>
-      <HostAwayAction connection={host.connection} className="shrink-0" />
+      <HostAwayAction
+        connection={host.connection}
+        hostId={host.id}
+        isWsl={host.wsl !== undefined}
+        className="shrink-0"
+      />
     </div>
   )
 }

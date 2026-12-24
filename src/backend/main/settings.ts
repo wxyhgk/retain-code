@@ -1,6 +1,12 @@
+import { PRODUCT_NAME } from '@shared/product'
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
+import {
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
+  FIGMA_REMOTE_MCP_URL,
+  type MarketServer,
+} from '@shared/marketplace'
 import type {
   AddedAgent,
   OwnRelayConfig,
@@ -8,12 +14,28 @@ import type {
   RelayRoutingMode,
   SettingsFile,
 } from '@shared/settings'
+import type { DirectListen } from '@shared/remote/listen'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { marketplaceAfter } from '../../common/node/project-move-settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
-import { JsonFileWriter, quarantineFile, readJsonFile } from '../../common/node/json-file'
+import {
+  JsonFileWriter,
+  quarantineFile,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from '../../common/node/json-file'
 import { createLogger } from '../../common/node/log'
+import { noteUnread } from '../../common/node/unread-files'
+import {
+  directListenFile,
+  directListenPath,
+  readDirectListen,
+  saysWhereToListen,
+} from './direct-listen-file'
 import {
   changedSections,
   mergeSettings,
@@ -23,6 +45,7 @@ import {
   validateSettingsPatch,
   withAddedAgent,
   withFirstStart,
+  withUsedAgent,
   withAgentBinary,
   withAgentColor,
   withAgentSharedConfig,
@@ -61,12 +84,12 @@ async function migrateAgentRegistration(
 ): Promise<void> {
   const used = new Set<HarnessId>()
   const keep = (id: AgentId | null): void => {
-    if (isHarnessId(id)) used.add(id)
+    if (isHarnessId(id) && !isRetiredHarness(id)) used.add(id)
   }
   keep(settings.general.defaultAgent)
   settings.mcp.kettu.off.forEach(keep)
   for (const id of HARNESS_IDS) {
-    if (settings.agents[id]?.configDir) used.add(id)
+    if (!isRetiredHarness(id) && settings.agents[id]?.configDir) used.add(id)
   }
   const readIndex = async (name: string): Promise<Record<string, unknown> | null> => {
     const file = join(userDataPath, 'state', name)
@@ -107,7 +130,12 @@ async function migrateAgentRegistration(
           `Cannot migrate agent registration: agent-options.json: malformed remembered options ${id}`,
         )
       }
-      if (isHarnessId(id) && isRecord(entry.remembered) && Object.keys(entry.remembered).length > 0)
+      if (
+        isHarnessId(id) &&
+        !isRetiredHarness(id) &&
+        isRecord(entry.remembered) &&
+        Object.keys(entry.remembered).length > 0
+      )
         used.add(id)
     }
   }
@@ -125,22 +153,39 @@ async function migrateAgentRegistration(
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
+  private listenWriter: JsonFileWriter | null
+  private retrying: Promise<boolean> | null = null
 
   private constructor(
     private current: SettingsFile,
-    private readonly writer: JsonFileWriter | null,
-  ) {}
+    /** Null while nothing is saved: a newer version wrote the file, or it could not be read. */
+    private writer: JsonFileWriter | null,
+    readonly dataPath: string,
+    /** What direct-listen.json holds; undefined while there is no such file. */
+    private savedListen: DirectListen | undefined,
+  ) {
+    this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
+    this.saveListen()
+  }
 
   static async load(userDataPath: string): Promise<SettingsStore> {
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
+    const savedListen = await readDirectListen(userDataPath)
     if (read.kind === 'missing') {
-      return new SettingsStore(parseSettingsFile({ version: SETTINGS_VERSION }).settings, writer())
+      const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      if (savedListen !== undefined) settings.remote.direct.listen = savedListen
+      return new SettingsStore(settings, writer(), userDataPath, savedListen)
     }
     const loaded =
       read.kind === 'ok'
         ? parseSettingsFile(read.value)
         : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    if (read.kind === 'failed') loaded.settings.unread = true
+    if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
+      loaded.settings.remote.direct.listen = savedListen
+      if (savedListen) log.warn('Kept where direct connections may listen from its own copy')
+    }
     // A file saved before the first start was recorded belongs to a host already set up by hand.
     const recorded = read.kind === 'ok' && isRecord(read.value) && 'initialSetup' in read.value
     if (!recorded) {
@@ -165,11 +210,26 @@ export class SettingsStore {
       }
       loaded.settings.remoteDirectVersion = 1
     }
+    // Usage on this computer now comes on by default, so agents run outside Kettu are counted
+    // too. Off was the old default, so a file from before turns it on once; the owner may turn it
+    // off again in Settings > Usage.
+    const needsUsageLogs = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.usageLogsVersion === 1
+    )
+    if (needsUsageLogs) {
+      if (!loaded.settings.usage.fromComputer) {
+        loaded.settings.usage.fromComputer = true
+        log.info('Turned Usage on this computer on, which is now the default')
+      }
+      loaded.settings.usageLogsVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null)
+      return new SettingsStore(settings, null, userDataPath, savedListen)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -182,6 +242,7 @@ export class SettingsStore {
         // Keeping every harness is the safe side: an unreadable index must not drop a used agent.
         log.error('Could not read the history to register agents; keeping all harnesses', error)
         for (const id of HARNESS_IDS) {
+          if (isRetiredHarness(id)) continue
           settings.agents[id] = { ...settings.agents[id], enabled: true }
         }
         settings.agentRegistrationVersion = 1
@@ -234,29 +295,57 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const store = new SettingsStore(settings, writer())
+    // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
+    const rawAppearance =
+      read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
+        ? read.value.appearance
+        : null
+    const migratedSizes =
+      rawAppearance !== null &&
+      ((rawAppearance.textSize !== undefined &&
+        rawAppearance.textSize !== settings.appearance.textSize) ||
+        (rawAppearance.codeSize !== undefined &&
+          rawAppearance.codeSize !== settings.appearance.codeSize))
+    if (read.kind === 'failed') {
+      log.error(
+        `Could not read ${path}: ${read.reason}; it stays as it is, and ${PRODUCT_NAME} runs with the ` +
+          'default settings and saves no change of them until it reads',
+      )
+      const store = new SettingsStore(settings, null, userDataPath, savedListen)
+      noteUnread(path, () => store.retry())
+      return store
+    }
+    const store = new SettingsStore(settings, writer(), userDataPath, savedListen)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null)
+        return new SettingsStore(settings, null, userDataPath, savedListen)
       }
       store.save()
     } else if (
       settings !== loaded.settings ||
       needsRegistration ||
       needsDirect ||
+      needsUsageLogs ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
-      clearedRetiredDefault
+      clearedRetiredDefault ||
+      migratedSizes
     ) {
       store.save()
     }
-    if (needsRegistration) await store.flush()
+    if (needsRegistration) {
+      try {
+        await store.flush()
+      } catch {
+        // JsonFileWriter already logged the failure and scheduled a retry; do not abort startup.
+      }
+    }
     return store
 
     function writer(): JsonFileWriter {
@@ -268,11 +357,52 @@ export class SettingsStore {
     return this.current
   }
 
+  /** Whether these are stand-ins, as settings.json is there but could not be read. */
+  get unread(): boolean {
+    return this.current.unread === true
+  }
+
+  /**
+   * The installed MCP servers, or null while the settings are stand-ins: what is kept for a server
+   * must not go because they do not name it.
+   */
+  marketServers(): readonly MarketServer[] | null {
+    return this.unread ? null : this.current.marketplace.mcp
+  }
+
+  /**
+   * Reads settings.json again after it could not be read. Once it does, its settings replace the
+   * stand-ins, with what was changed of them, and changes are saved again.
+   */
+  retry(): Promise<boolean> {
+    if (!this.unread) return Promise.resolve(true)
+    this.retrying ??= SettingsStore.load(this.dataPath)
+      .then((read) => {
+        if (read.unread) return false
+        const before = this.current
+        this.current = read.current
+        this.writer = read.writer
+        this.listenWriter = read.listenWriter
+        this.savedListen = read.savedListen
+        log.info('Read settings.json again; its settings are used from now on')
+        // The host is told even when they equal the stand-ins, as it holds back clean-ups for them.
+        this.tell(
+          this.current,
+          new Set([...changedSections(before, this.current), 'general', 'marketplace'] as const),
+        )
+        return true
+      })
+      .finally(() => {
+        this.retrying = null
+      })
+    return this.retrying
+  }
+
   /**
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
-  update(patch: unknown, options: { plugins?: boolean } = {}): SettingsFile {
+  update(patch: unknown, options: { plugins?: boolean; copies?: boolean } = {}): SettingsFile {
     const merged = mergeSettings(this.current, validateSettingsPatch(patch), options)
     return this.replace(withDirectPort(merged, randomDirectPort))
   }
@@ -288,6 +418,11 @@ export class SettingsStore {
   /** The agent host's first start found the programs of these harnesses. */
   firstStart(found: unknown): SettingsFile {
     return this.replace(withFirstStart(this.current, found))
+  }
+
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed(agentId: unknown): SettingsFile {
+    return this.replace(withUsedAgent(this.current, agentId))
   }
 
   renameAgent(agentId: AgentId, name: string): SettingsFile {
@@ -371,13 +506,35 @@ export class SettingsStore {
     return this.replace(withAllowedComputerApp(this.current, app))
   }
 
+  /** Projects got another folder: what the settings hold by the old one follows, once for each. */
+  followMoves(moves: readonly ProjectFolderMove[], platform: Platform): void {
+    const followed = this.current.projectMoves ?? []
+    const fresh = newMoves(moves, followed)
+    if (fresh.length === 0) return
+    const next: SettingsFile = {
+      ...this.current,
+      projectMoves: [...followed, ...fresh.map(({ id }) => id)],
+      marketplace: marketplaceAfter(this.current.marketplace, fresh, platform),
+    }
+    if (changedSections(this.current, next).size > 0) {
+      this.replace(next)
+      return
+    }
+    this.current = next
+    this.save()
+  }
+
   onChange(listener: SettingsListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
-  flush(): Promise<void> {
-    return this.writer?.flush() ?? Promise.resolve()
+  get hasPendingWrite(): boolean {
+    return (this.writer?.hasPending ?? false) || (this.listenWriter?.hasPending ?? false)
+  }
+
+  async flush(options?: JsonFileFlushOptions): Promise<void> {
+    await Promise.all([this.writer?.flush(options), this.listenWriter?.flush(options)])
   }
 
   private replace(next: SettingsFile): SettingsFile {
@@ -385,17 +542,31 @@ export class SettingsStore {
     if (changed.size === 0) return this.current
     this.current = next
     this.save()
+    this.tell(next, changed)
+    return next
+  }
+
+  private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
     for (const listener of this.listeners) {
       try {
-        listener(next, changed)
+        listener(settings, changed)
       } catch (error) {
         log.error('A settings listener failed', error)
       }
     }
-    return next
   }
 
   private save(): void {
     this.writer?.schedule(this.current)
+    this.saveListen()
+  }
+
+  /** Keeps the copy of where direct connections may listen, once something was picked. */
+  private saveListen(): void {
+    const listen = this.current.remote.direct.listen ?? null
+    if (listen === null && !this.savedListen) return
+    if (JSON.stringify(listen) === JSON.stringify(this.savedListen)) return
+    this.savedListen = listen
+    this.listenWriter?.schedule(directListenFile(listen))
   }
 }

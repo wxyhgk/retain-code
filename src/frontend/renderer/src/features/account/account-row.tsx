@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
+import { useThemeComponent } from '@renderer/components/theme-components/hooks'
+import { ThemedControl } from '@renderer/components/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -10,6 +12,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
 import { AccountMenu } from './account-menu'
+import { LockButton } from './lock-button'
 import { RemoteButton } from './remote-button'
 import { identityOf } from './model'
 import { PlanRing } from './plan-ring'
@@ -25,7 +28,8 @@ export function useAccountShell(): Pick<
   'user' | 'userMenu' | 'userAction' | 'userTools'
 > {
   const { t } = useTranslation('sidebar')
-  const identity = identityOf(useAccountStore((s) => s.status))
+  const status = useAccountStore((s) => s.status)
+  const identity = identityOf(status)
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const self = useThisComputerName()
   const attention = useSettingsAttention()
@@ -36,30 +40,58 @@ export function useAccountShell(): Pick<
     if (settingsOpen) setSettingsDot(false)
   }, [settingsOpen])
 
-  // The served web client signs in to no account, so it names the host it shows; self-hosted, the
-  // row says so, as signed out says that.
+  // The served web client signs in to no account, so it names the host it shows; Local mode,
+  // signing-in, and signed-out each read their own state directly on the row.
   const plain = isWeb && !isHosted
+  const signingIn = !plain && !cloudOff && status?.state === 'signing-in'
   const name = plain
     ? self
     : cloudOff
       ? t('account.selfHosted')
-      : !identity.name
-        ? t('account.signedOut')
-        : hidden
-          ? MASK
-          : identity.name
-  const person = plain || cloudOff || !identity.name || hidden
+      : signingIn
+        ? t('account.signingInShort')
+        : !identity.name
+          ? t('account.signedOut')
+          : hidden
+            ? MASK
+            : identity.name
+  const person = plain || cloudOff || signingIn || !identity.name || hidden
   const settingsShortcut = useFormattedShortcut('settings')
+  const themed = useThemeComponent('sidebar.account')
+  const state = plain
+    ? 'host'
+    : cloudOff
+      ? 'self-hosted'
+      : signingIn
+        ? 'signing-in'
+        : identity.name
+          ? 'signed-in'
+          : 'signed-out'
 
   return {
     user: {
       name,
       avatar: !person && identity.avatar ? identity.avatar : undefined,
-      mark: person ? (
+      highlighted: signingIn || undefined,
+      mark: signingIn ? (
+        <span className="ui-as-user__initials">
+          <span className="ui-as-user__spin" aria-hidden="true" />
+        </span>
+      ) : person ? (
         <span className="ui-as-user__initials">
           <Icon icon={UserIcon} size={12} />
         </span>
       ) : undefined,
+      draw: themed
+        ? (row, { picture, open }) => (
+            <ThemedControl
+              of={themed}
+              control={row}
+              data={{ name, state, hidden: state === 'signed-in' && hidden, open }}
+              parts={{ picture: <span className="kettu-user-picture">{picture}</span> }}
+            />
+          )
+        : undefined,
     },
     userMenu: (close) => <AccountMenu identity={identity} close={close} />,
     userAction: {
@@ -75,6 +107,7 @@ export function useAccountShell(): Pick<
 
 const USER_TOOLS = (
   <>
+    <LockButton />
     <PlanRing />
     <RemoteButton />
   </>

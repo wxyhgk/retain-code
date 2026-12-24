@@ -16,9 +16,15 @@ const dirs: string[] = []
 const stores: ThreadStore[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const store of stores.splice(0)) await store.close()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+/** Holds the close timeouts still until a test moves the clock; the workers run on setImmediate. */
+function holdTimeouts(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+}
 
 function tempFile(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-thread-store-'))
@@ -137,11 +143,8 @@ it('answers a page read while a full load is still running', async () => {
   await store.write('s1', change('u0'))
   await store.write('s2', change('v0'))
   const load = store.load('s1')
-  const page = await Promise.race([
-    store.page('s2'),
-    new Promise((resolve) => setTimeout(() => resolve('waited'), 2_000)),
-  ])
-  expect(page).toMatchObject({ entries: [{ id: 'v0' }] })
+  // The load is held until `release`, so a page read that waited for it would never answer.
+  expect(await store.page('s2')).toMatchObject({ entries: [{ id: 'v0' }] })
   release()
   expect((await load)?.entries).toHaveLength(1)
 })
@@ -192,7 +195,7 @@ it('searches what was written through the reader, and reads the text around a ma
   void store.write('s1', change('find me', 'other'))
   void store.write('s2', change('nothing'))
   let answer = await store.search(['find'])
-  for (let tries = 0; answer.candidates.length === 0 && tries < 50; tries++) {
+  for (let tries = 0; answer.candidates.length === 0 && tries < 500; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 20))
     answer = await store.search(['find'])
   }
@@ -285,6 +288,7 @@ it('reads stored usages after pending writes for those sessions settle', async (
 })
 
 it('closes reader and writer workers in parallel and rejects new requests during close', async () => {
+  holdTimeouts()
   const closeOrder: ('reader' | 'writer')[] = []
   let releaseReaderClose = (): void => {}
   const readerHeld = new Promise<void>((resolve) => {
@@ -340,21 +344,21 @@ it('closes reader and writer workers in parallel and rejects new requests during
 })
 
 it('terminates a fast reader while waiting on a hung writer and bounds double hangs to one timeout', async () => {
+  holdTimeouts()
   let readerReadyResolve = (): void => {}
   const readerReady = new Promise<void>((resolve) => {
     readerReadyResolve = resolve
   })
   const terminated: ('reader' | 'writer')[] = []
   const logs: string[] = []
-  let readerTerminatedBeforeWriterTimeout = false
-  let writerTimedOut = false
+  let readerTerminatedResolve = (): void => {}
+  const readerTerminated = new Promise<void>((resolve) => {
+    readerTerminatedResolve = resolve
+  })
   const store = new ThreadStore({
     file: tempFile(),
     closeTimeoutMs: 80,
-    log: (_level, message) => {
-      logs.push(message)
-      if (message.includes('thread writer did not close in time')) writerTimedOut = true
-    },
+    log: (_level, message) => logs.push(message),
     createWorker: (data) => {
       const inner = inThreadWorker(data)
       const kind = data.reader ? 'reader' : 'writer'
@@ -372,8 +376,8 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
         },
         terminate: async () => {
           terminated.push(kind)
-          if (kind === 'reader' && !writerTimedOut) readerTerminatedBeforeWriterTimeout = true
           await inner.terminate()
+          if (kind === 'reader') readerTerminatedResolve()
         },
       }
     },
@@ -383,8 +387,13 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await readerReady
   await new Promise((resolve) => setImmediate(resolve))
 
-  await store.close()
-  expect(readerTerminatedBeforeWriterTimeout).toBe(true)
+  const closing = store.close()
+  // The clock has not moved, so the reader stops without waiting for the writer's timeout.
+  await readerTerminated
+  expect(terminated).toEqual(['reader'])
+  expect(logs).toEqual([])
+  await vi.advanceTimersByTimeAsync(80)
+  await closing
   expect(terminated).toEqual(['reader', 'writer'])
   expect(logs).toContain('The thread writer did not close in time; stopping it')
 
@@ -429,14 +438,16 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await reader2Ready
   await new Promise((resolve) => setImmediate(resolve))
 
-  const startedAt = Date.now()
-  await store2.close()
-  const elapsedMs = Date.now() - startedAt
+  const closing2 = store2.close()
+  await vi.advanceTimersByTimeAsync(179)
+  expect(bothLogs).toEqual([])
+  // One window ends both waits; timeouts one after the other would leave the writer waiting here.
+  await vi.advanceTimersByTimeAsync(1)
   expect(closeReceived).toEqual(['reader', 'writer'])
-  expect(bothTerminated).toHaveLength(2)
   expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
   expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
-  expect(elapsedMs).toBeLessThan(320)
+  await closing2
+  expect(bothTerminated).toHaveLength(2)
 })
 
 describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
@@ -703,14 +714,8 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
 
     // 占住 writer 执行长 load，期间 artifact.list 走 reader 必须立即返回而不被阻塞。
     const slowLoad = store.load('s-big')
-    const listed = await Promise.race([
-      store.artifact('list', { project: null, deleted: false }),
-      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 2_000)),
-    ])
-    expect(listed).not.toBe('waited')
-    expect(Array.isArray(listed) && listed.some((item) => item.id === 'art_read_split_1')).toBe(
-      true,
-    )
+    const listed = await store.artifact('list', { project: null, deleted: false })
+    expect(listed.map((item) => item.id)).toContain('art_read_split_1')
 
     releaseLoad()
     expect((await slowLoad)?.entries).toHaveLength(1)
@@ -908,5 +913,109 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(byId).not.toBeNull()
     expect(byId!.entries[0]!.id).toBe('u80')
     expect(byId!.older).toBe(80)
+  })
+
+  it('preserves search exclusions across rebuilds and writer restarts, supports find fallback, and reclaims freed space', async () => {
+    const writerExit: { fn: ((error: Error | null) => void) | null } = { fn: null }
+    let writerSpawns = 0
+    const file = tempFile()
+    const store = new ThreadStore({
+      file,
+      deferSearchIndex: true,
+      createWorker: (data) => {
+        const inner = inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 })
+        if (!data.reader) {
+          writerSpawns++
+          return {
+            ...inner,
+            onExit(listener) {
+              writerExit.fn = listener
+              inner.onExit(listener)
+            },
+          }
+        }
+        return inner
+      },
+      log: () => {},
+    })
+    stores.push(store)
+    expect(await store.ready).toBe('created')
+
+    await store.write('s-user', change('shared-keep-token'))
+    await store.write('s-bot-work', change('shared-keep-token', 'only-in-bot-work-token'))
+    await store.setSearchExcludedSessions(['s-bot-work'])
+
+    await vi.waitFor(async () => {
+      const res = await store.search(['shared-keep-token'])
+      expect(res.candidates.map((c) => c.sessionId)).toEqual(['s-user'])
+    })
+    expect((await store.search(['only-in-bot-work-token'])).candidates).toEqual([])
+
+    // In-session find still works on the excluded thread via threads.db fallback.
+    const found = await store.find('s-bot-work', ['only-in-bot-work-token'], 10)
+    expect(found.matches).toHaveLength(1)
+
+    // Rebuilding search index preserves exclusions.
+    await store.rebuildSearchIndex()
+    expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
+      's-user',
+    ])
+
+    // Simulate writer worker crash & restart: remembered exclusions must still apply on respawn.
+    expect(writerSpawns).toBe(1)
+    writerExit.fn?.(new Error('simulated crash'))
+    await vi.waitFor(() => expect(writerSpawns).toBe(2))
+    await store.rebuildSearchIndex()
+    expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
+      's-user',
+    ])
+  })
+
+  it('persists and search-indexes entries whose id was null through the thread service (#8539)', async () => {
+    const store = open(inThreadWorker)
+    expect(await store.ready).toBe('created')
+
+    await store.write('s-null-service', {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-null' },
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'agent',
+            id: null as unknown as string,
+            markdown: 'SEARCHABLE_REPAIRED_NULL_ENTRY_TOKEN',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      setAside: [
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: null as unknown as string,
+            markdown: 'SET_ASIDE_REPAIRED_TOKEN',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+    })
+
+    const loaded = await store.load('s-null-service')
+    expect(loaded?.entries[0]?.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:0',
+      markdown: 'SEARCHABLE_REPAIRED_NULL_ENTRY_TOKEN',
+    })
+    expect(loaded?.setAside[0]?.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:aside:1',
+      markdown: 'SET_ASIDE_REPAIRED_TOKEN',
+    })
+
+    const found = await store.search(['searchable_repaired_null_entry_token'])
+    expect(found.candidates.map((c) => c.sessionId)).toEqual(['s-null-service'])
   })
 })

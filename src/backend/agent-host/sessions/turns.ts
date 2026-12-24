@@ -3,35 +3,34 @@
 // next.
 
 import type { LastTurn } from '@shared/agent-host'
-import { PROMPT_BYTES } from '@shared/attachments'
 import { isWorktreeUnreadable } from '@shared/git'
 import { firstLine } from '@shared/outline'
-import { isNonLimitTurnError, modelOptionForValue } from '@shared/plan-limits'
+import {
+  isNonLimitTurnError,
+  modelOptionForValue,
+  inferredAntigravityQuotaLimit,
+  classifyTurnError,
+} from '@shared/plan-limits'
 import {
   CACHE_NOTICE_MIN_TOKENS,
   cacheExpiry,
-  cacheHitOf,
-  cacheSampleOf,
   detectCacheDrop,
   knownExpiry,
-  type CacheSample,
 } from '@shared/prompt-cache'
 import { reachedLimit } from '@shared/session-groups'
-import { findSkillTokens } from '@shared/slash'
 import {
   harnessOf,
-  isSkillCommand,
   lastVisibleEntry,
   trailingSameErrorNotice,
   type ConfigOption,
   type Patch,
-  type PluginAttached,
   type SessionView,
-  type SlashCommand,
   type StopReason,
   type ThreadEntry,
   type TokenTotals,
   type UserContent,
+  type InterSessionKind,
+  threadEntries,
 } from '@shared/thread'
 import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
 import { randomUUID } from 'node:crypto'
@@ -40,7 +39,6 @@ import { isAgyProcessLostError } from '../acp/agy-access'
 import { isAgyPoisonedModelError } from '../acp/agy-model'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { blockBytes } from '../files/attachments'
 import { changedFiles, extractExitCode, replySummary } from '../turns/attention'
 import {
   AgentRequestError,
@@ -58,245 +56,54 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { agySuggestMode } from '../turns/next-message'
 import { isOutOfCredit } from '../turns/out-of-credit'
-import { attachmentText, type PluginAttachment } from '../plugin-runtime/hooks'
 import { fallbackTitle } from '../small-model/session-titles'
-import { addTokenTotals, newTurnScope, type MapperEffect } from '../session-updates'
-import { normalizeModel, priceFor } from '../usage/model'
+import {
+  addTokenTotals,
+  newTurnScope,
+  type MapperEffect,
+  sanitizeModelRetryError,
+} from '../session-updates'
+import { priceFor } from '../usage/model'
 import { buildTurnUsage, recordRows } from '../usage/record'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
-import { workDir } from './records'
-import {
-  attachmentIds,
-  callsRunningOn,
-  knownUsed,
-  lastTurnLimit,
-  limitWindowOf,
-  opensWithSlash,
-  sameTurnLimitWindow,
-} from './thread-entries'
-import {
-  agentAddedNothing,
-  BotReportStallError,
-  contextOverflowNotice,
-  isPiResumeStartExit,
-  normalizeAgyTransientAuthError,
-  outOfCreditNotice,
-  stoppedNotice,
-} from './turn-errors'
+import { BotReportStallError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import { inferredAntigravityQuotaLimit } from '@shared/plan-limits'
 import { isCodexLimitRejectionError } from '../codex/account'
-
-/** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
-const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
-
-/**
- * Built-in agent control commands (across Claude Code, Codex, DeepSeek Harness, Pi, OpenCode,
- * Cline, and ACP agents) that configure or control the session rather than sending a task prompt.
- * `session.beforeSend` skips these whether invoked bare or with arguments.
- */
-const AGENT_CONTROL_COMMANDS: ReadonlySet<string> = new Set([
-  'clear',
-  'compact',
-  'login',
-  'logout',
-  'model',
-  'permission',
-  'permissions',
-  'cost',
-  'status',
-  'exit',
-  'quit',
-  'help',
-  'config',
-  'doctor',
-  'context',
-  'memory',
-  'usage',
-  'mcp',
-  'skills',
-  'rename',
-  'fast',
-  'ultrafast',
-  'effort',
-  'export',
-  'theme',
-  'vim',
-  'todos',
-  'keybindings-help',
-  'release-notes',
-  'resume',
-  'rewind',
-  'version',
-  'upgrade',
-  'stats',
-  'copy',
-  'sandbox',
-  // Pi RPC control commands (src/backend/agent-host/pi/commands.ts)
-  'autocompact',
-  'session',
-  'name',
-  'steering',
-  'follow-up',
-  'changelog',
-  // DeepSeek Harness Chinese aliases for compact and permission (src/backend/agent-host/dsh/commands.ts)
-  '\u538b\u7f29',
-  '\u6743\u9650',
-])
-
-/**
- * Whether a prompt opens with an agent control command that `session.beforeSend` hooks should
- * skip. Registered skills (`kind === 'skill'`) and slash invocations carrying a task body still
- * run hooks, while bare slash commands and known control commands (even with arguments) skip them.
- */
-export function opensWithCommand(
-  wire: readonly PromptBlock[],
-  commands: readonly SlashCommand[] = [],
-): boolean {
-  const first = wire[0]
-  if (first?.type !== 'text') return false
-  const trimmed = first.text.trimStart()
-  if (!trimmed.startsWith('/')) return false
-  const match = /^\/(\S+)([\s\S]*)$/.exec(trimmed)
-  if (!match) return false
-  const name = match[1]!
-  // Paths like `/Users/me/file.ts` or `// comment` are plain text, not slash commands.
-  if (name.includes('/')) return false
-  const lower = name.toLowerCase()
-  if (commands.length > 0) {
-    const matched =
-      commands.find((command) => command.name === name) ??
-      commands.find((command) => command.name.toLowerCase() === lower)
-    if (matched) {
-      if (isSkillCommand(matched)) return false
-    } else {
-      // Handle registered skills followed immediately by punctuation or non-ASCII text without
-      // whitespace, such as `/dsh-team` followed directly by CJK text.
-      const exclusive = new Set<string>()
-      const skillNames: string[] = []
-      for (const command of commands) {
-        if (isSkillCommand(command)) {
-          if (!exclusive.has(command.name)) skillNames.push(command.name)
-        } else {
-          exclusive.add(command.name)
-        }
-      }
-      if (
-        skillNames.length > 0 &&
-        findSkillTokens(trimmed, skillNames).some((token) => token.from === 0)
-      ) {
-        return false
-      }
-    }
-  }
-  if (AGENT_CONTROL_COMMANDS.has(lower)) return true
-  const hasBody =
-    match[2]!.trim().length > 0 ||
-    wire.slice(1).some((block) => block.type !== 'text' || block.text.trim().length > 0)
-  return !hasBody
-}
-
-/**
- * A turn's totals from its counts per model, which hold Claude Code's subagents where its
- * `usage` does not. Reasoning comes from `usage`, since only Codex reports it in both.
- */
-function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null): TokenTotals {
-  let sum: TokenTotals | null = null
-  for (const { tokens } of models) sum = addTokenTotals(sum, { ...tokens, thought: null })
-  return { ...sum!, thought: usage?.thought ?? null }
-}
-
-/** Resolves the session's model id for usage pricing, preferring a choice's explicit `modelId`. */
-function usageModelOf(config: readonly ConfigOption[]): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  if (!option || typeof option.value !== 'string') return null
-  return option.choices?.find((choice) => choice.value === option.value)?.modelId ?? option.value
-}
-
-/**
- * Resolves the normalized main-thread model name for a completed turn, preferring the model
- * reported in `models` when unambiguous, else the selected config option's `modelId` or value.
- */
-function resolvedTurnModel(
-  config: readonly ConfigOption[],
-  models: readonly ModelTokens[],
-): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  const configValue = typeof option?.value === 'string' ? option.value : null
-  const choiceModelId =
-    configValue !== null
-      ? (option?.choices?.find((choice) => choice.value === configValue)?.modelId ?? null)
-      : null
-  const normalizedConfig = normalizeModel(choiceModelId ?? configValue)
-  if (models.length === 1) {
-    const reported = normalizeModel(models[0]!.model)
-    if (reported !== '') return reported
-  } else if (models.length > 1) {
-    if (normalizedConfig !== '') {
-      const matched = models.find((item) => normalizeModel(item.model) === normalizedConfig)
-      if (matched) return normalizeModel(matched.model)
-    }
-    let best: { model: string; input: number } | null = null
-    for (const item of models) {
-      const name = normalizeModel(item.model)
-      if (name === '') continue
-      const input = item.tokens.input + (item.tokens.cacheRead ?? 0) + (item.tokens.cacheWrite ?? 0)
-      if (!best || input > best.input) best = { model: name, input }
-    }
-    if (best) return best.model
-  }
-  return normalizedConfig !== '' ? normalizedConfig : null
-}
-
-/**
- * Extracts a reliable measured cache sample for a completed turn from main-thread turn tokens,
- * single-model usage, or a completed in-turn `lastRequest`; returns null when no reliable
- * cache-read reporting is available.
- */
-function turnCacheSample(
-  turn: Turn,
-  session: SessionView,
-  tokens: TokenTotals | null,
-  models: readonly ModelTokens[],
-  now: number,
-): CacheSample | null {
-  const model = resolvedTurnModel(session.config, models)
-  if (tokens && tokens.cacheRead !== null) {
-    return cacheSampleOf({
-      input: tokens.input,
-      cacheRead: tokens.cacheRead,
-      cacheWrite: tokens.cacheWrite,
-      model,
-      at: now,
-    })
-  }
-  if (models.length === 1 && models[0]!.tokens.cacheRead !== null) {
-    const single = models[0]!
-    return cacheSampleOf({
-      input: single.tokens.input,
-      cacheRead: single.tokens.cacheRead,
-      cacheWrite: single.tokens.cacheWrite,
-      model: normalizeModel(single.model) || model,
-      at: now,
-    })
-  }
-  const last = session.lastRequest
-  if (last && last.at >= turn.startedAt) {
-    const hit = cacheHitOf(last)
-    if (hit) {
-      return cacheSampleOf({
-        input: hit.uncachedInput,
-        cacheRead: hit.cacheRead,
-        cacheWrite: hit.cacheWrite,
-        model,
-        at: now,
-      })
-    }
-  }
-  return null
-}
+import { workDir } from './worktree-records'
+import { attachmentIds } from './stored-entries'
+import { callsRunningOn } from './agent-tasks'
+import { knownUsed, usageModelOf, sumModelTokens, turnCacheSample } from './usage-values'
+import { lastTurnLimit, limitWindowOf, sameTurnLimitWindow } from './limit-windows'
+import { opensWithSlash } from './prompt-queue'
+import { agentAddedNothing } from './thread-activity'
+import {
+  contextOverflowNotice,
+  isPiResumeStartExit,
+  outOfCreditNotice,
+  stoppedNotice,
+  normalizeTransientAuthError,
+  providerKeyNotice,
+} from './notices'
+import { RECOVERED_CARRY_ID } from './fork-values'
+import { asWritten, type SentMessage, type Offered } from './plugin-messages'
+import { MAX_BOT_REPORT_SILENT_STALL_RETRIES, MAX_CONCURRENCY_LIMIT_RETRIES } from './constants'
+import type { HeldMessage } from './plugin-messages'
+import type { SessionEndedFailure } from '@shared/session-failure'
+import { turnUsageOf } from './plugin-sessions'
+import { endOfTurn } from './question-ends'
+import { cursorTurnOutcome } from '../vendor-usage/cursor'
+import { latestTurnReply } from '../turns/carried-context'
+import { cutText } from '@shared/whole-text'
+import {
+  effectiveAgyContextUsage,
+  observeAgyAutoCompactUsage,
+  isAgyContextAboveAutoCompactThreshold,
+} from '../acp/agy-compact'
+import { classifySessionFailure } from '../session-failure'
+import type { PreSendAccountSwitchReason } from '@shared/limit-account-fallback'
+import { isProviderKeyError } from '../claude/request-errors'
 
 export class SessionTurns {
   /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
@@ -313,10 +120,12 @@ export class SessionTurns {
       | 'events'
       | 'git'
       | 'mcp'
+      | 'onBotWorkActivity'
       | 'platform'
       | 'plugins'
       | 'portDevice'
       | 'portOpen'
+      | 'providerUsed'
       | 'routine'
       | 'task'
       | 'usage'
@@ -333,24 +142,32 @@ export class SessionTurns {
       | 'computer'
       | 'connection'
       | 'context'
-      | 'decisions'
+      | 'decisionsUnit'
       | 'effects'
       | 'failures'
+      | 'idleCompacts'
       | 'interSession'
       | 'limits'
+      | 'outsideTurns'
+      | 'ownerTurns'
       | 'permissions'
+      | 'pluginMessages'
+      | 'pluginRouting'
       | 'prepared'
+      | 'promptPrefixes'
       | 'prompts'
       | 'providers'
       | 'queue'
       | 'recovery'
+      | 'refresh'
       | 'release'
       | 'reports'
+      | 'restoreConfig'
       | 'rewind'
+      | 'runningTurns'
       | 'startTool'
       | 'subagents'
       | 'suggestions'
-      | 'summaries'
       | 'switching'
       | 'titles'
       | 'toolSessions'
@@ -365,7 +182,7 @@ export class SessionTurns {
     now: number,
     entryId: string | null = null,
     portId: string | null = null,
-    interSession = false,
+    interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): void {
@@ -380,6 +197,7 @@ export class SessionTurns {
       recoverGoneWorktree,
       retryNoticeId,
     )
+    this.parts.pluginRouting.turnStarted(live.id)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -387,7 +205,7 @@ export class SessionTurns {
       outcome: 'Continued in session',
     })
     if (!interSession && live.userTurn) {
-      this.parts.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
+      this.parts.decisionsUnit.resolveBotWorkAutoInboxForContinuation(live.id, {
         label: 'Handled in session',
         outcome: 'Continued in session',
       })
@@ -396,7 +214,12 @@ export class SessionTurns {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
     }
-    if (live.record.origin !== 'bot_main') this.parts.titles.maybeWriteTitle(live)
+    if (
+      live.record.origin !== 'bot_main' &&
+      !this.parts.titles.defersFallbackTitleToTurnEnd(live)
+    ) {
+      this.parts.titles.maybeWriteTitle(live)
+    }
     void this.runTurn(live, turn)
   }
 
@@ -407,7 +230,7 @@ export class SessionTurns {
     entryId: string | null,
     portId: string | null,
     byAgent: boolean,
-    interSession = false,
+    interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
@@ -440,6 +263,7 @@ export class SessionTurns {
       fallback: null,
       silentStall: null,
       lastActivityAt: now,
+      lastOutputAt: null,
       modelWaitTimer: null,
       modelWaitDueAt: 0,
       requested: false,
@@ -464,11 +288,19 @@ export class SessionTurns {
       },
     }
     live.turn = turn
+    this.parts.ownerTurns.refresh(live)
+    this.parts.subagents.recordTurnReportEntry(live, turn, entryId)
+    live.agyAutoCompact.eligibleTurn = null
+    this.parts.idleCompacts.disarm(live.id)
+    if (live.proactiveCompact) this.parts.compact.cancelProactiveCompact(live)
     live.planProgressDirty = true
     live.cutNoticeId = null
     this.parts.suggestions.stopSuggesting(live.id)
     live.sender =
       portId === null ? null : { portId, device: this.deps.portDevice?.(portId) ?? null }
+    if (live.sender !== null) {
+      live.lastBrowserSender = live.sender
+    }
     live.scope = newTurnScope()
     live.interruptibleWaits.clear()
     live.failure = null
@@ -485,7 +317,8 @@ export class SessionTurns {
       byAgent &&
       !live.record.cancelledLimit &&
       previousTurn?.reason === 'limit' &&
-      previousTurn.continuesAt === null
+      previousTurn.continuesAt === null &&
+      !previousTurn.continuePaused
     ) {
       // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
       const legacyCancelled = limitWindowOf(previousTurn)
@@ -496,6 +329,7 @@ export class SessionTurns {
       touch: false,
     })
     this.parts.limits.clearContinue(live.id)
+    this.parts.limits.nonLimitFailedTurns.delete(live.id)
     this.parts.limits.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
       this.deps.task?.current?.turnStarted(live.id, { byUser: !byAgent && live.userTurn })
@@ -512,10 +346,12 @@ export class SessionTurns {
       suggestion: null,
       cacheDrop: null,
       modelWait: null,
+      ...(live.thread.session.rewound ? { rewound: null } : {}),
       ...(clearedInterrupted ? { interrupted: null } : {}),
       ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
     })
     if (byAgent) this.parts.waits.armModelWait(live, turn)
+    this.parts.outsideTurns.opened(live, turn)
     this.core.persist(live)
     if (clearedInterrupted) this.core.writeIndexNow()
     this.parts.recovery.syncRunningSnapshot()
@@ -560,14 +396,13 @@ export class SessionTurns {
   async runTurn(live: Live, turn: Turn): Promise<void> {
     const expectedAgentId = live.record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
-    const isTurnStale = (): boolean =>
-      turn.ended ||
-      live.turn !== turn ||
+    const isSessionStale = (): boolean =>
       live.closing ||
       live.removing ||
       this.core.live.get(live.id) !== live ||
       live.record.agentId !== expectedAgentId ||
       (live.handoffGeneration ?? 0) !== expectedGeneration
+    const isTurnStale = (): boolean => turn.ended || live.turn !== turn || isSessionStale()
     const cancelledBeforePrompt = (): boolean => {
       if (isTurnStale()) return true
       if (turn.cancelRequested || live.startSignal?.aborted) {
@@ -576,20 +411,48 @@ export class SessionTurns {
       }
       return false
     }
-    if (cancelledBeforePrompt()) return
+    if (live.proactiveCompact) {
+      await this.parts.compact.abortProactiveCompact(live)
+    }
+    const cancelledEarly = cancelledBeforePrompt()
     if (live.record.rewound) {
+      if (cancelledEarly) {
+        // The new prompt is already appended to the thread; if the session is still alive and idle
+        // (not torn down, archived, or taken over by a newer turn), still commit the pending rewind
+        // so the agent's history matches the thread instead of stranding `record.rewound`.
+        if (
+          !isSessionStale() &&
+          !this.core.stopped &&
+          !this.core.isArchived(live.record) &&
+          live.turn === null
+        ) {
+          try {
+            await this.parts.rewind.applyRewind(live)
+          } catch {
+            this.parts.rewind.syncPendingRewoundView(live)
+          }
+        }
+        return
+      }
       // An edit waits to be sent: the agent's session is cut there before the message goes.
       try {
         await this.parts.rewind.applyRewind(live)
       } catch (error) {
         if (!turn.ended && live.turn === turn) this.failTurn(live, turn, error)
+        else this.parts.rewind.syncPendingRewoundView(live)
         return
       }
       if (cancelledBeforePrompt()) return
+    } else if (cancelledEarly) {
+      return
     }
+    const forPlugins = this.offeredEntry(live, turn)
+    const offered = forPlugins ? await this.offerToPlugins(live, turn, forPlugins) : null
+    if (offered === false || (forPlugins && cancelledBeforePrompt())) return
     let attempt = 0
     let prePromptEvicted = false
     let agyPoisonRetries = 0
+    let concurrencyRetries = 0
     let promptPrepared = false
     let attachmentsCommitted = false
     let pluginAttachmentsLoaded = false
@@ -620,6 +483,48 @@ export class SessionTurns {
           // 防御性断开已绑定在已删工作树上的残留连接，确保走全新工作树与新底层会话续接。
           await this.parts.switching.letGo(live)
           if (cancelledBeforePrompt()) return
+        }
+        if (
+          attempt === 0 &&
+          harnessOf(live.record.agentId) === 'codex' &&
+          live.record.origin !== 'subagent' &&
+          live.record.acpSessionId !== '' &&
+          live.record.codexStuckCompactionModel !== undefined
+        ) {
+          const activeModel = this.parts.waits.activeCodexModelOf(live)
+          if (activeModel !== null && activeModel !== live.record.codexStuckCompactionModel) {
+            this.deps.diagnostics.log(
+              'info',
+              `Session ${live.id}: renewing Codex thread to switch from stuck compaction model ${live.record.codexStuckCompactionModel} to ${activeModel}`,
+            )
+            if (live.connection) {
+              await this.parts.switching.letGo(live)
+              if (cancelledBeforePrompt()) return
+            }
+            const hasTurns =
+              live.partial ||
+              live.thread.order.some(
+                (id) => id !== turn.entryId && live.thread.byId[id]?.kind === 'user',
+              )
+            live.record.acpSessionId = ''
+            delete live.record.codexStuckCompactionModel
+            delete live.record.cache
+            live.codexLastCompletedModel = null
+            live.lastCacheSample = null
+            live.compactedSinceBaseline = false
+            this.parts.promptPrefixes.clearPromptPrefix(live.record)
+            if (hasTurns) {
+              live.record.carry = live.record.carry
+                ? { ...live.record.carry, fromTurn: 1 }
+                : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+            }
+            this.core.update(live, {
+              acpSessionId: '',
+              usage: null,
+              turnStartUsed: null,
+            })
+            this.core.save(live)
+          }
         }
         if (
           live.releaseAfterIdle !== null &&
@@ -683,13 +588,24 @@ export class SessionTurns {
         return
       }
       if (cancelledBeforePrompt()) return
+      if (live.outsideTurn || live.record.botTurnRestore) {
+        const unheld = await this.parts.outsideTurns.apply(live)
+        if (cancelledBeforePrompt()) return
+        if (unheld) {
+          this.failTurn(live, turn, unheld)
+          return
+        }
+        connection = live.connection ?? connection
+      }
       try {
         const resolved = await this.parts.prompts.resolveAttachments(live, turn.content)
         if (cancelledBeforePrompt()) return
         if (!promptPrepared) {
           promptPrepared = true
           // A message given back goes to a composer, which sends an image with its bytes.
-          turn.written = resolved.written
+          turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           if (resolved.ids.length > 0) {
             const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
             if (entry?.kind === 'user') {
@@ -762,15 +678,32 @@ export class SessionTurns {
         }
         if (!pluginAttachmentsLoaded) {
           pluginAttachmentsLoaded = true
-          cachedPluginAttachments = await this.pluginAttachments(live, turn, resolved.wire)
+          const added =
+            opening?.kind === 'user'
+              ? await this.parts.pluginMessages.attachments(live, opening, resolved.wire, offered)
+              : null
+          if (added && opening && !turn.ended) {
+            cachedPluginAttachments = added.blocks
+            this.core.emit(live, [
+              { op: 'entry.update', id: opening.id, changes: { attached: added.attached } },
+            ])
+          }
         }
         if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user') {
-          wire = this.parts.queue.appendQuotedChannelBlock(wire, opening.channel)
+          wire = this.parts.queue.withChannelBlocks(wire, opening.channel)
         }
         if (cancelledBeforePrompt()) return
+        if (turn.ready) {
+          await turn.ready
+          if (cancelledBeforePrompt()) return
+        }
+        if (turn.handover === undefined && !turn.byAgent) {
+          await this.parts.runningTurns.give(live, turn)
+          if (cancelledBeforePrompt()) return
+        }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
           live.connection !== connection ||
@@ -790,12 +723,29 @@ export class SessionTurns {
           return
         }
         turn.promptDispatched = true
+        if (harnessOf(live.record.agentId) === 'codex') {
+          turn.codexModel = this.parts.waits.activeCodexModelOf(live)
+        }
         turn.lastActivityAt = this.core.now()
+        turn.lastOutputAt = null
         this.parts.waits.armModelWait(live, turn)
+        if (live.record.origin === 'bot_work') {
+          this.deps.onBotWorkActivity?.(live.id, 'activity')
+        }
         const entryId = turn.entryId
         const sent = (ref: string): void => {
-          if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
-          this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
+          if (entryId && live.thread.byId[entryId]?.kind === 'user') {
+            this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
+          }
+          if (
+            live.turn === turn &&
+            !turn.ended &&
+            live.pendingInterSession.length > 0 &&
+            this.parts.interSession.canSteerInterSession(live) &&
+            !this.parts.interSession.shouldPrioritizeUserQueueOverInterSession(live)
+          ) {
+            this.parts.interSession.scheduleInterSessionDelivery(live, true)
+          }
         }
         let triggerStall: (() => void) | null = null
         const stalledPromise =
@@ -818,7 +768,10 @@ export class SessionTurns {
         }
         const sending = (
           turn.interSession
-            ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
+            ? connection.prompt(live.record.acpSessionId, wire, sent, {
+                interSession: true,
+                interSessionKind: turn.interSession,
+              })
             : connection.prompt(live.record.acpSessionId, wire, sent)
         )
           .then(
@@ -840,6 +793,15 @@ export class SessionTurns {
           .finally(() => {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
+        if (
+          live.turn === turn &&
+          !turn.ended &&
+          live.pendingInterSession.length > 0 &&
+          this.parts.interSession.canSteerInterSession(live) &&
+          !this.parts.interSession.shouldPrioritizeUserQueueOverInterSession(live)
+        ) {
+          this.parts.interSession.scheduleInterSessionDelivery(live)
+        }
         this.parts.context.refreshContext(live)
         if (!attachmentsCommitted) {
           attachmentsCommitted = true
@@ -953,11 +915,44 @@ export class SessionTurns {
         if (!live.record.provider) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
         }
+        if (result.stopReason !== 'cancelled') delete live.record.folderMoved
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
         return
       } catch (error) {
         this.parts.waits.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
+        const moved =
+          turn.hadOutput ||
+          turn.cancelRequested ||
+          live.closing ||
+          live.removing ||
+          this.core.stopped
+            ? null
+            : this.parts.connection.movedResume(live, error)
+        if (moved && moved !== 'temporary') {
+          await this.parts.failures.detachStale(live)
+          if (
+            turn.ended ||
+            live.turn !== turn ||
+            live.closing ||
+            live.removing ||
+            this.core.stopped
+          ) {
+            return
+          }
+          if (turn.cancelRequested) {
+            this.endTurn(live, turn, 'cancelled', null)
+            return
+          }
+          const checked = this.parts.restoreConfig.otherConfig(live, error)
+          if (moved === 'missing' && checked === error && attempt === 0) {
+            live.startOver = true
+            attempt++
+            continue
+          }
+          this.parts.failures.failConnect(live, turn, checked)
+          return
+        }
         if (
           attempt === 0 &&
           !turn.hadOutput &&
@@ -1002,6 +997,7 @@ export class SessionTurns {
         ) {
           const delayMs = backoffMs[agyPoisonRetries]!
           agyPoisonRetries++
+          this.parts.failures.clearAgyPoisonRetryNotice(live, turn, error)
           this.deps.diagnostics.log(
             'warn',
             `Session ${live.id} (${live.record.agentId}): poisoned agy model error with no output; evicting process and retrying (${agyPoisonRetries}/${backoffMs.length}) in ${delayMs}ms`,
@@ -1045,81 +1041,149 @@ export class SessionTurns {
           attempt++
           continue
         }
+        const mappedForRetry = normalizeTransientAuthError(
+          live.record.agentId,
+          error,
+          agentError(error),
+          this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+        )
+        const retryClass = classifyTurnError({
+          message: mappedForRetry.message,
+          code: mappedForRetry.code,
+          data:
+            mappedForRetry.data ?? (error instanceof AgentRequestError ? error.data : undefined),
+          rawMessage: error instanceof Error ? error.message : undefined,
+        })
+        if (
+          !turn.hadOutput &&
+          !turn.cancelRequested &&
+          !live.closing &&
+          !live.removing &&
+          !this.core.stopped &&
+          retryClass.kind === 'concurrency_limit' &&
+          concurrencyRetries < MAX_CONCURRENCY_LIMIT_RETRIES &&
+          live.record.agentId === expectedAgentId
+        ) {
+          const delayMs = this.core.timings.concurrencyRetryBackoffMs
+          concurrencyRetries++
+          this.parts.failures.clearAgyPoisonRetryNotice(live, turn, error)
+          const cleanedError = sanitizeModelRetryError(mappedForRetry.message)
+          const retryNow = this.core.now()
+          this.core.update(live, {
+            modelWait: {
+              since: retryNow,
+              attempt: concurrencyRetries,
+              maxAttempts: MAX_CONCURRENCY_LIMIT_RETRIES,
+              ...(cleanedError ? { error: cleanedError } : {}),
+              ...(delayMs > 0 ? { nextRetryAt: retryNow + delayMs } : {}),
+            },
+          })
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} (${live.record.agentId}): concurrency/transient rate limit with no output; waiting ${delayMs}ms before retrying once on same account`,
+          )
+          const waited = await this.parts.failures.waitForAgyPoisonRetry(live, turn, delayMs)
+          if (
+            this.parts.switching.isLiveCurrent(live.id, live) &&
+            live.turn === turn &&
+            !turn.ended
+          ) {
+            this.core.update(live, { modelWait: null })
+          }
+          if (
+            !waited ||
+            turn.ended ||
+            live.turn !== turn ||
+            live.closing ||
+            live.removing ||
+            this.core.stopped ||
+            live.record.agentId !== expectedAgentId
+          ) {
+            if (turn.cancelRequested && !turn.ended && live.turn === turn) {
+              this.endTurn(live, turn, 'cancelled', null)
+            }
+            return
+          }
+          attempt++
+          continue
+        }
         this.failTurn(live, turn, error)
         return
       }
     }
   }
 
+  /** The turn's message, when plugins that may change it are shown it first. */
+  private offeredEntry(live: Live, turn: Turn): SentMessage | null {
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    return entry?.kind === 'user' &&
+      turn.interSession === false &&
+      turn.autoCompact === undefined &&
+      !turn.byAgent &&
+      this.parts.pluginMessages.offers(live, entry)
+      ? entry
+      : null
+  }
+
   /**
-   * What plugins attach to the message of a turn, as blocks after what the user wrote, which is
-   * left as it is; the message shows what each plugin attached. Only a message the user wrote is
-   * offered, and not one that is a command of the agent's own.
+   * Shows the turn's message to the plugins that may change it, before anything of it goes. The
+   * thread and the agent get the text they made of it, and a turn that fails gives the user back
+   * what they wrote. False once a plugin held the message, which ended the turn.
    */
-  private async pluginAttachments(
+  private async offerToPlugins(
     live: Live,
     turn: Turn,
-    wire: readonly PromptBlock[],
-  ): Promise<PromptBlock[]> {
-    const plugins = this.deps.plugins
-    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-    if (
-      !plugins ||
-      live.record.origin !== 'user' ||
-      entry?.kind !== 'user' ||
-      entry.approval ||
-      entry.kettu ||
-      entry.from
-    ) {
-      return []
+    entry: SentMessage,
+  ): Promise<Offered | null | false> {
+    const offered = await this.parts.pluginMessages.offer(live, entry)
+    if (!offered || turn.ended || live.turn !== turn) return null
+    if ('held' in offered) {
+      this.holdTurn(live, turn, offered.held)
+      return false
     }
-    const mentioned = entry.content.flatMap((item) =>
-      item.type === 'ref' && item.ref.kind === 'plugin' ? [item.ref] : [],
-    )
-    // Agent control commands are not offered to the hooks, while skill and task-bearing slash
-    // invocations still are; anything the user explicitly mentioned always goes.
-    const hooked =
-      plugins.wants('session.beforeSend') && !opensWithCommand(wire, live.thread.session.commands)
-    if (!hooked && mentioned.length === 0) return []
-    const text = wire.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n')
-    const summary = this.parts.summaries.summary(live.id)
-    const [chosen, hooks] = await Promise.all([
-      mentioned.length > 0 ? plugins.mentions(summary, mentioned) : [],
-      hooked ? plugins.attachments(summary, text) : [],
-    ])
-    const given = [...chosen, ...hooks]
-    if (given.length === 0 || turn.ended) return []
-    // What the message already holds counts toward the prompt's limit; what does not fit is left out.
-    let bytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
-    const blocks: PromptBlock[] = []
-    const kept: PluginAttachment[] = []
-    for (const item of given) {
-      const block: PromptBlock = { type: 'text', text: attachmentText(item) }
-      bytes += blockBytes(block)
-      if (bytes > PROMPT_BYTES) break
-      blocks.push(block)
-      kept.push(item)
+    if (offered.rewritten) {
+      const changes = { content: offered.content, rewritten: offered.rewritten }
+      turn.content = offered.content
+      this.core.emit(live, [{ op: 'entry.update', id: entry.id, changes }])
+      this.parts.prompts.keepOrigin(live, { ...entry, ...changes })
     }
-    if (kept.length === 0) return []
-    const byPlugin = new Map<string, PluginAttached>()
-    for (const item of kept) {
-      const group = byPlugin.get(item.pluginId) ?? {
-        pluginId: item.pluginId,
-        plugin: item.plugin,
-        items: [],
-      }
-      group.items.push({
-        ...(item.title === undefined ? {} : { title: item.title }),
-        text: item.text,
-        ...(item.failed === undefined ? {} : { failed: item.failed }),
-        ...(item.detail === undefined ? {} : { detail: item.detail }),
-      })
-      byPlugin.set(item.pluginId, group)
+    return offered
+  }
+
+  /** Ends a turn a plugin held before its message went: the message leaves the thread for the composer. */
+  private holdTurn(live: Live, turn: Turn, held: HeldMessage['held']): void {
+    const { entryId } = turn
+    this.giveBack(live, turn)
+    this.endTurn(live, turn, 'cancelled', null)
+    if (live.turn === null && entryId !== null && entryId in live.thread.byId) {
+      this.cutThread(live, entryId)
+      delete live.record.lastTurn
     }
+    this.noteHeld(live, held)
+  }
+
+  cutThread(live: Live, entryId: string): void {
+    const cutPos = live.positions.get(entryId)
+    this.core.emit(live, [{ op: 'thread.truncate', id: entryId }])
+    if (cutPos !== undefined) this.parts.checkpoints.rewriteFrom(live, cutPos)
+  }
+
+  noteHeld(live: Live, held: HeldMessage['held']): void {
     this.core.emit(live, [
-      { op: 'entry.update', id: entry.id, changes: { attached: [...byPlugin.values()] } },
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.core.nextId(live),
+          severity: 'warning',
+          title: t('notice.pluginHeld', { plugin: held.plugin }),
+          description: held.reason,
+          after: agentEntryBefore(live.thread),
+        },
+      },
     ])
-    return blocks
+    this.core.persist(live)
+    this.core.touch(live.id)
   }
 
   /**
@@ -1152,7 +1216,7 @@ export class SessionTurns {
    * Ends streaming on the turn's messages, closes open thoughts and stops unfinished tools, but for
    * the calls of commands that run on past the turn.
    */
-  closeOpenEntries(live: Live): void {
+  closeOpenEntries(live: Live, stopReason: StopReason | null = null): void {
     const now = this.core.now()
     const patches: Patch[] = []
     const runningOn = callsRunningOn(live.thread.session)
@@ -1165,6 +1229,16 @@ export class SessionTurns {
         if (!runningOn.has(id)) {
           patches.push({ op: 'entry.update', id, changes: { status: 'cancelled' } })
         }
+      } else if (
+        entry?.kind === 'compaction' &&
+        entry.status === 'in_progress' &&
+        (stopReason === 'cancelled' || stopReason === null)
+      ) {
+        patches.push({
+          op: 'entry.update',
+          id,
+          changes: { status: stopReason === 'cancelled' ? 'cancelled' : 'failed' },
+        })
       } else if ((entry?.kind === 'agent' || entry?.kind === 'thought') && entry.streaming) {
         const startedAt = live.scope.thoughts.get(id)
         patches.push({
@@ -1188,17 +1262,20 @@ export class SessionTurns {
     turn: Turn,
     stopReason: StopReason | null,
     usage: TurnUsage | null = null,
+    failure: SessionEndedFailure | null = null,
+    compactionError = false,
   ): string | null {
     const first = !turn.ended
     turn.ended = true
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.core.now() - turn.startedAt)
+      const spent = turnUsageOf(live, turn, usage, this.deps.agents)
       queueMicrotask(() => {
         // A turn that ended in an error has no stop reason.
-        this.core.tellPlugins(live, 'session.turnEnded', {
-          outcome: stopReason ?? 'error',
-          durationMs,
+        const payload = { outcome: stopReason ?? 'error', durationMs }
+        this.core.tellPlugins(live, 'session.turnEnded', payload, undefined, {
+          'usage.read': { usage: spent },
         })
       })
     }
@@ -1209,21 +1286,41 @@ export class SessionTurns {
     this.parts.waits.disarmSilentStall(turn)
     this.parts.waits.disarmModelWait(turn)
     if (live.turn === turn) live.turn = null
+    // After the caller queued or paused what comes next.
+    this.parts.refresh.restartSoon(live)
+    this.parts.refresh.fillRestartLine(live)
     this.parts.recovery.releaseUpdateAutoResumeSlot(live.id)
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
     turn.attachments = []
+    if (first && live.record.provider) this.deps.providerUsed?.(live.record.provider.providerId)
     this.deps.mcp?.turnEnded(live.id)
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
-    this.parts.reports.reportTurn(live, turn, stopReason)
+    this.parts.reports.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
     if (stopReason) {
       const endedAt = this.core.now()
       const workedMs = Math.max(0, endedAt - turn.startedAt)
       live.record.lastTurn = { reason: stopReason, endedAt, workedMs }
     }
-    this.closeOpenEntries(live)
+    if (harnessOf(live.record.agentId) === 'codex' && live.record.origin !== 'subagent') {
+      const compactionState = this.parts.waits.currentTurnCompactionState(live, turn)
+      const turnModel = turn.codexModel ?? this.parts.waits.activeCodexModelOf(live)
+      const failedOrInterruptedCompaction =
+        stopReason !== 'end_turn' &&
+        (compactionState.incomplete ||
+          (isCompactCommand(turn.content) && !compactionState.completed) ||
+          compactionError)
+      if (stopReason === 'end_turn' && !compactionState.incomplete) {
+        if (turnModel) live.codexLastCompletedModel = turnModel
+        delete live.record.codexStuckCompactionModel
+      } else if (failedOrInterruptedCompaction) {
+        const stuckModel = live.codexLastCompletedModel ?? turnModel
+        if (stuckModel) live.record.codexStuckCompactionModel = stuckModel
+      }
+    }
+    this.closeOpenEntries(live, stopReason)
     live.interruptibleWaits.clear()
     if (live.thread.session.waitingBackground || live.thread.session.modelWait) {
       this.core.update(live, {
@@ -1237,8 +1334,16 @@ export class SessionTurns {
       if (child) this.parts.subagents.scheduleSubagentUnload(child)
     }
     live.activity.clear()
-    this.parts.permissions.clearPermissions(live, 'cancelled', true)
-    if (first) this.parts.startTool.endBotTurn(live)
+    this.parts.permissions.clearPermissions(
+      live,
+      'cancelled',
+      true,
+      endOfTurn(live, stopReason, this.core.stopped),
+    )
+    if (first) {
+      this.parts.outsideTurns.ended(live)
+      this.parts.startTool.endBotTurn(live)
+    }
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
@@ -1297,7 +1402,43 @@ export class SessionTurns {
       },
     ])
     this.parts.computer.maybeAppendFileAccessFallback(live, stopReason)
+    this.maybeNoticeAgyMcpBlocked(live, stopReason)
     return id
+  }
+
+  /**
+   * Surfaces a one-time warning when Google Antigravity completes a turn without ever connecting
+   * to the local Kettu HTTP MCP server it was handed (e.g. when Google Workspace Admin Controls
+   * silently disable MCP servers for the signed-in account).
+   */
+  private maybeNoticeAgyMcpBlocked(live: Live, stopReason: StopReason | null): void {
+    if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return
+    if (live.closing || this.core.stopped) return
+    if (live.record.origin === 'subagent') return
+    const { agentId } = live.record
+    if (harnessOf(agentId) !== 'antigravity') return
+    if (live.agyMcpNoticeAgentId === agentId) return
+    if (this.deps.mcp?.hasConnected?.(live.id) !== false) return
+
+    live.agyMcpNoticeAgentId = agentId
+    const agent = this.deps.agents.name(agentId)
+    this.deps.diagnostics.log(
+      'warn',
+      `Session ${live.id} (${agentId}): Antigravity completed a turn without connecting to Kettu HTTP MCP`,
+    )
+    this.core.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.core.nextId(live),
+          severity: 'warning',
+          title: t('antigravity.mcpBlocked.title', { agent }),
+          description: t('antigravity.mcpBlocked.description', { agent }),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
   }
 
   /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */
@@ -1372,6 +1513,7 @@ export class SessionTurns {
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
+    else if (turn.endedFromWait && stopReason === 'cancelled') stopReason = 'end_turn'
     if (stopReason !== 'cancelled') this.parts.limits.endRelayChain(live.id)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
@@ -1399,6 +1541,7 @@ export class SessionTurns {
       model: usageModel,
     })
     const turnUsage = buildTurnUsage(previewRows, { subscription })
+    const archivingAfterTurn = live.archiveAfterTurn !== null
     const turnEntryId = this.finishTurn(live, turn, stopReason, turnUsage)
     const waitingTurnEndId = !turnEntryId ? turn.waitingTurnEndId : null
     if (waitingTurnEndId && turnUsage && live.thread.byId[waitingTurnEndId]?.kind === 'turn_end') {
@@ -1425,6 +1568,24 @@ export class SessionTurns {
         now,
       })
     }
+    if (
+      stopReason === 'end_turn' &&
+      harnessOf(live.record.agentId) === 'cursor' &&
+      !live.record.provider &&
+      turn.hadOutput
+    ) {
+      this.core.flushPatches(live)
+      const outcome = cursorTurnOutcome(latestTurnReply(threadEntries(live.thread)))
+      if (outcome === 'limited') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      } else if (outcome === 'answered') {
+        this.deps.agents.noteCursorTurnSucceeded?.(live.record.agentId, {
+          model: this.modelOptionOf(live.thread.session.config, live.record.model),
+          turnStartedAt: turn.startedAt,
+          now,
+        })
+      }
+    }
     if (turnTokens) {
       const usage = live.thread.session.usage
       const pending = usage?.pending === true
@@ -1438,6 +1599,9 @@ export class SessionTurns {
       changes.usage = {
         used: usage?.used ?? 0,
         size: usage?.size ?? 0,
+        ...(usage?.autoCompactWindow !== undefined
+          ? { autoCompactWindow: usage.autoCompactWindow }
+          : {}),
         cost: usage?.cost ?? null,
         tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
@@ -1496,7 +1660,7 @@ export class SessionTurns {
     this.core.update(live, changes)
     this.parts.cancel.logCancelCompleted(live, turn, stopReason)
     if (live.thread.session.usage?.cache) this.parts.effects.scheduleCacheRead(live)
-    if (harnessOf(live.record.agentId) === 'pi')
+    if (this.parts.release.usesTailBaseline(harnessOf(live.record.agentId)))
       void this.parts.release.noteOutsideTail(live.record)
     const git = this.deps.git()
     if (git) {
@@ -1524,7 +1688,7 @@ export class SessionTurns {
           live.record.updatedAt,
         )
       }
-    } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
+    } else if (live.record.origin !== 'subagent') {
       live.unread = true
     }
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
@@ -1579,13 +1743,13 @@ export class SessionTurns {
         const changed = stopReason === 'end_turn' ? changedFiles(live.thread) : 0
         if (live.record.lastTurn && live.record.lastTurn.reason === stopReason) {
           if (changed > 0) live.record.lastTurn.changedFiles = changed
-          if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
+          if (reply) live.record.lastTurn.summary = cutText(reply, 140)
         }
         if (!suppressTurnEndUnread && !alreadyNotifiedByWait) {
           this.parts.waits.emitTurnEndedAttention(live, stopReason, reply, changed)
         }
       }
-      this.parts.decisions.maybeEmitAutoTurnEndInbox(live, turn, stopReason)
+      this.parts.decisionsUnit.maybeEmitAutoTurnEndInbox(live, turn, stopReason)
     }
     if (autoCompact) {
       if (stopReason !== 'end_turn') {
@@ -1690,16 +1854,66 @@ export class SessionTurns {
       this.parts.queue.pauseQueue(live)
       this.parts.switching.applyPendingSwitchAfterTurn(live)
     }
-    this.parts.suggestions.suggestNext(live, turn, stopReason)
+    if (live.turn === null) {
+      this.parts.idleCompacts.arm(live.id)
+      this.parts.compact.rescheduleIdleCompact(live.id)
+    }
     this.followAgentTurn(live)
+    let startedProactiveCompact = false
+    if (harnessOf(live.record.agentId) === 'antigravity') {
+      const observedUsage = effectiveAgyContextUsage(
+        effectiveUsage,
+        live.thread.session.context?.breakdown,
+      )
+      observeAgyAutoCompactUsage(live.agyAutoCompact, observedUsage)
+      const isCleanNonCompactTurn =
+        !autoCompact && stopReason === 'end_turn' && !isCompactCommand(turn.content)
+      if (isCleanNonCompactTurn) {
+        live.agyAutoCompact.cleanTurnCount++
+        live.agyAutoCompact.eligibleTurn =
+          !archivingAfterTurn && live.turn === null && live.thread.session.status === 'ready'
+            ? live.agyAutoCompact.cleanTurnCount
+            : null
+      } else {
+        live.agyAutoCompact.eligibleTurn = null
+        if (
+          (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) &&
+          observedUsage &&
+          (autoCompactFailed || isAgyContextAboveAutoCompactThreshold(observedUsage))
+        ) {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount: live.agyAutoCompact.cleanTurnCount,
+            baselineUsed: observedUsage.used,
+            baselineSize: observedUsage.size,
+            outcome: autoCompactFailed ? 'failed' : 'succeeded',
+          }
+        }
+      }
+    }
     // An agent that lists its titles sends none in the thread: the turn's end reads the session's.
     this.parts.titles.maybeReadListedTitle(live, this.parts.prompts.userMessages(live) === 1)
-    if (live.record.origin === 'bot_main' && stopReason !== 'cancelled') {
-      // Bot 个人对话延后到首轮结束再触发自动起名，避免与首轮内派发任务改名竞态或白耗额度。
-      this.parts.titles.maybeWriteTitle(live)
+    if (
+      stopReason !== 'cancelled' &&
+      (live.record.origin === 'bot_main' ||
+        this.parts.titles.defersFallbackTitleToTurnEnd(live) ||
+        this.parts.titles.needsPostTurnTitle(live))
+    ) {
+      // Defer personal Bot chats, own-titling fallback sessions, and textless (image/media-only)
+      // opening prompts until the turn settles so upstream hooks or in-turn renames win and
+      // assistant reply context is available without racing or spawning redundant hidden sessions.
+      this.parts.titles.maybeWriteTitle(live, { afterTurn: true })
     }
+    const suggestionDone = this.parts.suggestions.suggestNext(live, turn, stopReason, {
+      localOnly: true,
+    })
     this.parts.checkpoints.checkpoint(live)
-    this.parts.context.refreshContext(live, 0, true)
+    if (harnessOf(live.record.agentId) === 'antigravity') {
+      startedProactiveCompact = this.parts.compact.maybeStartProactiveAgyAutoCompact(live)
+    }
+    if (!startedProactiveCompact) {
+      if (!suggestionDone) this.parts.suggestions.suggestNext(live, turn, stopReason)
+      this.parts.context.refreshContext(live, 0, true)
+    }
   }
 
   /** The entries of a turn, after the user entry that opened it. */
@@ -1748,7 +1962,14 @@ export class SessionTurns {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
-    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
+    live.agyAutoCompact.eligibleTurn = null
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mapped = normalizeTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+    )
     const closed = mapped.code === 'agent_unavailable'
     const processExited =
       closed ||
@@ -1757,6 +1978,9 @@ export class SessionTurns {
     if (closed && turn.cancelRequested) {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
+      if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+        live.connection.unregister(live.record.acpSessionId, live.target)
+      }
       live.connection = null
       live.connectionAgentId = null
       this.parts.providers.releaseLiveBridgeLease(live)
@@ -1764,6 +1988,7 @@ export class SessionTurns {
       live.sendNext = false
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
+      this.parts.rewind.syncPendingRewoundView(live)
       this.parts.subagents.convergeSubagentsOnProcessExit(live)
       return
     }
@@ -1803,7 +2028,7 @@ export class SessionTurns {
             }
           : undefined
       if (replay) turn.attachments = []
-      this.finishTurn(live, turn, null)
+      this.finishTurn(live, turn, null, null, { reason: 'context_overflow' })
       const existingNoticeId = error instanceof AgentRequestError ? error.noticeId : null
       const reuseNotice =
         existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
@@ -1849,42 +2074,90 @@ export class SessionTurns {
             ? `${cutNotice.title}: ${cutNotice.description}`
             : cutNotice.title
           : mapped.message
+    const errorClass = classifyTurnError({
+      message: failureText,
+      code: mapped.code,
+      data: mapped.data ?? (error instanceof AgentRequestError ? error.data : undefined),
+      rawMessage: rawError,
+    })
     const allowLimit =
       !conversionFailure &&
       !authRequired &&
       !contextOverflow &&
       !(error instanceof BotReportStallError) &&
+      errorClass.kind !== 'content_restricted' &&
+      errorClass.kind !== 'concurrency_limit' &&
+      errorClass.kind !== 'account_disabled_or_revoked' &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, mapped)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mapped)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      }
     }
-    const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
-    const autoBackup =
-      nextLastTurn.reason === 'limit' &&
+    const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
+    const classifiedFailure = classifySessionFailure({
+      error,
+      mapped,
+      lastTurn: rawLastTurn,
+      conversionFailure: Boolean(conversionFailure),
+      contextOverflow,
+      stalled: error instanceof BotReportStallError,
+      agentStopped: closed,
+      now,
+    })
+    const nextLastTurn: LastTurn = classifiedFailure
+      ? {
+          ...rawLastTurn,
+          failureReason: classifiedFailure.reason,
+          ...(classifiedFailure.retryAt !== undefined
+            ? { retryAt: classifiedFailure.retryAt }
+            : {}),
+        }
+      : rawLastTurn
+    const canAutoSwitchBase =
       !turn.cancelRequested &&
-      !authRequired &&
+      !conversionFailure &&
       !contextOverflow &&
       !isOutOfCredit(mapped) &&
       !(error instanceof BotReportStallError)
+    const autoSwitchReason: PreSendAccountSwitchReason | null = !canAutoSwitchBase
+      ? null
+      : nextLastTurn.reason === 'limit'
+        ? 'limit'
+        : !live.record.provider && errorClass.kind === 'account_disabled_or_revoked'
+          ? (errorClass.accountIssue ?? (authRequired ? 'revoked' : 'disabled'))
+          : null
+    const autoBackup =
+      autoSwitchReason !== null
         ? this.parts.limits.selectAutoSwitchBackup(
             live.record,
             live.thread.session.config,
             live.thread.session.heldOutside === true,
           )
         : null
-    if (autoBackup) {
+    const compactionError =
+      harnessOf(live.record.agentId) === 'codex' &&
+      /\b(?:remote compact|context compaction|pre-sampling compact|compaction)\b/i.test(
+        rawError ? `${failureText}\n${rawError}` : failureText,
+      )
+    if (autoBackup && autoSwitchReason !== null) {
+      if (authRequired) {
+        this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
+      }
       const canReplayDirect = !turn.byAgent && turn.entryId !== null && hadNoAgentOutput
       if (canReplayDirect) turn.attachments = []
-      this.finishTurn(live, turn, null)
+      this.finishTurn(live, turn, null, null, classifiedFailure, compactionError)
       if (processExited) this.parts.subagents.convergeSubagentsOnProcessExit(live)
       live.record.lastTurn = nextLastTurn
+      if (!allowLimit) this.parts.limits.nonLimitFailedTurns.add(live.id)
       if (closed) {
+        if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+          live.connection.unregister(live.record.acpSessionId, live.target)
+        }
         live.connection = null
         live.connectionAgentId = null
         this.parts.providers.releaseLiveBridgeLease(live)
@@ -1902,9 +2175,11 @@ export class SessionTurns {
       void this.parts.limits.runInlineAutoSwitchOnLimit(live, autoBackup, {
         turn,
         canReplayDirect,
+        reason: autoSwitchReason,
         limit: nextLastTurn.limit ?? null,
         mapped,
         cutNotice,
+        authRequired,
       })
       return
     }
@@ -1915,9 +2190,27 @@ export class SessionTurns {
       !turn.cancelRequested &&
       hadNoAgentOutput
     if (givenBack) turn.attachments = []
-    this.finishTurn(live, turn, null)
+    this.finishTurn(live, turn, null, null, classifiedFailure, compactionError)
+    if (
+      harnessOf(live.record.agentId) === 'antigravity' &&
+      (autoCompact || isCompactCommand(turn.content))
+    ) {
+      const failedUsage = effectiveAgyContextUsage(
+        live.thread.session.usage,
+        live.thread.session.context?.breakdown,
+      )
+      if (failedUsage) {
+        live.agyAutoCompact.lastAttempt = {
+          turnCount: live.agyAutoCompact.cleanTurnCount,
+          baselineUsed: failedUsage.used,
+          baselineSize: failedUsage.size,
+          outcome: 'failed',
+        }
+      }
+    }
     if (processExited) this.parts.subagents.convergeSubagentsOnProcessExit(live)
     live.record.lastTurn = nextLastTurn
+    if (!allowLimit) this.parts.limits.nonLimitFailedTurns.add(live.id)
     this.parts.limits.planContinue(live.record)
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
@@ -1962,7 +2255,8 @@ export class SessionTurns {
       trailingVisible?.id === turn.retryNoticeId &&
       trailingVisible.kind === 'notice' &&
       trailingVisible.severity === 'error' &&
-      trailingVisible.cause === 'turn_failed'
+      trailingVisible.cause === 'turn_failed' &&
+      Boolean(trailingVisible.providerKey) === isProviderKeyError(error)
         ? trailingVisible
         : null
     const reusedErrorNotice = reusedLimitNotice ?? reusedManualRetryNotice
@@ -1972,6 +2266,7 @@ export class SessionTurns {
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
     if (contextOverflow) live.contextOverflowNoticeShown = true
+    const sanitizedErrorDetail = sanitizeModelRetryError(mapped.message)
     const noticeDetails = conversionFailure
       ? {
           title: this.parts.switching.conversionFailureTitle(conversionFailure),
@@ -2006,12 +2301,35 @@ export class SessionTurns {
                     description: error.noticeDescription,
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
-                : {
-                    title: t('notice.turnFailed'),
-                    description: mapped.message,
-                    // A turn of a message has Retry, which sends it again; the agent's own has none.
-                    ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-                  }
+                : errorClass.kind === 'content_restricted'
+                  ? {
+                      title: t('notice.contentRestricted.title'),
+                      description: sanitizedErrorDetail
+                        ? t('notice.contentRestricted.description', {
+                            agent: agentName,
+                            detail: sanitizedErrorDetail,
+                          })
+                        : t('notice.contentRestricted.descriptionNoDetail', { agent: agentName }),
+                      ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                    }
+                  : errorClass.kind === 'concurrency_limit'
+                    ? {
+                        title: t('notice.concurrencyLimit.title'),
+                        description: sanitizedErrorDetail
+                          ? t('notice.concurrencyLimit.description', {
+                              agent: agentName,
+                              detail: sanitizedErrorDetail,
+                            })
+                          : t('notice.concurrencyLimit.descriptionNoDetail', { agent: agentName }),
+                        ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                      }
+                    : {
+                        ...(isProviderKeyError(error)
+                          ? providerKeyNotice(live.record, mapped.message)
+                          : { title: t('notice.turnFailed'), description: mapped.message }),
+                        // A turn of a message has Retry, which sends it again; the agent's own has none.
+                        ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                      }
     if (reusedErrorNotice) {
       // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
       const nextDescription = noticeDetails.description ?? ''
@@ -2056,6 +2374,7 @@ export class SessionTurns {
             },
       ])
     }
+    const pendingRewound = this.parts.rewind.pendingRewoundView(live)
     if (authRequired) {
       // A turn the agent started has no message to send again; Retry reopens the session.
       live.failure = turn.byAgent
@@ -2064,7 +2383,7 @@ export class SessionTurns {
             action: 'prompt',
             content: turn.content,
             entryId: turn.entryId,
-            ...(turn.interSession ? { interSession: true } : {}),
+            ...(turn.interSession ? { interSession: turn.interSession } : {}),
           }
       this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       this.core.update(live, {
@@ -2072,9 +2391,13 @@ export class SessionTurns {
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
     } else if (closed) {
       // The agent's exit, which follows, closes the session; a send before it attaches anew.
+      if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+        live.connection.unregister(live.record.acpSessionId, live.target)
+      }
       live.connection = null
       live.connectionAgentId = null
       this.parts.providers.releaseLiveBridgeLease(live)
@@ -2084,6 +2407,7 @@ export class SessionTurns {
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
     } else {
       this.core.update(live, {
@@ -2092,6 +2416,7 @@ export class SessionTurns {
         turnStartUsed: null,
         updatedAt: now,
         error: { message: mapped.message },
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
       if (
         !live.record.provider &&
@@ -2113,6 +2438,12 @@ export class SessionTurns {
       this.parts.switching.applyPendingSwitchAfterTurn(live)
     }
     this.core.persist(live)
+    if (
+      turn.promptDispatched &&
+      this.parts.release.usesTailBaseline(harnessOf(live.record.agentId))
+    ) {
+      void this.parts.release.noteOutsideTail(live.record)
+    }
     this.core.touch(live.id)
     if (live.record.origin !== 'subagent' && harnessOf(live.record.agentId) === 'antigravity') {
       this.parts.subagents.syncAntigravitySubagentUsage(live)
@@ -2150,7 +2481,7 @@ export class SessionTurns {
         cutNotice?.description ?? cutNotice?.title ?? mapped.message,
       )
     }
-    this.parts.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
+    this.parts.decisionsUnit.maybeEmitAutoTurnFailedInbox(live, turn, {
       title: noticeDetails.title,
       description: noticeDetails.description,
       error: failureText,
@@ -2171,13 +2502,18 @@ export class SessionTurns {
     if (turn.entryId === null) return
     const sent = live.thread.byId[turn.entryId]
     if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from)) return
-    const held = new Set(this.deps.attachments?.held(attachmentIds(turn.written)) ?? [])
-    const content = turn.written.filter(
+    this.returnToComposer(live, turn.written, turn.portId)
+  }
+
+  /** Hands what the user wrote back to the session's composer, in the window it came from. */
+  returnToComposer(live: Live, written: readonly UserContent[], from: string | null): void {
+    const held = new Set(this.deps.attachments?.held(attachmentIds(written)) ?? [])
+    const content = written.filter(
       (item) =>
         item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
     )
     // The sender takes it back while it is there; once it has gone, whoever asks next.
-    const sender = turn.portId !== null && this.deps.portOpen(turn.portId) ? turn.portId : null
+    const sender = from !== null && this.deps.portOpen(from) ? from : null
     this.parts.prepared.keepReturned({
       sessionId: live.id,
       content,

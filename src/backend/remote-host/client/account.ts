@@ -21,6 +21,9 @@ import {
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Welcome,
+  PLUGIN_PAGES_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
 } from '@shared/remote/protocol'
 import { REGIONS_CHANNEL_FEATURE } from '@shared/remote/relay-regions'
 import type { ClientCore } from './core'
@@ -283,6 +286,9 @@ export class ClientAccount {
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        PLUGIN_PAGES_FEATURE,
+        PLUGIN_FRAMES_FEATURE,
+        PLUGIN_AGENTS_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
       ],
     }

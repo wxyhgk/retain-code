@@ -17,7 +17,6 @@ import {
   BOT_PAUSED_CALLS_KEPT,
   BOT_ROLE_CHARS,
   type BotAvatarMimeType,
-  type BotChangeFailReason,
   type BotChanges,
   type BotDraft,
   type BotGrant,
@@ -37,43 +36,42 @@ import {
   normalizeBotLimits,
   normalizeBotNotify,
   slugifyBotHandle,
+  settleBotGrantHolds,
+  type BotAvatar,
+  type BotAvatarPalette,
+  isBotAvatarPalette,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
-import { HostError, invalidParams, notFound } from '../../errors'
+import { invalidParams, notFound } from '../../errors'
 import { resolveBotAgentSwitchSelection } from '../agent-switch'
-import {
-  BotRoleConflictError,
-  type BotRoleSnapshot,
-  type BotRuntimeState,
-  hashRoleMarkdown,
-} from '../storage'
+import { BotRoleConflictError, type BotRoleSnapshot, hashRoleMarkdown } from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { ASKED_CHARS, assertBotAgentUsable, botChangeError, byKey, makeId } from './helpers'
 import type { BotParts } from './parts'
-import { legacyScopeOf } from './views'
-import { WatchedMap } from './watched'
-
-function roleConflictError(message?: string): HostError {
-  return new HostError(
-    'conflict',
-    message ??
-      'ROLE.md was modified externally since it was last loaded. Reload the latest ROLE.md before saving.',
-    { reason: 'role_conflict' satisfies BotChangeFailReason },
-  )
-}
-
-function handleTaken(handle: string): HostError {
-  return new HostError('conflict', `A Bot with handle @${handle} already exists.`, {
-    reason: 'handle_taken' satisfies BotChangeFailReason,
-    handle,
-  })
-}
+import { WatchedMap } from '../manager-state'
+import type { BotManagerDeps } from '../manager-deps'
+import { ASKED_CHARS } from '../manager-timings'
+import { assertBotAgentUsable, botChangeError } from '../agent-checks'
+import { makeId, handleTaken } from '../chat-text'
+import { legacyScopeOf } from '../grants'
+import { cutText } from '@shared/whole-text'
+import { roleSummary, describedBy } from '@shared/bot-role-summary'
+import { roleConflictError } from '../role-files'
+import { removeOldAvatar, avatarFiles } from '../avatar-files'
+import {
+  type PackAvatarBundle,
+  isValidAvatarPackId,
+  isValidAvatarPackAvatarId,
+  type AvatarPackMode,
+  type AvatarPackState,
+  type AvatarPackImageMime,
+  validatePackAvatarBundle,
+} from '@shared/avatar-packs'
+import type { AvatarRig } from '@shared/avatar-rig'
 
 export class BotEditing {
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
-  private readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
+  readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
 
@@ -91,15 +89,17 @@ export class BotEditing {
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
+      | 'avatarPacks'
+      | 'channelSettings'
       | 'chats'
       | 'lifecycle'
       | 'queries'
       | 'queue'
       | 'records'
       | 'runtime'
-      | 'targetAccess'
-      | 'targets'
+      | 'targetsUnit'
       | 'views'
+      | 'workStall'
     >,
   ) {}
 
@@ -145,7 +145,7 @@ export class BotEditing {
       return null
     }
     grants = this.deduplicatePlatformProjectFolders(grants)
-    this.parts.targetAccess.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
+    this.parts.targetsUnit.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
     return grants
   }
 
@@ -155,7 +155,7 @@ export class BotEditing {
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
     const cachedById = new Map(
-      this.parts.targets.knownTargets().map((target) => [target.hostId, target]),
+      this.parts.targetsUnit.remoteTargetsCache.map((target) => [target.hostId, target]),
     )
     const platformOf = (hostId: string | null): Platform =>
       hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
@@ -198,7 +198,6 @@ export class BotEditing {
     await this.parts.lifecycle.load()
     const { name, handle, grants } = this.validDraft(draft)
 
-    const description = (draft.description ?? '').trim().slice(0, BOT_DESCRIPTION_CHARS)
     const avatar = normalizeBotAvatar(draft.avatar) ?? {
       kind: 'preset' as const,
       preset: 'fox' as const,
@@ -207,6 +206,8 @@ export class BotEditing {
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
+    const description =
+      cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS) || roleSummary(roleMarkdown)
     const now = this.core.now()
     const createdBy = normalizeBotCreatedBy(draft.createdBy, now) ?? {
       kind: 'user' as const,
@@ -319,89 +320,100 @@ export class BotEditing {
   /** Updates Bot settings or ROLE.md instructions. */
   async update(botId: string, changes: BotChanges): Promise<BotView> {
     await this.parts.lifecycle.load()
-    const current = this.core.bots.get(botId)
-    if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
-    const { grants: nextGrants } = this.validChanges(current, changes)
+    const initial = this.core.bots.get(botId)
+    if (!initial) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+    this.validChanges(initial, changes)
 
-    const next: Bot = { ...current }
-    if (changes.name !== undefined) next.name = changes.name.trim()
-    if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-    if (changes.description !== undefined) {
-      next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-    }
-    if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
-    // The agent, model, effort and level are what new chats start on; open chats keep their own.
-    if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
-      next.agentId = changes.agentId
-      const resolved = this.resolveAgentSwitch(current, changes)
-      next.model = resolved.model
-      next.effort = resolved.effort
-    } else {
-      if (changes.model !== undefined) next.model = changes.model
-      if (changes.effort !== undefined) next.effort = changes.effort
-    }
-    if (changes.chatLevel === null) delete next.chatLevel
-    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
-    if (nextGrants !== null) next.grants = nextGrants
-    if (changes.limits !== undefined) {
-      next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
-    }
-    if (changes.channels !== undefined) {
-      const normalized = normalizeBotChannels(changes.channels)
-      next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
-    }
-    if (changes.paused !== undefined) {
-      next.paused = changes.paused
-    }
-    if (changes.notify !== undefined) {
-      const notify = normalizeBotNotify({
-        ...normalizeBotNotify(current.notify),
-        ...changes.notify,
-      })
-      if (Object.values(notify).includes(false)) next.notify = notify
-      else delete next.notify
-    }
-    if (changes.collab !== undefined) {
-      const collab = normalizeBotCollab({
-        ...normalizeBotCollab(current.collab),
-        ...changes.collab,
-      })
-      // A Bot is never its own exception, and one that is gone drops out.
-      collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.core.bots.has(id))
-      if (isDefaultBotCollab(collab)) delete next.collab
-      else next.collab = collab
-    }
-    if (changes.showWorkInProjects !== undefined) {
-      if (changes.showWorkInProjects === true) next.showWorkInProjects = true
-      else delete next.showWorkInProjects
-    }
-    if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') {
-        next.syncMode = 'replica'
-        if (current.relocatedTo) {
-          delete next.relocatedTo
-          if (changes.paused === undefined) next.paused = false
-        }
-      } else {
-        delete next.syncMode
-      }
-    }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
-    next.updatedAt = this.core.now()
     const writeOutcome: {
+      before: Bot
+      saved: Bot
+      grantsChanged: boolean
       roleWritten: boolean
       roleExternalChanged: boolean
       conflict?: BotRoleConflictError
     } = {
+      before: initial,
+      saved: initial,
+      grantsChanged: false,
       roleWritten: false,
       roleExternalChanged: false,
     }
     await this.parts.records.writeBot(botId, async () => {
+      const current = this.core.bots.get(botId)
+      if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+      const { grants: nextGrants } = this.validChanges(current, changes)
+      const next: Bot = { ...describedBy(current, changes) }
+      if (changes.name !== undefined) next.name = changes.name.trim()
+      if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
+      if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
+      // The agent, model, effort and level are what new chats start on; open chats keep their own.
+      if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
+        next.agentId = changes.agentId
+        const resolved = this.resolveAgentSwitch(current, changes)
+        next.model = resolved.model
+        next.effort = resolved.effort
+      } else {
+        if (changes.model !== undefined) next.model = changes.model
+        if (changes.effort !== undefined) next.effort = changes.effort
+      }
+      if (changes.chatLevel === null) delete next.chatLevel
+      else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
+      if (nextGrants !== null) next.grants = nextGrants
+      if (changes.limits !== undefined) {
+        next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
+      }
+      if (changes.channels !== undefined) {
+        const normalized = normalizeBotChannels(changes.channels)
+        next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
+      }
+      if (changes.paused !== undefined) {
+        next.paused = changes.paused
+      }
+      if (changes.notify !== undefined) {
+        const notify = normalizeBotNotify({
+          ...normalizeBotNotify(current.notify),
+          ...changes.notify,
+        })
+        if (Object.values(notify).includes(false)) next.notify = notify
+        else delete next.notify
+      }
+      if (changes.collab !== undefined) {
+        const collab = normalizeBotCollab({
+          ...normalizeBotCollab(current.collab),
+          ...changes.collab,
+        })
+        // A Bot is never its own exception, and one that is gone drops out.
+        collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.core.bots.has(id))
+        if (isDefaultBotCollab(collab)) delete next.collab
+        else next.collab = collab
+      }
+      if (changes.showWorkInProjects !== undefined) {
+        if (changes.showWorkInProjects === true) next.showWorkInProjects = true
+        else delete next.showWorkInProjects
+      }
+      if (changes.syncMode !== undefined) {
+        if (changes.syncMode === 'replica') {
+          next.syncMode = 'replica'
+          if (current.relocatedTo) {
+            delete next.relocatedTo
+            if (changes.paused === undefined) next.paused = false
+          }
+        } else {
+          delete next.syncMode
+        }
+      }
+      if (next.grantHolds) next.grantHolds = settleBotGrantHolds(next).grantHolds
+      next.updatedAt = this.core.now()
+      writeOutcome.before = current
+      writeOutcome.grantsChanged = nextGrants !== null
+
       if (requestedRole === undefined) {
-        // 非角色变更仅更新 bot.json，绝不触碰或覆写 ROLE.md。
+        // Non-role updates only write bot.json and never rewrite or touch ROLE.md.
         await this.core.storage.saveBotConfig(next)
         this.core.bots.set(botId, next)
+        writeOutcome.saved = next
         return
       }
       const cached = this.core.roles.get(botId)
@@ -410,7 +422,7 @@ export class BotEditing {
       const sameAsDisk =
         requestedRole === disk.markdown && hashRoleMarkdown(requestedRole) === disk.hash
       if (sameAsDisk) {
-        // 目标角色文本与磁盘现状一致，保留 ROLE.md 原 mtime 不做无意义重写。
+        // Keep ROLE.md mtime intact when the target text already matches disk.
         if (this.parts.records.applyExternalRoleSnapshot(botId, disk)) {
           writeOutcome.roleExternalChanged = true
           const refreshed = this.core.bots.get(botId)
@@ -418,6 +430,7 @@ export class BotEditing {
         }
         await this.core.storage.saveBotConfig(next)
         this.core.bots.set(botId, next)
+        writeOutcome.saved = next
         return
       }
       try {
@@ -431,6 +444,7 @@ export class BotEditing {
         this.core.bots.set(botId, next)
         this.core.roles.set(botId, savedSnapshot)
         writeOutcome.roleWritten = true
+        writeOutcome.saved = next
       } catch (error) {
         if (error instanceof BotRoleConflictError) {
           writeOutcome.conflict = error
@@ -443,10 +457,11 @@ export class BotEditing {
       }
     })
     if (writeOutcome.conflict) {
-      const latestBot = this.core.bots.get(botId) ?? current
+      const latestBot = this.core.bots.get(botId) ?? writeOutcome.before
       await this.parts.views.emitBotChanged(latestBot)
       throw roleConflictError(writeOutcome.conflict.message)
     }
+    const { before: current, saved: next, grantsChanged } = writeOutcome
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
         botName: next.name,
@@ -467,18 +482,36 @@ export class BotEditing {
         }),
       ).catch(() => {})
     }
-    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || nextGrants !== null) {
+    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || grantsChanged) {
       for (const sessionId of this.parts.chats.openChatSessions(next)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
     }
+    if (
+      next.paused ||
+      writeOutcome.roleWritten ||
+      writeOutcome.roleExternalChanged ||
+      grantsChanged ||
+      next.name !== current.name ||
+      next.handle !== current.handle ||
+      next.description !== current.description ||
+      next.chatLevel !== current.chatLevel ||
+      next.agentId !== current.agentId
+    ) {
+      await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
+    }
+    if (changes.channels !== undefined)
+      await this.parts.channelSettings.recapChangedChannels(current, next)
     await this.core.channels.syncAll()
-    // 若本次未改 ROLE.md，返回视图前顺带校验磁盘新鲜度，及时暴露外部手工编辑后的最新角色内容。
-    const view = await this.parts.views.emitBotChanged(next, {
+    // Refresh role freshness on non-role saves so external ROLE.md edits surface promptly.
+    const view = await this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? next, {
       refreshRole: requestedRole === undefined,
     })
     // 当用户放宽或解除并发上限时，立即尝试放行排队中的待恢复与普通任务。
     if (changes.limits !== undefined) {
+      for (const request of this.core.requests.values()) {
+        if (request.botId === botId) this.parts.workStall.syncWorkStallMonitor(request)
+      }
       this.parts.queue.scheduleDrainForBots([botId])
     }
     return view
@@ -494,7 +527,7 @@ export class BotEditing {
       id: makeId('paused'),
       at,
       ...call,
-      text: call.text.trim().slice(0, ASKED_CHARS),
+      text: cutText(call.text.trim(), ASKED_CHARS),
     }
     this.pausedCalls.set(bot.id, [entry, ...kept].slice(0, BOT_PAUSED_CALLS_KEPT))
     await this.parts.views.emitBotChanged(this.core.bots.get(bot.id) ?? bot)
@@ -524,31 +557,104 @@ export class BotEditing {
     } catch (error) {
       throw invalidParams((error as Error).message)
     }
-    return this.update(botId, {
-      avatar: { kind: 'image', file, ...(crop ? { crop } : {}) },
+    return this.replaceAvatar(botId, { kind: 'image', file, ...(crop ? { crop } : {}) })
+  }
+
+  /** Gives a Bot an avatar whose files are saved, then removes the ones of the avatar before. */
+  private async replaceAvatar(botId: string, avatar: BotAvatar): Promise<BotView> {
+    const before = this.core.bots.get(botId)?.avatar
+    const view = await this.update(botId, { avatar })
+    const now = this.core.bots.get(botId)?.avatar
+    if (before && now) await removeOldAvatar(this.core.storage.botDir(botId), before, now)
+    return view
+  }
+
+  /**
+   * Applies an avatar from an installed avatar pack (or a validated cross-host bundle transferred
+   * from another host's pack) to a Bot by copying its 1-5 expression state assets and optional rig
+   * into the Bot directory (so uninstalling the pack or disconnecting the source host never breaks
+   * the Bot).
+   */
+  async applyPackAvatar(
+    botId: string,
+    packId: string,
+    avatarId: string,
+    palette?: BotAvatarPalette,
+    bundle?: PackAvatarBundle,
+  ): Promise<BotView> {
+    await this.parts.lifecycle.load()
+    if (!this.core.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    if (!isValidAvatarPackId(packId)) throw invalidParams(`Invalid avatar pack id: ${packId}`)
+    if (!isValidAvatarPackAvatarId(avatarId)) throw invalidParams(`Invalid avatar id: ${avatarId}`)
+    if (palette !== undefined && !isBotAvatarPalette(palette)) {
+      throw invalidParams('Invalid Bot avatar palette')
+    }
+
+    let resolvedPackId: string
+    let resolvedAvatarId: string
+    let mode: AvatarPackMode
+    let defaultPalette: BotAvatarPalette | undefined
+    let files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>
+    let rig: AvatarRig | undefined
+    let rigAssetFiles: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }> | undefined
+
+    if (bundle !== undefined) {
+      const checked = validatePackAvatarBundle(bundle)
+      if (!checked.ok) throw invalidParams(checked.message)
+      resolvedPackId = packId
+      resolvedAvatarId = avatarId
+      mode = checked.mode
+      defaultPalette = checked.defaultPalette
+      files = checked.files
+      rig = checked.rig
+      rigAssetFiles = checked.rigAssetFiles
+    } else {
+      const loaded = await this.parts.avatarPacks.readAvatarStateFiles(packId, avatarId)
+      if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+      resolvedPackId = loaded.packId
+      resolvedAvatarId = loaded.avatar.id
+      mode = loaded.avatar.mode
+      defaultPalette = loaded.avatar.defaultPalette
+      files = loaded.files
+      rig = loaded.rig
+      rigAssetFiles = loaded.rigAssetFiles
+    }
+
+    const saved = await this.core.storage.savePackAvatarFiles(
+      botId,
+      files,
+      rig ? { rig, assetFiles: rigAssetFiles } : undefined,
+    )
+    const chosenPalette = mode === 'tinted' ? (palette ?? defaultPalette ?? 'fox') : undefined
+    return this.replaceAvatar(botId, {
+      kind: 'pack',
+      packId: resolvedPackId,
+      avatarId: resolvedAvatarId,
+      mode,
+      ...(chosenPalette ? { palette: chosenPalette } : {}),
+      file: saved.file,
+      stateFiles: saved.stateFiles,
+      ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
+      ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
     })
   }
 
-  /** Reads a Bot's custom avatar as a data URL (or null if using preset/monogram). */
-  async readAvatar(botId: string): Promise<{ dataUrl: string } | null> {
+  /** Reads a Bot's custom or copied pack avatar image as a data URL. */
+  async readAvatar(botId: string, requestedFile?: string): Promise<{ dataUrl: string } | null> {
     await this.parts.lifecycle.load()
     const bot = this.core.bots.get(botId)
-    if (!bot || bot.avatar.kind !== 'image') return null
-    const dataUrl = await this.core.storage.readAvatarDataUrl(botId, bot.avatar.file)
-    return dataUrl ? { dataUrl } : null
-  }
-
-  /** Takes back the paused calls the runtime file kept. */
-  restoreRuntime(runtime: BotRuntimeState): void {
-    this.pausedCalls.clear()
-    for (const [botId, calls] of Object.entries(runtime.pausedCalls)) {
-      if (this.core.bots.has(botId) && calls.length > 0) this.pausedCalls.set(botId, calls)
+    if (!bot) return null
+    if (bot.avatar.kind === 'image') {
+      const dataUrl = await this.core.storage.readAvatarDataUrl(botId, bot.avatar.file)
+      return dataUrl ? { dataUrl } : null
     }
-  }
-
-  /** The paused calls the runtime file keeps. */
-  runtimeState(): Pick<BotRuntimeState, 'pausedCalls'> {
-    return { pausedCalls: byKey(this.pausedCalls, (items) => [...items]) }
+    if (bot.avatar.kind === 'pack') {
+      const known = requestedFile && avatarFiles(bot.avatar).includes(requestedFile)
+      const target = known ? requestedFile : bot.avatar.file
+      const dataUrl = await this.core.storage.readAvatarDataUrl(botId, target)
+      return dataUrl ? { dataUrl } : null
+    }
+    return null
   }
 
   dispose(): void {

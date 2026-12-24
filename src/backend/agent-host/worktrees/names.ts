@@ -4,7 +4,9 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import {
+  baseRefProblem,
   branchProblem,
+  MAX_BASE_REF_LENGTH,
   MAX_BRANCH_LENGTH,
   fillBranchTemplate,
   unknownPlaceholder,
@@ -117,6 +119,29 @@ export function checkWorktreeBranch(name: string): string {
       }),
       { field: 'branch' },
     )
+  }
+  return name
+}
+
+/** `name-suffix`, with the end of a name cut that would leave no room for it. */
+export function nameWithSuffix(name: string, suffix: string): string {
+  const kept = name
+    .slice(0, MAX_BRANCH_LENGTH - suffix.length - 1)
+    .replace(/(?:[-./]|[\uD800-\uDBFF])+$/, '')
+  return `${kept}-${suffix}`
+}
+
+/**
+ * Rejects malformed or option-like worktree base refs before they reach git.
+ */
+export function checkWorktreeBase(name: string, field = 'base'): string {
+  const reason = baseRefProblem(name)
+  if (reason !== null) {
+    throw invalidParams(`${field} is not a branch or commit`, {
+      field,
+      reason,
+      max: MAX_BASE_REF_LENGTH,
+    })
   }
   return name
 }

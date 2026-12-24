@@ -17,11 +17,13 @@ import {
   ARTIFACT_PERMISSIONS_POLICY,
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
-  sandboxFrameCsp,
+  NO_LINK_LOOKUPS,
   SANDBOX_DIRECTIVE,
   artifactCsp,
+  sandboxFrameHeaders,
 } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
+import { fileAnswer } from '@shared/byte-range'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
 import { MAX_NOISE_MESSAGE } from '@shared/remote/noise'
@@ -30,6 +32,7 @@ import type { LogFn } from '../agent-host/storage'
 import { FRAME_PATH } from './frames'
 import { CLOSE_GRACE_MS, sourceOf, type HandshakeLimits } from './limits'
 import type { RemoteServer } from './server'
+import { acceptsGzip, GzipCache, isTextType } from './web-gzip'
 
 /** How long an HTTP connection has for its first request's headers. */
 const FIRST_REQUEST_TIMEOUT_MS = 5_000
@@ -134,6 +137,7 @@ function frameHeaders(
 ): Record<string, string> {
   return {
     'Content-Security-Policy': frameCsp(host, folder, strict),
+    ...NO_LINK_LOOKUPS,
     'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -184,6 +188,7 @@ export class WebServer {
   private readonly connectionsBySource = new Map<string, number>()
   private files: Promise<Map<string, WebFile> | null> | null = null
   private viewerFiles: Promise<Map<string, WebFile> | null> | null = null
+  private readonly gzipped = new GzipCache()
 
   constructor(private readonly options: WebServerOptions) {
     // Any other upgrade, such as curl's h2c, gets an HTTP/1.1 answer, where Node.js has the option.
@@ -272,7 +277,9 @@ export class WebServer {
     const url = URL.parse(request.url ?? '', 'http://host')
     const frame = url ? framePath(url.pathname) : null
     if (url && frame) return this.frame(request, response, frame, url.searchParams)
-    if (url?.pathname === SANDBOX_FRAME_PATHS.strict) return sandboxShell(request, response)
+    // A plugin's file editor is written into the same empty document as its page.
+    if (url?.pathname === SANDBOX_FRAME_PATHS.strict) return pluginShell(request, response)
+    if (url?.pathname === SANDBOX_FRAME_PATHS.plugin) return pluginShell(request, response)
     const files = await this.load()
     const index = files?.get('/index.html')
     if (!files || !index) {
@@ -287,14 +294,34 @@ export class WebServer {
       const worker: Record<string, string> = pathname.startsWith(MEDIA_WORKER_PREFIX)
         ? { 'Service-Worker-Allowed': '/' }
         : {}
-      return send(request, response, file, {
-        ...PAGE_HEADERS,
-        ...worker,
-        'Cache-Control': IMMUTABLE,
-      })
+      const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': IMMUTABLE }
+      return this.client(request, response, file, headers)
     }
     // The client's own routes, such as /pair, are its page too.
-    return send(request, response, file ?? index, { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' })
+    const headers = { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' }
+    return this.client(request, response, file ?? index, headers)
+  }
+
+  /** A file of the web client, a text one compressed for a browser that takes it so. */
+  private async client(
+    request: IncomingMessage,
+    response: ServerResponse,
+    file: WebFile,
+    headers: Record<string, string>,
+  ): Promise<void> {
+    if (!isTextType(file.type)) return send(request, response, file, headers)
+    const varied = { ...headers, Vary: 'Accept-Encoding' }
+    const body = acceptsGzip(request.headers['accept-encoding'])
+      ? await this.gzipped.get(file.file, await stat(file.file))
+      : null
+    if (!body) return send(request, response, file, varied)
+    response.writeHead(200, {
+      ...varied,
+      'Content-Type': file.type,
+      'Content-Encoding': 'gzip',
+      'Content-Length': body.length,
+    })
+    response.end(request.method === 'HEAD' ? undefined : body)
   }
 
   /** A file of the artifact a frame's token names, under the frame's own policy. */
@@ -346,7 +373,7 @@ export class WebServer {
     const headers = frameHeaders(request, host, `${FRAME_PATH}${token}/`, found.strict)
     const type = artifactFileType(wanted.path)
     if (!isHtmlPath(wanted.path)) {
-      return send(request, response, { file: found.file, type }, headers)
+      return sendPart(request, response, { file: found.file, type }, headers)
     }
     // The page's runtime talks to the client over the port it hands the frame, never to this port.
     const html = servedHtml(await readFile(found.file, 'utf8'), wanted.page, {
@@ -409,21 +436,6 @@ export class WebServer {
   }
 }
 
-/** The empty sandboxed page a plugin's file editor is put into, under a policy of its own. */
-function sandboxShell(request: IncomingMessage, response: ServerResponse): void {
-  const body = Buffer.from(SANDBOX_SHELL_HTML, 'utf8')
-  response.writeHead(200, {
-    'Content-Security-Policy': sandboxFrameCsp('strict'),
-    'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    'Cache-Control': 'no-cache',
-    'Content-Type': 'text/html; charset=utf-8',
-    'Content-Length': body.length,
-  })
-  response.end(request.method === 'HEAD' ? undefined : body)
-}
-
 /**
  * Whether a page of this host opened the WebSocket. Only browsers send an Origin, and only they
  * can be led by another site's page to connect, so a request without one may.
@@ -482,6 +494,17 @@ async function readRoot(root: string): Promise<Map<string, WebFile>> {
   return files
 }
 
+/** The empty document a plugin's own page or a card is written into, on an origin of its own. */
+function pluginShell(request: IncomingMessage, response: ServerResponse): void {
+  const body = Buffer.from(SANDBOX_SHELL_HTML)
+  response.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': body.length,
+    ...sandboxFrameHeaders('plugin'),
+  })
+  response.end(request.method === 'HEAD' ? undefined : body)
+}
+
 async function send(
   request: IncomingMessage,
   response: ServerResponse,
@@ -493,6 +516,24 @@ async function send(
   if (request.method === 'HEAD') return void response.end()
   // A browser that stops reading ends it early, which is nothing to log.
   await pipeline(createReadStream(file), response).catch(() => response.destroy())
+}
+
+/** A file of an artifact, or the part of it the request asks for. */
+async function sendPart(
+  request: IncomingMessage,
+  response: ServerResponse,
+  { file, type }: WebFile,
+  headers: Record<string, string>,
+): Promise<void> {
+  const { size } = await stat(file)
+  const { range, 'if-range': ifRange } = request.headers
+  // Only a GET asks for a part; a HEAD tells of the whole file.
+  const wanted = request.method === 'GET' ? (range ?? null) : null
+  const answer = fileAnswer(wanted, typeof ifRange === 'string' ? ifRange : null, size)
+  response.writeHead(answer.status, { ...headers, 'Content-Type': type, ...answer.headers })
+  if (request.method === 'HEAD' || answer.status === 416) return void response.end()
+  const stream = createReadStream(file, answer.range ?? {})
+  await pipeline(stream, response).catch(() => response.destroy())
 }
 
 function plain(

@@ -41,7 +41,6 @@ import {
   isValidExternalMemoryUrl,
 } from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,7 +60,12 @@ import { useNow } from '@renderer/lib/use-now'
 import { botKey } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
+import {
+  ALL_MEMORY_PROJECTS,
+  chooseMemoryProject,
+  getMemoryProject,
+  useMemoryProvidersQueueState,
+} from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   guardSettingsNavigation,
@@ -69,15 +73,15 @@ import {
   useUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
-import { CONFIRM, ControlError, Pill, SetButton, Skel } from './controls'
-import { useMemoryEntry, useMemoryOverview, useProjectName, writerName } from './memory-data'
+import { ControlError, Pill, SetButton, Skel } from './controls'
+import { useMemoryEntry, useMemoryOverview, useProjectName, useWriter } from './memory-data'
 import { memoryItemKey, NEW_MEMORY, parseMemoryItem } from './memory-items'
 import {
   openExternalMemoryUrl,
   resolveLayerStatus,
   resolveProvidersConfig,
 } from './memory-providers'
-import { DegradedLayerCard, LayerSourcePill } from './memory-rows'
+import { DegradedLayerCard, LayerSourcePill, WriterMark } from './memory-rows'
 import { Notice } from './rows'
 
 const back = () => openSettingsItem('memory', null)
@@ -108,10 +112,11 @@ export function MemoryEntryPage({ item }: { item: string }) {
     }
   }, [hostId, project])
 
+  const queueState = useMemoryProvidersQueueState(hostId)
   const layerStatus = parsed ? resolveLayerStatus(overview.value, parsed.scope.layer) : null
   const globalStatus = resolveLayerStatus(overview.value, 'global')
   const backends = overview.value?.availableBackends
-  const providers = resolveProvidersConfig(overview.value)
+  const providers = queueState.effective ?? resolveProvidersConfig(overview.value)
   const layerDegraded =
     layerStatus !== null &&
     layerStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID &&
@@ -304,7 +309,8 @@ function EntryPage({
   const now = useNow()
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
-  const who = writerName(entry, hostId) ?? t('memory.you')
+  const [removeError, setRemoveError] = useState<string | null>(null)
+  const who = useWriter(entry, hostId)
 
   const caps = layerStatus.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
   const layerReady = layerStatus.state === 'ready'
@@ -401,11 +407,7 @@ function EntryPage({
           <h1 className="k-mem__title">{entry.title}</h1>
           {entry.description && <p className="k-mem__summary">{entry.description}</p>}
           <p className="k-mem__meta">
-            {entry.source.agentId !== null ? (
-              <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} />
-            ) : (
-              <Icon icon={UserIcon} size={14} />
-            )}
+            <WriterMark entry={entry} hostId={hostId} />
             <span>{who}</span>
             <span className="k-mem__dot">·</span>
             <span title={fullTime(entry.updatedAt)}>
@@ -424,8 +426,15 @@ function EntryPage({
           </div>
         </>
       )}
+      {removeError && <ControlError error={removeError} wrap />}
       {canDelete && (
-        <RemoveDialog scope={scope} entry={entry} open={removing} onOpenChange={setRemoving} />
+        <RemoveDialog
+          scope={scope}
+          entry={entry}
+          open={removing}
+          onOpenChange={setRemoving}
+          onError={setRemoveError}
+        />
       )}
     </Page>
   )
@@ -458,48 +467,39 @@ function RemoveDialog({
   entry,
   open,
   onOpenChange,
+  onError,
 }: {
   scope: MemoryScope
   entry: MemoryEntry
   open: boolean
   onOpenChange: (open: boolean) => void
+  onError: (error: string | null) => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const { request } = useHostScope()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const remove = async (): Promise<void> => {
-    setBusy(true)
-    setError(null)
+    onOpenChange(false)
+    onError(null)
     try {
       await request('memory.remove', { scope, id: entry.id })
-      onOpenChange(false)
       toast(t('memory.entry.remove.done'))
       back()
     } catch (failure) {
-      setError(memoryErrorText(failure))
-      setBusy(false)
+      onError(memoryErrorText(failure))
     }
   }
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setError(null)
-        onOpenChange(next)
-      }}
-    >
-      <AlertDialogContent className={CONFIRM}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('memory.entry.remove.title', { title: entry.title })}
           </AlertDialogTitle>
           <AlertDialogDescription>{t('memory.entry.remove.body')}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && <p className="text-xs text-danger">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+          <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('memory.entry.remove.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

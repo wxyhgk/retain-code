@@ -6,14 +6,19 @@ import type { AgentId } from '@shared/thread'
 import { AgentRequestError } from '../connection'
 import { HostError } from '../errors'
 import { antigravityLimitsRead } from '../vendor-usage/antigravity'
-import { accountIdentityChanged, accountSnapshot } from './account-changes'
-import { agentError } from './agent-error'
 import type { AgentManagerDeps } from './deps'
-import { claudeWithoutSubscription, codexWithoutChatGptAuth } from './limits'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import { isAgyTransientNetworkError } from '../antigravity/antigravity-token'
+import {
+  accountIdentityChanged,
+  accountSnapshot,
+  claudeWithoutSubscription,
+  codexWithoutChatGptAuth,
+  throughGateway,
+} from './account-values'
+import { agentError } from './errors'
 
 export class AccountRefresh {
   constructor(
@@ -22,17 +27,15 @@ export class AccountRefresh {
     private readonly parts: Pick<
       AgentParts,
       | 'accounts'
-      | 'antigravity'
       | 'apiKeys'
+      | 'configWatch'
       | 'detection'
-      | 'externalConfig'
       | 'launch'
-      | 'limits'
       | 'options'
       | 'processes'
       | 'providers'
-      | 'signIn'
       | 'status'
+      | 'usageLimits'
     >,
   ) {}
 
@@ -55,6 +58,10 @@ export class AccountRefresh {
     } catch (error) {
       failed = error
       hasError = true
+    }
+    if (afterSignIn) {
+      this.parts.usageLimits.acceptSharedAccount(slot)
+      this.parts.status.emit(slot)
     }
     if (afterSignIn || accountIdentityChanged(before, accountSnapshot(slot))) {
       await this.core.hooks.accountChanged(slot.id)
@@ -79,7 +86,7 @@ export class AccountRefresh {
 
   /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
   private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
-    if (slot.signIn !== 'required') return
+    if (slot.signIn !== 'required' || slot.storedSignInMissing) return
     slot.signIn = 'unknown'
     slot.accountRefused = false
     if (slot.account?.kind === 'none') slot.account = null
@@ -102,7 +109,10 @@ export class AccountRefresh {
     if (slot.def.id === 'zcode') {
       await this.parts.detection.detectAll()
       await this.parts.apiKeys.readZCodeSignIn(slot)
-      if (slot.signIn !== 'required' && (await this.parts.options.hasStaleConfigOptions(agentId))) {
+      if (
+        slot.signIn !== 'required' &&
+        (await this.parts.configWatch.hasStaleConfigOptions(agentId))
+      ) {
         void this.parts.options.readOptions(agentId)
       }
       return
@@ -111,12 +121,25 @@ export class AccountRefresh {
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
     if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
       await this.parts.processes.stopProcess(slot)
+    } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
+      // app-server reads auth.json only as it starts, so a running one keeps the old credentials.
+      const check = await this.parts.configWatch.inspectCodexConfig(slot)
+      await this.parts.configWatch.reconcileCodexRuntime(slot, {
+        ...check,
+        runtimeStale: true,
+        stale: true,
+      })
     }
     let authStatusRead = false
-    if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
+    if (
+      slot.runtime &&
+      !slot.runtime.connection.isClosed &&
+      slot.runtime.init.capabilities.authStatus &&
+      slot.runtime.connection.readAuthStatus
+    ) {
       try {
         await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
-        authStatusRead = true
+        if (!slot.runtime.connection.isClosed) authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -126,23 +149,23 @@ export class AccountRefresh {
     }
     if (!slot.def.reportsAccount) {
       if (slot.def.id === 'antigravity') {
-        const sync = await this.parts.antigravity.syncAntigravityIdentity(slot)
+        const sync = await this.parts.usageLimits.syncAntigravityIdentity(slot)
         let planProbed = false
         if (sync.accountSwitched || slot.agyPlanNeedsRefresh) {
-          await this.parts.antigravity.releaseAfterAntigravitySwitch(slot)
-          await this.parts.antigravity.probeAntigravityPlan(slot, {
+          await this.parts.usageLimits.releaseAfterAntigravitySwitch(slot)
+          await this.parts.usageLimits.probeAntigravityPlan(slot, {
             allowShrink: sync.accountSwitched,
           })
           planProbed = true
         }
         if (force && wasRequired && slot.signIn === 'required') {
           await this.checkSignIn(slot)
-          await this.parts.antigravity.syncAntigravityIdentity(slot)
+          await this.parts.usageLimits.syncAntigravityIdentity(slot)
           planProbed = true
         }
         const ownHome = this.core.ownHome(slot)
         const canReadLimits =
-          this.parts.limits.hasLimits(agentId) &&
+          this.parts.usageLimits.hasLimits(agentId) &&
           (afterSignIn || slot.signIn !== 'required') &&
           (ownHome ? slot.agyTokenPresent : antigravityLimitsRead(slot.signInMethod) === 'read')
         if (canReadLimits) {
@@ -150,7 +173,7 @@ export class AccountRefresh {
           const shouldProbe = (force || afterSignIn) && !planProbed
           let limitsFailed = false
           let limitsTransientNetworkFailure = false
-          await this.parts.limits
+          await this.parts.usageLimits
             .refreshLimits(agentId, {
               force: force || afterSignIn,
               probePlan: shouldProbe,
@@ -176,7 +199,7 @@ export class AccountRefresh {
             shouldProbe &&
             slot.signIn !== 'required'
           ) {
-            await this.parts.antigravity.probeAntigravityPlan(slot, {
+            await this.parts.usageLimits.probeAntigravityPlan(slot, {
               restartIdle: true,
               allowShrink: afterSignIn || sync.accountSwitched,
             })
@@ -187,7 +210,7 @@ export class AccountRefresh {
           slot.signIn !== 'required' &&
           antigravityLimitsRead(slot.signInMethod) !== 'none'
         ) {
-          await this.parts.antigravity.probeAntigravityPlan(slot, {
+          await this.parts.usageLimits.probeAntigravityPlan(slot, {
             restartIdle: true,
             allowShrink: afterSignIn || sync.accountSwitched,
           })
@@ -196,7 +219,7 @@ export class AccountRefresh {
           (force || afterSignIn) &&
           slot.runtime?.init.capabilities.authStatus &&
           slot.signIn !== 'required' &&
-          this.parts.antigravity.isAntigravityCatalogStaleForLimits(slot)
+          this.parts.usageLimits.isAntigravityCatalogStaleForLimits(slot)
         ) {
           this.parts.options.scheduleOptionsRefresh(slot)
         }
@@ -220,9 +243,11 @@ export class AccountRefresh {
       if (force && wasRequired && slot.signIn === 'required') {
         if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
       }
-      if (this.parts.limits.hasLimits(agentId) && (afterSignIn || slot.signIn !== 'required')) {
+      // A stored sign-in that was missing may be there now, which only reading it again shows.
+      const readAgain = afterSignIn || (force && slot.storedSignInMissing)
+      if (this.parts.usageLimits.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
         if (afterSignIn) slot.limitsReadAt = 0
-        await this.parts.limits
+        await this.parts.usageLimits
           .refreshLimits(agentId, { force: force || afterSignIn })
           .catch((error: unknown) => {
             this.deps.diagnostics.log(
@@ -234,14 +259,13 @@ export class AccountRefresh {
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
-      if (slot.def.id === 'devin' && (force || afterSignIn)) {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
+      if (afterSignIn || (slot.def.id === 'devin' && force)) {
+        this.parts.configWatch.forgetOptionsFailures(slot)
       }
       if (
         this.parts.options.usesGenericOptionsFreshness(slot) &&
         slot.signIn !== 'required' &&
-        (await this.parts.options.hasStaleConfigOptions(agentId))
+        (await this.parts.configWatch.hasStaleConfigOptions(agentId))
       ) {
         void this.parts.options.readOptions(agentId)
       }
@@ -258,17 +282,19 @@ export class AccountRefresh {
       const configured = await this.parts.accounts.syncCodexConfiguredAccount(slot)
       if (configured) {
         if (slot.runtime) {
-          const check = await this.parts.externalConfig.inspectCodexConfig(slot)
-          if (check.runtimeStale) await this.parts.externalConfig.reconcileCodexRuntime(slot, check)
+          const check = await this.parts.configWatch.inspectCodexConfig(slot)
+          if (check.runtimeStale) await this.parts.configWatch.reconcileCodexRuntime(slot, check)
         }
-        this.parts.limits.limitsReadEnded(slot, null)
+        this.parts.usageLimits.limitsReadEnded(slot, null)
         return
       }
     }
     if (slot.def.id === 'claude-code') {
-      const configured = await this.parts.accounts.syncClaudeConfiguredAccount(slot)
+      const configured = await this.parts.accounts.syncClaudeConfiguredAccount(slot, {
+        liftExpired: true,
+      })
       if (configured) {
-        this.parts.limits.limitsReadEnded(slot, null)
+        this.parts.usageLimits.limitsReadEnded(slot, null)
         return
       }
       const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
@@ -284,7 +310,7 @@ export class AccountRefresh {
       await probe
       const authProbed = slot.claudeAuthStatusReadAt > beforeReadAt
       if (claudeWithoutSubscription(slot)) {
-        this.parts.limits.limitsReadEnded(slot, null)
+        this.parts.usageLimits.limitsReadEnded(slot, null)
         return
       }
       try {
@@ -292,8 +318,8 @@ export class AccountRefresh {
         if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
           return
         if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
-        if (this.parts.limits.hasLimits(agentId)) {
-          await this.parts.limits.refreshLimits(agentId, { force: force || afterSignIn })
+        if (this.parts.usageLimits.hasLimits(agentId)) {
+          await this.parts.usageLimits.refreshLimits(agentId, { force: force || afterSignIn })
         } else {
           await this.parts.launch.ensureReady(agentId)
         }
@@ -308,7 +334,7 @@ export class AccountRefresh {
       const canStart =
         !!slot.runtime || (slot.h.detection?.state === 'available' && !!slot.h.detection.spec)
       if (
-        !slot.runtime &&
+        (!slot.runtime || slot.runtime.connection.isClosed) &&
         !authStatusRead &&
         canStart &&
         ((afterSignIn && hadAuthStatus) ||
@@ -320,7 +346,7 @@ export class AccountRefresh {
       if ((!force || authStatusRead) && slot.signIn === 'required') {
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          this.parts.limits.clearLimitsError(slot)
+          this.parts.usageLimits.clearLimitsError(slot)
           this.parts.status.emit(slot)
         }
         return
@@ -332,7 +358,7 @@ export class AccountRefresh {
         if (slot.def.id === 'codex') slot.limitsUnsupported = true
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          this.parts.limits.clearLimitsError(slot)
+          this.parts.usageLimits.clearLimitsError(slot)
           this.parts.status.emit(slot)
         }
         return
@@ -340,9 +366,51 @@ export class AccountRefresh {
       if (!canStart) return
       if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
       const beforeLimitsReadAt = slot.limitsReadAt
-      if (this.parts.limits.hasLimits(agentId)) {
+      if (slot.def.id === 'codebuddy') {
+        const wasRunning = !!slot.runtime
+        const runtime = await this.parts.launch.ensureReady(agentId)
+        // A freshly started process already ran readCodebuddySignIn in startProcess; only re-read
+        // when reusing an existing process.
+        if (wasRunning && !signsInWithKeyOnly(agentId)) {
+          await this.parts.usageLimits
+            .readCodebuddySignIn(slot, runtime.connection)
+            .catch((error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `${slot.name}: its user info read failed: ${(error as Error).message}`,
+              )
+            })
+        }
+        if (slot.signIn === 'required' || slot.apiKey || throughGateway(slot)) {
+          if (slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null) {
+            slot.limits.clear()
+            slot.balances = []
+            this.parts.usageLimits.clearLimitsError(slot)
+            this.parts.status.emit(slot)
+          }
+        } else if (!slot.credentialExpired && this.parts.usageLimits.hasLimits(agentId)) {
+          await this.parts.usageLimits
+            .refreshLimits(agentId, { force: force || afterSignIn })
+            .catch((error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              )
+            })
+        }
+        if (
+          slot.signIn !== 'required' &&
+          !slot.optionsRun &&
+          runtime.connection.unpromptedSessions &&
+          (afterSignIn ||
+            !this.core.hooks.optionsKnown(agentId) ||
+            (await this.parts.configWatch.hasStaleConfigOptions(agentId)))
+        ) {
+          this.parts.options.scheduleOptionsRefresh(slot)
+        }
+      } else if (this.parts.usageLimits.hasLimits(agentId)) {
         const forceLimits = force || afterSignIn
-        await this.parts.limits.refreshLimits(agentId, {
+        await this.parts.usageLimits.refreshLimits(agentId, {
           force: forceLimits,
           ...(slot.def.id === 'codex' ? { probePlan: forceLimits && !authStatusRead } : {}),
         })
@@ -357,30 +425,7 @@ export class AccountRefresh {
           this.clearUnverifiableRequiredAfterSignIn(slot)
         }
       } else {
-        const wasRunning = !!slot.runtime
-        const runtime = await this.parts.launch.ensureReady(agentId)
-        // 新启动的进程在 startProcess 内已完成一次 readCodebuddySignIn，仅在复用已有进程时补读。
-        if (wasRunning && slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-          await this.parts.signIn
-            .readCodebuddySignIn(slot, runtime.connection)
-            .catch((error: unknown) => {
-              this.deps.diagnostics.log(
-                'warn',
-                `${slot.name}: its user info read failed: ${(error as Error).message}`,
-              )
-            })
-        }
-        if (
-          slot.def.id === 'codebuddy' &&
-          slot.signIn !== 'required' &&
-          !slot.optionsRun &&
-          runtime.connection.unpromptedSessions &&
-          (afterSignIn ||
-            !this.core.hooks.optionsKnown(agentId) ||
-            (await this.parts.options.hasStaleConfigOptions(agentId)))
-        ) {
-          this.parts.options.scheduleOptionsRefresh(slot)
-        }
+        await this.parts.launch.ensureReady(agentId)
       }
     } catch (error) {
       // Still signed out: the notice stays, and opening the page is not an error.

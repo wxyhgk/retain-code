@@ -165,12 +165,14 @@ function makeFakeGit(
 
 function makeWorktrees() {
   const created: string[] = []
+  const requests: Array<{ base: string; text: string; singleRepository?: boolean }> = []
   const removed: string[] = []
   let idx = 0
   const worktrees: AutoFixWorktrees = {
     create: async (_projectPath, req) => {
       idx += 1
       created.push(req.base)
+      requests.push(req)
       return {
         path: `/tmp/wt-autofix-${idx}`,
         branch: `autofix/pr-${idx}`,
@@ -188,10 +190,10 @@ function makeWorktrees() {
     }),
     remove: async (_projectPath, record) => {
       removed.push(record.path)
-      return { ok: true }
+      return { branchDeleted: true }
     },
   }
-  return { worktrees, created, removed }
+  return { worktrees, created, requests, removed }
 }
 
 describe('AutoFix prompt & push safety guards', () => {
@@ -323,7 +325,7 @@ describe('AutoFixService orchestration', () => {
       dirtyMain: true,
       headAfterCommit: 'new-pushed-sha',
     })
-    const { worktrees, created, removed } = makeWorktrees()
+    const { worktrees, created, requests, removed } = makeWorktrees()
     const pr = makePr()
     const { git } = makeFakeGit(() => makeContext(pr))
     const service = new AutoFixService({
@@ -343,6 +345,13 @@ describe('AutoFixService orchestration', () => {
     await service.waitIdle()
 
     expect(created.length).toBe(1)
+    expect(requests).toEqual([
+      {
+        base: 'origin/fix/42-flaky',
+        text: 'autofix pr-42 fix/42-flaky',
+        singleRepository: true,
+      },
+    ])
     expect(removed).toEqual(['/tmp/wt-autofix-1'])
     const finalWatch = service.get(pr.url)!
     expect(finalWatch.phase).toBe('pushed')
@@ -623,13 +632,17 @@ describe('AutoFixService orchestration', () => {
     expect(commands.some((args) => args[0] === 'push')).toBe(false)
   })
 
-  it('force-deletes unmerged temporary AutoFix branches when worktree removal leaves them behind', async () => {
+  it('drops the temporary branch with its worktree and forces nothing past the check', async () => {
     const { exec, commands, markEdited } = createFakeExec()
     const pr = makePr()
+    const removals: unknown[] = []
     const { git } = makeFakeGit(() => makeContext(pr))
     const worktrees: AutoFixWorktrees = {
       ...makeWorktrees().worktrees,
-      remove: async () => ({ branchDeleted: false }),
+      remove: async (_projectPath, _record, options) => {
+        removals.push(options.branch, options.confirmed)
+        return { branchDeleted: false }
+      },
     }
     const service = new AutoFixService({
       threads: null,
@@ -645,11 +658,8 @@ describe('AutoFixService orchestration', () => {
 
     await service.toggle({ projectPath: '/repo', pr })
     await service.waitIdle()
-    expect(
-      commands.some(
-        (args) => args[0] === 'branch' && args[1] === '-D' && args[3] === 'autofix/pr-1',
-      ),
-    ).toBe(true)
+    expect(removals).toEqual(['discard', undefined])
+    expect(commands.some((args) => args[0] === 'branch' && args[1] === '-D')).toBe(false)
   })
 
   it('bypasses cache via fresh=true on retry, rejects concurrent retry while inFlight, and skips inFlight items in drainDeferred', async () => {

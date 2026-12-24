@@ -2,110 +2,30 @@
 // something changed.
 
 import { botDeliveryWaits } from '@shared/bot-delivery'
-import { authorizedHostsFromGrants, highestGrantLevel, scopeOfLevel } from '@shared/bot-grants'
 import {
   type Bot,
   BOT_PAUSED_CALL_KEEP_MS,
   BOT_WORKING_STATUSES,
-  type BotChannelReplyWait,
-  type BotGrant,
   type BotList,
   type BotRequest,
   type BotView,
   computeBotStatus,
   countsTowardBotDailyLimit,
-  deriveLegacyTargetsFromAuthorizedHosts,
 } from '@shared/bots'
-import type { PermissionScope } from '@shared/routines'
 import { notFound } from '../../errors'
 import { hashRoleMarkdown } from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
-import { sameLocalDay } from './helpers'
 import type { BotParts } from './parts'
-import type { BotRemoteAnswer } from '@shared/bots'
-
-/** The grants' highest level as a Routines-style scope, for clients that still show one. */
-export function legacyScopeOf(grants: readonly BotGrant[]): PermissionScope | null {
-  const high = highestGrantLevel(grants)
-  if (high === null) return null
-  return scopeOfLevel(high === 'full' ? 'commands' : high)
-}
-
-/** What a client that predates grants reads off a Bot: its grants as hosts, scope and mode. */
-export function legacyView(
-  bot: Bot,
-): Pick<
-  BotView,
-  | 'authorizedHosts'
-  | 'unassignedTargetPolicy'
-  | 'targetMode'
-  | 'targets'
-  | 'scope'
-  | 'ownerPermissionMode'
-> {
-  const authorizedHosts = authorizedHostsFromGrants(bot.grants)
-  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts)
-  return {
-    authorizedHosts,
-    unassignedTargetPolicy: 'ask',
-    targetMode: derived.targetMode,
-    targets: derived.targets,
-    scope: legacyScopeOf(bot.grants) ?? { level: 'read', web: true },
-    ownerPermissionMode: highestGrantLevel(bot.grants) === 'full' ? 'full-access' : null,
-  }
-}
-
-/** `bots.list` 与 `bot.request` 下发给客户端时的单字段预览上限，防止 500 条历史请求整包膨胀至数 MB；宿主内存与落盘始终保留原文。 */
-const CLIENT_PROMPT_PREVIEW_CHARS = 512
-
-const CLIENT_SUMMARY_PREVIEW_CHARS = 1024
-
-const CLIENT_ERROR_PREVIEW_CHARS = 1024
-
-const CLIENT_ASKED_PREVIEW_CHARS = 512
-
-function clipClientText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
-}
-
-/** 构造面向客户端的轻量 `BotRequest` 视图（结构完全兼容四端，仅裁剪超长文本字段）。 */
-function projectRequestForClient(request: BotRequest): BotRequest {
-  const prompt = clipClientText(request.prompt, CLIENT_PROMPT_PREVIEW_CHARS)
-  const summary =
-    request.summary !== null ? clipClientText(request.summary, CLIENT_SUMMARY_PREVIEW_CHARS) : null
-  const error =
-    request.error !== null ? clipClientText(request.error, CLIENT_ERROR_PREVIEW_CHARS) : null
-  const asked =
-    typeof request.source.asked === 'string'
-      ? clipClientText(request.source.asked, CLIENT_ASKED_PREVIEW_CHARS)
-      : request.source.asked
-  if (
-    prompt === request.prompt &&
-    summary === request.summary &&
-    error === request.error &&
-    asked === request.source.asked
-  ) {
-    return request
-  }
-  return {
-    ...request,
-    prompt,
-    summary,
-    error,
-    source: asked === request.source.asked ? request.source : { ...request.source, asked },
-  }
-}
+import type { BotManagerDeps } from '../manager-deps'
+import { sameLocalDay } from '../chat-text'
+import { isOpenBotRequest } from '../bot-records'
+import { legacyView } from '../grants'
+import { projectRequestForClient } from '../client-requests'
 
 export class BotViews {
-  /** Coalesces concurrent raw `list_targets` remote probes so callers with different timeouts share one RPC. */
-  remoteTargetsInFlight: { epoch: number; promise: Promise<BotRemoteAnswer> } | null = null
-  /** Monotonic invalidation epoch bumped on remote host lifecycle/rename events so stale probes never poison freshness. */
-  remoteTargetsEpoch = 0
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
-  private readonly memoryCountCache = new Map<string, number>()
-  private readonly memoryCountInFlight = new Map<string, Promise<number>>()
+  readonly memoryCountCache = new Map<string, number>()
+  readonly memoryCountInFlight = new Map<string, Promise<number>>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'emit' | 'memoryCount' | 'sessions' | 'webhooks'>,
@@ -113,17 +33,24 @@ export class BotViews {
     private readonly parts: Pick<
       BotParts,
       | 'channelReplies'
+      | 'chatViews'
       | 'chats'
       | 'clocks'
       | 'editing'
+      | 'failures'
+      | 'front'
       | 'handoffState'
       | 'lifecycle'
+      | 'pages'
       | 'queries'
       | 'reconcile'
       | 'records'
-      | 'webhooks'
+      | 'webhookCalls'
+      | 'webhookSessions'
+      | 'webhookTraffic'
       | 'workComputer'
       | 'workPermissions'
+      | 'workStall'
     >,
   ) {}
 
@@ -134,7 +61,7 @@ export class BotViews {
       if (req.botId !== botId || !sameLocalDay(req.createdAt, now)) continue
       if (countsTowardBotDailyLimit(req)) count++
     }
-    return count
+    return count + this.parts.webhookSessions.todayCount(botId)
   }
 
   /** Builds a client-facing BotView with live counts and channel states. */
@@ -147,19 +74,25 @@ export class BotViews {
     let activeCount = 0
     let needsYouCount = 0
     let pendingHostCount = 0
-    let todayCount = 0
+    let todayCount = this.parts.webhookSessions.todayCount(currentBot.id)
     let lastActivityAt: number | null =
       typeof currentBot.lastWorkAt === 'number' && currentBot.lastWorkAt > 0
         ? currentBot.lastWorkAt
         : null
     const escalatedChatSessions = new Set<string>()
     const escalatedComputerSessions = new Set<string>()
+    /** Chats the view carries whatever their age. */
+    const neededChats = new Set<string>()
     for (const item of this.parts.workComputer.asking()) {
       if (item.botId === currentBot.id) escalatedComputerSessions.add(item.mainSessionId)
     }
     for (const req of this.core.requests.values()) {
       if (req.botId !== currentBot.id) continue
-      if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
+      const today = sameLocalDay(req.createdAt, now)
+      if (today && countsTowardBotDailyLimit(req)) todayCount++
+      if ((today || isOpenBotRequest(req)) && req.source.sessionId) {
+        neededChats.add(req.source.sessionId)
+      }
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
       // Only active items requiring user input or decision count toward needsYouCount;
@@ -188,44 +121,39 @@ export class BotViews {
     }
     // Any open chat running or directly waiting counts, without double-counting escalated work cards.
     let mainRunning = false
-    for (const sessionId of this.parts.chats.openChatSessions(currentBot)) {
-      if (this.deps.sessions.isSessionRunning(sessionId)) mainRunning = true
-      if (
-        this.parts.queries.isOpenChatDirectlyWaiting(
-          sessionId,
-          escalatedChatSessions,
-          escalatedComputerSessions,
-        )
-      ) {
-        needsYouCount++
+    const openSessions = new Set(this.parts.chats.openChatSessions(currentBot))
+    for (const sessionId of openSessions) {
+      const running = this.deps.sessions.isSessionRunning(sessionId)
+      if (running) mainRunning = true
+      const waiting = this.parts.queries.isOpenChatDirectlyWaiting(
+        sessionId,
+        escalatedChatSessions,
+        escalatedComputerSessions,
+      )
+      if (waiting) needsYouCount++
+      if (running || waiting || this.deps.sessions.isMarkedUnread?.(sessionId)) {
+        neededChats.add(sessionId)
       }
     }
-    const channelReplies: BotChannelReplyWait[] = this.parts.channelReplies
-      .repliesOf(currentBot.id)
-      .map((item) => ({
-        id: item.id,
-        chatId: item.chatId,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        channelKey: item.channelKey,
-        chatTitle: item.chatTitle,
-        createdAt: item.createdAt,
-      }))
+    for (const sessionId of this.parts.front.shownChats.values()) neededChats.add(sessionId)
+    const channelReplies = this.parts.channelReplies.channelReplies.waitingOf(currentBot.id)
     needsYouCount += channelReplies.length + this.core.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
+    const workFailed = this.parts.failures.has(currentBot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(currentBot.id) ?? []
-    needsYouCount += grantAsks.filter(
-      (ask) => !this.parts.chats.openChatSessions(currentBot).includes(ask.sessionId),
-    ).length
+    needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
+    for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
     return {
       ...currentBot,
+      ...this.parts.chatViews.chatsOf(currentBot, neededChats),
       channelReplies,
       grantAsks,
       ...legacyView(currentBot),
       roleMarkdown: roleSnapshot?.markdown ?? '',
       roleHash: roleSnapshot?.hash ?? hashRoleMarkdown(''),
       status: computeBotStatus(currentBot, { needsYouCount, activeCount, mainRunning }),
-      unread: currentBot.unread === true,
+      unread: currentBot.unread === true || workFailed,
+      workFailed,
       activeCount,
       needsYouCount,
       pendingHostCount,
@@ -235,7 +163,8 @@ export class BotViews {
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
       webhookSource: this.deps.webhooks?.source?.() ?? null,
       webhookUnavailable: this.deps.webhooks?.unavailable?.() ?? null,
-      webhookDeliveries: this.parts.webhooks.deliveriesOf(currentBot.id),
+      webhookDeliveries: this.parts.webhookCalls.latest(currentBot.id),
+      webhookBursts: this.parts.webhookTraffic.bursts(currentBot.webhooks ?? [], this.core.now()),
       handoffs: this.parts.handoffState.handoffViewsFor(currentBot.id),
       pausedCalls: this.parts.editing
         .pausedCallsOf(currentBot.id)
@@ -297,6 +226,7 @@ export class BotViews {
     for (const sessionId of this.parts.chats.openChatSessions(bot)) {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
+    void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     await this.emitBotChanged(bot)
   }
 
@@ -307,11 +237,13 @@ export class BotViews {
       for (const sessionId of this.parts.chats.openChatSessions(bot)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
+      void this.deps.sessions.dropPreparedForBot?.(bot.id).catch(() => {})
     }
   }
 
   emitRequest(request: BotRequest): void {
     this.parts.clocks.syncClock(request)
+    this.parts.workStall.syncWorkStallMonitor(request)
     this.deps.emit({ type: 'bot.request', request: projectRequestForClient(request) })
   }
 
@@ -322,10 +254,13 @@ export class BotViews {
     const bots = await Promise.all(
       [...this.core.bots.values()].map((bot) => this.toView(bot, { refreshRole: true })),
     )
-    const requests = [...this.core.requests.values()]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map(projectRequestForClient)
-    return { bots, requests, channels: this.core.channels.listChannels() }
+    const { requests, older } = this.core.requests.listed(this.core.now())
+    return {
+      bots,
+      requests: requests.map(projectRequestForClient),
+      olderRequests: older,
+      channels: this.core.channels.listChannels(),
+    }
   }
 
   /** Returns IDs of loaded Bots whose project work sessions default to shown in project lists. */
@@ -347,14 +282,14 @@ export class BotViews {
   }
 
   /** Counts historical sessions associated with a Bot (work + non-empty main conversations). */
-  countSessions(botId: string): number {
+  async countSessions(botId: string): Promise<number> {
+    const ran = await this.parts.pages.workSessions(botId)
     const localWorkCount = this.deps.sessions.countBotWorkSessions(botId)
     const localMainCount = this.deps.sessions.countBotMainSessions?.(botId) ?? 0
     let localWorkRequests = 0
     let remoteWorkRequests = 0
-    for (const req of this.core.requests.values()) {
-      if (req.botId !== botId || !req.sessionId) continue
-      if (req.targetHostId === null) localWorkRequests++
+    for (const { hostId } of ran) {
+      if (hostId === null) localWorkRequests++
       else remoteWorkRequests++
     }
     return Math.max(localWorkCount, localWorkRequests) + remoteWorkRequests + localMainCount

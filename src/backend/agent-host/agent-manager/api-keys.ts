@@ -49,14 +49,7 @@ export class ApiKeys {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      | 'accounts'
-      | 'detection'
-      | 'harnessSettings'
-      | 'limits'
-      | 'options'
-      | 'processes'
-      | 'signIn'
-      | 'status'
+      'accounts' | 'detection' | 'harnessSettings' | 'processes' | 'status' | 'usageLimits'
     >,
   ) {}
 
@@ -133,7 +126,7 @@ export class ApiKeys {
       key !== undefined && this.deps.envKeyIsSet?.(agentId, key.variable) === true
     // The next start signs in with the key, so a Google plan shown before no longer holds.
     if (slot.keySignInPending) slot.answeredSignIn = null
-    if (slot.def.id === 'antigravity') this.parts.signIn.decideSignIn(slot)
+    if (slot.def.id === 'antigravity') this.parts.usageLimits.decideSignIn(slot)
     await this.credentialsChanged(slot)
     if (slot.def.id === 'opencode' && slot.runtime) {
       const activeCount = (this.core.hooks.activeSessions ?? this.core.hooks.liveSessions)(slot.id)
@@ -218,7 +211,7 @@ export class ApiKeys {
         this.core.hooks.signedIn(slot.id)
       }
     } else {
-      this.parts.signIn.signedOut(slot)
+      this.parts.usageLimits.signedOut(slot, { localOnly: true })
     }
   }
 
@@ -226,7 +219,7 @@ export class ApiKeys {
    * 零解密探测 ZCode 的 OAuth/个人配置登录态，并在多账号隔离目录首次登录前排他初始化受管密钥文件。
    */
   async readZCodeSignIn(slot: Slot): Promise<void> {
-    const { env, home, platform } = this.parts.options.zcodeConfigContext(slot)
+    const { env, home, platform } = this.parts.usageLimits.zcodeConfigContext(slot)
     await ensureZCodeIsolatedSecret({
       env,
       home,
@@ -249,7 +242,7 @@ export class ApiKeys {
     if (state.signedIn && state.account) {
       this.parts.accounts.setAccount(slot, state.account)
     } else {
-      this.parts.signIn.signedOut(slot)
+      this.parts.usageLimits.signedOut(slot, { localOnly: true })
     }
   }
 
@@ -286,12 +279,14 @@ export class ApiKeys {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    slot.claudeTokenIdentityAuthoritative = false
+    slot.claudeAuthStatusOAuthToken = false
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
     slot.limits.clear()
     slot.limitsReadAt = 0
-    this.parts.limits.resetLimitsBackoff(slot)
-    this.parts.limits.clearLimitsError(slot)
+    this.parts.usageLimits.resetLimitsBackoff(slot)
+    this.parts.usageLimits.clearLimitsError(slot)
     slot.resets = null
     slot.resetsError = null
     slot.resetsReadAt = 0

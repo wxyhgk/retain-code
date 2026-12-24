@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -15,26 +16,32 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
-import { backTo } from '@renderer/stores/history'
+import { archiveCompletedSubsessions, unarchiveSession } from '@renderer/app/actions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
+import { backToSession, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, money, shortAgo, tokens } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession } from '@renderer/stores/view'
+import { setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
+import { useHeaderChip } from './header-chip'
 import { SUBAGENT_ICON } from './subagent/icon'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
   FINISHED_FILTER_THRESHOLD,
   FINISHED_PAGE_SIZE,
+  archivableFinishedCount,
+  currentAndAncestorIds,
   familyCostRollupSubtitle,
   familyEstimatedCostNotes,
   familyRollupNotice,
@@ -95,6 +102,7 @@ export function SessionFamilyMenu({
   variant: 'crumb' | 'chip'
 }) {
   const { t } = useTranslation('session')
+  const chip = useHeaderChip()
   const [open, setOpen] = useState(false)
 
   const parent = family.parent
@@ -108,6 +116,26 @@ export function SessionFamilyMenu({
     triggerSummary.tone === 'running' ||
     triggerSummary.tone === 'background' ||
     triggerSummary.tone === 'error'
+  // Only what asks for the user is written out; otherwise the dot says it beside the count.
+  const asks = triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error'
+  const count = !asks
+    ? String(triggerSummary.totalCount)
+    : triggerSummary.showSubduedTotal
+      ? t('sessionFamily.memberCount', { count: triggerSummary.totalCount })
+      : undefined
+  const chipIcon = (size = 14) => (
+    <span aria-hidden className="ks-chip__icon">
+      <Icon icon={SUBAGENT_ICON} size={size} />
+      {hasActiveChipTone && (
+        <span
+          data-kettu-slot="status-dot"
+          data-status={triggerSummary.tone}
+          className="ks-chip__dot"
+          data-tone={triggerSummary.tone}
+        />
+      )}
+    </span>
+  )
   const triggerLabel = parent
     ? t('sessionFamily.triggerChild', { title: parentTitle, count: family.members.length })
     : hasActiveChipTone
@@ -148,44 +176,43 @@ export function SessionFamilyMenu({
         </span>
       </Button>
     ) : (
-      <button
-        type="button"
-        aria-label={triggerLabel}
-        title={triggerLabel}
-        data-testid="session-family-trigger"
-        className={cn(
-          'ks-chip ks-family-chip',
-          triggerSummary.tone === 'waiting' && 'ks-family-chip--waiting',
-          triggerSummary.tone === 'error' && 'ks-family-chip--error',
-        )}
-      >
-        <span aria-hidden className="ks-chip__icon">
-          <Icon icon={SUBAGENT_ICON} size={14} />
-          {hasActiveChipTone && (
-            <span
-              data-kettu-slot="status-dot"
-              data-status={triggerSummary.tone}
-              className="ks-chip__dot"
-              data-tone={triggerSummary.tone}
-            />
+      chip(
+        <button
+          type="button"
+          aria-label={triggerLabel}
+          title={triggerLabel}
+          data-testid="session-family-trigger"
+          className={cn(
+            'ks-chip ks-family-chip',
+            triggerSummary.tone === 'waiting' && 'ks-family-chip--waiting',
+            triggerSummary.tone === 'error' && 'ks-family-chip--error',
           )}
-        </span>
-        {/* Only what asks for the user is written out; otherwise the dot says it beside the count. */}
-        {triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error' ? (
-          <>
-            <span className="ks-chip__text">{chipText}</span>
-            {triggerSummary.showSubduedTotal && (
-              <span aria-hidden className="ks-chip__dim tabular">
-                {t('sessionFamily.memberCount', { count: triggerSummary.totalCount })}
-              </span>
-            )}
-          </>
-        ) : (
-          <span aria-hidden className="ks-chip__num tabular">
-            {triggerSummary.totalCount}
-          </span>
-        )}
-      </button>
+        >
+          {chipIcon()}
+          {asks ? (
+            <>
+              <span className="ks-chip__text">{chipText}</span>
+              {count && (
+                <span aria-hidden className="ks-chip__dim tabular">
+                  {count}
+                </span>
+              )}
+            </>
+          ) : (
+            <span aria-hidden className="ks-chip__num tabular">
+              {count}
+            </span>
+          )}
+        </button>,
+        {
+          id: 'family',
+          label: triggerLabel,
+          tone: hasActiveChipTone ? triggerSummary.tone : undefined,
+          text: asks ? chipText : undefined,
+          count,
+        },
+        chipIcon,
+      )
     )
 
   return (
@@ -195,7 +222,7 @@ export function SessionFamilyMenu({
         <PopoverContent
           align={variant === 'chip' ? 'end' : 'start'}
           sideOffset={8}
-          className="ks-family-pop w-[368px] max-w-[min(400px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
+          className="ks-family-pop w-[calc(368px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))] gap-0 overflow-hidden p-0"
         >
           {open && <SessionFamilyPopoverContent family={family} onClose={() => setOpen(false)} />}
         </PopoverContent>
@@ -213,7 +240,7 @@ export function SessionFamilyMenu({
 export function SessionFamilyPopoverContent({
   family,
   onClose,
-  initialFinishedExpanded = false,
+  initialFinishedExpanded,
   initialFilterQuery = '',
 }: {
   family: SessionFamily
@@ -224,9 +251,15 @@ export function SessionFamilyPopoverContent({
   const { t } = useTranslation('session')
   const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
-  const [finishedExpanded, setFinishedExpanded] = useState(initialFinishedExpanded)
+  const parentId = family.root.id
+  const storedFinishedExpanded = useViewStore((s) => s.familyFinishedExpanded[parentId] === true)
+  const [localFinishedExpanded, setLocalFinishedExpanded] = useState<boolean | undefined>(
+    initialFinishedExpanded,
+  )
+  const finishedExpanded = localFinishedExpanded ?? storedFinishedExpanded
   const [filterQuery, setFilterQuery] = useState(initialFilterQuery)
   const [visibleFinished, setVisibleFinished] = useState(FINISHED_PAGE_SIZE)
+  const [archiving, setArchiving] = useState(false)
 
   const memberIds = useMemo(() => family.members.map((m) => m.summary.id), [family.members])
   const fetchKey = useMemo(
@@ -235,13 +268,17 @@ export function SessionFamilyPopoverContent({
   )
 
   const partition = useMemo(() => partitionFamilyMembers(family.members), [family.members])
-  const showFinishedFilter = partition.finishedSubagents.length > FINISHED_FILTER_THRESHOLD
+  const archivableCount = useMemo(
+    () => (family.root.archivedAt !== null ? 0 : archivableFinishedCount(partition.finished)),
+    [family.root.archivedAt, partition.finished],
+  )
+  const showFinishedFilter = partition.finished.length > FINISHED_FILTER_THRESHOLD
   const filteredFinished = useMemo(
     () =>
       showFinishedFilter
-        ? filterFinishedSubagents(partition.finishedSubagents, filterQuery, sessionTitle)
-        : partition.finishedSubagents,
-    [showFinishedFilter, partition.finishedSubagents, filterQuery],
+        ? filterFinishedSubagents(partition.finished, filterQuery, sessionTitle)
+        : partition.finished,
+    [showFinishedFilter, partition.finished, filterQuery],
   )
   const { visible: visibleFinishedMembers, remainingCount } = useMemo(
     () => paginateFinishedSubagents(filteredFinished, visibleFinished),
@@ -249,13 +286,79 @@ export function SessionFamilyPopoverContent({
   )
 
   const toggleFinished = () => {
-    setFinishedExpanded((prev) => {
-      if (prev) {
-        setFilterQuery('')
-        setVisibleFinished(FINISHED_PAGE_SIZE)
+    const next = !finishedExpanded
+    if (!next) {
+      setFilterQuery('')
+      setVisibleFinished(FINISHED_PAGE_SIZE)
+    }
+    if (localFinishedExpanded !== undefined) {
+      setLocalFinishedExpanded(next)
+    }
+    setFamilyFinishedExpanded(parentId, next)
+  }
+
+  const handleArchiveAll = async () => {
+    if (archiving) return
+    setArchiving(true)
+    try {
+      const excludeIds = currentAndAncestorIds(family)
+      const excludedSet = new Set(excludeIds)
+      const candidateIds = partition.finished
+        .filter(
+          (member) =>
+            member.summary.archivedAt === null &&
+            member.summary.origin !== 'subagent' &&
+            member.summary.origin !== 'bot_main' &&
+            !excludedSet.has(member.summary.id),
+        )
+        .map((member) => member.summary.id)
+      const { archived, skippedForTerminals } = await archiveCompletedSubsessions(parentId, {
+        includeFailed: true,
+        excludeIds,
+        candidateIds,
+      })
+      if (archived.length === 0) {
+        if (skippedForTerminals > 0) {
+          toast(
+            t('sessionFamily.finished.skippedOnly', { count: skippedForTerminals }),
+            undefined,
+            { tone: 'warning' },
+          )
+        }
+        return
       }
-      return !prev
-    })
+      const archivedIds = archived.map((item) => item.id)
+      const message =
+        skippedForTerminals > 0
+          ? t('sessionFamily.finished.archivedWithSkipped', {
+              count: archivedIds.length,
+              skipped: skippedForTerminals,
+            })
+          : t('sessionFamily.finished.archived', { count: archivedIds.length })
+      toast(
+        message,
+        {
+          label: t('sessionFamily.finished.undo'),
+          onClick: () => {
+            void Promise.allSettled(archivedIds.map((id) => unarchiveSession(id))).then(
+              (results) => {
+                const failed = results.find(
+                  (result): result is PromiseRejectedResult => result.status === 'rejected',
+                )
+                if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
+              },
+            )
+          },
+        },
+        skippedForTerminals > 0
+          ? { icon: Archive03Icon, tone: 'warning' }
+          : { icon: Archive03Icon },
+      )
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setArchiving(false)
+    }
   }
 
   // Live usages already loaded in the renderer (including the active session's streaming turns).
@@ -402,29 +505,51 @@ export function SessionFamilyPopoverContent({
               key={member.summary.id}
               member={member}
               usageState={usageById[member.summary.id] ?? { loadState: 'ready', usage: null }}
-              onSelect={() => selectFamilyMember(member, { onClose, backTo, openSession })}
+              onSelect={() =>
+                selectFamilyMember(member, { onClose, back: backToSession, open: openSessionHome })
+              }
             />
           ))}
         </div>
-        {partition.finishedSubagents.length > 0 && (
+        {partition.finished.length > 0 && (
           <div className="ks-family__finished" data-testid="session-family-finished-section">
-            <button
-              type="button"
-              className="ks-family__finished-toggle"
-              aria-expanded={finishedExpanded}
-              aria-controls={finishedPanelId}
-              data-expanded={finishedExpanded ? '' : undefined}
-              data-testid="session-family-finished-toggle"
-              onClick={toggleFinished}
-            >
-              <span aria-hidden className="ks-family__finished-chevron">
-                <Icon icon={ArrowRight01Icon} size={12} />
-              </span>
-              <span className="ks-family__finished-label">{t('sessionFamily.finished.title')}</span>
-              <span className="ks-family__finished-count tabular">
-                {partition.finishedSubagents.length}
-              </span>
-            </button>
+            <div className="ks-family__finished-head">
+              <button
+                type="button"
+                className="ks-family__finished-toggle"
+                aria-expanded={finishedExpanded}
+                aria-controls={finishedPanelId}
+                data-expanded={finishedExpanded ? '' : undefined}
+                data-testid="session-family-finished-toggle"
+                onClick={toggleFinished}
+              >
+                <span aria-hidden className="ks-family__finished-chevron">
+                  <Icon icon={ArrowRight01Icon} size={12} />
+                </span>
+                <span className="ks-family__finished-label">
+                  {t('sessionFamily.finished.title')}
+                </span>
+                <span className="ks-family__finished-count tabular">
+                  {partition.finished.length}
+                </span>
+              </button>
+              {archivableCount > 0 && (
+                <button
+                  type="button"
+                  className="ks-family__finished-archive"
+                  disabled={archiving}
+                  data-testid="session-family-archive-all"
+                  onClick={() => void handleArchiveAll()}
+                >
+                  {archiving ? (
+                    <Spinner className="size-3" />
+                  ) : (
+                    <Icon icon={Archive03Icon} size={12} />
+                  )}
+                  <span>{t('sessionFamily.finished.archiveAll')}</span>
+                </button>
+              )}
+            </div>
             {finishedExpanded && (
               <div
                 id={finishedPanelId}
@@ -485,7 +610,11 @@ export function SessionFamilyPopoverContent({
                           }
                           inFinishedSection
                           onSelect={() =>
-                            selectFamilyMember(member, { onClose, backTo, openSession })
+                            selectFamilyMember(member, {
+                              onClose,
+                              back: backToSession,
+                              open: openSessionHome,
+                            })
                           }
                         />
                       ))}
@@ -660,12 +789,11 @@ function FamilyMemberRow({
   const finishedSubagent = isFinishedSubagent(member)
   const statusText = finishedSubagent
     ? t('sessionFamily.status.done')
-    : isSubagent && status === 'error'
+    : (isSubagent || inFinishedSection) && status === 'error'
       ? t('sessionFamily.status.failed')
       : memberStatusLabel(t, status)
   const relativeTime =
-    isSubagent &&
-    (finishedSubagent || status === 'error') &&
+    (inFinishedSection || (isSubagent && (finishedSubagent || status === 'error'))) &&
     Number.isFinite(summary.updatedAt) &&
     summary.updatedAt > 0
       ? shortAgo(summary.updatedAt)
@@ -678,9 +806,10 @@ function FamilyMemberRow({
   const tokOk = usageState.loadState === 'ready' && hasKnownTokens(usageState.usage)
   const costOk = usageState.loadState === 'ready' && hasKnownCost(usageState.usage)
   const usageTitle = formatMemberUsageTooltip(t, usageState, { exactCount, money })
-  // Omit repetitive "No data" labels on finished sub-agents so long histories stay scannable
+  // Omit repetitive "No data" labels on finished rows so long histories stay scannable
   // while keeping group-level token and cost rollups accurate across every member.
-  const hideMissingUsage = finishedSubagent && usageState.loadState === 'ready' && !tokOk && !costOk
+  const hideMissingUsage =
+    (finishedSubagent || inFinishedSection) && usageState.loadState === 'ready' && !tokOk && !costOk
 
   return (
     <div role="listitem">

@@ -2,8 +2,12 @@
 
 import type { SessionSummary } from './agent-host'
 import { HARNESS_IDS, harnessOf } from './agents'
+import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
+import type { RoutineDelivery, RunDelivery } from './routine-delivery'
+import type { RoutineWait } from './routine-wait'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
+import { cutText } from './whole-text'
 
 /** Every harness Kettu supports can run routines. */
 export const ROUTINE_HARNESSES: readonly HarnessId[] = HARNESS_IDS
@@ -29,7 +33,9 @@ export interface PermissionScope {
   web: boolean
 }
 
-const SCOPE_ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['level'], string>>> = {
+const SCOPE_ASKING_MODES: Partial<
+  Record<HarnessId, Partial<Record<PermissionScope['level'], string>>>
+> = {
   'claude-code': { read: 'default', edit: 'default', commands: 'default' },
   codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   antigravity: { read: 'default', edit: 'default', commands: 'default' },
@@ -40,6 +46,8 @@ const SCOPE_ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['leve
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
   zcode: { read: 'plan', edit: 'edit', commands: 'build' },
   trae: { read: 'plan', edit: 'default', commands: 'default' },
+  // Its other mode asks too, so more than reading keeps the one the user chose.
+  cline: { read: 'plan' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
 }
 
@@ -66,6 +74,27 @@ export interface RoutineRef {
   runId: string
   trigger: RunTrigger
   scheduledFor: number | null // the scheduled time it stands for; null for Run now
+  /** The run answers someone outside, and this is how far it may go. */
+  outside?: BotGrantLevel
+}
+
+/** The parts of a Bot request that say which Routine's run it came from, if one did. */
+export interface RoutineRequestSource {
+  /** Linked Routine and run IDs when triggered from a scheduled Routine. */
+  routineId?: string
+  runId?: string
+  /** The Routine's run answers someone outside, who had it made, changed or run. */
+  outside?: true
+  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
+  reportPolicy?: RoutineReportPolicy
+}
+
+/** The turn that made, changed or ran a Routine when it was not the owner's own. */
+export interface RoutineHold {
+  /** Someone else's text set it off, not the owner in their private chat. */
+  outside: boolean
+  /** The turn's level, which the Routine's runs do not go beyond. */
+  level: BotGrantLevel
 }
 
 export interface Routine {
@@ -101,16 +130,41 @@ export interface Routine {
    * default. The host adds how to say so to the prompt; a run that failed always notifies.
    */
   quiet?: boolean
+  /**
+   * Controls whether completed runs of a Bot-bound routine wake the owning Bot's main session
+   * with a completion report (`'always'` by default, `'on_error'`, or `'never'`).
+   * Run history, outputs, and interactive permission prompts are always preserved.
+   */
+  reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /** Keeps every run's session; `keptRunSessions` is then what older versions go by. */
+  keepAllRunSessions?: boolean
+  /** A smaller number set on another computer, which waits for the user's answer on this one. */
+  waitingKeptRunSessions?: KeptRunSessions
   enabled: boolean
+  /** A session that came through a channel made or changed it, which its runs keep. */
+  startedOutside?: true
+  /** That session's turn, the lowest level of several; gone once the owner saves the Routine. */
+  hold?: RoutineHold
+  /** The chat its results go to, which only the owner picks: no draft or change carries it. */
+  deliverTo?: RoutineDelivery
   createdAt: number
   updatedAt: number
   checkedThrough: number // every scheduled time up to here has run, been skipped or caught up
+  /** The run a one-time routine still owes, since it could not start at its time. */
+  waiting?: RoutineWait
 }
 
 export const TIME_LIMITS = [15, 30, 60, 120, 240] as const
 export type TimeLimitMinutes = (typeof TIME_LIMITS)[number]
+
+/** When a Bot-bound routine run wakes the owning Bot's main chat upon completion. */
+export const ROUTINE_REPORT_POLICIES = ['always', 'on_error', 'never'] as const
+export type RoutineReportPolicy = (typeof ROUTINE_REPORT_POLICIES)[number]
+
+/** Default completion report policy for routines: always wake the Bot main chat. */
+export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 
 /** How many of a routine's latest runs keep their sessions, as the user may choose. */
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
@@ -128,8 +182,20 @@ export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
->
+  | 'id'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'checkedThrough'
+  | 'enabled'
+  | 'startedOutside'
+  | 'waitingKeptRunSessions'
+  | 'hold'
+  | 'deliverTo'
+  | 'waiting'
+> & {
+  /** Optional initial enabled state (defaults to true; external migrations pass false). */
+  enabled?: boolean
+}
 
 /** What `routines.update` changes: any field of the draft, and the switch. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }
@@ -185,10 +251,48 @@ export interface RoutineRun {
   changedFiles: string[] // paths its edits touched, relative to the project
   seen: boolean
   quiet?: boolean // it succeeded and said there was nothing to report, so nobody was notified
+  /** What became of its result, for a routine that sends it to a chat. */
+  delivery?: RunDelivery
 }
 
 /** How many runs of one routine the history reads at a time. */
 export const RUNS_PAGE = 50
+
+/** How many of a routine's latest runs its view carries, for the Routines list's run strip. */
+export const RECENT_RUNS = 24
+
+/** How much of a run's answer the strip's digest keeps: enough for its first lines. */
+export const RUN_DIGEST_OUTPUT_CHARS = 400
+
+/**
+ * A run as the Routines list's strip shows it: its record without its usage or changed files,
+ * the answer cut to its first `RUN_DIGEST_OUTPUT_CHARS` characters and the error to its message.
+ */
+export type RunDigest = Omit<RoutineRun, 'usage' | 'changedFiles' | 'error' | 'output'> & {
+  error: { message: string } | null
+  output: string | null
+}
+
+/** The digest of a run, as the thread database reads one. */
+export function runDigest(run: RoutineRun): RunDigest {
+  return {
+    id: run.id,
+    routineId: run.routineId,
+    trigger: run.trigger,
+    scheduledFor: run.scheduledFor,
+    count: run.count,
+    status: run.status,
+    reason: run.reason,
+    sessionId: run.sessionId,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    workingMs: run.workingMs,
+    stopReason: run.stopReason,
+    error: run.error ? { message: run.error.message } : null,
+    output: run.output === null ? null : cutText(run.output, RUN_DIGEST_OUTPUT_CHARS),
+    seen: run.seen,
+  }
+}
 
 /** How many runs work at once across all routines. */
 export const WORKING_RUNS = 2
@@ -211,6 +315,8 @@ export interface RoutineView extends Routine {
   unseen: { failed: number; ended: number } // runs not seen since they ended
   runs: number // every run on record, for the runs' count
   sessions: number // runs that still have a session, for the delete confirmation
+  /** The latest `RECENT_RUNS` runs, newest first; hosts before it send none. */
+  recent?: RunDigest[]
 }
 
 export interface RunView extends RoutineRun {
@@ -329,6 +435,17 @@ export function isKeptRunSessions(value: unknown): value is KeptRunSessions {
   return (KEPT_RUN_SESSIONS as readonly unknown[]).includes(value)
 }
 
+export function isRoutineReportPolicy(value: unknown): value is RoutineReportPolicy {
+  return typeof value === 'string' && (ROUTINE_REPORT_POLICIES as readonly string[]).includes(value)
+}
+
+/** Effective completion report policy of a routine; omitted defaults to `'always'`. */
+export function effectiveRoutineReportPolicy(
+  policy: RoutineReportPolicy | undefined,
+): RoutineReportPolicy {
+  return policy ?? DEFAULT_ROUTINE_REPORT_POLICY
+}
+
 export function isRunStatus(value: unknown): value is RunStatus {
   return (
     value === 'queued' ||
@@ -383,6 +500,19 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
     typeof run.seen === 'boolean' &&
     (run.quiet === undefined || typeof run.quiet === 'boolean')
   )
+}
+
+/** The `updatedAt` of a change to `routine`: later than its last even if the clock is not. */
+export function revisedAt(routine: Pick<Routine, 'updatedAt'>, now: number): number {
+  return Math.max(now, routine.updatedAt + 1)
+}
+
+/** Whether `incoming` was read before the change `held` already shows, so it arrived late. */
+export function isOutdatedRoutine(
+  held: Pick<Routine, 'updatedAt'> | undefined,
+  incoming: Pick<Routine, 'updatedAt'>,
+): boolean {
+  return held !== undefined && incoming.updatedAt < held.updatedAt
 }
 
 /** Ownership filter on the global Routines overview page. */

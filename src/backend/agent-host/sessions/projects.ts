@@ -13,11 +13,13 @@ import {
 } from '../lifecycle/session-workspace'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import { cloneWorktreeRecord, isWorktreeFolderAllowed } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-const WORKTREE_COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+import {
+  cloneWorktreeRecord,
+  isWorktreeFolderAllowed,
+  WORKTREE_COMMIT_OID_RE,
+} from './worktree-records'
 
 export class SessionProjects {
   constructor(
@@ -26,7 +28,7 @@ export class SessionProjects {
       'platform' | 'projects' | 'scratch' | 'worktrees'
     >,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'worktrees'>,
+    private readonly parts: Pick<SessionParts, 'summaries' | 'worktrees'>,
   ) {}
 
   /**
@@ -167,18 +169,8 @@ export class SessionProjects {
   /** Primary path of the project that owns `projectPath` when it is an additional source folder. */
   projectOwnerOf(projectPath: string): string | undefined {
     if (this.deps.scratch.contains(projectPath)) return undefined
-    const { projects, platform } = this.deps
-    const project =
-      typeof projects.find === 'function'
-        ? projects.find(projectPath)
-        : projects
-            .list()
-            .find(
-              (item) =>
-                samePath(item.path, projectPath, platform) ||
-                (item.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false),
-            )
-    if (!project || samePath(project.path, projectPath, platform)) return undefined
+    const project = this.parts.summaries.findProjectByPath(projectPath)
+    if (!project || samePath(project.path, projectPath, this.deps.platform)) return undefined
     return project.path
   }
 

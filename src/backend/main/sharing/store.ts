@@ -11,17 +11,28 @@ import {
   type ShareAccess,
   type SharingTarget,
 } from '@shared/sharing'
-import { JsonFileWriter, quarantineFile, readJsonFile } from '../../../common/node/json-file'
+import {
+  JsonFileWriter,
+  quarantineFile,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from '../../../common/node/json-file'
 import { createLogger } from '../../../common/node/log'
+import { holdUnread } from '../../../common/node/unread-files'
+import type { UnansweredPublish } from './unanswered'
 
 const log = createLogger('sharing')
 
 const VERSION = 3
 const MAX_PUBLISHED = 10_000
 const MAX_DECLINED = 10_000
+const MAX_PENDING_CLEANUPS = 10_000
+const MAX_UNANSWERED = 1_000
+const MAX_PAGES_BEFORE = 100_000
+const PUBLISH_ID = /^[0-9a-f-]{36}$/
 const MAX_TOKEN_CHARS = 16_384
 const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const WORKER = /^ob-[a-z2-7]{16}$/
+export const CLOUDFLARE_WORKER = /^ob-[a-z2-7]{16}$/
 /** A page's id at Kettu's sharing service: 10 lowercase base32 characters, or 20 for older pages. */
 export const KETTU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
 /** A Kettu account's id as the account service gives it. */
@@ -82,6 +93,24 @@ export interface PublishedPage {
   access: ShareAccess
   /** The access code while the level is `code`. */
   code: string | null
+  /** The widest level the page may have while a change to it is without an answer. */
+  unconfirmed?: ShareAccess
+}
+
+/**
+ * The remote identity of a published page: the artifact it maps to, the target service, the
+ * account it was published with, and the target's own page id or Worker name.
+ */
+export interface PublishedPageRef {
+  id: string
+  target: SharingTarget
+  accountId: string
+  ref: string
+}
+
+/** Whether two published page references name the exact same remote page for the same artifact. */
+export function samePublishedPage(a: PublishedPageRef, b: PublishedPageRef): boolean {
+  return a.id === b.id && a.target === b.target && a.accountId === b.accountId && a.ref === b.ref
 }
 
 /** Publishing to Kettu on its own, as the file keeps it. */
@@ -100,12 +129,30 @@ export interface AutoState {
   declined: string[]
 }
 
+/**
+ * A Cloudflare Worker whose publish did not finish and whose rollback deletion has not yet been
+ * confirmed. Persisted before the Worker script is written so crashes and rollback failures never
+ * leave an untracked Worker behind.
+ */
+export interface PendingCleanup {
+  target: 'cloudflare'
+  ref: string
+  accountId: string
+  /** The artifact this Worker was allocated for, when known, so a retry can reuse it. */
+  artifactId?: string
+  createdAt: number
+}
+
 export interface SharingFile {
   version: 3
   account: StoredAccount | null
   published: PublishedPage[]
   /** Null in a file from before automatic publishing, which main then starts. */
   auto: AutoState | null
+  /** Cloudflare Workers from incomplete publishes waiting to be deleted or reused on retry. */
+  pendingCleanups?: PendingCleanup[]
+  /** First publishes to Kettu under way or without an answer, at most one for an artifact. */
+  unanswered?: UnansweredPublish[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -158,7 +205,7 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
   if (typeof accountId !== 'string' || typeof ref !== 'string') return null
   if (target === 'cloudflare') {
     // Cloudflare's addresses are always https.
-    if (!WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+    if (!CLOUDFLARE_WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
     if (!url.startsWith('https://') || accountEmail !== null) return null
   } else if (target === 'kettu') {
     if (!KETTU_PAGE.test(ref) || !KETTU_ACCOUNT.test(accountId)) return null
@@ -197,6 +244,65 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     ...(ownerAccountId ? { ownerAccountId } : {}),
     access: access as ShareAccess,
     code: code as string | null,
+    ...(target === 'kettu' && SHARE_ACCESS.includes(raw.unconfirmed as ShareAccess)
+      ? { unconfirmed: raw.unconfirmed as ShareAccess }
+      : {}),
+  }
+}
+
+function parsePendingCleanup(raw: unknown): PendingCleanup | null {
+  if (!isRecord(raw)) return null
+  const { target, ref, accountId, artifactId, createdAt } = raw
+  if (target !== 'cloudflare') return null
+  if (typeof ref !== 'string' || !CLOUDFLARE_WORKER.test(ref)) return null
+  if (typeof accountId !== 'string' || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+  if (
+    artifactId !== undefined &&
+    (typeof artifactId !== 'string' || !ARTIFACT_ID.test(artifactId))
+  ) {
+    return null
+  }
+  if (!Number.isSafeInteger(createdAt) || (createdAt as number) < 0) return null
+  return {
+    target,
+    ref,
+    accountId,
+    ...(artifactId !== undefined ? { artifactId } : {}),
+    createdAt: createdAt as number,
+  }
+}
+
+function parseUnanswered(raw: unknown): UnansweredPublish | null {
+  if (!isRecord(raw)) return null
+  const { id, publishId, accountId, accountEmail, version, sentAt, access, bytes, before } = raw
+  if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) return null
+  if (typeof publishId !== 'string' || !PUBLISH_ID.test(publishId)) return null
+  if (typeof accountId !== 'string' || !KETTU_ACCOUNT.test(accountId)) return null
+  if (
+    accountEmail !== null &&
+    (typeof accountEmail !== 'string' || accountEmail.length > MAX_EMAIL_CHARS)
+  ) {
+    return null
+  }
+  if (!Number.isSafeInteger(version) || (version as number) < 1) return null
+  if (!Number.isSafeInteger(sentAt) || (sentAt as number) < 0) return null
+  if (!SHARE_ACCESS.includes(access as ShareAccess)) return null
+  if (!Number.isSafeInteger(bytes) || (bytes as number) < 0) return null
+  const known =
+    Array.isArray(before) &&
+    before.length <= MAX_PAGES_BEFORE &&
+    before.every((ref) => typeof ref === 'string' && KETTU_PAGE.test(ref))
+  return {
+    id,
+    publishId,
+    accountId,
+    accountEmail,
+    version: version as number,
+    sentAt: sentAt as number,
+    access: access as ShareAccess,
+    bytes: bytes as number,
+    before: known ? (before as string[]) : null,
+    ...(raw.unmatched === true ? { unmatched: true as const } : {}),
   }
 }
 
@@ -221,7 +327,44 @@ export function parseSharingFile(raw: unknown): SharingFile | null {
   // Files from before automatic publishing have no state for it.
   const auto = fileVersion === VERSION ? parseAuto(raw.auto) : null
   if (auto === undefined) return null
-  return { version: VERSION, account, published, auto }
+  const pendingCleanups: PendingCleanup[] = []
+  if (fileVersion === VERSION && raw.pendingCleanups !== undefined) {
+    if (!Array.isArray(raw.pendingCleanups) || raw.pendingCleanups.length > MAX_PENDING_CLEANUPS) {
+      return null
+    }
+    const publishedCloudflare = new Set(
+      published
+        .filter((page) => page.target === 'cloudflare')
+        .map((page) => `${page.accountId}:${page.ref}`),
+    )
+    const seen = new Set<string>()
+    for (const value of raw.pendingCleanups) {
+      const entry = parsePendingCleanup(value)
+      if (!entry) return null
+      const key = `${entry.accountId}:${entry.ref}`
+      if (publishedCloudflare.has(key) || seen.has(key)) continue
+      seen.add(key)
+      pendingCleanups.push(entry)
+    }
+  }
+  const unanswered: UnansweredPublish[] = []
+  if (Array.isArray(raw.unanswered)) {
+    for (const value of raw.unanswered.slice(0, MAX_UNANSWERED)) {
+      const entry = parseUnanswered(value)
+      // One that cannot be read says nothing, and is no reason to lose the pages that can.
+      if (!entry || ids.has(entry.id)) continue
+      ids.add(entry.id)
+      unanswered.push(entry)
+    }
+  }
+  return {
+    version: VERSION,
+    account,
+    published,
+    auto,
+    ...(pendingCleanups.length > 0 ? { pendingCleanups } : {}),
+    ...(unanswered.length > 0 ? { unanswered } : {}),
+  }
 }
 
 /**
@@ -251,7 +394,18 @@ export class SharingStore {
         log.error('Could not move the invalid published-artifacts.json aside', error)
       }
     }
-    return new SharingStore(state, cipher, new JsonFileWriter(path, log))
+    const writer = new JsonFileWriter(path, log)
+    const store = new SharingStore(state, cipher, writer)
+    if (read.kind === 'failed') {
+      holdUnread(path, read.reason, {
+        writer,
+        log,
+        take: (value) => {
+          store.state = parseSharingFile(value) ?? store.state
+        },
+      })
+    }
+    return store
   }
 
   account(): StoredAccount | null {
@@ -303,22 +457,115 @@ export class SharingStore {
     return this.state.published.find((page) => page.id === id)
   }
 
+  pendingCleanups(): readonly PendingCleanup[] {
+    return this.state.pendingCleanups ?? []
+  }
+
+  /** Finds a pending Cloudflare Worker allocated for `artifactId` under `accountId`, if any. */
+  pendingCleanupFor(
+    accountId: string,
+    artifactId: string,
+    exclude?: ReadonlySet<string>,
+  ): PendingCleanup | undefined {
+    return this.pendingCleanups().find(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.artifactId === artifactId &&
+        !exclude?.has(entry.ref),
+    )
+  }
+
+  /** Records a Cloudflare Worker awaiting cleanup or retry; replaces an existing entry for the same ref. */
+  addPendingCleanup(entry: PendingCleanup): void {
+    const rest = this.pendingCleanups().filter(
+      (item) => !(item.accountId === entry.accountId && item.ref === entry.ref),
+    )
+    this.state = { ...this.state, pendingCleanups: [...rest, entry] }
+    this.save()
+  }
+
+  /** Removes a Cloudflare Worker once confirmed deleted or promoted to a published page. */
+  removePendingCleanup(accountId: string, ref: string): void {
+    const existing = this.pendingCleanups()
+    const next = existing.filter((item) => !(item.accountId === accountId && item.ref === ref))
+    if (next.length === existing.length) return
+    this.state = { ...this.state, pendingCleanups: next.length > 0 ? next : undefined }
+    this.save()
+  }
+
+  unanswered(): readonly UnansweredPublish[] {
+    return this.state.unanswered ?? []
+  }
+
+  /** Keeps a first publish that is about to be sent, in place of an earlier one of its artifact. */
+  setUnanswered(entry: UnansweredPublish): void {
+    const rest = this.unanswered().filter((item) => item.id !== entry.id)
+    this.state = { ...this.state, unanswered: [...rest, entry] }
+    this.save()
+  }
+
+  /** What became of an artifact's first publish is known, unless a later one took its place. */
+  dropUnanswered(publishId: string): void {
+    const rest = this.unanswered().filter((item) => item.publishId !== publishId)
+    if (rest.length === this.unanswered().length) return
+    this.state = { ...this.state, unanswered: rest.length > 0 ? rest : undefined }
+    this.save()
+  }
+
   /** Adds a page, or replaces the entry of the same artifact. */
   put(page: PublishedPage): void {
     const published = this.state.published.filter((entry) => entry.id !== page.id)
-    this.state = { ...this.state, published: [...published, page] }
+    const existingPending = this.state.pendingCleanups ?? []
+    const nextPending =
+      page.target === 'cloudflare'
+        ? existingPending.filter(
+            (item) => !(item.accountId === page.accountId && item.ref === page.ref),
+          )
+        : existingPending
+    // Its page is known now.
+    const unanswered = this.unanswered().filter((entry) => entry.id !== page.id)
+    this.state = {
+      ...this.state,
+      published: [...published, page],
+      pendingCleanups: nextPending.length > 0 ? nextPending : undefined,
+      unanswered: unanswered.length > 0 ? unanswered : undefined,
+    }
     this.save()
   }
 
-  forget(id: string): void {
-    const published = this.state.published.filter((page) => page.id !== id)
-    if (published.length === this.state.published.length) return
+  /**
+   * Updates the stored entry for `expected.id` only if it still matches `expected`'s target,
+   * account and ref, so a stale response never overwrites a replacement page.
+   */
+  updatePage(
+    expected: PublishedPageRef,
+    update: (current: PublishedPage) => PublishedPage,
+  ): boolean {
+    const current = this.page(expected.id)
+    if (!current || !samePublishedPage(current, expected)) return false
+    const next = update(current)
+    if (!samePublishedPage(next, expected)) {
+      throw new Error(`Published page update must preserve target identity for ${expected.id}`)
+    }
+    this.put(next)
+    return true
+  }
+
+  /**
+   * Forgets a published page only if the stored entry for `expected.id` still matches its target,
+   * account and ref, so a stale response never deletes a replacement page.
+   */
+  forget(expected: PublishedPageRef): boolean {
+    const current = this.page(expected.id)
+    if (!current || !samePublishedPage(current, expected)) return false
+    const published = this.state.published.filter((page) => page.id !== expected.id)
     this.state = { ...this.state, published }
     this.save()
+    return true
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {

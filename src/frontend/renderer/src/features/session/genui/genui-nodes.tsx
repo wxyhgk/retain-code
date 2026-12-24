@@ -26,7 +26,12 @@ import {
   type GenUiTone,
   type GenUiValue,
 } from '@shared/genui'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { Bar } from '@renderer/components/ui/bar'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const glideChecks = rowGlide('.ks-genui-check:not(:has(:disabled))')
 
 export interface GenUiRenderContext {
   state: GenUiState
@@ -199,24 +204,12 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
               <span>{Math.round(pct)}%</span>
             </div>
           )}
-          <div
+          <Bar
             className="ks-genui-progress__track"
-            role="progressbar"
-            aria-valuenow={Math.round(pct)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              className={cn(
-                'ks-genui-progress__fill',
-                node.tone &&
-                  node.tone !== 'accent' &&
-                  node.tone !== 'neutral' &&
-                  `ks-genui-progress__fill--${node.tone}`,
-              )}
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+            data-tone={node.tone}
+            value={pct}
+            label={node.label ? interpolateGenUiText(node.label, ctx.state) : `${Math.round(pct)}%`}
+          />
         </div>
       )
     }
@@ -245,7 +238,11 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
 
     case 'callout':
       return (
-        <div className={cn('ks-genui-callout', node.tone && `ks-genui-callout--${node.tone}`)}>
+        <div
+          data-kettu-slot="callout"
+          data-tone={node.tone}
+          className={cn('ks-genui-callout', node.tone && `ks-genui-callout--${node.tone}`)}
+        >
           {node.title && (
             <div className="ks-genui-callout__title">
               {interpolateGenUiText(node.title, ctx.state)}
@@ -417,20 +414,16 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
       return (
         <div className="ks-genui-field">
           {node.label && <span className="ks-genui-field__label">{node.label}</span>}
-          <div className="ks-genui-segmented" role="group" aria-label={node.label ?? node.bind}>
-            {node.options.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="ks-genui-segmented__btn"
-                aria-pressed={current === opt.value}
-                disabled={ctx.readOnly || ctx.busy}
-                onClick={() => ctx.onChange(node.bind, opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            variant="tray"
+            size="lg"
+            fullWidth
+            aria-label={node.label ?? node.bind}
+            disabled={ctx.readOnly || ctx.busy}
+            value={current}
+            onChange={(next) => ctx.onChange(node.bind, next)}
+            options={node.options.map((opt) => ({ value: opt.value, label: opt.label }))}
+          />
         </div>
       )
     }
@@ -509,7 +502,7 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
       return (
         <div className="ks-genui-field">
           {node.label && <span className="ks-genui-field__label">{node.label}</span>}
-          <div className="ks-genui-checks">
+          <div ref={glideChecks} className="ks-genui-checks">
             {node.options.map((opt) => (
               <label key={opt.value} className="ks-genui-check">
                 <input

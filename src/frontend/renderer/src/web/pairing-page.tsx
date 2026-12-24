@@ -5,7 +5,6 @@ import {
   ArrowUp01Icon,
   CancelCircleIcon,
   ComputerIcon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +12,7 @@ import type { PairingPayload } from '@shared/remote/pairing'
 import { DEFAULT_SHORT_PAIRING_BASE } from '@shared/remote/short-pairing'
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { SystemLogo } from '@renderer/components/system-logo'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
@@ -21,7 +21,6 @@ import { Input } from '@renderer/components/ui/input'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { cn } from '@renderer/lib/utils'
 import {
   canRetryDiscoveryFailure,
   platformDisplayName,
@@ -71,8 +70,6 @@ export interface HostedPairing {
 
 /** 自建中继网页客户端的免账号发现配置：通过输入当前中继的访问密钥列出在线电脑并一键配对。 */
 export interface OwnRelayPairing {
-  /** 回退到已有电脑页的回调（尚未配对任何电脑时为 null）。 */
-  onBack: (() => void) | null
   /** 当前浏览器会话是否已填入访问密钥。 */
   hasKey: boolean
   /** 校验并保存用户输入的访问密钥或完整自建中继链接，失败返回错误原因。 */
@@ -95,6 +92,7 @@ export function PairingPage({
   deviceName,
   hosted,
   ownRelay,
+  onBack = null,
   onPair,
 }: {
   initial: PairingPayload | null
@@ -102,6 +100,8 @@ export function PairingPage({
   deviceName: string
   hosted?: HostedPairing
   ownRelay?: OwnRelayPairing
+  /** On a relay's own page, back to the computer shown before, when there is one. */
+  onBack?: (() => void) | null
   onPair(
     payload: PairingPayload,
     progress: (state: PairProgress) => void,
@@ -272,10 +272,10 @@ export function PairingPage({
               },
               onSubmitKey: submitOwnKey,
               onClearKey: clearOwnKey,
-              onBack: ownRelay.onBack,
             }
           : undefined
       }
+      onBack={onBack}
       progress={progress}
       added={added}
       link={link}
@@ -303,7 +303,6 @@ export interface OwnRelayPairingViewProps {
   onKeyDraft(value: string): void
   onSubmitKey(event: FormEvent): void
   onClearKey(): void
-  onBack: (() => void) | null
 }
 
 /** The pairing page in one of its states. */
@@ -312,6 +311,7 @@ export function PairingView({
   deviceName,
   hosted,
   ownRelay,
+  onBack = null,
   progress,
   added,
   link,
@@ -334,6 +334,7 @@ export function PairingView({
   deviceName: string
   hosted?: HostedPairing
   ownRelay?: OwnRelayPairingViewProps
+  onBack?: (() => void) | null
   progress: PairProgress | null
   added: boolean
   link: string
@@ -356,11 +357,11 @@ export function PairingView({
   const copy = linkPairingCopyKeys(Boolean(hosted))
   const hasDiscovery = hosted?.discovery !== undefined || ownRelay !== undefined
   const linkBusy = added || progress?.state === 'connecting' || progress?.state === 'waiting'
-  const backAction = hosted?.onBack ?? ownRelay?.onBack ?? null
+  const backAction = hosted?.onBack ?? onBack
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
-      <div className="flex w-full max-w-sm flex-col gap-6">
+      <div className="flex w-full max-w-[calc(24rem*var(--ui-scale))] flex-col gap-6">
         <div className="flex flex-col items-start gap-4">
           <BrandIcon size={48} />
           <h1 className="text-xl font-semibold">
@@ -507,11 +508,17 @@ export function PairingView({
             progress={progress}
             link={link}
             invalid={invalid}
-            onBack={hosted?.onBack ?? undefined}
+            onBack={backAction ?? undefined}
             onRefreshCache={onRefreshCache}
             onLink={onLink}
             onSubmit={onSubmit}
           />
+        )}
+
+        {linkBusy && !added && !discoveryPairing && onBack && (
+          <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onBack}>
+            {t('pair.back')}
+          </Button>
         )}
 
         {hosted && (
@@ -632,13 +639,7 @@ function AccountHostsSection({
             disabled={refreshing}
             onClick={onRefresh}
           >
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              size={14}
-              strokeWidth={1.9}
-              aria-hidden
-              className={cn(refreshing && 'animate-spin')}
-            />
+            <RefreshMark phase={refreshing ? 'turning' : 'idle'} className="size-3.5" />
           </Button>
         </div>
       </div>

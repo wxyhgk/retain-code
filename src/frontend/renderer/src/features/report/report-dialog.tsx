@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowLeft01Icon, FileViewIcon, GithubIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -9,29 +9,39 @@ import {
   type ReportExtra,
   type ReportFileView,
   type ReportRange,
-  type ReportRequest,
 } from '@shared/report'
+import { createReportFormController } from '@shared/report-dialog'
 import type { AgentId } from '@shared/thread'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { DialogNote, DialogOption, DialogOptionGroup } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { recordAction } from '@renderer/lib/action-log'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { closeReport, useReportStore, type ReportDialog as Opened } from '@renderer/stores/report'
+import {
+  closeReport,
+  isReportDialogActive,
+  useReportStore,
+  type ReportDialog as Opened,
+} from '@renderer/stores/report'
 import { answerReportEntry, prepare, systemOf } from './report-flow'
 import { reportPrefill, type PrefillText } from './report-prefill'
 
 const SENSITIVE: ReadonlySet<ReportExtra> = new Set(['messages', 'verbose', 'dumps'])
-
-type Prepared = { key: string; report: PreparedReport }
 
 /** The agent's draft of the description: on its way, in the box, or not to be had. */
 type Draft =
@@ -43,8 +53,13 @@ type Draft =
 export function ReportDialog() {
   const dialog = useReportStore((s) => s.dialog)
   return (
-    <Dialog open={dialog !== null} onOpenChange={(open) => !open && closeReport()}>
-      <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-130">
+    <Dialog
+      open={dialog !== null}
+      onOpenChange={(open) => {
+        if (!open && dialog) closeReport(dialog.key)
+      }}
+    >
+      <DialogContent showCloseButton>
         {dialog && <ReportForm key={dialog.key} dialog={dialog} />}
       </DialogContent>
     </Dialog>
@@ -71,14 +86,62 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           t as unknown as PrefillText,
         ),
   )
-  const [description, setDescription] = useState(dialog.description ?? prefill)
   const [draft, setDraft] = useState<Draft | null>(supplied ? null : { state: 'writing' })
-  // Set once the user typed or used the text, after which no draft may replace it.
-  const settled = useRef(false)
-  const settle = (): void => {
-    settled.current = true
-    setDraft((now) => (now?.state === 'writing' ? null : now))
-  }
+  // A screenshot is of this window, and only main can take it.
+  const offered = REPORT_EXTRAS.filter(
+    (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
+  )
+
+  const [controller] = useState(() =>
+    createReportFormController({
+      dialogKey: dialog.key,
+      initialDescription: dialog.description ?? prefill,
+      initialRange: dialog.range,
+      initialExtras: dialog.extras,
+      offeredExtras: offered,
+      context: dialog.context,
+      isDialogActive: isReportDialogActive,
+      closeDialog: closeReport,
+      prepare: async (request) => {
+        const result = await prepare(dialog.hostId, request)
+        if (!result.ok) return { ok: false, reason: result.reason }
+        return { ok: true, report: result.report, ref: null }
+      },
+      save: (reportId) => window.kettu.report.save(reportId),
+      discard: (reportId) => window.kettu.report.discard(reportId),
+      onSettle: () => setDraft((now) => (now?.state === 'writing' ? null : now)),
+      onAction: (name, files) => recordAction(name, { files }),
+      onEntryAnswered: dialog.entry
+        ? (outcome) => answerReportEntry(dialog.entry!, outcome)
+        : undefined,
+      onSaved: (path, forIssue) => {
+        if (forIssue) {
+          void systemOf(dialog.hostId).then((system) =>
+            window.open(reportIssueUrl(system), '_blank', 'noreferrer'),
+          )
+        }
+        const tr = i18n.getFixedT(null, 'report')
+        toast(
+          tr(forIssue ? 'savedForIssue' : 'saved'),
+          isWeb
+            ? undefined
+            : {
+                label: tr('showFile'),
+                onClick: () => void window.kettu.shell.showItem(path).catch(() => {}),
+              },
+          { tone: 'success' },
+        )
+      },
+    }),
+  )
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+
+  // Dropped when the dialog closes; a new one replaces it when the choices change.
+  useEffect(() => {
+    controller.mount()
+    return () => controller.dispose()
+  }, [controller])
+
   useEffect(() => {
     if (supplied) return
     let live = true
@@ -90,9 +153,9 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       language: i18n.language,
     }).then(
       (written) => {
-        if (!live || settled.current) return
+        if (!live || controller.isSettled() || !controller.isAlive()) return
         if (written.draft === null) return setDraft(null)
-        setDescription(written.draft)
+        if (!controller.applyAgentDraft(written.draft)) return
         setDraft({
           state: 'written',
           agent: written.agent,
@@ -101,7 +164,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       },
       (e: unknown) => {
         console.warn(`No draft of the report: ${errorLogSummary(e)}`)
-        if (!live || settled.current) return
+        if (!live || controller.isSettled() || !controller.isAlive()) return
         // With nothing filled in there is nothing to explain: the box is as it always was.
         setDraft(prefill === '' ? null : { state: 'unavailable' })
       },
@@ -112,127 +175,57 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     // Asked once, for the dialog as it opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const [range, setRange] = useState<ReportRange>(dialog.range)
-  const [extras, setExtras] = useState<ReadonlySet<ReportExtra>>(() => new Set(dialog.extras))
-  const [prepared, setPrepared] = useState<Prepared | null>(null)
-  const [viewing, setViewing] = useState(false)
-  const [busy, setBusy] = useState<'view' | 'save' | 'issue' | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const latest = useRef<PreparedReport | null>(null)
-  useEffect(() => {
-    latest.current = prepared?.report ?? null
-  }, [prepared])
-  // Dropped when the dialog closes; a new one replaces it when the choices change.
-  useEffect(() => () => void (latest.current && window.kettu.report.discard(latest.current.id)), [])
 
-  // A screenshot is of this window, and only main can take it.
-  const offered = REPORT_EXTRAS.filter(
-    (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
-  )
-  const request: ReportRequest = useMemo(
-    () => ({
-      description,
-      range,
-      extras: offered.filter((extra) => extras.has(extra)),
-      context: dialog.context,
-    }),
-    // `offered` follows from the dialog alone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [description, range, extras, dialog.context],
-  )
-  const key = JSON.stringify(request)
-  const ready = description.trim() !== ''
-
-  const bundle = async (): Promise<Prepared | null> => {
-    if (prepared?.key === key) return prepared
-    if (prepared) void window.kettu.report.discard(prepared.report.id)
-    setPrepared(null)
-    const result = await prepare(dialog.hostId, request)
-    if (!result.ok) {
-      setError(t(result.reason === 'too_large' ? 'tooLarge' : 'failed'))
-      return null
-    }
-    const next = { key, report: result.report }
-    setPrepared(next)
-    return next
+  if (state.viewing && state.prepared) {
+    return <Contents report={state.prepared.report} onBack={() => controller.setViewing(false)} />
   }
 
-  const run = async (what: 'view' | 'save' | 'issue'): Promise<void> => {
-    if (!ready || busy) return
-    settle()
-    setBusy(what)
-    setError(null)
-    try {
-      const made = await bundle()
-      if (!made) return
-      const report = made.report
-      if (what === 'view') {
-        setViewing(true)
-        return
-      }
-      recordAction('report.save', { files: report.files.length })
-      const path = await window.kettu.report.save(report.id)
-      if (path === null) return
-      if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'saved' })
-      closeReport()
-      if (what === 'issue') {
-        window.open(reportIssueUrl(await systemOf(dialog.hostId)), '_blank', 'noreferrer')
-      }
-      toast(
-        t(what === 'issue' ? 'savedForIssue' : 'saved'),
-        isWeb
-          ? undefined
-          : {
-              label: t('showFile'),
-              onClick: () => void window.kettu.shell.showItem(path).catch(() => {}),
-            },
-        { tone: 'success' },
-      )
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  if (viewing && prepared) {
-    return <Contents report={prepared.report} onBack={() => setViewing(false)} />
-  }
-
+  const ready = state.description.trim() !== ''
+  const locked = state.busy !== null
+  const selectedExtras = new Set(state.extras)
   const ranges = [
-    ...(dialog.range.kind === 'span' ? [{ value: 'span', label: t('ranges.span') }] : []),
-    { value: 'hour', label: t('ranges.hour') },
-    { value: 'today', label: t('ranges.today') },
-    { value: 'twoDays', label: t('ranges.twoDays') },
+    ...(dialog.range.kind === 'span'
+      ? [{ value: 'span', label: t('ranges.span'), disabled: locked }]
+      : []),
+    { value: 'hour', label: t('ranges.hour'), disabled: locked },
+    { value: 'today', label: t('ranges.today'), disabled: locked },
+    { value: 'twoDays', label: t('ranges.twoDays'), disabled: locked },
   ]
-  const warn = [...extras].some((extra) => SENSITIVE.has(extra))
+  const warn = state.extras.some((extra) => SENSITIVE.has(extra))
+  const errorText =
+    state.error === null
+      ? null
+      : state.error.kind === 'prepare'
+        ? t(state.error.reason === 'too_large' ? 'tooLarge' : 'failed')
+        : state.error.kind === 'unexpected'
+          ? errorMessage(state.error.error)
+          : t('failed')
   return (
     <form
       className="contents"
       onSubmit={(event) => {
         event.preventDefault()
-        void run('save')
+        void controller.run('save')
       }}
     >
-      <DialogHeader className="px-5.5 pt-5">
+      <DialogHeader>
         <DialogTitle className="truncate">
           {other ? t('titleOnHost', { name: other.name }) : t('title')}
         </DialogTitle>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-4 px-5.5 pt-3.5">
+      <div className="flex min-h-0 flex-col gap-3.5">
         <Field label={t('what')} htmlFor="report-what">
           <Textarea
             id="report-what"
-            value={description}
+            value={state.description}
             autoFocus
+            disabled={locked}
             rows={3}
             maxLength={10_000}
             placeholder={t('whatPlaceholder')}
             className="max-h-50 min-h-20 resize-none text-control leading-[1.55]"
             onChange={(e) => {
-              settle()
-              setDraft(null)
-              setDescription(e.target.value)
+              if (controller.setDescription(e.target.value)) setDraft(null)
             }}
           />
           {(draft || dialog.context) && (
@@ -263,79 +256,74 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         <Field label={t('range')}>
           <SegmentedControl
             aria-label={t('range')}
-            value={range.kind}
+            value={state.range.kind}
             segments={ranges}
-            onChange={(value) =>
-              setRange(
+            onChange={(value) => {
+              controller.setRange(
                 value === 'span'
                   ? dialog.range
                   : ({ kind: value as ReportRange['kind'] } as ReportRange),
               )
-            }
+            }}
           />
         </Field>
         <Field label={t('extras.label')}>
-          <div className="flex flex-col gap-2">
+          <DialogOptionGroup>
             {offered.map((extra) => (
-              <label key={extra} className="flex items-center gap-2.25 text-control text-primary">
-                <Checkbox
-                  checked={extras.has(extra)}
-                  onCheckedChange={(on) => {
-                    const next = new Set(extras)
-                    if (on) next.add(extra)
-                    else next.delete(extra)
-                    setExtras(next)
-                  }}
-                />
-                {t(`extras.${extra}`)}
-              </label>
+              <DialogOption
+                key={extra}
+                checked={selectedExtras.has(extra)}
+                disabled={locked}
+                onCheckedChange={(on) => {
+                  controller.setExtra(extra, on)
+                }}
+                label={t(`extras.${extra}`)}
+              />
             ))}
-          </div>
-          <p className={cn('text-hint', warn ? 'text-warning' : 'text-tertiary')}>
-            {warn ? t('sensitive') : t('always')}
-          </p>
+          </DialogOptionGroup>
+          {warn ? (
+            <DialogNote tone="warn">{t('sensitive')}</DialogNote>
+          ) : (
+            <p className="text-hint text-tertiary">{t('always')}</p>
+          )}
         </Field>
-        {error !== null && (
-          <p role="alert" className="text-hint text-danger">
-            {error}
-          </p>
-        )}
+        {errorText !== null && <DialogNote tone="danger">{errorText}</DialogNote>}
       </div>
-      <div className="flex items-center gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
+      <DialogFooter>
         <Button
           type="button"
-          variant="ghost"
-          size="compact"
-          disabled={!ready || busy !== null}
-          onClick={() => void run('view')}
+          variant="outline"
+          size="md"
+          disabled={!ready || locked}
+          onClick={() => void controller.run('view')}
         >
-          {busy === 'view' ? (
+          {state.busy === 'view' ? (
             <Spinner data-icon="inline-start" />
           ) : (
             <HugeiconsIcon icon={FileViewIcon} strokeWidth={1.9} data-icon="inline-start" />
           )}
           {t('viewContents')}
         </Button>
-        <span className="flex-1" />
         <Button
           type="button"
           variant="outline"
-          size="compact"
-          disabled={!ready || busy !== null}
-          onClick={() => void run('issue')}
+          size="md"
+          className="sm:ml-auto"
+          disabled={!ready || locked}
+          onClick={() => void controller.run('issue')}
         >
-          {busy === 'issue' ? (
+          {state.busy === 'issue' ? (
             <Spinner data-icon="inline-start" />
           ) : (
             <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
           )}
           {t('openIssue')}
         </Button>
-        <Button type="submit" size="compact" disabled={!ready || busy !== null}>
-          {busy === 'save' && <Spinner data-icon="inline-start" />}
+        <Button type="submit" size="md" disabled={!ready || locked}>
+          {state.busy === 'save' && <Spinner data-icon="inline-start" />}
           {t('save')}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   )
 }
@@ -365,6 +353,11 @@ function size(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+const attachFilesGlide = glideRef({
+  resolve: (target) => target.closest('li > button'),
+  ownsFill: (row) => row.matches('[aria-current="true"]'),
+})
+
 /** Every file of the bundle, each opened as it will be handed over. */
 function Contents({ report, onBack }: { report: PreparedReport; onBack: () => void }) {
   const { t } = useTranslation('report')
@@ -387,8 +380,8 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
     }
   }, [report.id, shown])
   return (
-    <div className="flex flex-col">
-      <DialogHeader className="flex-row items-center gap-1.5 px-4 pt-4">
+    <div className="contents">
+      <DialogHeader className="flex-row items-center gap-1.5 pr-8">
         <Button variant="ghost" size="icon-sm" aria-label={t('back')} onClick={onBack}>
           <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.9} />
         </Button>
@@ -397,9 +390,10 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
           {t('files', { count: report.files.length })} · {size(report.size)}
         </span>
       </DialogHeader>
-      <div className="mt-3 grid h-100 grid-cols-[minmax(0,13rem)_minmax(0,1fr)] border-t border-subtle">
+      <div className="-mx-6 -mb-5 grid h-100 grid-cols-[minmax(0,13rem)_minmax(0,1fr)] overflow-hidden rounded-b-dialog border-t border-subtle">
         <ul
-          className="overflow-y-auto border-r border-subtle py-1.5"
+          ref={attachFilesGlide}
+          className="relative isolate overflow-y-auto border-r border-subtle py-1.5 [--glide-fill-bg:var(--bg-subtle)]"
           aria-label={t('viewContents')}
         >
           {report.files.map((file) => (
@@ -409,7 +403,7 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
                 aria-current={file.path === shown}
                 onClick={() => setShown(file.path)}
                 className={cn(
-                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control hover:bg-subtle',
+                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control',
                   file.path === shown && 'bg-selected',
                 )}
               >

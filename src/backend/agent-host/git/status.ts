@@ -4,12 +4,20 @@ import { createHash } from 'node:crypto'
 import { lstat, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { CommitSummary, GitStatus } from '@shared/git'
-import { CommandError, expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import { GIT_STATUS_COMMIT_LIMIT, type CommitSummary, type GitStatus } from '@shared/git'
+import {
+  CommandError,
+  expectOk,
+  GIT_TIMEOUT_MS,
+  type Exec,
+  type ExecPriority,
+  type ExecResult,
+} from './exec'
 import { readGlabConfigFileHosts } from './glab'
 import {
   changedPathspecs,
   parseConfigEntries,
+  parseExactCommitRefOid,
   parseGithubRemote,
   parseGitlabRemote,
   parseLeftRightCount,
@@ -68,7 +76,7 @@ export interface StatusContext {
   lstat?: (path: string) => Promise<{ size: number; mtimeMs: number }>
 }
 
-const COMMIT_LIMIT = 20
+const COMMIT_LIMIT = GIT_STATUS_COMMIT_LIMIT
 // Bounds the list of unpushed commits; the newest ones are all that can be on screen.
 const UNPUSHED_LIMIT = 1000
 const NOT_A_REPOSITORY = /not a git repository|must be run in a work tree/i
@@ -85,7 +93,16 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
     head: { branch: null, oid: null, detached: false },
     upstream: null,
     base: null,
-    changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
+    changes: {
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      untrackedExact: true,
+      conflicted: 0,
+      changed: 0,
+      insertions: 0,
+      deletions: 0,
+    },
     operation: null,
     commits: [],
     remote: null,
@@ -97,8 +114,26 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
   }
 }
 
+export const GIT_CONFIG_PATTERN =
+  '^(remote\\..+\\.(url|pushurl|gh-resolved)|url\\..+\\.(insteadof|pushinsteadof)|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
+
+/** Remote branch inferred from `refs/remotes/<remote>/<branch>` when no upstream is configured. */
+export interface InferredUpstream {
+  remote: string
+  branch: string
+  oid: string
+}
+
+export interface RemoteBranchUpstream {
+  ref: string
+  oid: string
+  upstream: NonNullable<GitStatus['upstream']>
+}
+
 export interface StatusRead {
   status: GitStatus
+  /** Set when `status.upstream` was inferred from `refs/remotes/<remote>/<branch>` without local tracking config. */
+  inferredUpstream: InferredUpstream | null
   /**
    * Changes whenever a changed or untracked file does, though the counts in `status` may not:
    * a rewritten line, or one file swapped for another.
@@ -110,12 +145,70 @@ export interface StatusRead {
   changedCount: number
 }
 
+/**
+ * Checks whether `refs/remotes/<remote>/<branch>` exists as a commit ref and computes its
+ * ahead/behind counts against `HEAD`. Returns null when the remote-tracking ref is absent.
+ */
+export async function readRemoteBranchUpstream(
+  exec: Exec,
+  cwd: string,
+  remote: string,
+  branch: string,
+  headOid: string,
+  priority?: ExecPriority,
+): Promise<RemoteBranchUpstream | null> {
+  if (!remote || remote.startsWith('-') || !branch || branch === 'HEAD' || branch.startsWith('-')) {
+    return null
+  }
+  const ref = `refs/remotes/${remote}/${branch}`
+  const execOpts = {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    ...(priority !== undefined ? { priority } : {}),
+  }
+  let listed: ExecResult
+  try {
+    listed = await exec(
+      'git',
+      ['for-each-ref', '--format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)', ref],
+      execOpts,
+    )
+  } catch {
+    return null
+  }
+  if (listed.failure !== null || listed.code !== 0) return null
+  const oid = parseExactCommitRefOid(listed.stdout, ref)
+  if (oid === null) return null
+  const name = `${remote}/${branch}`
+  if (oid === headOid) {
+    return { ref, oid, upstream: { name, ahead: 0, behind: 0 } }
+  }
+  let counted: ExecResult
+  try {
+    counted = await exec(
+      'git',
+      ['rev-list', '--left-right', '--count', `${oid}...HEAD`, '--'],
+      execOpts,
+    )
+  } catch {
+    return null
+  }
+  if (counted.failure !== null || counted.code !== 0) return null
+  try {
+    const { left, right } = parseLeftRightCount(counted.stdout)
+    return { ref, oid, upstream: { name, ahead: right, behind: left } }
+  } catch {
+    return null
+  }
+}
+
 /** Runs one refresh. Throws a CommandError when git fails; a non-repository is a result. */
 export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const info = await resolveRepo(ctx)
   if (!info) {
     return {
       status: emptyStatus(ctx.projectPath, ctx.now()),
+      inferredUpstream: null,
       fingerprint: '',
       statusDurationMs: 0,
       changedCount: 0,
@@ -134,14 +227,9 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const porcelain = expectOk('git status', statusResult).stdout
   const parsed = parsePorcelainStatus(porcelain)
   const entries = parsePorcelainEntries(porcelain)
-  const changedCount = entries.paths.length + entries.untrackedPaths.length + entries.folders.length
   const unborn = parsed.oid === null
   // An unborn branch has a name in git's output but no commit to show or compare.
   const branch = unborn ? null : parsed.branch
-  const upstream =
-    parsed.upstream !== null && parsed.ahead !== null
-      ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
-      : null
 
   const knownHosts =
     repoGlabHosts.length > 0
@@ -156,9 +244,41 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     gitlab: parseGitlabRemote(remoteInfo.url, gitlabOptions),
   }
 
+  let push = branch === null ? null : resolvePushTarget(config, branch, gitlabOptions)
+  let upstream =
+    parsed.upstream !== null && parsed.ahead !== null
+      ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
+      : null
+  let inferredUpstream: InferredUpstream | null = null
+  let upstreamRef: string | null = upstream?.name ?? null
+  let upstreamOid: string | null = null
+
+  if (
+    parsed.oid !== null &&
+    parsed.upstream === null &&
+    branch !== null &&
+    push?.kind === 'remote' &&
+    push.setUpstream
+  ) {
+    const inferred = await readRemoteBranchUpstream(
+      ctx.exec,
+      ctx.projectPath,
+      push.remote,
+      push.branch,
+      parsed.oid,
+    )
+    if (inferred !== null) {
+      upstream = inferred.upstream
+      inferredUpstream = { remote: push.remote, branch: push.branch, oid: inferred.oid }
+      upstreamRef = inferred.oid
+      upstreamOid = inferred.oid
+      push = resolvePushTarget(config, branch, gitlabOptions, true)
+    }
+  }
+
   const hasTrackedChanges = parsed.staged + parsed.unstaged + parsed.conflicted > 0
   let diffStat: { insertions: number; deletions: number }
-  let fingerprint: string
+  let fingerprintRead: FingerprintRead
   let baseRef: string | null
   let base: GitStatus['base']
   let commits: CommitSummary[]
@@ -169,7 +289,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     baseRef = null
     base = null
     commits = []
-    fingerprint = await readFingerprint(ctx, info, entries)
+    fingerprintRead = await readFingerprint(ctx, info, entries)
   } else {
     const baseKey = refsCacheBaseKey(
       info,
@@ -177,6 +297,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       parsed.oid,
       branch,
       upstream,
+      upstreamOid,
       remote?.name ?? null,
       lastFetchedAt,
     )
@@ -195,7 +316,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
     if (cachedRefs) {
       // 引用纪元与 HEAD/分支/上游计数均未变化，跳过 resolveBaseRef/readBase/readCommits 子进程。
-      ;[diffStat, fingerprint] = await Promise.all([
+      ;[diffStat, fingerprintRead] = await Promise.all([
         hasTrackedChanges ? readShortstat(ctx, porcelain) : { insertions: 0, deletions: 0 },
         readFingerprint(ctx, info, entries),
       ])
@@ -203,7 +324,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       base = cachedRefs.base
       commits = cachedRefs.commits
     } else {
-      ;[diffStat, baseRef, fingerprint] = await Promise.all([
+      ;[diffStat, baseRef, fingerprintRead] = await Promise.all([
         hasTrackedChanges ? readShortstat(ctx, porcelain) : { insertions: 0, deletions: 0 },
         resolveBaseRef(ctx, remote?.name ?? null),
         readFingerprint(ctx, info, entries),
@@ -213,7 +334,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       const comparedBase = onBase ? null : baseRef
       ;[base, commits] = await Promise.all([
         comparedBase === null ? null : readBase(ctx, comparedBase),
-        readCommits(ctx, comparedBase, upstream),
+        readCommits(ctx, comparedBase, upstream, upstreamRef),
       ])
       const finalFilesSig = ctx.watcherAlive
         ? null
@@ -224,6 +345,8 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     }
   }
 
+  const changedCount = entries.paths.length + fingerprintRead.untrackedCount
+
   return {
     status: {
       projectPath: ctx.projectPath,
@@ -231,31 +354,49 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       head: { branch, oid: parsed.oid, detached: parsed.detached },
       upstream,
       base,
-      changes: changeCounts(parsed, diffStat),
+      changes: changeCounts(
+        parsed,
+        diffStat,
+        fingerprintRead.untrackedCount,
+        fingerprintRead.untrackedExact,
+        changedCount,
+      ),
       operation,
       commits,
       remote,
       defaultBranch: baseRef === null ? null : branchOfRef(baseRef, remote?.name),
-      push: branch === null ? null : resolvePushTarget(config, branch, gitlabOptions),
+      push,
       lastFetchedAt,
       updatedAt: ctx.now(),
       stale: false,
     },
-    fingerprint,
+    inferredUpstream,
+    fingerprint: fingerprintRead.fingerprint,
     statusDurationMs,
     changedCount,
   }
 }
 
+interface FingerprintRead {
+  fingerprint: string
+  untrackedCount: number
+  untrackedExact: boolean
+}
+
 function changeCounts(
   parsed: PorcelainStatus,
   stat: { insertions: number; deletions: number },
+  untrackedCount: number,
+  untrackedExact: boolean,
+  changedCount: number,
 ): GitStatus['changes'] {
   return {
     staged: parsed.staged,
     unstaged: parsed.unstaged,
-    untracked: parsed.untracked,
+    untracked: untrackedCount,
+    untrackedExact,
     conflicted: parsed.conflicted,
+    changed: changedCount,
     insertions: stat.insertions,
     deletions: stat.deletions,
   }
@@ -286,8 +427,9 @@ async function readFingerprint(
   ctx: StatusContext,
   info: RepoInfo,
   entries: PorcelainEntries,
-): Promise<string> {
+): Promise<FingerprintRead> {
   let untracked = entries.untrackedPaths
+  let untrackedExact = true
   if (entries.folders.length > 0) {
     // Status lists an untracked folder as one entry, so its files come from their own listing.
     const listed = await ctx.exec('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
@@ -295,10 +437,17 @@ async function readFingerprint(
       timeoutMs: GIT_TIMEOUT_MS,
       maxBuffer: UNTRACKED_LIST_MAX_BUFFER,
     })
-    untracked =
+    const expanded =
       listed.failure === null && listed.code === 0
         ? listed.stdout.split('\0').filter(Boolean)
-        : [...untracked, ...entries.folders]
+        : null
+    if (expanded !== null && expanded.length > 0) {
+      untracked = expanded
+      untrackedExact = !expanded.some((entry) => entry.endsWith('/'))
+    } else {
+      untracked = [...untracked, ...entries.folders]
+      untrackedExact = false
+    }
   }
   const paths = [...entries.paths, ...untracked]
   const statFile = ctx.lstat ?? lstat
@@ -320,7 +469,11 @@ async function readFingerprint(
       .update(i < looked.length ? looked[i]! : '')
       .update('\0')
   }
-  return hash.digest('hex')
+  return {
+    fingerprint: hash.digest('hex'),
+    untrackedCount: untracked.length,
+    untrackedExact,
+  }
 }
 
 function git(ctx: StatusContext, args: string[]): Promise<ExecResult> {
@@ -372,10 +525,13 @@ function refsCacheBaseKey(
   headOid: string | null,
   branch: string | null,
   upstream: GitStatus['upstream'],
+  upstreamOid: string | null,
   remoteName: string | null,
   lastFetchedAt: number | null,
 ): string {
-  const upstreamKey = upstream ? `${upstream.name}:${upstream.ahead}:${upstream.behind}` : ''
+  const upstreamKey = upstream
+    ? `${upstream.name}:${upstream.ahead}:${upstream.behind}:${upstreamOid ?? ''}`
+    : ''
   return [
     info.gitDir,
     info.commonDir,
@@ -431,16 +587,10 @@ export async function readCachedConfig(
     await Promise.all([join(info.commonDir, 'config'), ...globalConfigFiles()].map(fileSignature))
   ).join('|')
   if (ctx.cache.config?.signature === signature) return ctx.cache.config
-  const result = await ctx.exec(
-    'git',
-    [
-      'config',
-      '-z',
-      '--get-regexp',
-      '^(remote\\..+\\.url|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$',
-    ],
-    { cwd: ctx.projectPath, timeoutMs: GIT_TIMEOUT_MS },
-  )
+  const result = await ctx.exec('git', ['config', '-z', '--get-regexp', GIT_CONFIG_PATTERN], {
+    cwd: ctx.projectPath,
+    timeoutMs: GIT_TIMEOUT_MS,
+  })
   // Exit code 1 means no entry matched.
   if (result.failure === null && result.code === 1) {
     ctx.cache.config = { signature, entries: [] }
@@ -543,9 +693,11 @@ async function readCommits(
   ctx: StatusContext,
   baseRef: string | null,
   upstream: GitStatus['upstream'],
+  upstreamRef: string | null = upstream?.name ?? null,
 ): Promise<CommitSummary[]> {
-  const range = baseRef ? `${baseRef}..HEAD` : upstream ? `${upstream.name}..HEAD` : 'HEAD'
-  const listUnpushed = baseRef !== null && upstream !== null && upstream.ahead > 0
+  const range = baseRef ? `${baseRef}..HEAD` : upstreamRef ? `${upstreamRef}..HEAD` : 'HEAD'
+  const listUnpushed =
+    baseRef !== null && upstream !== null && upstream.ahead > 0 && upstreamRef !== null
   const [log, unpushed] = await Promise.all([
     git(ctx, [
       'log',
@@ -558,7 +710,7 @@ async function readCommits(
       '--',
     ]),
     listUnpushed
-      ? git(ctx, ['rev-list', `--max-count=${UNPUSHED_LIMIT}`, `${upstream.name}..HEAD`, '--'])
+      ? git(ctx, ['rev-list', `--max-count=${UNPUSHED_LIMIT}`, `${upstreamRef}..HEAD`, '--'])
       : null,
   ])
   const notPushed = new Set(

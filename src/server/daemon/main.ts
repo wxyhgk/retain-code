@@ -3,7 +3,7 @@
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parsePasswordSignIn } from '@shared/account-password'
@@ -44,9 +44,11 @@ import {
 import { accountFile, loadAccountDeviceId, readAccount } from '../../backend/main/account/store'
 import { readJsonFile } from '../../common/node/json-file'
 import { parseSettingsFile } from '../../backend/main/settings-schema'
-import { nodeSystemReleaseForRun } from '../../common/node/system-name'
+import { nodeSystemReleaseForRun, nodeSystemNameForRun } from '../../common/node/system-name'
 import { accountLine, login, logout, passwordLogin, refusal } from './account'
+import { runAgentsCli } from './agents-cli'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
+import { isWslLinux, runLoopbackBridge } from './bridge'
 import {
   AlreadyRunning,
   callControl,
@@ -67,24 +69,18 @@ import {
 } from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
-import { pairDevice, sshTarget } from './pair'
+import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
-import { nodeSystemNameForRun } from '../../common/node/system-name'
 import { daemonPart, logsOnlyReport, reportsFolder } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, SERVICE_ENV } from './paths'
-import { terminalQuestions } from './questions'
-import {
-  devicesReport,
-  runningReport,
-  stoppedReport,
-  terminalReport,
-  webAdminReport,
-} from './report'
+import { terminalQuestions, type ConfirmTerminal } from './questions'
+import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import type { RunningServer, ServeOptions } from './serve'
 import { syncInitReport, syncStatusReport } from './sync-cli'
+import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
@@ -118,6 +114,12 @@ class Failure extends Error {
 const NOT_RUNNING = 3
 
 const out = (text: string): void => void process.stdout.write(text)
+/** How the commands that give access tell whether a person is at the terminal. */
+const confirmTerminal = (): ConfirmTerminal => ({
+  error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+  stdinIsTTY: process.stdin.isTTY === true,
+  stdoutIsTTY: process.stdout.isTTY === true,
+})
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The login name; none where the uid has no passwd entry, as in some containers. */
@@ -252,6 +254,7 @@ async function pair(
       directWeb && status?.state === 'listening'
         ? {
             port: status.port,
+            host: forwardHost(status),
             target: sshTarget(process.env, os.userInfo().username, os.hostname()),
           }
         : null
@@ -259,9 +262,14 @@ async function pair(
     const shortConfig = settings.cloud.enabled
       ? shortPairingConfig(settings.proxy, ownRelayBypassUrls(settings))
       : null
+    if (command.code && !shortConfig) {
+      out(
+        `8-character codes need ${PRODUCT_NAME}'s cloud services, which are off here. Use the link instead.\n\n`,
+      )
+    }
     return await pairDevice(
       client,
-      { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
+      { ...confirmTerminal(), write: out, ask: questions.ask },
       stop.signal,
       {
         ssh,
@@ -272,7 +280,8 @@ async function pair(
         relayWarning: relayPairingWarning(relay),
         watchDiscovery: true,
         discoverable: relay.state === 'on',
-        ...(shortConfig
+        shortCodeOffered: shortConfig !== null && !command.code,
+        ...(command.code && shortConfig
           ? {
               createShortCode: async (link: string, expiresAt: number) =>
                 (
@@ -308,7 +317,10 @@ async function direct(
   socket: string,
   command: Extract<
     Command,
-    { kind: 'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-web' }
+    {
+      kind:
+        'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-listen' | 'direct-web'
+    }
   >,
 ): Promise<number> {
   try {
@@ -347,6 +359,11 @@ async function direct(
         await callControl(socket, 'direct.remove', command.address)
         out(`Removed ${addressText(command.address)}.\n`)
         return 0
+      case 'direct-listen': {
+        const report = await callControl(socket, 'direct.listen', { listen: command.listen })
+        out(directReport(report))
+        return report.status?.state === 'failed' ? 1 : 0
+      }
       case 'direct-web': {
         const report = await callControl(socket, 'direct.web', { enabled: command.enabled })
         out(directReport(report))
@@ -429,17 +446,13 @@ async function webAdmin(
   }
 }
 
-/** `kettu terminal`, with `on` or `off` to change it, through the running daemon. */
+/** `kettu terminal`, through the running daemon. */
 async function terminal(
   socket: string,
   command: Extract<Command, { kind: 'terminal' | 'terminal-set' }>,
 ): Promise<number> {
   try {
-    const report =
-      command.kind === 'terminal'
-        ? await callControl(socket, 'terminal.get', undefined)
-        : await callControl(socket, 'terminal.set', { allowed: command.allowed })
-    out(terminalReport(report.allowed))
+    out(await terminalCommand(socket, command))
     return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
@@ -1081,7 +1094,10 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
 }
 
 async function run(
-  command: Exclude<Command, { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' }>,
+  command: Exclude<
+    Command,
+    { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' | 'bridge' | 'agents' }
+  >,
 ) {
   const home = os.homedir()
   const cwd = process.cwd()
@@ -1126,8 +1142,10 @@ async function run(
       command.kind === 'run'
         ? await (await import('./daemon')).startDaemon(options)
         : await serve(socket, { ...options, listen: command.listen })
-    await new Promise<void>((resolve) => {
-      const stop = (): void => void daemon.stop().then(resolve)
+    await new Promise<void>((resolve, reject) => {
+      const stop = (): void => {
+        void daemon.stop().then(resolve, reject)
+      }
       process.on('SIGTERM', stop)
       process.on('SIGINT', stop)
       process.on('SIGHUP', stop)
@@ -1158,10 +1176,11 @@ async function run(
       )
     }
     await prepareDataFolder(installData)
+    const program = await realpath(process.execPath).catch(() => process.execPath)
     const script = await realpath(process.argv[1]!)
     const installed = await installService(
       service,
-      serviceCommand(process.execPath, script, process.env, SERVICE_ENV),
+      serviceCommand(program, script, process.env, SERVICE_ENV),
       installData,
     )
     const started = await until(async () => {
@@ -1183,6 +1202,16 @@ async function run(
     out(
       `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
     )
+    if (process.platform === 'linux') {
+      const procVersion = await readFile('/proc/version', 'utf8').catch(() => undefined)
+      if (isWslLinux(process.platform, process.env, procVersion)) {
+        out(
+          'Note: WSL 2 may stop idle distributions once all Windows WSL terminals close. ' +
+            `Add this distribution in ${PRODUCT_NAME} for Windows (Add computer › WSL) for automatic wake ` +
+            'and keepalive, or set vmIdleTimeout=-1 in %USERPROFILE%\\.wslconfig for standalone headless use.\n',
+        )
+      }
+    }
     if (installed.warning) {
       process.stderr.write(`kettu: ${installed.warning}\n`)
       return 1
@@ -1270,6 +1299,7 @@ async function run(
     case 'direct-port':
     case 'direct-add':
     case 'direct-remove':
+    case 'direct-listen':
     case 'direct-web':
       return direct(socket, command)
 
@@ -1484,6 +1514,52 @@ async function main(argv: string[]): Promise<number> {
     return 2
   }
   if (command.kind === 'mcp') return mcpBridge(command.args)
+  if (command.kind === 'bridge') return runLoopbackBridge(command.port)
+  if (command.kind === 'agents') {
+    const stop = new AbortController()
+    const onSigint = (): void => stop.abort()
+    process.once('SIGINT', onSigint)
+    try {
+      return await runAgentsCli(command.args, {
+        signal: stop.signal,
+        ...(SUPPORTED.includes(process.platform)
+          ? {
+              toggleDaemonCliAgents: async (enabled: boolean) => {
+                const home = os.homedir()
+                const cwd = process.cwd()
+                const uid = process.getuid?.() ?? os.userInfo().uid
+                const daemonTarget = await resolveCliDaemonTarget({
+                  platform: process.platform,
+                  home,
+                  env: process.env,
+                  cwd,
+                  uid,
+                  probeControl: statusOf,
+                })
+                if (!daemonTarget.controlSocket) {
+                  throw new Failure(
+                    `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
+                  )
+                }
+                try {
+                  return await callControl(daemonTarget.controlSocket, 'agents.cli.set', {
+                    enabled,
+                  })
+                } catch (error) {
+                  if (error instanceof NotRunning) {
+                    throw new Failure(error.message, NOT_RUNNING)
+                  }
+                  if (error instanceof ControlError) throw new Failure(error.message)
+                  throw error
+                }
+              },
+            }
+          : {}),
+      })
+    } finally {
+      process.off('SIGINT', onSigint)
+    }
+  }
   if (!SUPPORTED.includes(process.platform)) {
     process.stderr.write('kettu: the daemon runs on macOS and Linux\n')
     return 1
@@ -1530,7 +1606,11 @@ async function requests(
     process.once('SIGINT', abort)
     const questions = terminalQuestions(process.stdin, process.stdout)
     try {
-      return await watchRequests(client, { write: out, ask: questions.ask }, stop.signal)
+      return await watchRequests(
+        client,
+        { ...confirmTerminal(), write: out, ask: questions.ask },
+        stop.signal,
+      )
     } catch (error) {
       if (error instanceof ControlError) throw new Failure(error.message)
       throw error
@@ -1811,7 +1891,7 @@ async function remoteHosts(
         const messages = {
           invalid: 'That is not a valid 8-character short pairing code.',
           not_found:
-            'That pairing code is invalid, expired, or has already been used. Run `kettu pair` on the host for a new code.',
+            'That pairing code is invalid, expired, or has already been used. Run `kettu pair --code` on the host for a new code.',
           rate_limited: 'Too many pairing code attempts; wait a moment and try again.',
           unreachable: 'Could not reach Kettu to look up that pairing code. Check your connection.',
         } as const
@@ -1824,7 +1904,7 @@ async function remoteHosts(
         client,
         command.relayId,
         command.reverse,
-        terminal,
+        { ...confirmTerminal(), ...terminal },
         stop.signal,
       )
     }

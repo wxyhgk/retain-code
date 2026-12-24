@@ -2,11 +2,12 @@ import type { AgentOptions } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { ModelProvider } from '@shared/providers'
+import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import {
   booleanConfigValue,
   type AgentId,
@@ -23,7 +24,11 @@ import {
 import { isSelect } from '@renderer/features/session/composer/options'
 import { isFast, isSpeedSelect } from '@renderer/features/session/composer/switch-options'
 import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
-import { usableBoundProvidersFor, useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import {
+  clearedBoundProvidersFor,
+  usableBoundProvidersFor,
+  useAgentProvidersStore,
+} from '@renderer/stores/agent-providers'
 import type { SideConfigOverride } from '@renderer/stores/side-chat'
 
 const FAST_ALIAS_RE = /^(fast|priority)$/i
@@ -64,6 +69,8 @@ export type SideModelChoice = NonNullable<ConfigOption['choices']>[number]
 export interface SideAgentModels {
   officialDisabled: boolean
   hasBoundProvider: boolean
+  /** The bound providers whose models the user unticked. */
+  cleared: ModelProvider[]
   officialChoices: SideModelChoice[]
   providerChoices: SideModelChoice[]
   allChoices: SideModelChoice[]
@@ -87,7 +94,7 @@ export function buildSideAgentModels({
   const harnessId = harnessOf(agentId)
   const providerCapable = supportsModelProviders(harnessId)
   const officialDisabled = Boolean(providerCapable && providerConfig?.officialDisabled === true)
-  const rawOfficial = (baseOption?.choices ?? []).filter((c) => !c.value.startsWith('kettu_'))
+  const rawOfficial = (baseOption?.choices ?? []).filter((c) => !isKettuManagedModelChoice(c))
   const officialReads = rawOfficial.length > 0 ? modelLists(rawOfficial, undefined).all : undefined
   const officialChoices = officialDisabled ? [] : rawOfficial
 
@@ -96,9 +103,7 @@ export function buildSideAgentModels({
     : []
   const providerChoices: SideModelChoice[] = []
   for (const { provider, binding } of usableBound) {
-    const available = provider.models.filter((m) => !m.missingUpstream)
-    const enabled = available.filter((m) => m.enabled)
-    const candidates = enabled.length > 0 ? enabled : available
+    const candidates = offeredProviderModels(provider)
     const list =
       candidates.length > 0
         ? candidates
@@ -120,6 +125,7 @@ export function buildSideAgentModels({
   return {
     officialDisabled,
     hasBoundProvider: usableBound.length > 0,
+    cleared: providerCapable ? clearedBoundProvidersFor(harnessId, providerConfig, providers) : [],
     officialChoices,
     providerChoices,
     allChoices: [...officialChoices, ...providerChoices],

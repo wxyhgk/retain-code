@@ -1,7 +1,7 @@
 // The tools that read sessions: list_sessions, get_session and read_session_history.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { SessionSummary } from '@shared/agent-host'
+import type { SessionSummary, RunningWork } from '@shared/agent-host'
 import type { RemoteHistoryTurn } from '@shared/host-dispatch'
 import { type Caller, folded } from '../artifacts/tools'
 import { formatHistoryTurn } from '../turns/carried-context'
@@ -15,6 +15,9 @@ import {
   query,
   wholeNumber,
 } from './args'
+import { mapHostError, SessionToolError, listed } from './errors'
+import type { SessionToolParts } from './parts'
+import type { SessionUsage } from '@shared/thread'
 import {
   HISTORY_DEFAULT,
   HISTORY_LIMIT,
@@ -23,27 +26,36 @@ import {
   LIST_DEFAULT,
   LIST_LIMIT,
   MAX_REPLY_LIMIT,
-} from './definitions'
-import type { SessionToolsDeps, ToolChoices, ToolMode, ToolSession } from './deps'
-import { mapHostError, SessionToolError } from './errors'
-import type { SessionToolParts } from './parts'
+} from './limits'
+import type {
+  SessionToolsDeps,
+  ToolChoices,
+  ToolMode,
+  ToolSession,
+  SessionContextUsage,
+  SessionActiveWork,
+  ToolSessionPermission,
+} from './types'
 import {
   choicesText,
   count,
   infoOf,
   iso,
-  modeText,
   range,
   result,
   sessionLine,
-  sliceReply,
   titleOf,
   worktreeText,
-} from './results'
-import { summaryToToolSession, toolStatus } from './rules'
-import { modelWaitHeaderText, formatContextUsage, contextUsageOf } from './results'
-import type { SessionUsage } from '@shared/thread'
-import type { SessionContextUsage } from './rules'
+  summaryToToolSession,
+  modelWaitHeaderText,
+  formatContextUsage,
+  contextUsageOf,
+  sessionActiveWork,
+  pinnedInfo,
+  resolveToolSessionPermission,
+} from './text'
+import { sliceReply } from './reply'
+import { toolStatus, WORKING } from './status'
 
 export class SessionReads {
   constructor(
@@ -51,6 +63,7 @@ export class SessionReads {
       SessionToolsDeps,
       | 'agentLabel'
       | 'botFolderWork'
+      | 'botWorkPermission'
       | 'choices'
       | 'dispatcher'
       | 'history'
@@ -59,6 +72,7 @@ export class SessionReads {
       | 'list'
       | 'listAll'
       | 'mode'
+      | 'permission'
       | 'usages'
     >,
     private readonly parts: Pick<SessionToolParts, 'botMainStarts' | 'bots' | 'targets'>,
@@ -83,7 +97,8 @@ export class SessionReads {
       let resolvedProject: string | undefined
       if (projectFilter && projectFilter !== '*' && projectFilter.toLowerCase() !== 'all') {
         try {
-          const matched = this.deps.dispatcher!.resolveProject(remoteHost, projectFilter, null)
+          const target = await this.deps.dispatcher!.resolveTarget(remoteHost.hostId)
+          const matched = this.deps.dispatcher!.resolveProject(target, projectFilter, null)
           resolvedProject = matched.path ?? undefined
         } catch (error) {
           mapHostError(error)
@@ -129,8 +144,7 @@ export class SessionReads {
       let targetPath = projectFilter
       if (this.deps.dispatcher) {
         try {
-          const targets = await this.deps.dispatcher.listTargets()
-          const local = targets[0]!
+          const local = await this.deps.dispatcher.localTarget()
           const matched = this.deps.dispatcher.resolveProject(local, projectFilter, caller.project)
           if (matched.path) targetPath = matched.path
         } catch (error) {
@@ -155,9 +169,29 @@ export class SessionReads {
     const matching =
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
     const listed = matching.slice(0, limit)
-    const sessions = listed.map((session) =>
-      infoOf(session, ownerId, undefined, undefined, undefined, remoteMeta),
+    const activeWorkById = new Map<string, SessionActiveWork>(
+      listed.map((session) => [
+        session.id,
+        sessionActiveWork(
+          session,
+          remoteMeta ? undefined : this.parts.botMainStarts.localWork(session.id),
+        ),
+      ]),
     )
+    const sessions = listed.map((session) => ({
+      ...infoOf(
+        session,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        remoteMeta,
+        undefined,
+        undefined,
+        activeWorkById.get(session.id),
+      ),
+      ...pinnedInfo(session),
+    }))
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
       : showProject
@@ -179,6 +213,7 @@ export class SessionReads {
               sessionLine(session, ownerId, {
                 ...(remoteMeta ? { hostName: remoteMeta.hostName } : {}),
                 showProject,
+                activeWork: activeWorkById.get(session.id),
               }),
             )
             .join('\n')}`
@@ -200,9 +235,11 @@ export class SessionReads {
     let session: ToolSession
     let whole: string | null
     let current: ToolMode | null
+    let sessionPermission: ToolSessionPermission | null
     let choices: ToolChoices
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
     let selfContextUsage: SessionContextUsage | null | undefined
+    let inspectedRunningWork: RunningWork[] | undefined
 
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
@@ -227,7 +264,13 @@ export class SessionReads {
       )
       whole = inspected.lastReply
       current = inspected.mode
+      sessionPermission =
+        inspected.permission ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, remoteHost.hostId) ?? null)
+          : null)
       choices = inspected.choices
+      inspectedRunningWork = inspected.runningWork
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.parts.bots.callerBot(caller)
       if (botId) await this.parts.bots.guardBot(caller, botId, session, remoteHost, 'read')
@@ -240,6 +283,11 @@ export class SessionReads {
       const isSelf = !caller.external && session.id === caller.sessionId
       whole = await this.deps.lastReply(session.id)
       current = await this.deps.mode(session.id)
+      sessionPermission =
+        (await this.deps.permission?.(session.id)) ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, null) ?? null)
+          : null)
       choices = await this.deps.choices(session.id)
       if (isSelf) {
         let usage: SessionUsage | null = null
@@ -251,6 +299,11 @@ export class SessionReads {
       }
     }
 
+    const resolvedMode = resolveToolSessionPermission(current, sessionPermission)
+    const activeWork = sessionActiveWork(
+      session,
+      remoteMeta ? inspectedRunningWork : this.parts.botMainStarts.localWork(session.id),
+    )
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
@@ -261,6 +314,10 @@ export class SessionReads {
       session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
         ? ' Worktree and branch were removed.'
         : ''
+    const activeWorkSuffix =
+      activeWork.runningWork.length > 0
+        ? ` Still runs ${listed(activeWork.runningWork)}${WORKING.has(session.status) ? '' : ' (not idle)'}.`
+        : ''
     const now = this.parts.botMainStarts.now()
     const waitSuffix =
       session.status === 'running' && session.modelWait
@@ -268,9 +325,9 @@ export class SessionReads {
         : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
-      `${errorSuffix}${worktreeSuffix}`
+      `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
+      `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
+      `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -297,11 +354,14 @@ export class SessionReads {
         session,
         ownerId,
         slice && slice.text !== '' ? slice.text : null,
-        current,
+        resolvedMode.mode,
         choices,
         remoteMeta,
         now,
+        resolvedMode,
+        activeWork,
       ),
+      ...pinnedInfo(session),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
         ? {

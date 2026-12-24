@@ -38,48 +38,13 @@ import {
 } from '../install/registry'
 import type { HarnessManifestFile, RegistryListingFile } from '../storage'
 import type { AgentManagerDeps } from './deps'
-import type { Harness, Move } from './harness'
+import { type Harness, type Move, sameVersion } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import path from 'node:path'
-import type { Platform } from '@shared/platform'
-
-export const sameVersion = (a: string, b: string | null | undefined): boolean =>
-  !!b && compareVersions(a, b) === 0
-
-/** Whether `command` names the Node.js binary itself (bare name or full path). */
-export function isNodeBinary(command: string, platform: Platform): boolean {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const normalized = p.basename(command.trim()).toLowerCase()
-  return normalized === 'node' || normalized === 'nodejs' || normalized === 'node.exe'
-}
-
-/** Whether two executable or script paths normalize to the same path on `platform`. */
-export function sameCommandPath(a: string, b: string, platform: Platform): boolean {
-  const trimmedA = a.trim()
-  const trimmedB = b.trim()
-  if (trimmedA === trimmedB) return true
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const normA = p.isAbsolute(trimmedA) ? p.resolve(trimmedA) : p.normalize(trimmedA)
-  const normB = p.isAbsolute(trimmedB) ? p.resolve(trimmedB) : p.normalize(trimmedB)
-  return platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
-}
-
-/** Whether `arg` is already a script path or inline eval flag passed to Node.js. */
-export function isNodeScriptArg(arg: string, platform: Platform): boolean {
-  const trimmed = arg.trim()
-  if (trimmed === '-e' || trimmed === '--eval') return true
-  const p = platform === 'win32' ? path.win32 : path.posix
-  return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
-}
-
-/** An archive the registry gives no SHA-256 for, which only the user's click installs. */
-export function unhashed(target: TargetRelease): boolean {
-  return target.kind === 'archive' && !target.entry.sha256
-}
+import { unhashed } from './program'
 
 export class AgentVersions {
-  private registryTimer: ReturnType<typeof setTimeout> | null = null
+  registryTimer: ReturnType<typeof setTimeout> | null = null
   /** The Registry's listing as last read, live or from disk; null until one is. */
   private listing: RegistryAgents | null = null
   private listingRead: Promise<string | null> | null = null
@@ -107,7 +72,7 @@ export class AgentVersions {
       | 'userAgent'
     >,
     private readonly core: AgentCore,
-    private readonly parts: Pick<AgentParts, 'autoUpdates' | 'updateChecks'>,
+    private readonly parts: Pick<AgentParts, 'autoUpdates' | 'installs' | 'updateChecks'>,
   ) {
     this.bundled = deps.bundled ?? BUNDLED
     const bundledManifest = this.bundled.manifest
@@ -449,6 +414,32 @@ export class AgentVersions {
     return detection.release ?? null
   }
 
+  /** Whether Kettu looks for the agents' newer versions by itself, as by default. */
+  updateChecksOn(): boolean {
+    return this.deps.settings().checkAgentUpdates !== false
+  }
+
+  /**
+   * Starts or stops looking for newer versions, at once: off drops the timers and a check under
+   * way, but not one the user started.
+   */
+  updateChecksSwitched(): void {
+    this.parts.updateChecks.checkedByHand = false
+    if (this.updateChecksOn()) {
+      if (this.parts.updateChecks.updateChecksScheduled)
+        this.parts.updateChecks.scheduleUpdateChecks()
+      if (this.parts.updateChecks.registryReadsScheduled) this.scheduleRegistryReads()
+      return
+    }
+    if (this.parts.updateChecks.updateTimer) clearTimeout(this.parts.updateChecks.updateTimer)
+    this.parts.updateChecks.updateTimer = null
+    if (this.registryTimer) clearTimeout(this.registryTimer)
+    this.registryTimer = null
+    if (this.parts.updateChecks.updateCheckAll) return
+    this.parts.updateChecks.updateAbort?.abort()
+    this.parts.updateChecks.scheduledRead?.abort()
+  }
+
   /** The Registry's listing as last read, live or from disk; null until one is. */
   registryListing(): RegistryAgents | null {
     return this.listing
@@ -465,12 +456,18 @@ export class AgentVersions {
    * 6 hours.
    */
   scheduleRegistryReads(delayMs = this.core.timings.updateDelayMs): void {
-    if (this.registryTimer || this.core.stopped) return
+    if (this.core.stopped) return
+    this.parts.updateChecks.registryReadsScheduled = true
+    if (this.registryTimer || !this.updateChecksOn()) return
     this.registryTimer = setTimeout(() => {
       this.registryTimer = null
-      void this.readListing().then(() =>
-        this.scheduleRegistryReads(this.core.timings.registryIntervalMs),
-      )
+      const read = new AbortController()
+      this.parts.updateChecks.scheduledRead = read
+      void this.readListing(read.signal).then(() => {
+        if (this.parts.updateChecks.scheduledRead === read)
+          this.parts.updateChecks.scheduledRead = null
+        this.scheduleRegistryReads(this.core.timings.registryIntervalMs)
+      })
     }, delayMs)
     this.registryTimer.unref?.()
   }
@@ -478,7 +475,7 @@ export class AgentVersions {
   private readRegistry(signal?: AbortSignal): Promise<RegistryAgents> {
     return (this.deps.fetchRegistry ?? fetchRegistry)({
       timeoutMs: this.core.timings.updateViewMs,
-      fetch: this.core.net,
+      fetch: this.parts.installs.network.fetch,
       ...(signal ? { signal } : {}),
     })
   }
@@ -535,7 +532,7 @@ export class AgentVersions {
     try {
       body = await (this.deps.fetchManifest ?? fetchManifest)({
         timeoutMs: this.core.timings.updateViewMs,
-        fetch: this.core.net,
+        fetch: this.parts.installs.network.fetch,
         ...(signal ? { signal } : {}),
         ...(this.deps.userAgent ? { userAgent: this.deps.userAgent } : {}),
       })

@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { FOLDERS, here, moved, RENAMED } from './paths.mjs'
 
 const base = process.argv[2]
 if (!base) throw new Error('usage: imports.mjs <base>')
@@ -17,40 +18,7 @@ if (!base) throw new Error('usage: imports.mjs <base>')
 const git = (...argv) => execFileSync('git', argv, { encoding: 'utf8', maxBuffer: 1 << 30 })
 
 /** @type {Map<string, string>} */
-const moved = new Map()
-/** @type {Map<string, string>} */
-const origin = new Map()
-for (const line of git(
-  'diff',
-  '-M40%',
-  '-l30000',
-  '--diff-filter=R',
-  '--name-status',
-  base,
-  'HEAD',
-).split('\n')) {
-  const [, from, to] = line.split('\t')
-  if (!from || !to) continue
-  moved.set(from, to)
-  origin.set(to, from)
-}
-/** @type {[string, string][]} */
-const FOLDERS = [
-  ...['agent-host', 'main', 'remote-host', 'terminal-host', 'plugin-host', 'device-host'].map(
-    (n) => /** @type {[string, string]} */ ([`src/${n}/`, `src/backend/${n}/`]),
-  ),
-  ['src/renderer/', 'src/frontend/renderer/'],
-  ['src/preload/', 'src/frontend/preload/'],
-  ['src/shared/', 'src/common/shared/'],
-  ['src/daemon/', 'src/server/daemon/'],
-]
-/** @param {string} file */
-const here = (file) => {
-  const known = moved.get(file)
-  if (known) return known
-  const folder = FOLDERS.find(([from]) => file.startsWith(from))
-  return folder ? folder[1] + file.slice(folder[0].length) : file
-}
+const origin = new Map([...RENAMED, ...moved].map(([from, to]) => [to, from]))
 /** @param {string} file */
 const there = (file) => {
   const known = origin.get(file)
@@ -131,7 +99,8 @@ let settled = 0
 let mended = 0
 for (const file of changed) {
   const was = readFileSync(file, 'utf8')
-  const CONFLICT = /<<<<<<< [^\n]*\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> [^\n]*(?:\n|$)/g
+  const CONFLICT =
+    /<<<<<<< [^\n]*\n([\s\S]*?)(?:\|\|\|\|\|\|\| [^\n]*\n[\s\S]*?)?=======\n([\s\S]*?)>>>>>>> [^\n]*(?:\n|$)/g
   let text = was.replace(CONFLICT, (all, ours, theirs) => {
     const rest = was.replace(all, '')
     const out = joined(file, ours, theirs, rest)

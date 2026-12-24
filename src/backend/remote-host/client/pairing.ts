@@ -310,6 +310,7 @@ export async function keepHost(
     host = client.options.hosts.update(existing.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
@@ -330,6 +331,7 @@ export async function keepHost(
       publicKey,
       name: welcome.host.name,
       ...(welcome.host.systemName ? { systemName: welcome.host.systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,

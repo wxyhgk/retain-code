@@ -3,6 +3,7 @@
 // the text is what is sent, with a ref for each terminal it mentions.
 
 import { findSessionMentionTokens, type SessionMentionRef } from '@shared/bot-session-mentions'
+import { findModelMentionTokens, type ModelMentionRef } from '@shared/model-mentions'
 import type { BotAvatar } from '@shared/bots'
 import {
   matchAttachmentForMention,
@@ -21,7 +22,7 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import { findSkillTokens } from '@shared/slash'
 import type { DraftQuote } from './drafts'
 import { findQuoteTokens } from './draft-quotes'
-import { findSortedSkillTokens, leadingCommand } from './slash'
+import { findSortedSkillTokens, leadingCommands } from './slash'
 
 /** Metadata a Bot `@handle` chip carries so the composer and thread can render its avatar and name. */
 export interface BotMentionRef {
@@ -52,7 +53,8 @@ export interface MentionTarget {
 }
 
 export type Chip =
-  | { kind: 'command'; from: number; to: number; name: string }
+  /** `stackable` when it can stand with others, each a capsule that is deleted whole. */
+  | { kind: 'command'; from: number; to: number; name: string; stackable?: true }
   | { kind: 'skill'; from: number; to: number; name: string }
   | ({
       from: number
@@ -85,10 +87,19 @@ export type Chip =
       session: SessionMentionRef
       label: string
     }
+  | {
+      kind: 'model'
+      from: number
+      to: number
+      model: ModelMentionRef
+      label: string
+    }
 
 export interface ChipContext {
   /** Exclusive leading slash command names (matched only at position 0). */
   commands: readonly string[]
+  /** Those of `commands` that stack at the start of the text. */
+  stackable?: readonly string[]
   /** Stackable skill names (matched at any word start in the text). */
   skills?: readonly string[]
   /** Pre-deduplicated, longest-first skill names hoisted by the editor facet. */
@@ -99,6 +110,8 @@ export interface ChipContext {
   resolveQuote?: (id: string) => DraftQuote | null
   /** Resolves an inline project session token id (`[[session:<id>]]`) in a Bot composer draft. */
   resolveSession?: (id: string) => SessionMentionRef | null
+  /** Resolves an inline agent & model assignment token id (`[[model:<id>]]`) in a composer draft or thread. */
+  resolveModel?: (id: string) => ModelMentionRef | null
   /** Current session `cwd` GitHub repository for resolving bare `#123` references; null keeps plain text. */
   githubRepo?: GitHubRepository | null
   /** All GitHub repositories in a multi-repo project so qualified `owner/repo#123` refs resolve even when `cwd` is a plain root folder. */
@@ -234,11 +247,13 @@ export function findLinks(
   return links.sort((a, b) => a.from - b.from)
 }
 
-/** Every chip in the text, in order: the leading command, inline quotes, mentions, links, and inline skills. */
+/** Every chip in the text, in order: the leading commands, inline quotes, mentions, links, and inline skills. */
 export function findChips(text: string, context: ChipContext): Chip[] {
   const chips: Chip[] = []
-  const command = leadingCommand(text, context.commands)
-  if (command) chips.push({ kind: 'command', from: 0, to: command, name: text.slice(1, command) })
+  for (const command of leadingCommands(text, context.commands, context.stackable)) {
+    const stackable = context.stackable?.includes(command.name)
+    chips.push({ kind: 'command', ...command, ...(stackable ? { stackable: true } : {}) })
+  }
   const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
   if (context.resolveQuote) {
     for (const quote of findQuoteTokens(text, context.resolveQuote)) {
@@ -251,6 +266,13 @@ export function findChips(text: string, context: ChipContext): Chip[] {
     for (const session of findSessionMentionTokens(text, context.resolveSession)) {
       if (!taken(session.from, session.to)) {
         chips.push({ kind: 'session', ...session })
+      }
+    }
+  }
+  if (context.resolveModel) {
+    for (const model of findModelMentionTokens(text, context.resolveModel)) {
+      if (!taken(model.from, model.to)) {
+        chips.push({ kind: 'model', ...model })
       }
     }
   }

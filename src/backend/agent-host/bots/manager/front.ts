@@ -1,30 +1,36 @@
 // Which Bot and chat each window shows, so a Bot in front is not marked unread.
 
-import type { Bot } from '@shared/bots'
+import { type Bot, botChats } from '@shared/bots'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
 
 export class BotFront {
   /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
-  private readonly shownBots = new Map<string, string>()
+  readonly shownBots = new Map<string, string>()
   /** The chat session each port shows, when it is not the main chat. */
-  private readonly shownChats = new Map<string, string>()
+  readonly shownChats = new Map<string, string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'chats' | 'lifecycle' | 'reconcile' | 'records' | 'views'
+      'chats' | 'failures' | 'lifecycle' | 'reconcile' | 'records' | 'views'
     >,
   ) {}
 
   /**
    * Reports which Bot workbench a client port currently shows (null when viewing another page),
-   * and which of its chats by session ID (the main chat when absent).
+   * and which of its chats by session ID (the main chat when absent). `opened` says whether the
+   * user just opened it; an older client does not, so a chat that comes into view was.
    */
-  async show(botId: string | null, portId: string, chatSessionId?: string | null): Promise<void> {
+  async show(
+    botId: string | null,
+    portId: string,
+    chatSessionId?: string | null,
+    opened?: boolean,
+  ): Promise<void> {
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
@@ -33,9 +39,13 @@ export class BotFront {
       return
     }
     this.shownBots.set(portId, botId)
-    if (chatSessionId) this.shownChats.set(portId, chatSessionId)
+    const expectedChat = chatSessionId || undefined
+    if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.parts.lifecycle.load()
+    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) {
+      return
+    }
     const shown = this.shownSessionOf(portId)
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.core.bots.get(botId)
@@ -43,7 +53,9 @@ export class BotFront {
     if (bot.unread) {
       await this.setBotUnread(botId, false)
     }
+    await this.parts.failures.botSeen(botId)
     if (shown) {
+      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
       this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
@@ -53,13 +65,57 @@ export class BotFront {
       .catch(() => {})
   }
 
-  /** The chat session a port shows: the chat it named while open, else the main chat. */
-  private shownSessionOf(portId: string): string | null {
+  /** The chat session a port shows: the chat it named while open, else the first open chat / main. */
+  shownSessionOf(portId: string): string | null {
     const botId = this.shownBots.get(portId)
     const bot = botId ? this.core.bots.get(botId) : undefined
     if (!bot) return null
+    return this.shownSessionForBot(bot, portId)
+  }
+
+  shownSessionForBot(bot: Bot, portId: string): string | null {
     const chat = this.shownChats.get(portId)
-    return chat && this.parts.chats.openChatOf(bot, chat) ? chat : bot.mainSessionId
+    if (chat && this.parts.chats.openChatOf(bot, chat)) return chat
+    const open = botChats(bot).find((item) => !item.archived)
+    return open ? open.sessionId : bot.mainSessionId
+  }
+
+  /** Aligns a port already showing `botId` onto `sessionId` when that port sends into the chat. */
+  bindShownChatForPort(botId: string, portId: string | undefined, sessionId: string): void {
+    if (!portId || this.shownBots.get(portId) !== botId) return
+    const previous = this.shownSessionOf(portId)
+    this.shownChats.set(portId, sessionId)
+    if (previous && previous !== sessionId) this.deps.sessions.shownChanged?.(previous)
+    if (previous !== sessionId) this.deps.sessions.shownChanged?.(sessionId)
+  }
+
+  /** Captures the currently resolved shown chat session for every port viewing `botId`. */
+  snapshotShownSessionsForBot(botId: string): Map<string, string | null> {
+    const snapshot = new Map<string, string | null>()
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId) snapshot.set(portId, this.shownSessionOf(portId))
+    }
+    return snapshot
+  }
+
+  /** Notifies SessionManager for every session whose showing port set changed for `botId`. */
+  notifyShownSessionsDiff(
+    before: ReadonlyMap<string, string | null>,
+    extraSessions: readonly (string | null | undefined)[] = [],
+  ): void {
+    const changed = new Set<string>()
+    for (const sid of extraSessions) {
+      if (sid) changed.add(sid)
+    }
+    for (const [portId, prev] of before) {
+      const next = this.shownSessionOf(portId)
+      if (prev === next) continue
+      if (prev) changed.add(prev)
+      if (next) changed.add(next)
+    }
+    for (const sid of changed) {
+      this.deps.sessions.shownChanged?.(sid)
+    }
   }
 
   /** Drops active Bot view tracking for a disconnected client port. */
@@ -78,6 +134,15 @@ export class BotFront {
       if (this.shownSessionOf(portId) === sessionId) ports.push(portId)
     }
     return ports
+  }
+
+  /** The user looked at a session: a Bot's chat shows what failed, a work session its own failure. */
+  async onSessionViewed(sessionId: string): Promise<void> {
+    if (!this.core.loaded) return
+    const botId = this.parts.chats.botIdOfChat(sessionId)
+    await (botId
+      ? this.parts.failures.botSeen(botId)
+      : this.parts.failures.sessionSeen(null, sessionId))
   }
 
   /** Clears a Bot's unread flag when a client views one of its chats directly. */
@@ -121,14 +186,7 @@ export class BotFront {
 
   dispose(): void {
     this.shownBots.clear()
-  }
-
-  /** Whether any window shows the Bot. */
-  showsBot(botId: string): boolean {
-    for (const shownId of this.shownBots.values()) {
-      if (shownId === botId) return true
-    }
-    return false
+    this.shownChats.clear()
   }
 
   /** Stops showing a Bot that is removed; true when a window showed it. */

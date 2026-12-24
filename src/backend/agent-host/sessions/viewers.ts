@@ -14,22 +14,23 @@ import { t } from '../i18n'
 import { planModeOn } from '../turns/next-message'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import type { TurnSender } from './live'
+import type { TurnSender, Live } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-
-/** How often a shown Claude Code session is looked at for a program outside Kettu holding it. */
-const FOLLOW_MS = 3_000
-
-/** Slower outside-session follow interval while every port showing one is unfocused. */
-const FOLLOW_UNFOCUSED_MS = 10_000
+import { harnessOf } from '@shared/agents'
+import { FOLLOW_MS, FOLLOW_UNFOCUSED_MS } from './constants'
 
 export class SessionViewers {
   /** Session id to the ports that get its patches; one no port watches has no entry. */
-  private readonly watchers = new Map<string, Set<string>>()
+  readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
+  /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
+
+  readonly outsideSyncing = new Map<string, Promise<Live | null>>()
+
+  readonly notingTail = new Map<string, Promise<void>>()
   /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
   private followTimer: ReturnType<typeof setInterval> | null = null
   private followIntervalMs: number | null = null
@@ -40,7 +41,13 @@ export class SessionViewers {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      'diagnostics' | 'events' | 'hasLocalPort' | 'portDevice' | 'settings' | 'showingPorts'
+      | 'agents'
+      | 'diagnostics'
+      | 'events'
+      | 'hasLocalPort'
+      | 'portDevice'
+      | 'settings'
+      | 'showingPorts'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
@@ -54,6 +61,7 @@ export class SessionViewers {
       | 'subagents'
       | 'suggestions'
       | 'summaries'
+      | 'workViews'
     >,
   ) {}
 
@@ -203,13 +211,22 @@ export class SessionViewers {
   /**
    * The sessions a port shows in front, one per pane in view: each one entering or leaving was
    * seen until now. An id the host does not know is skipped, since a session can go between the
-   * renderer's call and this answer.
+   * renderer's call and this answer. `opened` are those the user opened just now, which a window
+   * that only came back leaves out; an older client names none, so each one entering counts.
    */
-  show(sessionIds: readonly string[], portId: string, focused?: boolean): void {
+  show(
+    sessionIds: readonly string[],
+    portId: string,
+    focused?: boolean,
+    opened?: readonly string[],
+  ): void {
     const previous = this.shown.get(portId)
     const next = new Set<string>()
     for (const id of sessionIds) {
       if (this.core.records.has(id)) next.add(this.core.recordOf(id).id)
+    }
+    for (const id of opened ?? [...next].filter((shown) => !previous?.has(shown))) {
+      this.noteOpened(id)
     }
     const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
@@ -285,7 +302,13 @@ export class SessionViewers {
       ) {
         const pendingTurnId = live.unreadSuggestTurnId
         live.unreadSuggestTurnId = null
-        if (!this.parts.suggestions.nearPlanLimit(live)) {
+        if (
+          this.parts.suggestions.suggestionRouteOf(
+            live.record,
+            this.deps.agents.runtime(live.record.agentId),
+          ) === 'codex' &&
+          !this.parts.suggestions.nearPlanLimit(live)
+        ) {
           void this.parts.suggestions.suggestBySample(live, pendingTurnId || null)
         }
       }
@@ -296,7 +319,7 @@ export class SessionViewers {
     this.parts.release.refreshRelease(live)
   }
 
-  /** The Claude Code sessions a port shows in front, which a program outside Kettu may share. */
+  /** Shown sessions that a program outside Kettu may share. */
   private sharedShown(): string[] {
     const ids = new Set<string>()
     for (const shown of this.shown.values()) {
@@ -308,26 +331,40 @@ export class SessionViewers {
     return [...ids]
   }
 
-  /** Whether any focused port currently shows a session that an outside program may share. */
-  private hasFocusedSharedShown(): boolean {
+  /** Shown sessions whose harness supports live external-holder polling (Claude Code). */
+  private heldPollableShown(): string[] {
+    return this.sharedShown().filter((id) => {
+      const record = this.core.records.get(id)
+      return record !== undefined && harnessOf(record.agentId) === 'claude-code'
+    })
+  }
+
+  /** Whether any focused port currently shows a session that needs periodic holder polling. */
+  private hasFocusedHeldPollableShown(): boolean {
     for (const [portId, shown] of this.shown) {
       if (this.unfocusedPorts.has(portId)) continue
       for (const id of shown) {
         const record = this.core.records.get(id)
-        if (record && this.parts.release.sharedOutside(record)) return true
+        if (
+          record &&
+          this.parts.release.sharedOutside(record) &&
+          harnessOf(record.agentId) === 'claude-code'
+        ) {
+          return true
+        }
       }
     }
     return false
   }
 
   private syncFollowTimer(): void {
-    if (this.core.stopped || this.sharedShown().length === 0) {
+    if (this.core.stopped || this.heldPollableShown().length === 0) {
       if (this.followTimer) clearInterval(this.followTimer)
       this.followTimer = null
       this.followIntervalMs = null
       return
     }
-    const intervalMs = this.hasFocusedSharedShown() ? FOLLOW_MS : FOLLOW_UNFOCUSED_MS
+    const intervalMs = this.hasFocusedHeldPollableShown() ? FOLLOW_MS : FOLLOW_UNFOCUSED_MS
     if (this.followTimer && this.followIntervalMs === intervalMs) return
     if (this.followTimer) clearInterval(this.followTimer)
     this.followIntervalMs = intervalMs
@@ -335,8 +372,9 @@ export class SessionViewers {
   }
 
   /**
-   * Keeps an eye on the Claude Code sessions in front while any is: a pass looks for a program
-   * outside Kettu that holds one, and the sessions just shown also for what such a program wrote.
+   * Keeps an eye on the shared sessions in front while any is: a pass looks for a program
+   * outside Kettu that holds one, and the sessions just shown or refocused also for what such a
+   * program wrote.
    */
   private followShown(entered: readonly string[]): void {
     this.syncFollowTimer()
@@ -378,7 +416,7 @@ export class SessionViewers {
   /**
    * A shown session's side of sharing with a program outside Kettu. While one holds it, the
    * session says so and lets its own agent go; once it lets go, or when the session is first
-   * shown, what it wrote comes into the thread.
+   * shown or refocused, what it wrote comes into the thread.
    */
   private async followOutside(sessionId: string, entered: boolean): Promise<void> {
     const record = this.core.records.get(sessionId)
@@ -392,6 +430,9 @@ export class SessionViewers {
         await this.parts.removal.closeAll(
           [...this.core.descendants(live.id, 'subagent'), live.record],
           true,
+          {
+            preserveOutsideTail: true,
+          },
         )
         await this.parts.release.revive(sessionId)
       } else if (live) {
@@ -404,16 +445,9 @@ export class SessionViewers {
     if (holding) return
     if (live && held) this.core.update(live, { heldOutside: false })
     if (!entered && !held) return
+    if (live && (live.turn || live.agentTurn)) return
     if (!(await this.parts.release.writtenOutside(record))) return
-    if (!live) {
-      await this.parts.release.revive(sessionId)
-    } else if (this.parts.release.holdReason(live) === null) {
-      await this.parts.removal.closeAll(
-        [...this.core.descendants(live.id, 'subagent'), live.record],
-        true,
-      )
-      await this.parts.release.revive(sessionId)
-    }
+    await this.parts.release.syncLiveOutside(sessionId)
   }
 
   shutdown(): void {
@@ -426,6 +460,10 @@ export class SessionViewers {
 
   portClosed(portId: string): void {
     this.parts.prepared.dropSlot(portId)
+    const botSlot = this.parts.prepared.botPreparedSlots.get(portId)
+    for (const live of [botSlot?.current, botSlot?.next])
+      if (live) void this.parts.prepared.dropPrepared(live)
+    this.parts.prepared.botPreparedSlots.delete(portId)
     const shown = this.shown.get(portId)
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
@@ -455,8 +493,38 @@ export class SessionViewers {
     this.parts.asks.portClosed(portId)
   }
 
+  /**
+   * The user opened the session, which takes back their unread mark. While a wait or an unseen
+   * failure hides the mark it stays, to show once that is dealt with. Call before `markViewed`,
+   * which counts the failure as seen.
+   */
+  noteOpened(sessionId: string): void {
+    if (!this.core.has(sessionId)) return
+    if (this.parts.summaries.summary(sessionId).attention === 'unread')
+      this.dropUnreadMark(sessionId)
+  }
+
+  /** Takes back the user's own unread mark, as opening the session or writing in it does. */
+  dropUnreadMark(sessionId: string): void {
+    if (!this.core.has(sessionId)) return
+    const record = this.core.recordOf(sessionId)
+    if (!record.manualUnread) return
+    delete record.manualUnread
+    const live = this.core.live.get(sessionId)
+    if (live) live.unread = false
+    record.lastViewedAt = Math.max(this.core.now(), record.updatedAt)
+    this.core.saveRecord(sessionId)
+  }
+
+  /** The session is in view, which leaves the user's own unread mark alone. */
+  noteSeen(sessionId: string): void {
+    if (this.core.has(sessionId)) this.markViewed(sessionId, this.core.recordOf(sessionId))
+  }
+
   markViewed(sessionId: string, record: SessionRecord): void {
     this.deps.events.seen(sessionId)
+    this.deps.events.viewed?.(sessionId)
+    if (this.parts.workViews.note(record)) this.core.touch(sessionId)
     const live = this.core.live.get(sessionId)
     const wasPersistedUnread = this.parts.summaries.persistedUnread(record)
     const hadLiveUnread = live?.unread === true

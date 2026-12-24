@@ -1,0 +1,588 @@
+import { describe, expect, it } from 'vitest'
+import type { CatalogServer, MarketCatalog } from './marketplace'
+import {
+  buildSearchKindChips,
+  communityPaginationMeta,
+  computeMarketPagination,
+  formatCatalogPublisher,
+  inferMcpCategory,
+  inferSkillScenario,
+  rememberCatalogServer,
+  resolveCatalogServerEntry,
+  scoreSearchCandidate,
+  splitHighlightSegments,
+  summarizeListDescription,
+} from './marketplace-discover'
+
+describe('formatCatalogPublisher', () => {
+  it('maps raw registry publisher tokens and domains to human display names', () => {
+    expect(formatCatalogPublisher('getsentry')).toBe('Sentry')
+    expect(formatCatalogPublisher('github')).toBe('GitHub')
+    expect(formatCatalogPublisher('microsoft')).toBe('Microsoft')
+    expect(formatCatalogPublisher('ChromeDevTools')).toBe('Google')
+    expect(formatCatalogPublisher('linear.app')).toBe('Linear')
+    expect(formatCatalogPublisher('www.notion.so')).toBe('Notion')
+    expect(formatCatalogPublisher('stripe.com')).toBe('Stripe')
+    expect(formatCatalogPublisher('upstash')).toBe('Upstash')
+    expect(formatCatalogPublisher('klingai-dev')).toBe('Kling AI')
+    expect(formatCatalogPublisher('kling.ai')).toBe('Kling AI')
+    expect(formatCatalogPublisher('klingai.com')).toBe('Kling AI')
+  })
+
+  it('falls back to github owner from server id when publisher is blank', () => {
+    expect(formatCatalogPublisher('', 'io.github.getsentry/sentry-mcp')).toBe('Sentry')
+    expect(formatCatalogPublisher('', 'io.github.klingai-dev/kling-ai')).toBe('Kling AI')
+    expect(formatCatalogPublisher('', 'io.github.acme/custom-mcp')).toBe('acme')
+  })
+
+  it('preserves unknown publisher names verbatim', () => {
+    expect(formatCatalogPublisher('Acme Labs')).toBe('Acme Labs')
+  })
+})
+
+describe('inferMcpCategory', () => {
+  it('classifies MCP servers into the five kind-page use categories', () => {
+    expect(
+      inferMcpCategory({
+        id: 'io.github.github/github-mcp-server',
+        title: 'GitHub',
+        sectionId: 'development',
+      }),
+    ).toBe('development')
+    expect(
+      inferMcpCategory({
+        id: 'com.figma.mcp/mcp',
+        title: 'Figma MCP Server',
+        sectionId: 'design',
+      }),
+    ).toBe('design')
+    expect(
+      inferMcpCategory({
+        id: 'com.supabase/mcp',
+        title: 'Supabase',
+        sectionId: 'data',
+      }),
+    ).toBe('data')
+    expect(
+      inferMcpCategory({
+        id: 'com.notion/mcp',
+        title: 'Notion',
+        sectionId: 'productivity',
+      }),
+    ).toBe('productivity')
+    expect(
+      inferMcpCategory({
+        id: 'com.slack/mcp',
+        title: 'Slack alerts',
+        description: 'Send channel notifications and bot alerts',
+      }),
+    ).toBe('bots')
+  })
+})
+
+describe('inferSkillScenario', () => {
+  it('classifies skills across the six Discover scenarios', () => {
+    expect(inferSkillScenario({ name: 'pdf', category: 'documents' })).toBe('docs')
+    expect(inferSkillScenario({ name: 'brand-guidelines', description: 'Brand guide' })).toBe(
+      'docs',
+    )
+    expect(inferSkillScenario({ name: 'frontend-design', category: 'design' })).toBe('frontend')
+    expect(inferSkillScenario({ name: 'cf-cli', description: 'Cloudflare Workers CLI' })).toBe(
+      'backend',
+    )
+    expect(inferSkillScenario({ name: 'swiftui-layouts', description: 'iOS SwiftUI guide' })).toBe(
+      'mobile',
+    )
+    expect(
+      inferSkillScenario({ name: 'codeql-audit', description: 'Security vulnerability scan' }),
+    ).toBe('security')
+    expect(inferSkillScenario({ name: 'webapp-testing', category: 'development' })).toBe('dev')
+  })
+})
+
+describe('scoreSearchCandidate', () => {
+  it('ranks exact and prefix title matches ahead of description-only matches', () => {
+    const githubMcp = scoreSearchCandidate(
+      {
+        title: 'GitHub',
+        slug: 'io.github.github/github-mcp-server',
+        publisher: 'GitHub',
+        official: true,
+      },
+      'github',
+    )
+    const githubIssues = scoreSearchCandidate(
+      { title: 'GitHub Issues', slug: 'github-issues', publisher: 'Kettu', official: true },
+      'github',
+    )
+    const descOnly = scoreSearchCandidate(
+      {
+        title: 'Release helper',
+        slug: 'release-helper',
+        publisher: 'Kettu',
+        description: 'Publishes release notes to GitHub automatically',
+        official: true,
+      },
+      'github',
+    )
+    const unreviewedFork = scoreSearchCandidate(
+      {
+        title: 'github-enterprise-mcp',
+        slug: 'io.github.dev/github-enterprise-mcp',
+        publisher: 'dev',
+        official: false,
+      },
+      'github',
+    )
+
+    const unreviewedExact = scoreSearchCandidate(
+      {
+        title: 'github',
+        slug: 'io.github.mcparmory/github',
+        publisher: 'mcparmory',
+        official: false,
+      },
+      'github',
+    )
+
+    expect(githubMcp).toBeGreaterThan(githubIssues)
+    expect(githubIssues).toBeGreaterThan(unreviewedExact)
+    expect(githubIssues).toBeGreaterThan(unreviewedFork)
+    expect(githubIssues).toBeGreaterThan(descOnly)
+  })
+
+  it('gives official tie-breaker boost without letting description-only official beat exact community title', () => {
+    const exactCommunity = scoreSearchCandidate(
+      { title: 'Sentry', slug: 'sentry', publisher: '@alice', official: false },
+      'sentry',
+    )
+    const descOfficial = scoreSearchCandidate(
+      {
+        title: 'Incident workflow',
+        description: 'Pulls stack traces from Sentry',
+        publisher: 'Kettu',
+        official: true,
+      },
+      'sentry',
+    )
+    expect(exactCommunity).toBeGreaterThan(descOfficial)
+  })
+})
+
+describe('splitHighlightSegments', () => {
+  it('highlights case-insensitive matches and preserves original casing', () => {
+    expect(splitHighlightSegments('GitHub Issues', 'github')).toEqual([
+      { text: 'GitHub', match: true },
+      { text: ' Issues', match: false },
+    ])
+  })
+
+  it('escapes regex metacharacters safely', () => {
+    expect(splitHighlightSegments('Use ASP.NET (core)', 'asp.net')).toEqual([
+      { text: 'Use ', match: false },
+      { text: 'ASP.NET', match: true },
+      { text: ' (core)', match: false },
+    ])
+  })
+
+  it('returns plain text when query is empty', () => {
+    expect(splitHighlightSegments('GitHub', '   ')).toEqual([{ text: 'GitHub', match: false }])
+  })
+})
+
+describe('summarizeListDescription', () => {
+  it('keeps short descriptions verbatim', () => {
+    expect(summarizeListDescription('Connect AI assistants to GitHub.')).toBe(
+      'Connect AI assistants to GitHub.',
+    )
+  })
+
+  it('extracts the complete opening sentence of long multi-sentence skill prompts without ellipsis', () => {
+    const longPrompt =
+      'Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, and OCR.'
+    const summary = summarizeListDescription(longPrompt)
+    expect(summary).toBe('Use this skill whenever the user wants to do anything with PDF files.')
+    expect(summary).not.toContain('…')
+    expect(summary).not.toContain('...')
+  })
+
+  it('does not split inside ASP.NET product names', () => {
+    const text =
+      'Build, review, refactor, or architect ASP.NET Core web applications using current official guidance. Use when working on Blazor Web Apps, Razor Pages, MVC, Minimal APIs, controller-based Web APIs, SignalR, gRPC, and upgrades.'
+    expect(summarizeListDescription(text)).toBe(
+      'Build, review, refactor, or architect ASP.NET Core web applications using current official guidance.',
+    )
+  })
+
+  it('backtracks to the last complete sentence when upstream text ends with an ellipsis', () => {
+    expect(
+      summarizeListDescription('Draft three screens for review. Then check them at small...'),
+    ).toBe('Draft three screens for review.')
+    expect(summarizeListDescription('完整的第一句话。第二句被截断了…… ')).toBe('完整的第一句话。')
+  })
+
+  it('strips trailing ellipses and dangling connectors when no complete sentence precedes them', () => {
+    expect(
+      summarizeListDescription(
+        'Write the behavior down as a spec for your review, turn it into failing tests, then build until they pass without...',
+      ),
+    ).toBe(
+      'Write the behavior down as a spec for your review, turn it into failing tests, then build until they pass',
+    )
+    expect(
+      summarizeListDescription(
+        'Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push) and...',
+      ),
+    ).toBe(
+      'Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push)',
+    )
+    expect(summarizeListDescription('Monitors pull requests, issues, or… ')).toBe(
+      'Monitors pull requests, issues',
+    )
+    expect(summarizeListDescription('自动整理工单、代码评审和…')).toBe('自动整理工单、代码评审')
+  })
+})
+
+describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
+  const zeroCounts = { all: 0, plugins: 0, skills: 0, mcp: 0, workflow: 0, themes: 0 }
+
+  it('tracks cursor pagination state across initial load, next page, error, and exhaustion', () => {
+    expect(communityPaginationMeta(undefined)).toEqual({
+      count: 0,
+      isOpen: false,
+      loaded: 0,
+      hasMorePages: false,
+      nextCursor: null,
+      loadingMore: false,
+      moreError: null,
+    })
+
+    // Page 1 loaded with 24 items and next cursor.
+    expect(
+      communityPaginationMeta({
+        items: Array.from({ length: 24 }, (_, i) => i),
+        next: 'cursor-2',
+        total: null,
+        loading: false,
+        moreError: null,
+        at: 1000,
+      }),
+    ).toEqual({
+      count: 24,
+      isOpen: true,
+      loaded: 24,
+      hasMorePages: true,
+      nextCursor: 'cursor-2',
+      loadingMore: false,
+      moreError: null,
+    })
+
+    // Page 2 failed to load: next cursor and error are both preserved for retry.
+    expect(
+      communityPaginationMeta({
+        items: Array.from({ length: 24 }, (_, i) => i),
+        next: 'cursor-2',
+        total: null,
+        loading: false,
+        moreError: 'network timeout',
+        at: 1000,
+      }),
+    ).toMatchObject({
+      hasMorePages: true,
+      loadingMore: false,
+      moreError: 'network timeout',
+    })
+
+    // Page 2 in flight.
+    expect(
+      communityPaginationMeta({
+        items: Array.from({ length: 24 }, (_, i) => i),
+        next: 'cursor-2',
+        total: null,
+        loading: true,
+        moreError: null,
+        at: 1000,
+      }),
+    ).toMatchObject({
+      hasMorePages: true,
+      loadingMore: true,
+    })
+  })
+
+  it('keeps 0-count categories visible and selectable while more search pages remain', () => {
+    const page1Counts = { ...zeroCounts, all: 24, skills: 24 }
+
+    // Page 1: 24 skills, 0 themes, next cursor present -> Themes chip stays visible and clickable.
+    const onAll = buildSearchKindChips({
+      counts: page1Counts,
+      installedCounts: zeroCounts,
+      selectedKind: 'all',
+      hasMorePages: true,
+    })
+    expect(onAll.effectiveKind).toBe('all')
+    expect(onAll.chips).toEqual([
+      { kind: 'all', count: 24, open: true, selected: true },
+      { kind: 'plugins', count: 0, open: false, selected: false },
+      { kind: 'skills', count: 24, open: true, selected: false },
+      { kind: 'mcp', count: 0, open: false, selected: false },
+      { kind: 'workflow', count: 0, open: false, selected: false },
+      { kind: 'themes', count: 0, open: false, selected: false },
+    ])
+
+    // Selecting the empty Themes category while more pages exist stays on Themes instead of resetting to all.
+    const onThemes = buildSearchKindChips({
+      counts: page1Counts,
+      installedCounts: zeroCounts,
+      selectedKind: 'themes',
+      hasMorePages: true,
+    })
+    expect(onThemes.effectiveKind).toBe('themes')
+    expect(onThemes.chips.find((c) => c.kind === 'themes')).toEqual({
+      kind: 'themes',
+      count: 0,
+      open: false,
+      selected: true,
+    })
+
+    // After page 2 loads 1 theme and exhausts the cursor, counts close and unused 0-count chips hide.
+    const page2Counts = { ...zeroCounts, all: 25, skills: 24, themes: 1 }
+    const afterLoadMore = buildSearchKindChips({
+      counts: page2Counts,
+      installedCounts: zeroCounts,
+      selectedKind: 'themes',
+      hasMorePages: false,
+    })
+    expect(afterLoadMore.effectiveKind).toBe('themes')
+    expect(afterLoadMore.chips).toEqual([
+      { kind: 'all', count: 25, open: false, selected: false },
+      { kind: 'skills', count: 24, open: false, selected: false },
+      { kind: 'themes', count: 1, open: false, selected: true },
+    ])
+  })
+})
+
+describe('resolveCatalogServerEntry & rememberCatalogServer (#7158)', () => {
+  const makeServer = (id: string, title = id): CatalogServer => ({
+    id,
+    title,
+    publisher: 'alpha',
+    official: false,
+    description: `${title} description`,
+    version: '1.0.0',
+    updated: null,
+    repository: null,
+    website: null,
+    brand: null,
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: `https://example.com/${id}`,
+      headers: [],
+    },
+  })
+
+  it('resolves a still-visible previous search card while a new query is in flight and after it returns empty', () => {
+    const alpha = makeServer('io.example/alpha-papers', 'Alpha Papers')
+
+    // While query "bravo" is in flight, result is null and previousResult holds Alpha Papers.
+    const inFlightState = {
+      catalog: null,
+      search: {
+        result: null,
+        previousResult: { query: 'alpha', items: [alpha], error: null },
+      },
+      rememberedServers: {},
+    }
+    expect(resolveCatalogServerEntry(inFlightState, alpha.id)).toEqual(alpha)
+
+    // Clicking the card snapshots it; even after "bravo" returns empty, detail lookup still succeeds.
+    const remembered = rememberCatalogServer({}, alpha)
+    const afterBravoEmpty = {
+      catalog: null,
+      search: {
+        result: { query: 'bravo', items: [], error: null },
+        previousResult: { query: 'bravo', items: [], error: null },
+      },
+      rememberedServers: remembered,
+    }
+    expect(resolveCatalogServerEntry(afterBravoEmpty, alpha.id)).toEqual(alpha)
+  })
+
+  it('prefers fresher catalog or active search entries over remembered snapshots and evicts LRU entries', () => {
+    const oldAlpha = makeServer('io.example/alpha', 'Alpha v1')
+    const freshAlpha = { ...makeServer('io.example/alpha', 'Alpha v2'), version: '2.0.0' }
+    const catalogAlpha = { ...makeServer('io.example/alpha', 'Alpha Catalog'), version: '3.0.0' }
+
+    const remembered = rememberCatalogServer({}, oldAlpha)
+    expect(
+      resolveCatalogServerEntry(
+        {
+          catalog: null,
+          search: {
+            result: { query: 'alpha', items: [freshAlpha], error: null },
+            previousResult: null,
+          },
+          rememberedServers: remembered,
+        },
+        oldAlpha.id,
+      )?.version,
+    ).toBe('2.0.0')
+
+    const catalog: MarketCatalog = {
+      sections: [{ id: 'featured', items: [catalogAlpha] }],
+      fetchedAt: 1,
+      stale: false,
+      error: null,
+    }
+    expect(
+      resolveCatalogServerEntry(
+        {
+          catalog,
+          search: {
+            result: { query: 'alpha', items: [freshAlpha], error: null },
+            previousResult: null,
+          },
+          rememberedServers: remembered,
+        },
+        oldAlpha.id,
+      )?.version,
+    ).toBe('3.0.0')
+
+    // Idempotent no-op when same server reference is already most recent.
+    expect(rememberCatalogServer(remembered, oldAlpha)).toBe(remembered)
+
+    // Bounded LRU eviction drops oldest remembered servers beyond limit.
+    let cache: Record<string, CatalogServer> = {}
+    const s1 = makeServer('s1')
+    const s2 = makeServer('s2')
+    const s3 = makeServer('s3')
+    cache = rememberCatalogServer(cache, s1, 2)
+    cache = rememberCatalogServer(cache, s2, 2)
+    // Touch s1 so s2 becomes oldest.
+    cache = rememberCatalogServer(cache, s1, 2)
+    cache = rememberCatalogServer(cache, s3, 2)
+    expect(Object.keys(cache)).toEqual(['s1', 's3'])
+  })
+})
+
+describe('communityPaginationMeta & computeMarketPagination', () => {
+  it('settles cleanly when capped is true so filtered pages never stall on skeletons', () => {
+    const uncapped = communityPaginationMeta({
+      items: ['a', 'b'],
+      next: 'cursor-2',
+      total: 100,
+      loading: false,
+      moreError: null,
+      at: 1,
+    })
+    expect(uncapped.hasMorePages).toBe(true)
+    expect(uncapped.nextCursor).toBe('cursor-2')
+
+    const capped = communityPaginationMeta({
+      items: ['a', 'b'],
+      next: 'cursor-21',
+      total: null,
+      loading: false,
+      moreError: null,
+      at: 1,
+      capped: true,
+    })
+    expect(capped.hasMorePages).toBe(false)
+    expect(capped.isOpen).toBe(false)
+    expect(capped.nextCursor).toBeNull()
+  })
+
+  it('drains full community buffer for client-filtered and A-Z views without reshuffling partial pages', () => {
+    const draining = computeMarketPagination({
+      rawPage: 1,
+      entries: ['b', 'd'],
+      totalCount: 2,
+      totalIsOpen: true,
+      hasMorePages: true,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 50,
+    })
+    expect(draining.needsMore).toBe(true)
+    expect(draining.neededCommunity).toBe(Number.POSITIVE_INFINITY)
+    expect(draining.pageLoading).toBe(true)
+    expect(draining.shown).toEqual([])
+    expect(draining.pendingSlots).toBe(24)
+
+    // On mid-drain error, surface buffered matches alongside Retry rather than staying blank.
+    const failed = computeMarketPagination({
+      rawPage: 1,
+      entries: ['b', 'd'],
+      totalCount: 2,
+      totalIsOpen: true,
+      hasMorePages: true,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: 'network timeout',
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 50,
+    })
+    expect(failed.pageLoading).toBe(false)
+    expect(failed.shown).toEqual(['b', 'd'])
+
+    // Once drained, show complete sorted/filtered page cleanly with zero pending skeletons.
+    const ready = computeMarketPagination({
+      rawPage: 1,
+      entries: ['a', 'b', 'c', 'd'],
+      totalCount: 4,
+      totalIsOpen: false,
+      hasMorePages: false,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 100,
+    })
+    expect(ready.needsMore).toBe(false)
+    expect(ready.pageLoading).toBe(false)
+    expect(ready.pendingSlots).toBe(0)
+    expect(ready.isLastPage).toBe(true)
+    expect(ready.shown).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('keeps unfiltered popular pages lazy and asks beyond loadedCommunityCount on sparse pages', () => {
+    const page1 = computeMarketPagination({
+      rawPage: 1,
+      entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
+      totalCount: 100,
+      totalIsOpen: false,
+      hasMorePages: true,
+      needsFullBuffer: false,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 10,
+      loadedCommunityCount: 20,
+    })
+    expect(page1.needsMore).toBe(false)
+    expect(page1.pageLoading).toBe(false)
+    expect(page1.shown).toHaveLength(24)
+
+    const page2 = computeMarketPagination({
+      rawPage: 2,
+      entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
+      totalCount: 100,
+      totalIsOpen: false,
+      hasMorePages: true,
+      needsFullBuffer: false,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 10,
+      loadedCommunityCount: 20,
+    })
+    expect(page2.needsMore).toBe(true)
+    expect(page2.neededCommunity).toBe(38)
+    expect(page2.pageLoading).toBe(true)
+  })
+})

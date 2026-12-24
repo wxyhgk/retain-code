@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { NotesPage } from '@renderer/features/notes'
 import { LaunchState } from '@renderer/features/shell/launch-state'
@@ -37,22 +39,25 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
-const AppsPage = lazy(() => import('@renderer/features/apps/apps-page'))
-const AppPage = lazy(() => import('@renderer/features/apps/app-page'))
-const OverviewPage = lazy(() => import('@renderer/features/overview/overview-page'))
-const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
-const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
-const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
-const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
-const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
-const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
-const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
-const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
-const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
-const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
-const RemoteDesktopHub = lazy(() => import('@renderer/features/remote-desktop/remote-desktop-hub'))
-const RemoteDesktopViewer = lazy(
-  () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
+const AppsPage = lazyPart(() => import('@renderer/features/apps/apps-page'))
+const AppPage = lazyPart(() => import('@renderer/features/apps/app-page'))
+const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
+const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
+const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
+const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))
+const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
+const NewBotPage = lazyPart(() => import('@renderer/features/bots/new-bot-page'))
+const ArtifactsPage = lazyPart(() => import('@renderer/features/artifacts/artifacts-page'))
+const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
+const MarketplacePage = lazyPart(() => import('@renderer/features/marketplace/marketplace-page'))
+const TaskPage = lazyPart(() => import('@renderer/features/tasks/task-page'))
+const WorkflowEditorPage = lazyPart(() => import('@renderer/features/workflows/workflow-editor'))
+const PluginPage = lazyPart(() => import('@renderer/features/slots/plugin-page'))
+const RemoteDesktopHub = lazyPart(
+  () => import('@renderer/features/remote-desktop/remote-desktop-hub'),
+)
+const RemoteDesktopPage = lazyPart(
+  () => import('@renderer/features/remote-desktop/remote-desktop-page'),
 )
 
 function mainResetKey(main: MainView): string {
@@ -66,7 +71,7 @@ function mainResetKey(main: MainView): string {
     case 'bot-edit':
       return `bot-edit:${main.botId ?? 'new'}:${main.hostId ?? ''}:${main.example ?? ''}`
     case 'routine':
-      return `routine:${main.routineId ?? 'new'}`
+      return `routine:${main.routineId ?? 'new'}:${main.projectPath ?? ''}`
     case 'artifact':
       return `artifact:${main.id}:${main.history ? '1' : '0'}`
     case 'app':
@@ -83,6 +88,8 @@ function mainResetKey(main: MainView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${main.hostId ?? 'self'}`
+    case 'plugin-page':
+      return `plugin-page:${main.hostId ?? ''}/${main.pluginId}/${main.viewId}`
     default:
       return main.kind
   }
@@ -258,121 +265,124 @@ function MainAreaContent() {
   if (main.kind === 'overview') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <OverviewPage />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'usage') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <UsagePage />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'routines') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <RoutinesPage />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'routine') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <RoutinePage
             key={
               main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
             }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}
+            projectPath={main.projectPath ?? null}
           />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'bot') {
     return (
-      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
         <BotWorkbench key={main.botId} botId={main.botId} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (main.kind === 'bot-edit') {
     // A Bot is managed in its dialog; an older history step naming one shows its page.
     if (main.botId !== null) {
       return (
-        <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
           <BotWorkbench key={main.botId} botId={main.botId} />
-        </Suspense>
+        </PartBoundary>
       )
     }
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <NewBotPage
-            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}:${main.hostId ?? ''}`}
+            // Not keyed by host: switching it keeps what was filled in.
+            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}`}
             example={main.example ?? null}
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
+            groupName={main.groupName ?? null}
           />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'apps') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <AppsPage />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'app') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <AppPage
             key={`${main.hostId ?? ''}/${main.appId}`}
             hostId={main.hostId}
             appId={main.appId}
           />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'artifacts') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <ArtifactsPage deleted={main.deleted === true} />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'artifact') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <ArtifactViewer key={main.id} where="main" id={main.id} history={main.history === true} />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'marketplace') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <MarketplacePage
             item={main.item ?? null}
             tab={main.tab ?? 'all'}
@@ -380,58 +390,72 @@ function MainAreaContent() {
             hostId={main.hostId}
             from={main.from}
           />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'workflow-editor') {
     return (
-      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
         <WorkflowEditorPage
           key={`${main.hostId ?? ''}:${main.workflowId ?? 'new'}`}
           workflowId={main.workflowId}
           hostId={main.hostId ?? null}
         />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (main.kind === 'notes') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <NotesPage />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'remote-desktop-hub') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <RemoteDesktopHub />
-        </Suspense>
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'remote-desktop') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
-          <RemoteDesktopViewer
+        <PartBoundary>
+          <RemoteDesktopPage
             key={main.hostId ?? 'self'}
             hostId={main.hostId}
             hostName={main.hostName}
           />
-        </Suspense>
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'plugin-page') {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <PluginPage
+            hostId={main.hostId}
+            pluginId={main.pluginId}
+            viewId={main.viewId}
+            params={main.params}
+          />
+        </PartBoundary>
       </PageSheet>
     )
   }
   if (main.kind === 'task') {
     const page = (
-      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
         {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
         <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
-      </Suspense>
+      </PartBoundary>
     )
     // The documents its steps hand in open beside it, in a side panel of its own.
     return taskFolder ? (

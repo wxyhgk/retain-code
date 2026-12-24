@@ -270,7 +270,7 @@ it('reads and changes what the web page showing the session keeps in its browser
   const page = host.connect({ id: 'page', name: 'Browser', pageSettings: true })
   const other = host.connect({ id: 'other', name: 'Browser', pageSettings: true })
   const id = await newSession(host, page)
-  let codeSize = 'default'
+  let codeSize: string | number = 13
   let seen = 0
   const answering = setInterval(() => {
     for (const event of page.events.slice(seen)) {
@@ -284,14 +284,14 @@ it('reads and changes what the web page showing the session keeps in its browser
   try {
     const found = await call(host, id, 'find_settings', { query: 'code size' })
     expect(found.text).toContain('appearance.code-size')
-    const changes = [{ id: 'appearance.code-size', value: 'large' }]
+    const changes = [{ id: 'appearance.code-size', value: 18 }]
     expect(await call(host, id, 'change_settings', { changes })).toMatchObject({ isError: false })
-    expect(codeSize).toBe('large')
+    expect(codeSize).toBe(18)
     expect(other.events.some((event) => event.type === 'settings.page')).toBe(false)
     await page.untilEntry(id, (entry) => entry.kind === 'settings_change')
     const entryId = page.entries(id).find((entry) => entry.kind === 'settings_change')!.id
     await page.request('settings.undoChange', { sessionId: id, entryId })
-    expect(codeSize).toBe('default')
+    expect(codeSize).toBe(13)
   } finally {
     clearInterval(answering)
   }

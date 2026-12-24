@@ -9,6 +9,7 @@ import {
   AgySubagents,
   followsSubagents,
   PARENT_SESSION_META,
+  agyStoreFileInGeminiDir,
 } from '../agy-subagents'
 import { AgySwarm } from '../agy-swarm'
 import { mcpServers } from './sessions'
@@ -23,13 +24,19 @@ export class AcpSubagents {
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
   subagents: AgySubagents | null = null
   /** Antigravity Swarm 只读监听与无盘降级引擎。 */
-  private agySwarm: AgySwarm | null = null
+  agySwarm: AgySwarm | null = null
   /** 已通过 `loadSubagent` 挂入父 agy 进程的子代理会话 ID 集合。 */
   private readonly loadedSubagents = new Set<string>()
   /** Unloaded agy subagents currently undergoing self-heal re-attachment from live updates. */
   private readonly healingSubagents = new Set<string>()
   /** Backoff timestamps avoiding tight retry loops when self-heal cannot re-attach a child. */
   private readonly healRetryAfter = new Map<string, number>()
+
+  /** The names of the MCP servers each agy session was opened with. */
+  readonly agyMcpServers = new Map<string, readonly string[]>()
+
+  /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
+  readonly agyConfigServers = new Set<string>()
   /** The session each of agy's sub-agents was loaded under. */
   readonly subagentParents = new Map<string, string>()
   /** Sub-agents opened again whose replay Kettu already shows. */
@@ -206,10 +213,18 @@ export class AcpSubagents {
       this.core.agy && followsSubagents(version)
         ? new AgySubagents(
             this.deps.hooks.agyStore ??
-              agyStore(agyStoreFile(this.deps.hooks.home), (parentId) => {
-                const dir = this.parts.stores.agyAppDataDirOf(parentId)
-                return dir ? agyStoreFile(this.deps.hooks.home, dir) : undefined
-              }),
+              agyStore(
+                this.deps.hooks.agyGeminiDir
+                  ? agyStoreFileInGeminiDir(this.deps.hooks.agyGeminiDir)
+                  : agyStoreFile(this.deps.hooks.home),
+                (parentId) => {
+                  const dir = this.parts.stores.agyAppDataDirOf(parentId)
+                  if (!dir) return undefined
+                  return this.deps.hooks.agyGeminiDir
+                    ? agyStoreFileInGeminiDir(this.deps.hooks.agyGeminiDir, dir)
+                    : agyStoreFile(this.deps.hooks.home, dir)
+                },
+              ),
             {
               target: (id) => this.core.targets.get(id),
               prompting: (id) => this.core.prompting.has(id),
@@ -401,6 +416,7 @@ export class AcpSubagents {
   forget(sessionId: string): void {
     this.muted.delete(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
+    this.agyMcpServers.delete(sessionId)
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
     this.agySwarm?.forget(sessionId)

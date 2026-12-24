@@ -9,6 +9,7 @@ import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import {
   SPEED_BASIS,
+  type FirstTokenTotals,
   type OutputSpeed,
   type SpeedReading,
   type SpeedSample,
@@ -32,6 +33,8 @@ export const PAGE_ENTRIES = 60
 export const PAGE_LIMIT = 500
 /** Base64 media data longer than this is stored once per session as bytes of its own. */
 export const INLINE_MEDIA_LIMIT = 32 * 1024
+/** Content ref kinds whose large payloads are stored in the session's `blobs` table. */
+export const CARRIED_MEDIA_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
 /** How a read gives an image the store keeps apart: by its hash, or with its bytes. */
 export type ImageMode = 'refs' | 'inline'
@@ -181,7 +184,8 @@ const isSpeedSample = (value: unknown): value is SpeedSample =>
   isFinitePos(value.tokens) &&
   isFinitePos(value.ms) &&
   typeof value.approx === 'boolean' &&
-  isNullableFiniteNonNeg(value.firstTokenMs)
+  isNullableFiniteNonNeg(value.firstTokenMs) &&
+  (value.streamedTokens === undefined || isFinitePos(value.streamedTokens))
 
 const isSpeedReading = (value: unknown): value is SpeedReading =>
   isRecord(value) &&
@@ -198,6 +202,12 @@ const isSpeedTotals = (value: unknown): value is SpeedTotals =>
   isFiniteNonNeg(value.approx) &&
   Number.isSafeInteger(value.approx)
 
+const isFirstTokenTotals = (value: unknown): value is FirstTokenTotals =>
+  isRecord(value) &&
+  isFiniteNonNeg(value.ms) &&
+  isFinitePos(value.requests) &&
+  Number.isSafeInteger(value.requests)
+
 const isTurnSpeedTotals = (value: unknown): value is OutputSpeed['turn'] =>
   isRecord(value) &&
   (value.since === null || (typeof value.since === 'number' && Number.isFinite(value.since))) &&
@@ -212,7 +222,8 @@ const isOutputSpeed = (value: unknown): value is OutputSpeed =>
   value.recent.length > 0 &&
   value.recent.every(isSpeedReading) &&
   isTurnSpeedTotals(value.turn) &&
-  isSpeedTotals(value.session)
+  isSpeedTotals(value.session) &&
+  (value.firstToken === undefined || isFirstTokenTotals(value.firstToken))
 
 const isCompletedLastRequest = (value: unknown): value is LastRequest =>
   isRecord(value) &&
@@ -305,7 +316,7 @@ export interface ThreadWrite {
   setAside?: PositionedEntry[]
   /** The bytes of attachments the entries name by hash: a sent image or pasted text. */
   blobs?: StoredBlob[]
-  /** Extra session blob hashes kept across a `replace` write (e.g. non-blocking inbox previews). */
+  /** Extra session blob hashes kept across `replace` and `setAside` writes (e.g. inbox previews). */
   keepBlobs?: string[]
   /** Requests a passive WAL checkpoint right after commit so main DB stays synced before search indexing. */
   checkpoint?: boolean
@@ -410,9 +421,10 @@ export interface StoredHistory {
  */
 /**
  * 将条目收敛为会话离线/恢复后的终态表示。
+ * `waits` is the folder card the session still asks with, which outlives its time in memory.
  * 传入 `now` 时，已过期的未决 `bot_target_access` 卡片会按 `expired` 结算，其余未决卡片按 `ended` 结算。
  */
-export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
+export function settled(entry: ThreadEntry, now?: number, waits?: string): ThreadEntry {
   switch (entry.kind) {
     case 'user':
       return stripLegacyBotContextFromEntry(entry)
@@ -430,6 +442,10 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
       // A request still waiting went unanswered: the call that asked ended with the session.
       return entry.decision === null ? { ...entry, decision: 'timeout' } : entry
     case 'project_mcp':
+      // One the host holds no question for went unanswered: the session's next start asks again.
+      return entry.decision === null && entry.id !== waits
+        ? { ...entry, decision: 'timeout' }
+        : entry
     case 'project_hooks':
       // A card still waiting went unanswered: the session's next start asks again.
       return entry.decision === null ? { ...entry, decision: 'timeout' } : entry
@@ -501,6 +517,9 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
         ...entry,
         ...(open ? { status: 'cancelled' as const } : {}),
         ...(entry.permission ? { permission: null, permissionResult: 'withdrawn' as const } : {}),
+        ...(entry.permission && (entry.permission.questions || entry.question !== undefined)
+          ? { questionEnd: 'interrupted' as const }
+          : {}),
       }
     }
     default:
@@ -603,7 +622,7 @@ const mapContent = (map: (ref: Json) => Json) => (item: Json) => {
 
 /**
  * The hashes of the bytes the entries name in the thread store: their sent attachments', and the
- * images they hold as references.
+ * images, sounds and clips they hold as references.
  */
 export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
   const hashes = new Set<string>()
@@ -620,7 +639,25 @@ export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
       }
     }
   }
-  for (const hash of imageBlobs(entries)) hashes.add(hash)
+  for (const hash of mediaBlobs(entries)) hashes.add(hash)
+  return hashes
+}
+
+/** The hashes of the images, sounds and clips the entries hold as references to the thread store. */
+export function mediaBlobs(entries: readonly ThreadEntry[]): Set<string> {
+  const hashes = new Set<string>()
+  for (const entry of entries) {
+    mapRefs(entry as unknown as Json, (ref) => {
+      if (
+        CARRIED_MEDIA_KINDS.has(String(ref.kind)) &&
+        typeof ref.blob === 'string' &&
+        ref.blob !== ''
+      ) {
+        hashes.add(ref.blob)
+      }
+      return ref
+    })
+  }
   return hashes
 }
 

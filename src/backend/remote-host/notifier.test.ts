@@ -38,6 +38,43 @@ function makeDevice(
   }
 }
 
+describe('Notifier reminders', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('follows the switch of requests, waits while the user is away long, and goes once handled', () => {
+    vi.useFakeTimers()
+    const base = { ...DEFAULT_CHOICES, turnEnded: false, onlyAway: false }
+    const on = makeDevice({ choices: { ...base, permission: true } }, 'on')
+    const off = makeDevice({ choices: { ...base, permission: false, turnEnded: true } }, 'off')
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [on, off],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    notifier.attention(
+      parseAttention({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        reminder: { id: 'r1' },
+        title: 'Time to look',
+        body: '',
+        front: { any: true, local: true, devices: [] },
+      })!,
+    )
+    vi.advanceTimersByTime(20)
+    expect(jobs).toMatchObject([{ deviceId: 'on', subject: 'reminder:s1', type: 'alert' }])
+    vi.advanceTimersByTime(STALE_TURN_ALERT_MS + 1)
+    expect(notifier.isJobValid(jobs[0]!)).toBe(true)
+    notifier.seen('s1')
+    expect(jobs.at(-1)).toMatchObject({ event: { kind: 'withdraw', sessionId: 's1' } })
+    expect(notifier.isJobValid(jobs[0]!)).toBe(false)
+  })
+})
+
 describe('Notifier Live Activity push guards and expiry cleanup', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -1174,6 +1211,14 @@ describe('Notifier foreground and background suppression', () => {
     expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
 
     notifier.stop()
+  })
+
+  it('says a turn that left background tasks has replied, not that it is done (#9931)', () => {
+    const ended = { kind: 'turn-ended', sessionId: 's-1', title: 'Build', body: 'Started it.' }
+    expect(parseAttention({ ...ended, backgroundTasks: 2 })?.body).toBe(
+      'Replied, 2 background tasks still running \u00b7 Started it.',
+    )
+    expect(parseAttention(ended)?.body).toBe('Started it.')
   })
 
   it('parses front.local into Attention.localInFront (#5024)', () => {

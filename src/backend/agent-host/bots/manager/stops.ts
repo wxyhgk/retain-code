@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import { notFound } from '../../errors'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
+import type { RemoteStops } from '../../sessions/remote-cascade'
 
 export class BotStops {
   /** Ref-counted `${hostId ?? ''}\0${sessionId}` keys currently inside `stop_session`. */
@@ -13,7 +14,7 @@ export class BotStops {
   /** Active `beginSessionStop` guards keyed by stopId for leak-free release. */
   private readonly activeStops = new Map<string, { keys: string[]; requestIds: string[] }>()
   /** Request IDs whose in-flight delivery was interrupted by `beginSessionStop`. */
-  private readonly suppressedDeliveries = new Set<string>()
+  readonly suppressedDeliveries = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
@@ -24,8 +25,10 @@ export class BotStops {
       | 'chats'
       | 'clocks'
       | 'deliveries'
+      | 'deliveryActions'
       | 'folderReports'
       | 'handoffState'
+      | 'handoffs'
       | 'lifecycle'
       | 'queries'
       | 'queue'
@@ -35,6 +38,7 @@ export class BotStops {
       | 'resumes'
       | 'targets'
       | 'views'
+      | 'waits'
       | 'workPermissions'
       | 'workState'
     >,
@@ -43,8 +47,15 @@ export class BotStops {
   /** Cancels a queued, waiting_host, or running Bot request. */
   async cancelRequest(requestId: string): Promise<BotRequest> {
     await this.parts.lifecycle.load()
+    await this.core.requests.recall([requestId])
+    return this.cancelRequestInternal(requestId, new Set())
+  }
+
+  async cancelRequestInternal(requestId: string, visited: Set<string>): Promise<BotRequest> {
     const request = this.core.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
+    if (visited.has(requestId)) return request
+    visited.add(requestId)
     const bot = this.core.bots.get(request.botId)
     const now = this.core.now()
     // Establish the terminal cancelled state and drop pending reports before stopping the session
@@ -55,8 +66,10 @@ export class BotStops {
     request.escalatedSessionId = null
     request.summary = null
     request.error = null
-    this.parts.approvals.dropHeldAnswer(request.id)
-    this.parts.workState.forgetTurns(request.id)
+    this.parts.approvals.heldAnswers.delete(request.id)
+    this.parts.workState.pendingRework.delete(request.id)
+    this.parts.workState.wakeBoundaries.delete(request.id)
+    const hadChildOutcomes = this.parts.handoffs.requestChildHandoffs.delete(request.id)
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
     delete request.reconnectedAt
@@ -65,6 +78,7 @@ export class BotStops {
     request.endedAt = now
     request.updatedAt = now
     this.parts.clocks.syncClock(request)
+    this.parts.clocks.clearWorkStallMonitor(request.id)
     this.parts.reports.dropPendingReport(request.botId, request.id)
     const chatSessionId = bot ? this.parts.chats.chatSessionOfRequest(bot, request) : null
     if (request.sessionId) {
@@ -94,8 +108,11 @@ export class BotStops {
       }
     }
     await this.parts.records.persistRequests()
+    if (hadChildOutcomes) await this.parts.handoffState.persistHandoffs()
     if (request.worktree && !request.delivery) {
-      void this.parts.deliveries.cleanUpUndelivered(request, 'request-cancelled')
+      // The turn just stopped ended later than the last one seen from that computer.
+      if (request.targetHostId !== null) this.parts.workState.lastWorkTurnEndedAt.delete(request.id)
+      void this.parts.deliveryActions.cleanUpUndelivered(request, 'request-cancelled')
     }
     if (bot) {
       this.parts.deliveries.syncMainDispatchCard(bot, request)
@@ -109,6 +126,28 @@ export class BotStops {
       await this.parts.handoffState.reconcileHandoffsForRequest(request, { allowSettle: true })
       if (releasedStartupSlot || this.parts.resumes.hasQueuedResumeWork()) {
         void this.parts.resumes.drainQueuedResumes()
+      }
+    }
+    // Cancel any open downstream hand-offs spawned by this cancelled request so they do not
+    // continue running orphaned in the background.
+    const childHandoffs = [...this.parts.handoffState.handoffs.values()].filter((handoff) =>
+      this.parts.handoffState.isChildHandoffOfRequest(handoff, request),
+    )
+    for (const childHandoff of childHandoffs) {
+      for (const childReqId of [...childHandoff.requestIds]) {
+        const childReq = this.core.requests.get(childReqId)
+        if (childReq && !BOT_TERMINAL_STATUSES.has(childReq.status) && !visited.has(childReqId)) {
+          await this.cancelRequestInternal(childReqId, visited).catch(() => {})
+        }
+      }
+      if (this.parts.handoffState.handoffs.has(childHandoff.id)) {
+        await this.parts.handoffState.settleHandoff(
+          childHandoff,
+          'failed',
+          'Parent task was cancelled.',
+          true,
+          false,
+        )
       }
     }
     return request
@@ -134,7 +173,7 @@ export class BotStops {
       }
     }
     if (!cascade || matched.size === 0) return [...matched.values()]
-    // Walk child Bot requests linked by parentRequestId, deepest children before parents.
+    // Walk child Bot requests linked by parentRequestId and open child hand-offs, deepest first.
     const ordered: BotRequest[] = []
     const visited = new Set<string>()
     const visit = (req: BotRequest): void => {
@@ -142,6 +181,13 @@ export class BotStops {
       visited.add(req.id)
       for (const candidate of this.core.requests.values()) {
         if (candidate.parentRequestId === req.id) visit(candidate)
+      }
+      for (const handoff of this.parts.handoffState.handoffs.values()) {
+        if (!this.parts.handoffState.isChildHandoffOfRequest(handoff, req)) continue
+        for (const reqId of handoff.requestIds) {
+          const child = this.core.requests.get(reqId)
+          if (child) visit(child)
+        }
       }
       ordered.push(req)
     }
@@ -165,6 +211,7 @@ export class BotStops {
       params.cascade,
     )
     for (const req of matched) {
+      this.parts.clocks.clearWorkStallMonitor(req.id)
       if (req.sessionId) keys.add(this.stopSessionKey(req.targetHostId, req.sessionId))
       if (this.parts.workState.isReadingReply(req.id)) {
         this.suppressedDeliveries.add(req.id)
@@ -223,17 +270,19 @@ export class BotStops {
     targetHostId: string | null
     sessionIds: readonly string[]
     cascade: boolean
-  }): Promise<void> {
+  }): Promise<RemoteStops> {
+    const elsewhere: RemoteStops = { stopped: [], failed: [] }
     this.releaseStopGuard(params.stopId)
-    if (this.core.disposed) return
+    if (this.core.disposed) return elsewhere
     await this.parts.lifecycle.load()
-    if (this.core.disposed) return
+    if (this.core.disposed) return elsewhere
 
     const idSet = new Set(params.sessionIds)
     const matched = this.collectStoppedRequests(params.targetHostId, idSet, params.cascade)
     const matchedIds = new Set(matched.map((req) => req.id))
     const touchedBots = new Set<string>()
     const cancelledRequests: BotRequest[] = []
+    let clearedChildOutcomes = false
 
     for (const request of matched) {
       const bot = this.core.bots.get(request.botId)
@@ -278,6 +327,7 @@ export class BotStops {
       if (!shouldCancel) continue
 
       const now = this.core.now()
+      const wasOpen = !BOT_TERMINAL_STATUSES.has(request.status)
       request.status = 'cancelled'
       request.waitingTitle = null
       request.escalatedEntryId = null
@@ -285,6 +335,8 @@ export class BotStops {
       request.summary = null
       request.error = null
       this.parts.workState.forgetTurns(request.id)
+      this.parts.waits.lastWaitingProbeFailure.delete(request.id)
+      if (this.parts.handoffs.requestChildHandoffs.delete(request.id)) clearedChildOutcomes = true
       this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
       delete request.reconnectedAt
@@ -293,6 +345,7 @@ export class BotStops {
       request.endedAt = now
       request.updatedAt = now
       this.parts.clocks.syncClock(request)
+      this.parts.clocks.clearWorkStallMonitor(request.id)
 
       if (request.parentRequestId) {
         const stoppedByParent =
@@ -306,8 +359,35 @@ export class BotStops {
 
       if (request.sessionId) {
         await this.parts.workPermissions.settleAllWorkPermissions(request.sessionId, 'cancelled')
+        // Cascaded nested hand-off sessions are not direct sub-sessions of the stopped session,
+        // so SessionManager.stopSession did not stop them yet.
+        const alreadyStoppedBySessionManager =
+          request.targetHostId === params.targetHostId && idSet.has(request.sessionId)
+        if (!alreadyStoppedBySessionManager) {
+          if (request.targetHostId === null) {
+            if (this.deps.sessions.stopSession) {
+              await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
+            } else {
+              await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
+            }
+          } else {
+            const answer = await this.parts.targets.callRemote({
+              kind: 'stop_session',
+              hostId: request.targetHostId,
+              sessionId: request.sessionId,
+            })
+            const ref = {
+              id: request.sessionId,
+              title: request.title,
+              hostId: request.targetHostId,
+              hostName: request.targetHostName,
+            }
+            if (!answer.ok) elsewhere.failed.push({ ...ref, reason: answer.message })
+            else if (wasOpen) elsewhere.stopped.push(ref)
+          }
+        }
       }
-      if (this.core.disposed) return
+      if (this.core.disposed) return elsewhere
 
       cancelledRequests.push(request)
       touchedBots.add(request.botId)
@@ -332,7 +412,8 @@ export class BotStops {
 
     if (cancelledRequests.length > 0) {
       await this.parts.records.persistRequests()
-      if (this.core.disposed) return
+      if (clearedChildOutcomes) await this.parts.handoffState.persistHandoffs()
+      if (this.core.disposed) return elsewhere
       for (const botId of touchedBots) {
         const bot = this.core.bots.get(botId)
         if (bot) {
@@ -353,6 +434,7 @@ export class BotStops {
       }
       this.parts.queue.scheduleDrainForBots(drainBotIds)
     }
+    return elsewhere
   }
 
   dispose(): void {

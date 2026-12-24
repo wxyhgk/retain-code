@@ -2,9 +2,11 @@
 
 import path from 'node:path'
 import type { ArtifactCall } from '../artifacts/model'
+import { BotRecordsService } from '../bots/records/service'
 import { INDEX_FILE, SearchIndex } from '../search/index'
 import { Indexer, type IndexerOptions } from '../search/indexer'
 import { IndexReads } from '../search/reads'
+import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { ThreadDb, ThreadDbError } from './db'
 import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
@@ -15,11 +17,12 @@ import { prepareTransferable } from './transfer'
  * answers each request in the order it arrives.
  */
 export function startThreadService(
-  { file, contentDir, reader }: ThreadWorkerData,
+  { file, contentDir, reader, deferSearchIndex, excludedSearchSessions }: ThreadWorkerData,
   reply: (message: ThreadReply, transfer?: readonly ArrayBuffer[]) => void,
   now?: () => number,
   indexing?: IndexerOptions,
   compaction?: DiffCompactorOptions,
+  walFolding?: WalFoldingOptions,
 ): (request: ThreadRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -37,13 +40,18 @@ export function startThreadService(
   let indexer: Indexer | null = null
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
+  let stopWalFolding: (() => void) | null = null
   if (db) {
     try {
       if (!reader) {
         const index = SearchIndex.open(indexFile, log)
         SearchIndex.removeObsolete(path.dirname(file))
-        indexer = new Indexer(db, index, indexFile, log, indexing)
-        indexer.start()
+        const indexerOptions: IndexerOptions =
+          excludedSearchSessions !== undefined
+            ? { ...indexing, excludedSessionIds: excludedSearchSessions }
+            : (indexing ?? {})
+        indexer = new Indexer(db, index, indexFile, log, indexerOptions)
+        if (!deferSearchIndex) indexer.start()
       }
       reads = new IndexReads(indexFile, db, log, indexer)
     } catch (error) {
@@ -52,10 +60,32 @@ export function startThreadService(
     if (!reader) {
       diffCompactor = new DiffCompactor(db, log, compaction)
       diffCompactor.start()
+      const writer = db
+      stopWalFolding = startWalFolding(
+        {
+          'thread database': (minBytes) => writer.foldWal(minBytes),
+          'search index': (minBytes) => indexer?.current().foldWal(minBytes),
+        },
+        log,
+        walFolding,
+      )
     }
   }
   let recoveries = db?.recoveries ?? 0
+  const bots = reader ? null : new BotRecordsService(path.dirname(file), log)
   return (request) => {
+    if (request.op === 'bots') {
+      reply(
+        bots?.answer(request.id, request.call) ?? {
+          type: 'error',
+          id: request.id,
+          message: 'The Bots database is read by the thread writer',
+          code: 'unavailable',
+        },
+      )
+      return
+    }
+    if (request.op === 'close') bots?.close()
     if (!db) {
       reply({
         type: 'error',
@@ -77,7 +107,7 @@ export function startThreadService(
         })
         return
       }
-      void indexer.rebuild().then(
+      void indexer.rebuild(request.excludedSessionIds).then(
         () => {
           reply({ type: 'result', id: request.id, value: null })
         },
@@ -94,6 +124,9 @@ export function startThreadService(
         },
       )
       return
+    }
+    if (request.op === 'close') {
+      stopWalFolding?.()
     }
     try {
       const answered = run(db, request, indexer, reads, diffCompactor)
@@ -134,7 +167,7 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' } | { op: 'bots' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
   diffCompactor: DiffCompactor | null,
@@ -184,7 +217,11 @@ function runPlain(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
-    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
+    | { op: 'load' }
+    | { op: 'window' }
+    | { op: 'blob' }
+    | { op: 'rebuildSearchIndex' }
+    | { op: 'bots' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,
@@ -223,14 +260,21 @@ function runPlain(
       return db.history(request.sessionId, request.before, request.limit, request.cutAt)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
-      db.write(request.sessionId, request.change)
-      indexer?.written(request.sessionId, request.change, before)
+      const normalized = db.writeNormalized(request.sessionId, request.change)
+      indexer?.written(
+        request.sessionId,
+        normalized ? { ...request.change, entries: normalized } : request.change,
+        before,
+      )
       return null
     }
-    case 'remove':
-      db.remove(request.sessionIds)
+    case 'remove': {
+      const sent = db.remove(request.sessionIds)
       indexer?.removed(request.sessionIds)
-      return null
+      return sent
+    }
+    case 'sentRefs':
+      return db.sentRefs(request.after)
     case 'mentions':
       return db.mentions(request.sessionId, request.text)
     case 'outline':
@@ -248,7 +292,7 @@ function runPlain(
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {
           key: 'threadDb.searchNotOpen',
         })
-      return reads.findIn(request.sessionId, request.words, request.limit)
+      return reads.findIn(request.sessionId, request.words, request.limit, request.messagesOnly)
     case 'snippets':
       if (!reads)
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {
@@ -277,11 +321,21 @@ function runPlain(
     case 'closeSearchReader':
       reads?.close()
       return null
+    case 'setSearchExcluded':
+      indexer?.setExcluded(request.sessionIds, true)
+      return null
+    case 'excludeSearchSessions':
+      indexer?.exclude(request.sessionIds)
+      return null
+    case 'includeSearchSessions':
+      indexer?.include(request.sessionIds)
+      return null
     case 'close':
       diffCompactor?.stop()
+      // The threads first: the index is made again from them.
+      db.close()
       indexer?.stop()
       reads?.close()
-      db.close()
       return null
   }
 }

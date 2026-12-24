@@ -6,10 +6,7 @@ import {
   harnessOf,
   type AgentId,
   type Patch,
-  type SessionView,
   type SlashCommand,
-  type ThreadEntry,
-  type ThreadState,
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
@@ -19,146 +16,26 @@ import {
   readCachedCommandsEntry,
   updateCachedCommandsEntry,
   type CachedAgentCommands,
+  stripKettuToolSkills,
 } from '../agent-config/agent-options'
 import { echoesInternalPrompt } from '../turns/next-message'
 import { fallbackTitle } from '../small-model/session-titles'
 import type { MapperEffect, MapperOutput } from '../session-updates'
 import type { SessionManagerDeps } from './deps'
 import type { FinishedTool, Live } from './live'
-import { workDir } from './records'
-import { compacted } from './thread-entries'
-import { isIgnoredCodexTitle } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
-import type { TurnWaitState } from '@shared/thread'
-
-/** 计入回合真实流式/工具活动的条目类型（排除用户消息、被动通知卡片与会话元信息）。 */
-const TURN_STREAM_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
-  'agent',
-  'thought',
-  'tool',
-  'plan',
-  'compaction',
-  'subagent',
-  'session_started',
-  'artifact',
-  'genui',
-  'decision',
-  'problem_report',
-  'bot_handoff',
-])
-
-/** 判断一条非 pending 的用量更新是否带来了真实的 token 进展，避免重复元信息掩盖静默卡死。 */
-function usageProgressed(before: SessionView['usage'], after: SessionView['usage']): boolean {
-  if (!after || after.pending) return false
-  const hasRealCount =
-    after.used > 0 || (after.tokens?.input ?? 0) > 0 || (after.tokens?.output ?? 0) > 0
-  if (!hasRealCount) return false
-  if (!before || before.pending) return true
-  return (
-    after.used !== before.used ||
-    after.tokens?.input !== before.tokens?.input ||
-    after.tokens?.output !== before.tokens?.output ||
-    after.cache?.lastRequestAt !== before.cache?.lastRequestAt
-  )
-}
-
-/** Whether two optional `TurnWaitState` snapshots carry identical visible fields. */
-export function sameTurnWait(
-  a: TurnWaitState | null | undefined,
-  b: TurnWaitState | null | undefined,
-): boolean {
-  if (!a && !b) return true
-  if (!a || !b) return false
-  return (
-    a.since === b.since &&
-    a.attempt === b.attempt &&
-    a.maxAttempts === b.maxAttempts &&
-    a.error === b.error &&
-    a.nextRetryAt === b.nextRetryAt
-  )
-}
-
-const MODEL_WAIT_ENTRY_LOOKBACK = 64
-
-/**
- * Whether the thread tail currently holds an active tool call, in-progress compaction, or
- * blocking user-interaction card that explains silence without waiting on the model.
- */
-export function hasBlockingThreadEntryForModelWait(thread: ThreadState): boolean {
-  const { order, byId } = thread
-  for (let i = order.length - 1; i >= Math.max(0, order.length - MODEL_WAIT_ENTRY_LOOKBACK); i--) {
-    const entry = byId[order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'tool') {
-      if (entry.status === 'pending' || entry.status === 'in_progress') return true
-      continue
-    }
-    if (entry.kind === 'compaction' && entry.status === 'in_progress') return true
-    if (entry.kind === 'control_ask' && entry.outcome === null) return true
-    if (entry.kind === 'genui' && entry.status === 'waiting') return true
-    if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return true
-    if (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
-      return true
-    }
-    if (entry.kind === 'user' || entry.kind === 'turn_end') break
-  }
-  return false
-}
-
-/**
- * 判断一批代理输出是否包含真实流式响应、思考增量、工具调用/输出、请求用量或后台执行进展。
- * 故意忽略无进展的 `session.update`（如 commands/config/title）与普通 `notice`，避免元信息掩盖彻底静默卡死。
- */
-function hasTurnStreamActivity(
-  thread: Pick<ThreadState, 'byId'>,
-  patches: readonly Patch[],
-  effects: readonly MapperEffect[],
-): boolean {
-  for (const patch of patches) {
-    if (patch.op === 'entry.add') {
-      if (TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)) return true
-    } else if (patch.op === 'entry.appendText' && patch.text !== '') {
-      const kind = thread.byId[patch.id]?.kind
-      if (kind === 'agent' || kind === 'thought') return true
-    } else if (patch.op === 'entry.appendOutput' && patch.text !== '') {
-      if (thread.byId[patch.id]?.kind === 'tool') return true
-    } else if (patch.op === 'entry.update') {
-      const kind = thread.byId[patch.id]?.kind
-      if (kind !== undefined && TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(kind)) return true
-    }
-  }
-  for (const effect of effects) {
-    switch (effect.kind) {
-      case 'tool':
-      case 'subagent':
-      case 'artifactWrite':
-      case 'agentTurn':
-      case 'background':
-      case 'request':
-      case 'contextRefresh':
-        return true
-      case 'backgroundRunning':
-        if (effect.running) return true
-        break
-      case 'tasks':
-        if (effect.tasks.length > 0) return true
-        break
-      case 'scheduled':
-        if (effect.jobs > 0) return true
-        break
-      case 'waitingBackground':
-        if (effect.waiting) return true
-        break
-      case 'interruptibleWait':
-        if (effect.active) return true
-        break
-      default:
-        break
-    }
-  }
-  return false
-}
+import { workDir } from './worktree-records'
+import { compacted } from './session-values'
+import { isIgnoredCodexTitle } from './title-values'
+import type { SessionRecord } from '../storage'
+import type { BotSessionRef } from '@shared/bots'
+import { withoutIdleActivity } from './activity-time'
+import { hasTurnStreamActivity, usageProgressed } from './thread-activity'
+import { thinks, thinkingChange } from './thinking-estimate'
+import { latestResponseStep } from '@shared/turn-phase'
+import { createAgyAutoCompactState } from '../acp/agy-compact'
+import { tellOwnPlan } from './own-plan'
 
 export class SessionEffects {
   /** In-memory slash command cache used when `deps.options` is omitted (e.g. unit tests). */
@@ -174,6 +51,7 @@ export class SessionEffects {
       | 'cacheTtl'
       | 'diagnostics'
       | 'git'
+      | 'onBotWorkActivity'
       | 'options'
       | 'platform'
       | 'plugins'
@@ -185,6 +63,8 @@ export class SessionEffects {
       SessionParts,
       | 'activity'
       | 'botContext'
+      | 'commandLists'
+      | 'compact'
       | 'context'
       | 'interSession'
       | 'permissions'
@@ -193,6 +73,8 @@ export class SessionEffects {
       | 'queue'
       | 'recovery'
       | 'release'
+      | 'replays'
+      | 'roundBreaks'
       | 'subagents'
       | 'switching'
       | 'titles'
@@ -221,8 +103,11 @@ export class SessionEffects {
   }
 
   /** Appends Kettu's `read_skill` skills for sessions whose agent does not load skill folders. */
-  withToolSkills(live: Live, commands: readonly SlashCommand[]): SlashCommand[] {
-    const skills = this.deps.toolSkills?.(live.record)
+  withToolSkillsForRecord(
+    record: SessionRecord,
+    commands: readonly SlashCommand[],
+  ): SlashCommand[] {
+    const skills = this.deps.toolSkills?.(record)
     if (!skills || skills.length === 0) return [...commands]
     const seen = new Set(commands.map((command) => command.name))
     const extra: SlashCommand[] = []
@@ -239,8 +124,39 @@ export class SessionEffects {
     return extra.length > 0 ? [...commands, ...extra] : [...commands]
   }
 
+  withToolSkills(live: Live, commands: readonly SlashCommand[]): SlashCommand[] {
+    return this.withToolSkillsForRecord(live.record, commands)
+  }
+
+  skillGenOf(agentId: AgentId): number {
+    return this.core.skillGeneration.get(agentId) ?? 0
+  }
+
+  invalidateCommandProbeCache(agentId: AgentId): void {
+    this.core.skillGeneration.set(agentId, this.skillGenOf(agentId) + 1)
+    for (const [key, entry] of this.core.commandProbeCache) {
+      if (entry.agentId === agentId) this.core.commandProbeCache.delete(key)
+    }
+  }
+
+  /**
+   * Lists the agent's slash commands and skills for a folder (such as an uncreated Bot chat's
+   * isolated workspace) without allocating a user-facing or prepared session. Reuses any live
+   * session or fresh probe cache first, probes via a temporary unlisted session on cold start or
+   * after skill changes, and always merges Kettu's dynamic `read_skill` tool skills.
+   */
+  listCommandsForFolder(params: {
+    agentId: AgentId
+    projectPath: string
+    model?: string | null
+    bot?: BotSessionRef
+  }): Promise<SlashCommand[]> {
+    return this.parts.commandLists.listCommandsForFolder(params)
+  }
+
   applyOutput(live: Live, output: MapperOutput): void {
     if (live.closing) return
+    output = this.parts.roundBreaks.divide(live, withoutIdleActivity(live, output))
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
@@ -323,15 +239,20 @@ export class SessionEffects {
         }
       }
     }
-    if (
+    const hadStreamOrUsageActivity =
       !live.replaying &&
-      live.turn &&
+      live.turn !== null &&
       !live.turn.ended &&
       (hasTurnStreamActivity(live.thread, patches, output.effects) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
-    ) {
+    if (hadStreamOrUsageActivity && live.turn) {
       this.parts.waits.noteTurnStreamActivity(live.turn)
-      if (this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })) {
+      const cleared = this.parts.waits.noteModelActivity(live, live.turn, {
+        deferTouch: true,
+        skipBotWorkNotify: true,
+        step: thinks(output.effects) ? 'output' : latestResponseStep(live.thread, patches),
+      })
+      if (cleared) {
         summaryRelevant = true
       }
     }
@@ -347,6 +268,17 @@ export class SessionEffects {
           ? undefined
           : pathKey(live.record.projectPath, this.deps.platform)
         this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
+        if (folderKey !== undefined) {
+          const native = stripKettuToolSkills(observedRawCommands)
+          const providerKey = live.record.provider?.providerId ?? ''
+          const probeKey = `${live.record.agentId}\0${folderKey}\0${providerKey}`
+          this.core.commandProbeCache.set(probeKey, {
+            agentId: live.record.agentId,
+            commands: native,
+            generation: this.skillGenOf(live.record.agentId),
+            observedAt: this.core.now(),
+          })
+        }
       }
     }
     const modelAfter = live.replaying
@@ -358,7 +290,12 @@ export class SessionEffects {
       ? this.parts.providers.syncProviderModelFromConfig(live, live.thread.session.config)
       : null
     if (hadConfigPatch && live.saved) this.core.persist(live)
-    if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
+    if (
+      hadConfigPatch &&
+      live.record.origin !== 'subagent' &&
+      !live.pendingModelSwitch &&
+      !live.record.provider
+    ) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
         this.deps.options?.opened(live.record.agentId, live.thread.session.config)
@@ -375,6 +312,7 @@ export class SessionEffects {
     if (modelChanged) {
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       this.core.update(live, {
         context: { key: '', breakdown: null, loading: false, error: null },
         ...(syncedProvider ? { provider: syncedProvider } : {}),
@@ -412,6 +350,9 @@ export class SessionEffects {
                 usage: {
                   used: 0,
                   size: previous.size,
+                  ...(previous.autoCompactWindow !== undefined
+                    ? { autoCompactWindow: previous.autoCompactWindow }
+                    : {}),
                   cost: previous.cost,
                   tokens: previous.tokens,
                   pending: true,
@@ -434,6 +375,31 @@ export class SessionEffects {
       }
     }
     for (const effect of output.effects) this.applyEffect(live, effect)
+    if (!live.replaying && live.record.origin === 'bot_work' && live.turn && !live.turn.ended) {
+      const hasNonWaitActivity =
+        hasTurnStreamActivity(
+          live.thread,
+          patches,
+          output.effects.filter(
+            (effect) =>
+              effect.kind !== 'waitingBackground' &&
+              effect.kind !== 'tasks' &&
+              effect.kind !== 'interruptibleWait',
+          ),
+        ) ||
+        (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage))
+      const hasWorkStateEffect = output.effects.some(
+        (effect) =>
+          (effect.kind === 'waitingBackground' && effect.waiting) ||
+          effect.kind === 'tasks' ||
+          effect.kind === 'interruptibleWait',
+      )
+      if (hasNonWaitActivity) {
+        this.deps.onBotWorkActivity?.(live.id, 'activity')
+      } else if (hasWorkStateEffect || hadStreamOrUsageActivity) {
+        this.deps.onBotWorkActivity?.(live.id, 'state')
+      }
+    }
     if (
       !live.replaying &&
       this.parts.queue.hasQueuedWake(live) &&
@@ -456,7 +422,8 @@ export class SessionEffects {
       live.contextRevision++
       this.parts.context.refreshContext(live, this.core.timings.contextDebounceMs)
     }
-    if (summaryRelevant) this.core.touch(live.id)
+    // A replay ends with a summary of its own.
+    if (summaryRelevant && !live.replaying) this.core.touch(live.id)
   }
 
   /** The tool calls these patches finish, as the thread stands before they are applied. */
@@ -494,13 +461,9 @@ export class SessionEffects {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
-        break
       case 'limits-allowed':
-        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
-        break
       case 'extra-usage':
-        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        tellOwnPlan(this.deps.agents, live, effect)
         break
       case 'title': {
         if (
@@ -523,10 +486,15 @@ export class SessionEffects {
         ) {
           break
         }
-        this.parts.titles.agentTitled(live, effect.title, () => this.firstUserText(live))
-        this.core.persist(live)
+        this.parts.titles.agentTitled(live, effect, () => this.firstUserText(live))
+        this.parts.replays.record(live)
         break
       }
+      case 'titleFallback':
+        if (!live.replaying && live.turn === null && live.record.origin !== 'bot_main') {
+          this.parts.titles.maybeWriteTitle(live, { afterTurn: true })
+        }
+        break
       case 'ignored':
         this.deps.diagnostics.ignored(agentId, live.id, `${effect.variant}: ${effect.detail}`)
         break
@@ -554,6 +522,7 @@ export class SessionEffects {
         const changed = !live.background
         live.background = true
         this.parts.release.refreshRelease(live)
+        if (changed && !live.replaying) this.parts.recovery.syncRunningSnapshot()
         if (changed && this.parts.activity.underBot(live.id)) this.core.touch(live.id)
         break
       }
@@ -563,14 +532,16 @@ export class SessionEffects {
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.parts.release.refreshRelease(live)
-        this.parts.recovery.syncRunningSnapshot()
+        if (!live.replaying) this.parts.recovery.syncRunningSnapshot()
         if ((changed || listedChanged) && this.parts.activity.underBot(live.id))
           this.core.touch(live.id)
         break
       }
       case 'scheduled':
         live.scheduled = effect.jobs
+        live.scheduledRecurring = effect.recurring ?? 0
         this.parts.release.refreshRelease(live)
+        this.parts.recovery.syncRunningSnapshot()
         break
       case 'waitingBackground':
         this.parts.waits.setWaitingBackground(live, effect.waiting)
@@ -578,6 +549,11 @@ export class SessionEffects {
       case 'modelRetry':
         this.parts.waits.recordModelRetry(live, effect)
         break
+      case 'thinking': {
+        const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)
+        if (change && !live.replaying) this.core.update(live, change)
+        break
+      }
       case 'interruptibleWait':
         if (effect.active) {
           live.interruptibleWaits.add(effect.id)
@@ -595,6 +571,7 @@ export class SessionEffects {
       case 'tasks':
         this.core.update(live, { background: effect.tasks })
         this.parts.activity.showStillRunning(live)
+        this.parts.recovery.syncRunningSnapshot()
         if (this.parts.activity.underBot(live.id)) this.core.touch(live.id)
         break
       case 'suggestion': {
@@ -716,6 +693,8 @@ export class SessionEffects {
       this.core.update(current, { usage: { ...usage, cache: { ...usage.cache, ttl } } })
       this.core.persist(current)
       this.core.touch(sessionId)
+      if (this.parts.release.holdReason(current) === null)
+        this.parts.compact.scheduleIdleCompact(current)
       return
     }
     // 会话在 1s 延迟读取期间因空闲规则（如 over limit）被释放时，仍应把读到的真实 TTL 写回持久记录并通知前端，

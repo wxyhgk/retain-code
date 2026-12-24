@@ -4,10 +4,7 @@ import {
   type OpenUpdatesPlan,
   type OpenUpdatesSidebarReveal,
 } from '@shared/open-updates'
-import {
-  openFleetUpdatesSettings,
-  openHostSettingsItem,
-} from '@renderer/features/settings/host-sections'
+import { openFleetUpdatesSettings, openHostSettingsItem } from '@renderer/stores/host-sections'
 import { isNarrowWindow } from '@renderer/features/shell'
 import { isWeb } from '@renderer/lib/platform'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'

@@ -1,71 +1,50 @@
 // An agent's options (models, modes and the rest), read in a hidden session or from its
 // configuration, and when the cached ones are stale.
 
-import { mkdir, realpath, stat } from 'node:fs/promises'
-import os from 'node:os'
-import type { Platform } from '@shared/platform'
+import { mkdir } from 'node:fs/promises'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { type Env, getEnv } from '../../../common/node/find-command'
-import { pathKey } from '../../../common/node/paths'
-import { fingerprintHermesConfig, readHermesConfigOption } from '../acp/hermes-config'
 import { hasModelOption } from '../agent-config/agent-options'
-import { type AgentDefinition, binaryProgramOf } from '../catalog'
 import { AgentRequestError } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { buildZCodeConfigOptions } from '../zcode/connection'
-import { fingerprintZCodeProviderConfig, resolveZCodeConfigEnv } from '../zcode/credentials'
-import { agentError } from './agent-error'
 import type { AgentManagerDeps, AgentRuntime } from './deps'
-import type { ClaudeConfigCheck, CodexConfigCheck, OpenCodeConfigCheck } from './external-config'
-import type { Slot } from './slot'
+import {
+  type Slot,
+  type ClaudeConfigCheck,
+  type CodexConfigCheck,
+  type OpenCodeConfigCheck,
+  runsPerSession,
+  type GenericOptionsCheck,
+} from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
-import { hasEmptyAgyModelTable } from '../acp/agy-model'
+import {
+  hasEmptyAgyModelTable,
+  validAgyModelChoices,
+  isSuspiciousAgyModelShrink,
+} from '../acp/agy-model'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
-import { validAgyModelChoices, isSuspiciousAgyModelShrink } from '../acp/agy-model'
-import { throughGateway } from './limits'
-import type { PlanLimit } from '@shared/agent-host'
-
-const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
-
-interface GenericOptionsCheck {
-  fingerprint: string | null
-  stale: boolean
-}
-
-interface ZCodeConfigCheck {
-  file: string
-  exists: boolean
-  mtimeMs: number
-  fingerprint: string
-  stale: boolean
-}
-
-/** Whether the agent runs each session in a process of its own, through the session router. */
-function runsPerSession(def: AgentDefinition): boolean {
-  return (def.launch.kind === 'binary' || def.launch.kind === 'package') && !!def.launch.perSession
-}
+import type { PlanLimit, OptionsRefresh } from '@shared/agent-host'
+import { agentError } from './errors'
+import { throughGateway } from './account-values'
+import { checkedHidden } from '../acp/hidden-sessions'
 
 export class AgentOptions {
   constructor(
-    private readonly deps: Pick<
-      AgentManagerDeps,
-      'diagnostics' | 'homeDir' | 'platform' | 'reportsDir'
-    >,
+    private readonly deps: Pick<AgentManagerDeps, 'diagnostics' | 'reportsDir'>,
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      | 'antigravity'
-      | 'cursor'
+      | 'configWatch'
       | 'detection'
-      | 'externalConfig'
       | 'idle'
       | 'launch'
       | 'limits'
+      | 'providers'
       | 'roster'
       | 'signIn'
       | 'status'
+      | 'usageLimits'
     >,
   ) {}
 
@@ -99,121 +78,6 @@ export class AgentOptions {
     if (timer) clearTimeout(timer)
   }
 
-  private hermesConfigOptions(slot: Slot) {
-    const env = this.parts.externalConfig.openCodeEnv(slot)
-    return {
-      env,
-      home: this.parts.externalConfig.openCodeHome(env),
-      platform: this.deps.platform,
-      chosen: this.core.chosenFolder(slot),
-    }
-  }
-
-  private async hasStaleHermesConfig(slot: Slot): Promise<boolean> {
-    if (!this.core.hooks.optionsKnown(slot.id)) return false
-    const last =
-      slot.hermesConfigFingerprint ??
-      this.core.hooks.optionsMeta?.(slot.id)?.configFingerprint ??
-      null
-    if (last === null) return false
-    const current = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
-    return current !== last
-  }
-
-  /**
-   * Populates Hermes Agent's cached `model` option directly from `config.yaml` without spawning
-   * an unprompted ACP session. Degrades cleanly when `config.yaml` is missing, unreadable, or
-   * malformed.
-   */
-  private async readHermesConfigModels(
-    slot: Slot,
-    log: (message: string) => void,
-  ): Promise<ConfigOption[] | null> {
-    const read = await readHermesConfigOption(this.hermesConfigOptions(slot))
-    if (!read.option) {
-      if (read.path) {
-        log(`no recognizable models found in ${read.path}`)
-      }
-      return null
-    }
-    const config = [read.option]
-    this.core.hooks.optionsSeen(slot.id, config, this.deps.reportsDir)
-    slot.hermesConfigFingerprint = read.fingerprint
-    this.core.hooks.optionsFingerprintSeen?.(slot.id, read.fingerprint)
-    return config
-  }
-
-  zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {
-    const rawEnv = this.parts.launch.startEnv(slot)
-    const chosen = this.core.chosenFolder(slot)
-    const base: Env =
-      chosen && slot.def.configVariable ? { ...rawEnv, [slot.def.configVariable]: chosen } : rawEnv
-    const home =
-      (this.deps.platform === 'win32'
-        ? getEnv(base, 'USERPROFILE', this.deps.platform)
-        : getEnv(base, 'HOME', this.deps.platform)
-      )?.trim() ||
-      this.deps.homeDir ||
-      os.homedir()
-    const detection = slot.h.detection
-    const specEnv =
-      slot.launchSpec?.env ?? (detection?.state === 'available' ? detection.spec?.env : undefined)
-    const env = resolveZCodeConfigEnv({
-      env: base,
-      specEnv,
-      home,
-      platform: this.deps.platform,
-    })
-    return { env, home, platform: this.deps.platform }
-  }
-
-  /**
-   * Checks whether ZCode's cached options lag behind `provider_config.json`, including legacy
-   * non-provisional caches that stored only `mode` before `defaultModelSelection` was configured.
-   */
-  private async inspectZCodeConfig(slot: Slot): Promise<ZCodeConfigCheck> {
-    const snapshot = await fingerprintZCodeProviderConfig(this.zcodeConfigContext(slot))
-    if (!this.core.hooks.optionsKnown(slot.id)) {
-      return { ...snapshot, stale: false }
-    }
-    const meta = this.core.hooks.optionsMeta?.(slot.id) ?? null
-    const last = slot.zcodeConfigFingerprint ?? meta?.configFingerprint ?? null
-    if (last !== null && last.startsWith('zcode:')) {
-      const stale = snapshot.fingerprint !== last
-      if (!stale && slot.zcodeConfigFingerprint === null) {
-        slot.zcodeConfigFingerprint = snapshot.fingerprint
-      }
-      return { ...snapshot, stale }
-    }
-    if (!meta) {
-      return { ...snapshot, stale: false }
-    }
-    const missingModel = meta.hasModelOption === false
-    const modifiedAfterObserved =
-      snapshot.exists && meta.observedAt > 0 && snapshot.mtimeMs > meta.observedAt
-    if (missingModel || modifiedAfterObserved) {
-      return { ...snapshot, stale: true }
-    }
-    slot.zcodeConfigFingerprint = snapshot.fingerprint
-    this.core.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
-    return { ...snapshot, stale: false }
-  }
-
-  /**
-   * Populates ZCode's mode and active default model directly from `provider_config.json` without
-   * spawning a CLI process, then persists the file fingerprint so unchanged model-less configs
-   * are not re-probed in a tight loop.
-   */
-  private async readZCodeConfigOptions(slot: Slot): Promise<ConfigOption[]> {
-    const ctx = this.zcodeConfigContext(slot)
-    const snapshot = await fingerprintZCodeProviderConfig(ctx)
-    const config = await buildZCodeConfigOptions(ctx)
-    this.core.hooks.optionsSeen(slot.id, config, this.deps.reportsDir)
-    slot.zcodeConfigFingerprint = snapshot.fingerprint
-    this.core.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
-    return config
-  }
-
   /**
    * Schedules a background options re-read after a meaningful account or subscription-plan change
    * on a signed-in running agent. Coalesces concurrent requests so an in-flight read runs one
@@ -222,7 +86,7 @@ export class AgentOptions {
   scheduleOptionsRefresh(slot: Slot): void {
     if (this.core.stopped || !this.core.has(slot.id) || this.core.isDisabled(slot.id)) return
     if (slot.signIn === 'required') return
-    if (slot.def.id === 'antigravity' && this.parts.antigravity.antigravityBusy(slot)) {
+    if (slot.def.id === 'antigravity' && this.parts.usageLimits.antigravityBusy(slot)) {
       slot.agyOptionsRefreshPending = true
       return
     }
@@ -284,46 +148,46 @@ export class AgentOptions {
     // A limits report running meanwhile reads them too.
     await slot.limitsRun?.catch(() => {})
     if (slot.signIn === 'required') return null
-    if (slot.def.id === 'antigravity' && this.parts.antigravity.antigravityBusy(slot)) {
+    if (slot.def.id === 'antigravity' && this.parts.usageLimits.antigravityBusy(slot)) {
       // Spawning a temporary hidden `agy acp` process in the shared `appDataDir` while active
       // turns or subagents are running triggers startup SQLite recovery on
       // `conversation_summaries.db`. Defer until the Antigravity home becomes idle.
       slot.agyOptionsRefreshPending = true
       return null
     }
-    const prevState = slot.state
-    const prevDetail = slot.detail
-    const prevFailures = [...slot.failures]
+    const putBack = this.parts.configWatch.beforeOptionsStart(slot)
     const wasRunning = Boolean(slot.runtime)
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
     let genericCheck: GenericOptionsCheck | null = null
+    const { cursor } = this.parts.configWatch
+    const list = () => (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let shouldStart = start
     let autoStartedForConfig = false
     try {
       if (slot.def.id === 'opencode') {
-        openCodeCheck = await this.parts.externalConfig.inspectOpenCodeConfig(slot, folder)
-        if (openCodeCheck.stale) {
-          await this.parts.externalConfig.reconcileOpenCodeRuntime(slot, folder, openCodeCheck)
-          if (!slot.runtime && (await this.parts.externalConfig.canStartOpenCodeForRefresh(slot))) {
+        openCodeCheck = await this.parts.configWatch.inspectOpenCodeConfig(slot, folder)
+        if (openCodeCheck.needsRead) {
+          await this.parts.configWatch.reconcileOpenCodeRuntime(slot, folder, openCodeCheck)
+          if (!slot.runtime && (await this.parts.configWatch.canStartOpenCodeForRefresh(slot))) {
             shouldStart = true
             autoStartedForConfig = !start
           }
         }
       } else if (slot.def.id === 'codex') {
-        codexCheck = await this.parts.externalConfig.inspectCodexConfig(slot)
-        if (codexCheck.stale) {
-          await this.parts.externalConfig.reconcileCodexRuntime(slot, codexCheck)
-          if (!slot.runtime && (await this.parts.externalConfig.canStartOpenCodeForRefresh(slot))) {
+        codexCheck = await this.parts.configWatch.inspectCodexConfig(slot)
+        if (codexCheck.needsRead) {
+          await this.parts.configWatch.reconcileCodexRuntime(slot, codexCheck)
+          if (!slot.runtime && (await this.parts.configWatch.canStartOpenCodeForRefresh(slot))) {
             shouldStart = true
             autoStartedForConfig = !start
           }
         }
       } else if (slot.def.id === 'claude-code') {
-        claudeCheck = await this.parts.externalConfig.inspectClaudeConfig(slot, folder)
-        if (claudeCheck.stale) {
-          await this.parts.externalConfig.reconcileClaudeRuntime(slot, claudeCheck)
+        claudeCheck = await this.parts.configWatch.inspectClaudeConfig(slot, folder)
+        if (claudeCheck.needsRead) {
+          await this.parts.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
           const busyCount = (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(agentId)
           if (slot.runtime && busyCount > 0 && !start) {
             // 存在忙碌会话时延迟后台刷新，避免在回合执行中抢占资源或干扰正在运行的会话。
@@ -331,69 +195,70 @@ export class AgentOptions {
             slot.claudeProbedFingerprint = claudeCheck.probeKey
             return null
           }
-          if (!slot.runtime && (await this.parts.externalConfig.canStartOpenCodeForRefresh(slot))) {
+          if (!slot.runtime && (await this.parts.configWatch.canStartOpenCodeForRefresh(slot))) {
             shouldStart = true
             autoStartedForConfig = !start
           }
         }
       } else if (this.usesGenericOptionsFreshness(slot)) {
-        genericCheck = await this.inspectGenericOptions(slot)
+        genericCheck = await this.parts.configWatch.inspectGenericOptions(slot)
         if (
           genericCheck.stale &&
           !slot.runtime &&
-          (await this.parts.externalConfig.canStartOpenCodeForRefresh(slot))
+          (await this.parts.configWatch.canStartOpenCodeForRefresh(slot))
         ) {
           shouldStart = true
           autoStartedForConfig = !start
         }
       }
       if (slot.def.id === 'cursor') {
-        if (this.core.hooks.optionsKnown(agentId)) return null
         if (slot.h.detection === null) await this.parts.detection.detectAll()
+        if (!(await cursor.due(slot))) return null
         const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
         if (!hasSpec && !slot.runtime) {
           if (!shouldStart) return null
           await this.parts.launch.ensureReady(agentId)
-          if (this.core.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required')
-            return null
+          if (!(await cursor.due(slot)) || (slot.signIn as string) === 'required') return null
         }
-        return await this.parts.cursor.readCursorCliModels(slot, log, { strict: false })
+        return await cursor.read(slot, log, { strict: false })
       }
       if (slot.def.id === 'hermes') {
-        const stale = await this.hasStaleHermesConfig(slot)
+        const stale = await this.parts.usageLimits.hasStaleHermesConfig(slot)
         if (!start && this.core.hooks.optionsKnown(agentId) && !stale) return null
-        return await this.readHermesConfigModels(slot, log)
+        return await this.parts.usageLimits.readHermesConfigModels(slot, log)
       }
       if (slot.def.id === 'zcode') {
         if (slot.h.detection === null) await this.parts.detection.detectAll()
         if ((slot.signIn as string) === 'required') return null
         const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
         if (!hasSpec && !slot.runtime) return null
-        const check = await this.inspectZCodeConfig(slot)
+        const check = await this.parts.usageLimits.inspectZCodeConfig(slot)
         if (!start && this.core.hooks.optionsKnown(agentId) && !check.stale) return null
-        return await this.readZCodeConfigOptions(slot)
+        return await this.parts.usageLimits.readZCodeConfigOptions(slot)
       }
       const runtime = shouldStart
         ? await this.parts.launch.ensureReady(agentId)
         : this.parts.roster.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
+        if (runtime) this.parts.configWatch.lists.unread(slot, list(), true)
         if (runtime && genericCheck) {
-          const current = await this.computeGenericOptionsFingerprint(slot)
+          const current = await this.parts.configWatch.computeGenericOptionsFingerprint(slot)
           slot.genericOptionsUnsupportedFingerprint =
             current.fingerprint ?? genericCheck.fingerprint
         }
         return null
       }
+      if (list()?.stale) await runtime.connection.refreshModels?.()
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
         externalConfigChanged: Boolean(codexCheck?.stale),
       })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
-        this.parts.externalConfig.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
+        this.parts.configWatch.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
       } else if (slot.def.id === 'codex' && config && config.length > 0) {
-        this.parts.externalConfig.recordCodexOptionsObserved(slot, codexCheck)
+        this.parts.configWatch.recordCodexOptionsObserved(slot, codexCheck)
       } else if (slot.def.id === 'claude-code' && config && config.length > 0) {
-        this.parts.externalConfig.recordClaudeOptionsObserved(slot, folder, claudeCheck)
+        this.parts.configWatch.recordClaudeOptionsObserved(slot, folder, claudeCheck)
       } else if (this.usesGenericOptionsFreshness(slot)) {
         if (config && config.length > 0) {
           const healthyModels =
@@ -403,35 +268,35 @@ export class AgentOptions {
               antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
               validAgyModelChoices(config).length <= 1
             )
-          await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
+          await this.parts.configWatch.recordGenericOptionsObserved(
+            slot,
+            genericCheck,
+            healthyModels,
+          )
         } else if (genericCheck?.stale) {
-          slot.genericOptionsProbedAt = Date.now()
-          slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+          this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
         }
+      } else {
+        this.parts.configWatch.lists.unread(slot, list())
       }
       return config
     } catch (error) {
+      this.parts.configWatch.lists.unread(slot, list())
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.parts.signIn.authRequired(agentId)
+        if (await this.parts.providers.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          return null
+        }
+        this.parts.signIn.authRequired(agentId, { error })
         return null
       }
+      this.parts.providers.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
       // in `failed` and block subsequent refreshes once the user saves valid config.
-      if (
-        autoStartedForConfig &&
-        !slot.runtime &&
-        prevState !== 'failed' &&
-        slot.state === 'failed'
-      ) {
-        slot.failures = prevFailures
-        slot.state = slot.h.detection?.state ?? 'available'
-        slot.detail = prevDetail
-        this.parts.status.emit(slot)
-      }
+      if (autoStartedForConfig) putBack()
       log(`could not read its options: ${agentError(error).message}`)
       return null
     } finally {
@@ -454,32 +319,33 @@ export class AgentOptions {
    * callers share a single in-flight probe. An agent that must sign in first, or whose hidden
    * sessions would leave a trace, is not read.
    */
-  readFirstOptions(agentId: AgentId): Promise<void> {
+  readFirstOptions(agentId: AgentId, force = false): Promise<void> {
     if (this.core.isDisabled(agentId)) return Promise.resolve()
     const slot = this.core.slot(agentId)
-    slot.firstOptionsRun ??= this.runReadFirstOptions(slot).finally(() => {
+    slot.firstOptionsRun ??= this.runReadFirstOptions(slot, force).finally(() => {
       slot.firstOptionsRun = null
     })
     return slot.firstOptionsRun
   }
 
-  private async runReadFirstOptions(slot: Slot): Promise<void> {
+  private async runReadFirstOptions(slot: Slot, force: boolean): Promise<void> {
     const agentId = slot.id
+    const known = (): boolean => !force && this.core.hooks.optionsKnown(agentId)
     const wasKnown = this.core.hooks.optionsKnown(agentId)
     if (slot.def.id === 'cursor') {
       if (slot.h.detection === null) await this.parts.detection.detectAll()
       await this.afterOpenings(slot)
       await slot.limitsRun?.catch(() => {})
       await slot.optionsRun?.catch(() => {})
-      if (this.core.hooks.optionsKnown(agentId) || slot.signIn === 'required') return
-      const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
-      if (!hasSpec && !slot.runtime) {
+      const { cursor } = this.parts.configWatch
+      if ((!force && !(await cursor.due(slot))) || slot.signIn === 'required') return
+      if (!slot.runtime && !(slot.h.detection?.state === 'available' && slot.h.detection.spec)) {
         await this.parts.launch.ensureReady(agentId)
-        if (this.core.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required') return
+        if (known() || (slot.signIn as string) === 'required') return
       }
       const log = (message: string): void =>
         this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-      await this.parts.cursor.readCursorCliModels(slot, log, { strict: true })
+      await cursor.read(slot, log, { strict: true })
       return
     }
     if (slot.def.id === 'hermes') {
@@ -487,11 +353,11 @@ export class AgentOptions {
       await slot.limitsRun?.catch(() => {})
       await slot.optionsRun?.catch(() => {})
       if (slot.signIn === 'required') return
-      const stale = await this.hasStaleHermesConfig(slot)
+      const stale = await this.parts.usageLimits.hasStaleHermesConfig(slot)
       if (this.core.hooks.optionsKnown(agentId) && !stale) return
       const log = (message: string): void =>
         this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-      await this.readHermesConfigModels(slot, log)
+      await this.parts.usageLimits.readHermesConfigModels(slot, log)
       return
     }
     if (slot.def.id === 'zcode') {
@@ -500,16 +366,16 @@ export class AgentOptions {
       await slot.limitsRun?.catch(() => {})
       await slot.optionsRun?.catch(() => {})
       if (slot.signIn === 'required') return
-      const check = await this.inspectZCodeConfig(slot)
+      const check = await this.parts.usageLimits.inspectZCodeConfig(slot)
       if (this.core.hooks.optionsKnown(agentId) && !check.stale) return
       const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
       if (!hasSpec && !slot.runtime) {
         await this.parts.launch.ensureReady(agentId)
         if ((slot.signIn as string) === 'required') return
-        const afterReady = await this.inspectZCodeConfig(slot)
+        const afterReady = await this.parts.usageLimits.inspectZCodeConfig(slot)
         if (this.core.hooks.optionsKnown(agentId) && !afterReady.stale) return
       }
-      await this.readZCodeConfigOptions(slot)
+      await this.parts.usageLimits.readZCodeConfigOptions(slot)
       return
     }
     let openCodeCheck: OpenCodeConfigCheck | null = null
@@ -517,36 +383,50 @@ export class AgentOptions {
     let claudeCheck: ClaudeConfigCheck | null = null
     let genericCheck: GenericOptionsCheck | null = null
     if (slot.def.id === 'opencode') {
-      openCodeCheck = await this.parts.externalConfig.inspectOpenCodeConfig(slot, undefined)
-      if (openCodeCheck.stale) {
-        await this.parts.externalConfig.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
+      openCodeCheck = await this.parts.configWatch.inspectOpenCodeConfig(slot, undefined)
+      if (openCodeCheck.needsRead) {
+        await this.parts.configWatch.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
       }
     } else if (slot.def.id === 'codex') {
-      codexCheck = await this.parts.externalConfig.inspectCodexConfig(slot)
-      if (codexCheck.stale) {
-        await this.parts.externalConfig.reconcileCodexRuntime(slot, codexCheck)
+      codexCheck = await this.parts.configWatch.inspectCodexConfig(slot)
+      if (codexCheck.needsRead) {
+        await this.parts.configWatch.reconcileCodexRuntime(slot, codexCheck)
       }
     } else if (slot.def.id === 'claude-code') {
-      claudeCheck = await this.parts.externalConfig.inspectClaudeConfig(slot, undefined)
-      if (claudeCheck.stale) {
-        await this.parts.externalConfig.reconcileClaudeRuntime(slot, claudeCheck)
+      claudeCheck = await this.parts.configWatch.inspectClaudeConfig(slot, undefined)
+      if (claudeCheck.needsRead) {
+        await this.parts.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
       }
     } else if (this.usesGenericOptionsFreshness(slot)) {
-      genericCheck = await this.inspectGenericOptions(slot)
+      genericCheck = await this.parts.configWatch.inspectGenericOptions(slot)
     }
-    const runtime = await this.parts.launch.ensureReady(agentId)
+    const putBack = this.parts.configWatch.beforeOptionsStart(slot)
+    const runtime = await this.parts.launch.ensureReady(agentId).catch((error: unknown) => {
+      // The kept options still serve, and are read again after a while.
+      if (known()) {
+        putBack()
+        this.parts.configWatch.lists.unread(
+          slot,
+          (openCodeCheck ?? codexCheck ?? claudeCheck)?.list,
+        )
+        if (genericCheck?.stale) {
+          this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
+        }
+      }
+      throw error
+    })
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (genericCheck?.stale && this.core.hooks.optionsKnown(agentId)) {
-      genericCheck = await this.inspectGenericOptions(slot)
+      genericCheck = await this.parts.configWatch.inspectGenericOptions(slot)
     }
     if (
       !wasKnown &&
       this.core.hooks.optionsKnown(agentId) &&
-      !openCodeCheck?.stale &&
-      !codexCheck?.stale &&
-      !claudeCheck?.stale &&
+      !openCodeCheck?.needsRead &&
+      !codexCheck?.needsRead &&
+      !claudeCheck?.needsRead &&
       !genericCheck?.stale
     ) {
       return
@@ -554,7 +434,7 @@ export class AgentOptions {
     if (slot.signIn === 'required') return
     if (
       slot.def.id === 'antigravity' &&
-      this.parts.antigravity.antigravityBusy(slot) &&
+      this.parts.usageLimits.antigravityBusy(slot) &&
       this.core.hooks.optionsKnown(agentId)
     ) {
       slot.agyOptionsRefreshPending = true
@@ -562,34 +442,41 @@ export class AgentOptions {
     }
     if (!runtime.connection.unpromptedSessions) {
       if (genericCheck) {
-        const current = await this.computeGenericOptionsFingerprint(slot)
+        const current = await this.parts.configWatch.computeGenericOptionsFingerprint(slot)
         slot.genericOptionsUnsupportedFingerprint = current.fingerprint ?? genericCheck.fingerprint
       }
       return
     }
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    const list = (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let read: ConfigOption[] | null
     try {
+      if (force || list?.stale) await runtime.connection.refreshModels?.()
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
         externalConfigChanged: Boolean(codexCheck?.stale),
       })
     } catch (error) {
+      this.parts.configWatch.lists.unread(slot, list)
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.parts.signIn.authRequired(agentId)
+        if (await this.parts.providers.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          throw new HostError('agent_error', agentError(error).message)
+        }
+        this.parts.signIn.authRequired(agentId, { error })
         return
       }
+      this.parts.providers.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw agentError(error)
     }
     if (!read) {
+      this.parts.configWatch.lists.unread(slot, list)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw new HostError(
         'agent_unavailable',
@@ -600,11 +487,11 @@ export class AgentOptions {
       )
     }
     if (slot.def.id === 'opencode' && read.length > 0) {
-      this.parts.externalConfig.recordOpenCodeOptionsObserved(slot, undefined, openCodeCheck)
+      this.parts.configWatch.recordOpenCodeOptionsObserved(slot, undefined, openCodeCheck)
     } else if (slot.def.id === 'codex' && read.length > 0) {
-      this.parts.externalConfig.recordCodexOptionsObserved(slot, codexCheck)
+      this.parts.configWatch.recordCodexOptionsObserved(slot, codexCheck)
     } else if (slot.def.id === 'claude-code' && read.length > 0) {
-      this.parts.externalConfig.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
+      this.parts.configWatch.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
     } else if (this.usesGenericOptionsFreshness(slot)) {
       if (read.length > 0) {
         const healthyModels =
@@ -614,10 +501,9 @@ export class AgentOptions {
             antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
             validAgyModelChoices(read).length <= 1
           )
-        await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
+        await this.parts.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
       } else if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.parts.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
     }
   }
@@ -700,7 +586,7 @@ export class AgentOptions {
           afterPlan !== null &&
           beforePlan.label !== '' &&
           afterPlan.label !== '' &&
-          (beforePlan.label !== afterPlan.label || beforePlan.tier !== afterPlan.tier)
+          beforePlan.label !== afterPlan.label
         const effectiveLimits =
           slot.limits.size > 0
             ? [...slot.limits.values()]
@@ -731,9 +617,14 @@ export class AgentOptions {
           attempt + 1 < maxAttempts &&
           !this.core.stopped &&
           !runtime.connection.isClosed &&
-          !this.parts.antigravity.antigravityBusy(slot)
+          !this.parts.usageLimits.antigravityBusy(slot)
 
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
+        // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+        const lostModels =
+          !checkedHidden(slot.def.id) &&
+          !hasModelOption(setup.config) &&
+          this.core.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 
         try {
           if (willRetry) {
@@ -746,7 +637,7 @@ export class AgentOptions {
             log('hidden session returned an empty or missing model table; keeping cached options')
           } else if (suspiciousShrink) {
             log('hidden session returned a degraded single-model subset; keeping cached options')
-          } else if (emptyDevinModels) {
+          } else if (emptyDevinModels || lostModels) {
             log('hidden session returned no selectable models; keeping cached options')
           } else {
             slot.agyOptionsRefreshPending = false
@@ -755,13 +646,13 @@ export class AgentOptions {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
-              const seenOptions =
-                allowShrink || options?.externalConfigChanged
-                  ? {
-                      ...(allowShrink ? { allowAgyShrink: true } : {}),
-                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
-                    }
-                  : undefined
+              // In Kettu's own folder a new default is the vendor's, not a change of the user's.
+              const keepChoices = !folder && this.usesGenericOptionsFreshness(slot)
+              const seenOptions = {
+                ...(allowShrink ? { allowAgyShrink: true } : {}),
+                ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                ...(keepChoices ? { keepChoices } : {}),
+              }
               this.core.hooks.optionsSeen(
                 agentId,
                 setup.config,
@@ -786,7 +677,7 @@ export class AgentOptions {
         if (willRetry) continue
 
         if (isAgy && slot.agyStateEpoch !== epochBefore && slot.signIn !== 'required') {
-          await this.parts.antigravity.syncAntigravityIdentity(slot)
+          await this.parts.usageLimits.syncAntigravityIdentity(slot)
           if (
             slot.limits.size === 0 &&
             !slot.limitsRun &&
@@ -833,338 +724,27 @@ export class AgentOptions {
   }
 
   /**
-   * Computes a lightweight runtime/binary fingerprint for a generic agent so updates to the
-   * installed binary, Windows shim, or adapter invalidate cached options.
-   */
-  private async computeGenericOptionsFingerprint(
-    slot: Slot,
-    options?: { waitForBinaryVersion?: boolean },
-  ): Promise<{ fingerprint: string | null; binaryMtimeMs: number }> {
-    const detection = slot.h.detection
-    if (detection?.state !== 'available' || !detection.spec) {
-      return { fingerprint: null, binaryMtimeMs: 0 }
-    }
-    const program = binaryProgramOf(slot.def, detection)
-    const adapter = detection.adapter
-    const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
-    if (
-      options?.waitForBinaryVersion === true &&
-      slot.h.binaryVersion === null &&
-      !detection.cli?.version &&
-      slot.h.binaryVersionAsked
-    ) {
-      await slot.h.binaryVersionAsked
-    }
-    const version =
-      slot.h.binaryVersion ??
-      detection.cli?.version ??
-      slot.h.installedCli ??
-      adapterVersion ??
-      slot.init?.version ??
-      null
-
-    let binaryPart = ''
-    let binaryMtimeMs = 0
-    if (program) {
-      const resolved = await realpath(program).catch(() => program)
-      const info = await stat(resolved, { bigint: true }).catch(() => null)
-      if (info) {
-        binaryMtimeMs =
-          Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000
-        binaryPart = `bin:${pathKey(resolved, this.deps.platform)}:${info.ino}:${info.size}:${info.mtimeNs}`
-      } else {
-        binaryPart = `cmd:${pathKey(program, this.deps.platform)}`
-      }
-    } else if (adapterVersion) {
-      binaryPart = `adapter:${adapterVersion}`
-    }
-    const fingerprint = version || binaryPart ? `runtime:${version ?? ''}|${binaryPart}` : null
-    return { fingerprint, binaryMtimeMs }
-  }
-
-  /**
-   * Computes a lightweight runtime/binary fingerprint for a generic agent and checks whether its
-   * persisted options cache is stale due to a CLI/adapter update, age past `optionsStaleMs`, or
-   * cold-start absence for agents that support safe unprompted option probing (Devin).
-   */
-  private async inspectGenericOptions(slot: Slot): Promise<GenericOptionsCheck> {
-    if (!this.usesGenericOptionsFreshness(slot)) {
-      return { fingerprint: null, stale: false }
-    }
-    const meta = this.core.hooks.optionsMeta?.(slot.id) ?? null
-    const known = meta !== null && this.core.hooks.optionsKnown(slot.id)
-    if (!known && slot.def.id !== 'devin') {
-      return { fingerprint: null, stale: false }
-    }
-    if (slot.h.detection === null) await this.parts.detection.detectAll()
-    const detection = slot.h.detection
-    if (detection?.state !== 'available' || !detection.spec) {
-      return { fingerprint: null, stale: false }
-    }
-    const storedHasVersion =
-      known && meta.configFingerprint !== null && /^runtime:[^|]+\|/.test(meta.configFingerprint)
-    const { fingerprint, binaryMtimeMs } = await this.computeGenericOptionsFingerprint(slot, {
-      waitForBinaryVersion: storedHasVersion,
-    })
-
-    const now = Date.now()
-    const coldUncached = !known
-    const versionChanged =
-      !coldUncached &&
-      fingerprint !== null &&
-      (slot.genericOptionsFingerprint !== null
-        ? fingerprint !== slot.genericOptionsFingerprint
-        : meta.configFingerprint !== null
-          ? fingerprint !== meta.configFingerprint
-          : binaryMtimeMs > 0 && meta.observedAt > 0 && binaryMtimeMs > meta.observedAt)
-    const ageStale =
-      !coldUncached &&
-      meta.observedAt > 0 &&
-      now - meta.observedAt >= this.core.timings.optionsStaleMs
-    const missingModel = !coldUncached && meta.hasModelOption === false
-    const agyCatalogContradictsLimits =
-      !coldUncached &&
-      slot.def.id === 'antigravity' &&
-      meta.config !== undefined &&
-      antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
-      validAgyModelChoices(meta.config).length <= 1
-    if (
-      !coldUncached &&
-      !versionChanged &&
-      !ageStale &&
-      !missingModel &&
-      !agyCatalogContradictsLimits
-    ) {
-      if (
-        fingerprint !== null &&
-        slot.genericOptionsFingerprint === null &&
-        meta.configFingerprint === null &&
-        meta.observedAt > 0
-      ) {
-        slot.genericOptionsFingerprint = fingerprint
-        this.core.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
-      }
-      return { fingerprint, stale: false }
-    }
-    if (
-      slot.genericOptionsUnsupportedFingerprint !== null &&
-      slot.genericOptionsUnsupportedFingerprint === fingerprint
-    ) {
-      return { fingerprint, stale: false }
-    }
-    if (
-      slot.genericOptionsProbedAt > 0 &&
-      now - slot.genericOptionsProbedAt < this.core.timings.optionsStaleRetryMs &&
-      slot.genericOptionsProbedFingerprint === fingerprint
-    ) {
-      return { fingerprint, stale: false }
-    }
-    return { fingerprint, stale: true }
-  }
-
-  private async recordGenericOptionsObserved(
-    slot: Slot,
-    check: GenericOptionsCheck | null,
-    hasModel = true,
-  ): Promise<void> {
-    if (!this.usesGenericOptionsFreshness(slot)) return
-    let fingerprint = check?.fingerprint ?? null
-    if (fingerprint === null || /^runtime:\|/.test(fingerprint)) {
-      const computed = await this.computeGenericOptionsFingerprint(slot, {
-        waitForBinaryVersion: true,
-      })
-      fingerprint = computed.fingerprint ?? fingerprint
-    }
-    if (hasModel) {
-      if (fingerprint !== null) {
-        slot.genericOptionsFingerprint = fingerprint
-        this.core.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
-      }
-      slot.genericOptionsProbedAt = 0
-      slot.genericOptionsProbedFingerprint = null
-    } else {
-      if (fingerprint !== null && this.core.hooks.optionsKnown(slot.id)) {
-        slot.genericOptionsFingerprint = fingerprint
-        this.core.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
-      }
-      // Throttle retries when a live probe still reports no model option.
-      slot.genericOptionsProbedAt = Date.now()
-      slot.genericOptionsProbedFingerprint = fingerprint
-    }
-    slot.genericOptionsUnsupportedFingerprint = null
-  }
-
-  /**
    * Returns true when `agentId`'s cached model options are stale because an external config file
    * changed (OpenCode/Codex/Claude/Hermes) or a non-config-watched agent's binary/cache aged out.
    */
-  async hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
-    const slot = this.core.slots.get(agentId)
-    if (!slot || slot.def.id === 'cursor') return false
-    if (
-      !this.core.has(agentId) ||
-      this.core.stopped ||
-      this.core.isDisabled(agentId) ||
-      this.parts.limits.isOfficialDisabled(agentId) ||
-      slot.signIn === 'required'
-    ) {
-      return false
-    }
-    if (slot.state === 'failed') return false
-    if (slot.def.id === 'hermes') {
-      return await this.hasStaleHermesConfig(slot)
-    }
-    if (slot.def.id === 'zcode') {
-      if (!slot.runtime) {
-        if (slot.h.detection === null) await this.parts.detection.detectAll()
-        if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
-      }
-      const check = await this.inspectZCodeConfig(slot)
-      return check.stale
-    }
-    if (this.usesGenericOptionsFreshness(slot)) {
-      const check = await this.inspectGenericOptions(slot)
-      return check.stale
-    }
-    if (slot.def.id === 'claude-code') {
-      if (!slot.runtime) {
-        if (slot.h.detection === null) await this.parts.detection.detectAll()
-        if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
-        if (!this.core.hooks.optionsKnown(agentId) && !slot.claudeOptionsDirty) return false
-      }
-      const check = await this.parts.externalConfig.inspectClaudeConfig(slot, folder)
-      if (!check.stale) return false
-      const busyCount = (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(agentId)
-      if (slot.runtime && busyCount > 0 && slot.claudeProbedFingerprint === check.probeKey) {
-        return false
-      }
-      const activeCount = (this.core.hooks.activeSessions ?? this.core.hooks.liveSessions)(agentId)
-      if (
-        slot.runtime &&
-        check.runtimeConfigDirChanged &&
-        activeCount > 0 &&
-        slot.claudeProbedFingerprint === check.probeKey
-      ) {
-        return false
-      }
-      return true
-    }
-    if (slot.def.id === 'codex') {
-      if (!slot.runtime) {
-        if (slot.h.detection === null) await this.parts.detection.detectAll()
-        if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
-        if (!this.core.hooks.optionsKnown(agentId) && !slot.codexOptionsDirty) return false
-      }
-      const check = await this.parts.externalConfig.inspectCodexConfig(slot)
-      if (!check.stale) return false
-      const busyCount = (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(agentId)
-      if (slot.runtime && busyCount > 0 && slot.codexProbedFingerprint === check.probeKey) {
-        return false
-      }
-      return true
-    }
-    if (!slot.runtime) {
-      if (slot.h.detection === null) await this.parts.detection.detectAll()
-      if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
-      if (!this.core.hooks.optionsKnown(agentId) && !slot.openCodeOptionsDirty) return false
-    }
-    const check = await this.parts.externalConfig.inspectOpenCodeConfig(slot, folder)
-    if (!check.stale) return false
-    const activeCount = (this.core.hooks.activeSessions ?? this.core.hooks.liveSessions)(agentId)
-    if (slot.runtime && activeCount > 0 && slot.openCodeProbedFingerprint === check.probeKey) {
-      return false
-    }
-    return true
+  hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
+    return this.parts.configWatch.hasStaleConfigOptions(agentId, folder)
   }
 
   /**
    * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
    * model lists (bounded concurrency for generic non-running agents).
    */
-  async refreshStaleConfigOptions(): Promise<void> {
-    if (this.core.stopped) return
-    let runningGeneric = 0
-    for (const slot of this.core.slots.values()) {
-      if (
-        this.usesGenericOptionsFreshness(slot) &&
-        (slot.optionsRun !== null || slot.firstOptionsRun !== null)
-      ) {
-        runningGeneric++
-      }
-    }
-    let hasDeferredGeneric = false
-    for (const slot of this.core.slots.values()) {
-      if (slot.def.id === 'cursor') continue
-      if (!this.core.has(slot.id)) continue
-      if (slot.optionsRun || slot.firstOptionsRun) continue
-      const isGeneric = this.usesGenericOptionsFreshness(slot)
-      if (isGeneric) {
-        const busyCount = (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(slot.id)
-        if (busyCount > 0) continue
-      }
-      if (!(await this.hasStaleConfigOptions(slot.id))) continue
-      if (isGeneric) {
-        if (runningGeneric >= MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH) {
-          hasDeferredGeneric = true
-          continue
-        }
-        runningGeneric++
-        void this.readOptions(slot.id).finally(() => {
-          if (hasDeferredGeneric && !this.core.stopped) void this.refreshStaleConfigOptions()
-        })
-      } else {
-        void this.readOptions(slot.id)
-      }
-    }
+  refreshStaleConfigOptions(): Promise<void> {
+    return this.parts.configWatch.refreshStaleConfigOptions()
+  }
+
+  refreshOptions(agentId: AgentId): Promise<OptionsRefresh> {
+    return this.parts.configWatch.refreshOptions(agentId)
   }
 
   /** 在观测到最新会话选项后记录当前外部配置指纹，并持久化到 agent-options.json。 */
-  async noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
-    const slot = this.core.slots.get(agentId)
-    if (!slot || slot.def.id === 'cursor') return
-    if (this.usesGenericOptionsFreshness(slot)) {
-      const hasModel = this.core.hooks.optionsMeta?.(slot.id)?.hasModelOption !== false
-      await this.recordGenericOptionsObserved(slot, null, hasModel)
-      return
-    }
-    if (slot.def.id === 'hermes') {
-      const fingerprint = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
-      slot.hermesConfigFingerprint = fingerprint
-      this.core.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
-      return
-    }
-    if (slot.def.id === 'zcode') {
-      const snapshot = await fingerprintZCodeProviderConfig(this.zcodeConfigContext(slot))
-      slot.zcodeConfigFingerprint = snapshot.fingerprint
-      this.core.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
-      return
-    }
-    if (slot.def.id === 'claude-code') {
-      const check = await this.parts.externalConfig.inspectClaudeConfig(slot, folder)
-      if (slot.claudeRestartPending || (slot.runtime && check.runtimeConfigDirChanged)) {
-        slot.claudeRestartPending = true
-        slot.claudeProbedFingerprint = check.probeKey
-        return
-      }
-      this.parts.externalConfig.recordClaudeOptionsObserved(slot, folder, check)
-      return
-    }
-    if (slot.def.id === 'codex') {
-      const check = await this.parts.externalConfig.inspectCodexConfig(slot)
-      if (slot.codexRestartPending || (slot.runtime && check.runtimeStale)) {
-        slot.codexRestartPending = true
-        slot.codexProbedFingerprint = check.probeKey
-        return
-      }
-      this.parts.externalConfig.recordCodexOptionsObserved(slot, check)
-      return
-    }
-    const check = await this.parts.externalConfig.inspectOpenCodeConfig(slot, folder)
-    if (slot.openCodeRestartPending || (slot.runtime && check.runtimeStale)) {
-      slot.openCodeRestartPending = true
-      slot.openCodeProbedFingerprint = check.probeKey
-      return
-    }
-    this.parts.externalConfig.recordOpenCodeOptionsObserved(slot, folder, check)
+  noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
+    return this.parts.configWatch.noteOptionsObserved(agentId, folder)
   }
 }

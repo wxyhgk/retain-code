@@ -19,19 +19,25 @@ import {
   normalizeBotRelocation,
   slugifyBotHandle,
 } from '@shared/bots'
-import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
+import {
+  type HostSyncBotPersonaItem,
+  type HostSyncBotPersonaSnapshot,
+  withLocalAgentChoice,
+} from '@shared/config-sync-bridge'
 import { BOT_ID_RE, BotRoleConflictError, type BotRoleSnapshot, hashRoleMarkdown } from '../storage'
 import type { BotCore } from './core'
-import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { BotManagerDeps } from '../manager-deps'
+import { cutText } from '@shared/whole-text'
+import { moveProviderRefs } from '@shared/agent-providers'
 
 export class BotPersonas {
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
+    private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions' | 'settings'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'chats' | 'lifecycle' | 'queries' | 'queue' | 'records' | 'removal' | 'views'
+      'chats' | 'lifecycle' | 'moves' | 'queries' | 'queue' | 'records' | 'removal' | 'views'
     >,
   ) {}
 
@@ -75,7 +81,7 @@ export class BotPersonas {
         warning: `Skipped synced Bot persona with invalid id: ${String(item?.id)}`,
       }
     }
-    const name = typeof item.name === 'string' ? item.name.trim().slice(0, BOT_NAME_CHARS) : ''
+    const name = typeof item.name === 'string' ? cutText(item.name.trim(), BOT_NAME_CHARS) : ''
     if (!name || !isAgentId(item.agentId)) {
       return {
         status: 'skipped',
@@ -83,9 +89,10 @@ export class BotPersonas {
       }
     }
 
-    const description = (typeof item.description === 'string' ? item.description : '')
-      .trim()
-      .slice(0, BOT_DESCRIPTION_CHARS)
+    const description = cutText(
+      (typeof item.description === 'string' ? item.description : '').trim(),
+      BOT_DESCRIPTION_CHARS,
+    )
     const rawAvatar = item.avatar as BotAvatar | undefined
     // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
     const normalizedAvatar =
@@ -110,152 +117,177 @@ export class BotPersonas {
 
     if (incomingRelocation) {
       if (!current) return { status: 'skipped' }
-      const next: Bot = {
-        ...current,
-        paused: true,
-        unread: false,
-        relocatedTo: incomingRelocation,
-        updatedAt: now,
-      }
+      let savedRelocated: Bot | null = null
       await this.parts.records.writeBot(current.id, async () => {
+        const latest = this.core.bots.get(current.id)
+        if (!latest) return
+        const next: Bot = {
+          ...latest,
+          paused: true,
+          unread: false,
+          relocatedTo: incomingRelocation,
+          updatedAt: now,
+        }
         await this.core.storage.saveBotConfig(next)
         this.core.bots.set(current.id, next)
+        savedRelocated = next
       })
+      if (!savedRelocated) return { status: 'skipped' }
       await this.core.channels.syncAll()
-      await this.parts.views.emitBotChanged(this.core.bots.get(current.id) ?? next)
+      await this.parts.views.emitBotChanged(this.core.bots.get(current.id) ?? savedRelocated)
       return { status: 'updated' }
     }
 
     if (current) {
-      // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
-      const next: Bot = {
-        ...current,
-        name,
-        handle: resolvedHandle,
-        description,
-        // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-        avatar:
-          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
-        agentId: item.agentId,
-        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
-        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
-        limits,
-        updatedAt: now,
-      }
-      const wasRelocated = Boolean(current.relocatedTo)
-      if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') {
-          next.syncMode = 'replica'
-          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
-          delete next.relocatedTo
-          if (wasRelocated) {
-            next.paused = false
-          }
-        } else {
-          delete next.syncMode
-        }
-      }
-      if (
-        typeof item.homeClaimedAt === 'number' &&
-        Number.isFinite(item.homeClaimedAt) &&
-        item.homeClaimedAt > (current.homeClaimedAt ?? 0)
-      ) {
-        next.homeClaimedAt = item.homeClaimedAt
-      }
-      if (item.forceInstantiate) {
-        delete next.relocatedTo
-        next.paused = false
-        next.homeClaimedAt = Math.max(
-          now,
-          typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
-            ? item.homeClaimedAt
-            : 0,
-          (current.homeClaimedAt ?? 0) + 1,
-        )
-      }
-      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
-        next.chatLevel = item.chatLevel
-      } else if (item.chatLevel === undefined) {
-        delete next.chatLevel
-      }
-      if (item.notify !== undefined) {
-        const notify = normalizeBotNotify(item.notify)
-        if (Object.values(notify).includes(false)) next.notify = notify
-        else delete next.notify
-      } else {
-        delete next.notify
-      }
-      if (item.collab !== undefined) {
-        const collab = normalizeBotCollab(item.collab)
-        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
-        if (isDefaultBotCollab(collab)) delete next.collab
-        else next.collab = collab
-      } else {
-        delete next.collab
-      }
-      if (item.showWorkInProjects === true) {
-        next.showWorkInProjects = true
-      } else {
-        delete next.showWorkInProjects
-      }
-      const syncOutcome: { roleChanged: boolean; warning?: string } = { roleChanged: false }
+      const syncOutcome: {
+        before: Bot
+        saved: Bot | null
+        roleChanged: boolean
+        warning?: string
+      } = { before: current, saved: null, roleChanged: false }
       await this.parts.records.writeBot(current.id, async () => {
-        const cached = this.core.roles.get(current.id)
-        const disk = await this.core.storage.readRole(current.id)
+        const latest = this.core.bots.get(current.id)
+        if (!latest) return
+        syncOutcome.before = latest
+        // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
+        const next: Bot = {
+          ...latest,
+          name,
+          handle: resolvedHandle,
+          description,
+          // Preserve local custom image avatars when incoming payload carries only a fallback preset.
+          avatar:
+            rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
+              ? safeAvatar
+              : latest.avatar,
+          agentId: withLocalAgentChoice(
+            item.agentId,
+            latest.agentId,
+            this.deps.settings().addedAgents,
+          ),
+          model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+          effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+          limits,
+          updatedAt: now,
+        }
+        const wasRelocated = Boolean(latest.relocatedTo)
+        if (isBotSyncMode(item.syncMode)) {
+          if (item.syncMode === 'replica') {
+            next.syncMode = 'replica'
+            // Replica mode reactivates former single-host copies on this host so edits resume syncing.
+            delete next.relocatedTo
+            if (wasRelocated) {
+              next.paused = false
+            }
+          } else {
+            delete next.syncMode
+          }
+        }
+        if (
+          typeof item.homeClaimedAt === 'number' &&
+          Number.isFinite(item.homeClaimedAt) &&
+          item.homeClaimedAt > (latest.homeClaimedAt ?? 0)
+        ) {
+          next.homeClaimedAt = item.homeClaimedAt
+        }
+        if (item.forceInstantiate) {
+          delete next.relocatedTo
+          next.paused = false
+          next.homeClaimedAt = Math.max(
+            now,
+            typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
+              ? item.homeClaimedAt
+              : 0,
+            (latest.homeClaimedAt ?? 0) + 1,
+          )
+        }
+        if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
+          next.chatLevel = item.chatLevel
+        } else if (item.chatLevel === undefined) {
+          delete next.chatLevel
+        }
+        if (item.notify !== undefined) {
+          const notify = normalizeBotNotify(item.notify)
+          if (Object.values(notify).includes(false)) next.notify = notify
+          else delete next.notify
+        } else {
+          delete next.notify
+        }
+        if (item.collab !== undefined) {
+          const collab = normalizeBotCollab(item.collab)
+          collab.exceptions = collab.exceptions.filter((id) => id !== latest.id)
+          if (isDefaultBotCollab(collab)) delete next.collab
+          else next.collab = collab
+        } else {
+          delete next.collab
+        }
+        if (item.showWorkInProjects === true) {
+          next.showWorkInProjects = true
+        } else {
+          delete next.showWorkInProjects
+        }
+        const cached = this.core.roles.get(latest.id)
+        const disk = await this.core.storage.readRole(latest.id)
         const sameAsDisk =
           roleMarkdown === disk.markdown && hashRoleMarkdown(roleMarkdown) === disk.hash
         if (sameAsDisk) {
-          if (this.parts.records.applyExternalRoleSnapshot(current.id, disk)) {
+          if (this.parts.records.applyExternalRoleSnapshot(latest.id, disk)) {
             syncOutcome.roleChanged = true
-            const refreshed = this.core.bots.get(current.id)
+            const refreshed = this.core.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
           }
           await this.core.storage.saveBotConfig(next)
-          this.core.bots.set(current.id, next)
+          this.core.bots.set(latest.id, next)
+          syncOutcome.saved = next
           return
         }
         if (cached && disk.hash !== cached.hash) {
-          // 检测到本机 ROLE.md 存在未同步的外部编辑：保留磁盘内容不静默覆盖，仅更新其他元数据。
+          // Preserve locally edited ROLE.md on disk without silently overwriting it.
           this.deps.log(
             'warn',
-            `Skipped overwriting externally modified ROLE.md during persona sync for Bot ${current.id}`,
+            `Skipped overwriting externally modified ROLE.md during persona sync for Bot ${latest.id}`,
           )
-          if (this.parts.records.applyExternalRoleSnapshot(current.id, disk)) {
+          if (this.parts.records.applyExternalRoleSnapshot(latest.id, disk)) {
             syncOutcome.roleChanged = true
           }
-          const refreshed = this.core.bots.get(current.id)
+          const refreshed = this.core.bots.get(latest.id)
           if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
           await this.core.storage.saveBotConfig(next)
-          this.core.bots.set(current.id, next)
-          syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${current.name}" (${current.id}) during config sync.`
+          this.core.bots.set(latest.id, next)
+          syncOutcome.saved = next
+          syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
           return
         }
         try {
-          const savedSnapshot = await this.core.storage.saveRole(current.id, roleMarkdown, {
+          const savedSnapshot = await this.core.storage.saveRole(latest.id, roleMarkdown, {
             expectedHash: disk.hash,
           })
           next.roleChangedAt = now
           await this.core.storage.saveBotConfig(next)
-          this.core.bots.set(current.id, next)
-          this.core.roles.set(current.id, savedSnapshot)
+          this.core.bots.set(latest.id, next)
+          this.core.roles.set(latest.id, savedSnapshot)
           syncOutcome.roleChanged = true
+          syncOutcome.saved = next
         } catch (error) {
           if (error instanceof BotRoleConflictError) {
-            if (this.parts.records.applyExternalRoleSnapshot(current.id, error.disk)) {
+            if (this.parts.records.applyExternalRoleSnapshot(latest.id, error.disk)) {
               syncOutcome.roleChanged = true
             }
-            const refreshed = this.core.bots.get(current.id)
+            const refreshed = this.core.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
             await this.core.storage.saveBotConfig(next)
-            this.core.bots.set(current.id, next)
-            syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${current.name}" (${current.id}) during config sync.`
+            this.core.bots.set(latest.id, next)
+            syncOutcome.saved = next
+            syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
             return
           }
           throw error
         }
       })
-      if (next.name !== current.name || next.handle !== current.handle) {
-        this.deps.sessions.syncBotIdentity?.(current.id, {
+      if (!syncOutcome.saved) return { status: 'skipped' }
+      const { before: prevBot, saved: next } = syncOutcome
+      if (next.name !== prevBot.name || next.handle !== prevBot.handle) {
+        this.deps.sessions.syncBotIdentity?.(prevBot.id, {
           botName: next.name,
           botHandle: next.handle,
         })
@@ -265,13 +297,13 @@ export class BotPersonas {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
       }
-      if (current.paused !== next.paused) {
+      if (prevBot.paused !== next.paused) {
         await this.core.channels.syncAll()
         if (!next.paused) {
-          this.parts.queue.scheduleDrainForBots([current.id])
+          this.parts.queue.scheduleDrainForBots([prevBot.id])
         }
       }
-      await this.parts.views.emitBotChanged(this.core.bots.get(current.id) ?? next)
+      await this.parts.views.emitBotChanged(this.core.bots.get(prevBot.id) ?? next)
       return {
         status: 'updated',
         ...(syncOutcome.warning ? { warning: syncOutcome.warning } : {}),
@@ -321,8 +353,21 @@ export class BotPersonas {
     })
     this.core.bots.set(created.id, created)
     if (syncedRole.snapshot) this.core.roles.set(created.id, syncedRole.snapshot)
-    await this.parts.views.emitBotChanged(created)
+    await this.parts.moves.bringBack(created.id)
+    await this.parts.views.emitBotChanged(this.core.bots.get(created.id) ?? created)
     return { status: 'created' }
+  }
+
+  /** Points Bots and the starts of their chats at a provider's new id. */
+  async moveProvider(fromId: string, toId: string): Promise<void> {
+    await this.parts.lifecycle.load()
+    for (const bot of [...this.core.bots.values()]) {
+      const next = moveProviderRefs(bot, fromId, toId)
+      if (next === bot) continue
+      this.core.bots.set(bot.id, next)
+      await this.parts.records.persistBot(bot.id)
+      await this.parts.views.emitBotChanged(this.core.bots.get(bot.id) ?? next)
+    }
   }
 
   /** Safely deletes a Bot removed via remote sync, protecting active single-host Bots owned locally. */

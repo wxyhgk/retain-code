@@ -1,12 +1,12 @@
 // The agent's permission requests: decided by Kettu for hidden sessions and the managed modes of
 // agy, Grok and OMP, asked of the user otherwise, with the grants that last a session.
 
+import os from 'node:os'
 import type {
   ClientRequestContext,
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk/unstable'
-import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import { readWindowsEnv, shellKindForPath } from '@shared/windows-shell'
 import { optionAnswer, type PermissionAnswer, type SessionOptions } from '../../connection'
@@ -27,10 +27,14 @@ import {
 import {
   type AgyAutoAllow,
   agyAutoAllowed,
-  agyMcpOrigin,
   fromAgy,
   inWholeFile,
   unwrapAgyMcpTool,
+  mcpServerNames,
+  type AgyMcpIdentity,
+  resolveAgyMcpIdentity,
+  permissionMcpTool,
+  titledMcpTool,
 } from '../agy-tools'
 import { GROK_FULL_ACCESS_MODE } from '../grok-access'
 import { describeHiddenDeniedTool, resolveHiddenPermission } from '../hidden-permission'
@@ -46,6 +50,8 @@ import type { OmpAccess } from './omp'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { readAgyMcpConfig } from '../agy-context'
+import { askRulesWin, mustAsk } from '../agy-ask-rules'
 
 export class AcpPermissions {
   /** agy 会话各权限模式下自动放行的 MCP 工具集合。 */
@@ -60,12 +66,43 @@ export class AcpPermissions {
     private readonly core: AcpCore,
     private readonly parts: Pick<
       AcpParts,
-      'access' | 'grok' | 'hidden' | 'omp' | 'sessions' | 'stores' | 'subagents' | 'waits'
+      | 'access'
+      | 'agyAskPolicies'
+      | 'grok'
+      | 'hidden'
+      | 'omp'
+      | 'sessions'
+      | 'stores'
+      | 'subagents'
+      | 'waits'
     >,
   ) {}
 
   allowWithoutAsking(sessionId: string, options: SessionOptions): void {
     if (this.core.agy) this.autoAllowed.set(sessionId, agyAutoAllowed(options.mcpServers))
+    this.rememberAgyMcpServers(sessionId, options)
+  }
+
+  rememberAgyMcpServers(sessionId: string, options: SessionOptions): void {
+    if (this.core.agy) this.parts.subagents.agyMcpServers.set(sessionId, mcpServerNames(options))
+  }
+
+  /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
+  async readAgyConfigServers(): Promise<void> {
+    const servers = await readAgyMcpConfig(this.deps.hooks.home ?? os.homedir())
+    for (const server of servers) this.parts.subagents.agyConfigServers.add(server.name)
+  }
+
+  /** The names of every MCP server configured for an agy session. */
+  agyKnownMcpServers(sessionId: string): string[] {
+    return [
+      ...new Set([
+        ...(this.parts.subagents.agyMcpServers.get(sessionId) ?? []),
+        ...(this.parts.subagents.agyMcpServers.get(this.parts.subagents.agyRootOf(sessionId)) ??
+          []),
+        ...this.parts.subagents.agyConfigServers,
+      ]),
+    ]
   }
 
   /** 获取或创建 agy 根会话共享的「本会话总是允许」记忆对象。 */
@@ -127,8 +164,15 @@ export class AcpPermissions {
       ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
     let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
     let agyGrants: AgySessionGrants | undefined
+    let agyMcp: AgyMcpIdentity | null | undefined
+    // What agy's settings want asked, which nothing saved in Kettu may answer.
+    let agyAsks = { ask: false, rule: false }
+    // The same for managed Auto, which keeps to these settings whatever agy's version.
+    let autoAsks = agyAsks
 
     if (this.core.agy) {
+      await this.readAgyConfigServers()
+      agyMcp = resolveAgyMcpIdentity(asked, this.agyKnownMcpServers(ctx.params.sessionId))
       const rootId = this.parts.subagents.agyRootOf(ctx.params.sessionId)
       const access = this.parts.access.agyAccessOf(rootId)
       const cwd = this.parts.sessions.agyOpenedOf(rootId)?.cwd ?? null
@@ -151,19 +195,35 @@ export class AcpPermissions {
             ? 'posix'
             : 'powershell'
           : 'posix'
+      const rulesWin = askRulesWin(this.core.version)
+      if (!fullAccess && (autoMode || rulesWin)) {
+        const asks = mustAsk(asked, await this.parts.agyAskPolicies.read(), {
+          cwd,
+          platform: evalPlatform,
+          mcp: agyMcp,
+        })
+        if (rulesWin) agyAsks = asks
+        if (autoMode) autoAsks = asks
+      }
+      const evalContext = {
+        cwd,
+        autoMode,
+        allowed: this.autoAllowed.get(ctx.params.sessionId),
+        sessionGrants: agyAsks.ask ? undefined : agyGrants,
+        mcp: agyMcp,
+        userAskRules,
+        platform: evalPlatform,
+        shell: evalShell,
+        agentHome: this.deps.hooks.home,
+        agyAppDataDir: this.parts.stores.storedAgyAppDataDir(rootId),
+      }
       agyDecision = fullAccess
         ? { action: 'allow', source: 'always' }
-        : evaluateAgyPermission(asked, {
-            cwd,
-            autoMode,
-            allowed: this.autoAllowed.get(ctx.params.sessionId),
-            sessionGrants: agyGrants,
-            userAskRules,
-            platform: evalPlatform,
-            shell: evalShell,
-            agentHome: this.deps.hooks.home,
-            agyAppDataDir: this.parts.stores.storedAgyAppDataDir(rootId),
-          })
+        : evaluateAgyPermission(asked, evalContext)
+      // What Auto would let through, but the settings want asked, is asked as without Auto.
+      if (autoAsks.ask && agyDecision.action === 'allow' && agyDecision.source === 'auto') {
+        agyDecision = evaluateAgyPermission(asked, { ...evalContext, autoMode: false })
+      }
       // Never let managed Auto or a session grant silently bypass a hard upstream escalation
       // (e.g. PreToolUse force_ask_hook, secure_mode, cross_project_isolation, effective_grant).
       if (
@@ -176,6 +236,7 @@ export class AcpPermissions {
           cwd,
           autoMode: false,
           allowed: this.autoAllowed.get(ctx.params.sessionId),
+          mcp: agyMcp,
           platform: evalPlatform,
           shell: evalShell,
           agentHome: this.deps.hooks.home,
@@ -201,10 +262,19 @@ export class AcpPermissions {
           ...(forbidsAutoReviewSessionGrant(autoReview) ? { sessionGrant: null } : {}),
         }
       }
+      if ((agyAsks.ask || autoAsks.ask) && agyDecision.action === 'ask') {
+        agyDecision = {
+          ...agyDecision,
+          ...((agyAsks.rule || autoAsks.rule) && !agyDecision.reason
+            ? { reason: t('antigravity.auto.reason.userRule') }
+            : {}),
+          ...(agyAsks.ask ? { sessionGrant: null } : {}),
+        }
+      }
       if (agyDecision.action === 'allow' && allowOnceId !== null) {
         // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
         if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-          const shaped = fromAgy(asked)
+          const shaped = fromAgy(asked, this.agyKnownMcpServers(ctx.params.sessionId))
           const context = this.core.withPlatform(target.context())
           const toolCall = askedCall(shaped, this.core.naming, context)
           const { entryId, output } = mapPermissionToolCall(toolCall, context)
@@ -301,9 +371,12 @@ export class AcpPermissions {
       }
     }
 
+    const knownMcpServers = this.core.agy
+      ? this.agyKnownMcpServers(ctx.params.sessionId)
+      : undefined
     const shaped = this.core.agy
       ? await inWholeFile(
-          fromAgy(asked),
+          fromAgy(asked, knownMcpServers),
           (file) => target.readProjectFile?.(file) ?? Promise.resolve(null),
         )
       : ctx.params.toolCall
@@ -327,52 +400,9 @@ export class AcpPermissions {
       if (insertAt >= 0) options.splice(insertAt + 1, 0, sessionOption)
       else options.unshift(sessionOption)
     }
-    const resolvedMcpTool = (():
-      { server: string; tool: string; rawInput?: unknown } | undefined => {
-      const origin = agyMcpOrigin(asked)
-      if (origin) {
-        return {
-          server: origin.server,
-          tool: origin.tool,
-          ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-        }
-      }
-      const rawName = (asked as { name?: unknown }).name
-      const name = typeof rawName === 'string' ? rawName.trim() : ''
-      const claudeCall =
-        mcpCallOf(name) ?? (typeof toolCall.title === 'string' ? mcpCallOf(toolCall.title) : null)
-      if (claudeCall && claudeCall.direct) {
-        return {
-          server: claudeCall.server,
-          tool: claudeCall.tool,
-          ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-        }
-      }
-      if (this.core.agy && name.startsWith('mcp_')) {
-        const rest = name.slice(4)
-        const knownServers = [
-          ...(this.autoAllowed.get(ctx.params.sessionId)?.byServer.keys() ?? []),
-        ].sort((a, b) => b.length - a.length)
-        for (const server of knownServers) {
-          if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
-            return {
-              server,
-              tool: rest.slice(server.length + 1),
-              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-            }
-          }
-        }
-        const split = rest.indexOf('_')
-        if (split > 0 && split < rest.length - 1) {
-          return {
-            server: rest.slice(0, split),
-            tool: rest.slice(split + 1),
-            ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-          }
-        }
-      }
-      return undefined
-    })()
+    const mcpTool = this.core.agy
+      ? permissionMcpTool(asked, agyMcp ?? null)
+      : titledMcpTool(asked, toolCall.title)
     this.parts.waits.onCardStart(ctx.params.sessionId)
     let answer: PermissionAnswer
     try {
@@ -388,7 +418,7 @@ export class AcpPermissions {
           toolEntryId: entryId,
           output,
           options,
-          ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+          ...(mcpTool !== undefined ? { mcpTool } : {}),
           ...(riskDecision
             ? {
                 risk: riskDecision.risk,
@@ -396,6 +426,7 @@ export class AcpPermissions {
               }
             : {}),
           ...(autoReview ? { autoReview } : {}),
+          ...(agyAsks.ask ? { mustAsk: true as const } : {}),
         },
         ctx.signal,
       )

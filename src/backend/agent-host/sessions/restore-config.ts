@@ -24,16 +24,22 @@ import type { PendingCarry } from '../storage'
 import { originOf } from '../threads/origins'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
 import {
   agentValues,
   isSyntheticOnlyConfig,
   modeOptionId,
-  resentOnResume,
   resolveRestoredModelValues,
-} from './option-values'
-import { unknownSession } from './turn-errors'
-import type { SessionCore } from './core'
-import type { SessionParts } from './parts'
+} from './config-values'
+import { resentOnResume } from './resume'
+import {
+  FULL_ACCESS_RANK,
+  startedMode,
+  unrankedModeAllowed,
+  safeUnrankedModeFrom,
+} from '../turns/started-mode'
+import { refusedChoices } from './kept-choices'
 
 export class SessionRestoreConfig {
   constructor(
@@ -44,7 +50,7 @@ export class SessionRestoreConfig {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'checkpoints' | 'providers' | 'startOptions' | 'turns'
+      'checkpoints' | 'connection' | 'providers' | 'startOptions' | 'startTool' | 'turns'
     >,
   ) {}
 
@@ -93,22 +99,44 @@ export class SessionRestoreConfig {
   }
 
   /**
-   * The options a takeover's agent starts with, as a new session's would: its start mode, its
-   * remembered values, then what was chosen with the switch.
+   * The options a takeover's agent starts with, as a new session's would: its fallback values,
+   * remembered values, start mode, then what was chosen with the switch. When `carry.maxRank` is
+   * set (from `switch_session_agent`), every mode value is clamped fail-closed to that ceiling.
    */
-  private takeoverValues(
+  takeoverValues(
     agentId: AgentId,
     config: readonly ConfigOption[],
     carry: PendingCarry,
+    targetMode?: string,
   ): ConfigOption[] {
-    const values = {
-      ...this.deps.options?.rememberedOf(agentId),
-      ...this.parts.startOptions.startModeOf(agentId),
-      ...carry.values,
+    const merged = this.parts.connection.mergedTakeoverValues(agentId, config, carry, targetMode)
+    const byId = new Map<string, string | boolean>()
+    for (const [id, raw] of Object.entries(merged)) {
+      const resolved = resolveStartOption(config, id, raw)
+      if (resolved && isValueOf(resolved.option, resolved.value)) {
+        byId.set(resolved.option.id, resolved.value)
+      }
     }
-    return config.flatMap((option): ConfigOption[] => {
-      const value = values[option.id]
-      return value !== undefined && isValueOf(option, value) ? [{ ...option, value }] : [option]
+    const maxRank = carry.maxRank
+    const harness = harnessOf(agentId)
+    const ranked = this.parts.startTool.isRankedTarget(harness)
+    const allowFull =
+      maxRank !== undefined &&
+      maxRank >= FULL_ACCESS_RANK &&
+      this.parts.startOptions.allowsAgentFullAccess(agentId)
+    return config.map((option): ConfigOption => {
+      let value: string | boolean | undefined = byId.get(option.id)
+      if (maxRank !== undefined && option.category === 'mode' && option.type === 'select') {
+        const current = typeof value === 'string' ? value : String(option.value)
+        if (ranked) {
+          const clamped = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+          if (isValueOf(option, clamped)) value = clamped
+        } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+          const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+          if (safe !== null && isValueOf(option, safe)) value = safe
+        }
+      }
+      return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
     })
   }
 
@@ -169,9 +197,7 @@ export class SessionRestoreConfig {
               : option,
           )
         : effectiveOwn
-    const baseWanted = takeover
-      ? this.takeoverValues(record.agentId, config, carry!)
-      : carryMode(desiredOwn, config)
+    const baseWanted = takeover ? [] : carryMode(desiredOwn, config)
     const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
     const attemptedOmitted = new Set<string>()
     let agyOmittedModelFailed = false
@@ -218,9 +244,74 @@ export class SessionRestoreConfig {
       }
     }
     const useRecordFallback = !takeover && effectiveOwn.length === 0 && record.config !== undefined
-    const values: Record<string, string | boolean> = useRecordFallback
-      ? {}
-      : agentValues(baseWanted)
+    let values: Record<string, string | boolean>
+    let skipRemember: Set<string> | undefined
+    if (takeover) {
+      // Pass raw merged takeover values so applyStartOptions switches `model` before resolving
+      // per-model `thought_level` / speed choices against the updated config.
+      const effectiveCarry = carry!
+      values = this.parts.connection.mergedTakeoverValues(
+        record.agentId,
+        config,
+        effectiveCarry,
+        targetMode,
+      )
+      const maxRank = effectiveCarry.maxRank
+      if (maxRank !== undefined) {
+        const harness = harnessOf(record.agentId)
+        const ranked = this.parts.startTool.isRankedTarget(harness)
+        const allowFull =
+          maxRank >= FULL_ACCESS_RANK &&
+          this.parts.startOptions.allowsAgentFullAccess(record.agentId)
+        const modeIds = this.parts.startOptions.modeOptionIdsOf(record.agentId, config)
+        for (const option of config) {
+          if (option.category !== 'mode' || option.type !== 'select') continue
+          let raw: string | undefined
+          for (const [k, v] of Object.entries(values)) {
+            if (
+              typeof v === 'string' &&
+              (k === option.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k))
+            ) {
+              raw = v
+            }
+          }
+          const current = raw ?? String(option.value)
+          let clamped: string | null = null
+          if (ranked) {
+            const candidate = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+            if (isValueOf(option, candidate)) clamped = candidate
+          } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+            const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+            if (safe !== null && isValueOf(option, safe)) clamped = safe
+          }
+          if (clamped !== null) {
+            for (const k of Object.keys(values)) {
+              if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
+            }
+            values[option.id] = clamped
+          }
+        }
+      }
+      skipRemember = new Set<string>()
+      const explicitCarryValues = effectiveCarry.values ?? {}
+      const modeIds = this.parts.startOptions.modeOptionIdsOf(record.agentId, config)
+      const blockModeRemember =
+        effectiveCarry.maxRank !== undefined ||
+        targetMode !== undefined ||
+        live.routineScope !== null ||
+        live.routineMode !== null ||
+        record.origin === 'task' ||
+        record.origin === 'bot_work' ||
+        (record.origin === 'bot_main' && !record.botModeChosen)
+      for (const key of Object.keys(values)) {
+        const isModeKey = key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)
+        if ((isModeKey && blockModeRemember) || !(key in explicitCarryValues)) {
+          skipRemember.add(key)
+        }
+      }
+    } else {
+      values = useRecordFallback ? {} : agentValues(baseWanted)
+    }
     if (useRecordFallback && record.config) {
       const offeredModes = config.filter((option) => option.category === 'mode')
       const singleOfferedMode = offeredModes.length === 1 ? offeredModes[0] : undefined
@@ -260,13 +351,26 @@ export class SessionRestoreConfig {
     if (!takeover && !useRecordFallback) {
       resolveRestoredModelValues(baseWanted, config, values)
     }
+    const refused = new Map<string, string>()
     if (Object.keys(values).length > 0) {
       config = await this.parts.startOptions.applyStartOptions(live, connection, values, {
+        refused,
         restore: !takeover,
+        ...(skipRemember && skipRemember.size > 0 ? { skipRemember } : {}),
         from: config,
         stop: () => gone() || connection.isClosed,
         resend: resumed || !takeover ? resentOnResume(record.agentId, values) : undefined,
       })
+    }
+    if (record.keptChoices && !gone() && !connection.isClosed) {
+      for (const notice of refusedChoices(record, values, config, refused)) {
+        const entry = {
+          ...notice,
+          id: this.core.nextId(live),
+          after: agentEntryBefore(live.thread),
+        }
+        this.core.emit(live, [{ op: 'entry.add', entry }])
+      }
     }
     if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
       const modelOption = agyModelOptionOf(config)
@@ -290,7 +394,11 @@ export class SessionRestoreConfig {
         config = mergePreservedConfig(preservedBase, config)
       }
     }
-    let wanted = baseWanted
+    let wanted = takeover
+      ? this.takeoverValues(record.agentId, config, carry!, targetMode).filter(
+          (option) => !record.provider || option.category !== 'model',
+        )
+      : baseWanted
     if (useRecordFallback) {
       const cached = this.deps.options?.get(record.agentId)?.config ?? []
       const extra: ConfigOption[] = []
@@ -313,7 +421,8 @@ export class SessionRestoreConfig {
    * than the session was started with, likely keeps it in that folder: the error names it.
    */
   otherConfig(live: Live, error: unknown): unknown {
-    if (!(error instanceof AgentRequestError) || !unknownSession(error)) return error
+    if (!(error instanceof AgentRequestError) || !this.parts.connection.isGone(live, error))
+      return error
     const { agentId, configDir } = live.record
     const running = this.deps.agents.runningConfig(agentId)
     const started = configDir ?? this.deps.agents.environmentConfig(agentId)

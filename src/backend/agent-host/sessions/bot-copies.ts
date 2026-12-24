@@ -12,13 +12,13 @@ import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import { settled, storedBlobs } from '../threads/model'
-import { isolateCopiedEntries } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
-import { idNumber, workDir } from './records'
-import { removedWhileStarting } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { isolateCopiedEntries, idNumber } from './fork-values'
+import { workDir } from './worktree-records'
+import { removedWhileStarting } from './start-cancelled'
 
 export class BotCopies {
   constructor(
@@ -30,15 +30,18 @@ export class BotCopies {
     private readonly parts: Pick<
       SessionParts,
       | 'attach'
+      | 'botSessions'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
       | 'fork'
+      | 'promptPrefixes'
       | 'prompts'
       | 'providers'
       | 'release'
       | 'stop'
       | 'summaries'
-      | 'worktrees'
+      | 'worktreesUnit'
     >,
   ) {}
 
@@ -113,20 +116,18 @@ export class BotCopies {
       ),
     )
     const copyId = randomUUID()
-    const own = await this.parts.worktrees.forkWorktree(source.record, 'new')
+    const own = await this.parts.worktreesUnit.forkWorktree(source.record, 'new')
     let forkAttach: SessionOptions | undefined
     let setup
     try {
-      forkAttach = await this.parts.fork.forkAttachOptions(copyId, source, runtime)
-      setup = await runtime.connection.forkSession(
-        source.record.acpSessionId,
-        own?.path ?? workDir(source.record),
-        forkAttach,
-      )
+      await this.parts.compact.abortProactiveCompact(source)
+      const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
+      forkAttach = await this.parts.fork.forkAttachOptions(copyId, source, runtime, { own })
+      setup = await runtime.connection.forkSession(source.record.acpSessionId, forkCwd, forkAttach)
     } catch (error) {
       forkAttach?.providerLaunch?.bridgeLease?.release()
       this.deps.mcp?.detached(copyId)
-      if (own) void this.parts.worktrees.discardWorktree(source.record.projectPath, own)
+      if (own) void this.parts.worktreesUnit.discardWorktree(source.record.projectPath, own)
       throw error
     }
     const blobs = (await reading).filter((blob) => blob !== null)
@@ -145,13 +146,20 @@ export class BotCopies {
       branch: own?.branch ?? null,
       ...(own ? { worktree: own } : {}),
     }
+    this.parts.botSessions.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -160,11 +168,17 @@ export class BotCopies {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
+      'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'memorySentAt',
       'promptPrefixRef',
@@ -177,6 +191,14 @@ export class BotCopies {
     }
     if (sourceTitle === null) delete record.customTitle
     else record.customTitle = sourceTitle
+    if (forkAttach) {
+      this.parts.promptPrefixes.freezePromptPrefix(
+        record,
+        forkAttach,
+        setup.sessionId,
+        Boolean(runtime.connection.systemPromptAppend),
+      )
+    }
     this.parts.connection.stampConfig(record)
     const live = this.parts.attach.makeLive(record, false, 'starting')
     this.parts.providers.adoptBridgeLease(live, forkAttach?.providerLaunch)
@@ -204,7 +226,7 @@ export class BotCopies {
     })
     this.core.save(live)
     this.core.touch(live.id)
-    if (own) this.parts.worktrees.prepareWorktree(record.projectPath, own)
+    if (own) this.parts.worktreesUnit.prepareWorktree(record.projectPath, own)
     const carried = source.thread.session.config
     const { connection } = runtime
     const gone = (): boolean => live.closing || this.core.live.get(live.id) !== live
@@ -245,7 +267,9 @@ export class BotCopies {
         ),
       )
     ).filter((blob) => blob !== null)
-    const own = await this.parts.worktrees.forkWorktree(source.record, 'new').catch(() => undefined)
+    const own = await this.parts.worktreesUnit
+      .forkWorktree(source.record, 'new')
+      .catch(() => undefined)
     const now = this.core.now()
     const ids = new Set(entries.map((entry) => entry.id))
     const record: SessionRecord = {
@@ -263,13 +287,20 @@ export class BotCopies {
       branch: own?.branch ?? null,
       ...(own ? { worktree: own } : {}),
     }
+    this.parts.botSessions.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -278,9 +309,13 @@ export class BotCopies {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
+      'stepPathBase',
       'configDir',
       'cache',
       'model',
@@ -288,6 +323,8 @@ export class BotCopies {
       'suggestRoute',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'memorySentAt',
       'memorySentTo',
@@ -340,7 +377,7 @@ export class BotCopies {
     this.core.save(live)
     this.core.persist(live)
     this.core.touch(live.id)
-    if (own) this.parts.worktrees.prepareWorktree(record.projectPath, own)
+    if (own) this.parts.worktreesUnit.prepareWorktree(record.projectPath, own)
     return this.parts.summaries.summary(live.id)
   }
 }

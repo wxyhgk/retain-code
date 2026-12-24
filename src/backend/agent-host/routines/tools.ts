@@ -1,13 +1,18 @@
 // The Routine tools of Kettu's MCP service: an agent lists the Routines of the host its session
-// runs on, and creates, changes, deletes or runs one for the user. Listing never asks; the other
-// four always wait for the user's answer in a card, in Full access too, since a Routine later runs
+// runs on, and creates, changes, deletes or runs one for the user. Listing never asks. In Full
+// access and Auto the other four apply directly and leave a line in the thread. Below Auto,
+// creating, changing and running apply directly in interactive sessions, while deleting, and
+// everything in other sessions, waits for the user's answer in a card, since a Routine later runs
 // on its own while nobody watches and spends the user's plan. They keep the rules of the Routines
 // page: any installed and enabled agent, a schedule that runs, and its defaults where none is
 // named.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import { capBotRoutinePermissionMode } from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { modelHasNoLevels } from '@shared/effort'
 import {
@@ -17,8 +22,11 @@ import {
 } from '@shared/permission-modes'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
+  DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
+  effectiveRoutineReportPolicy,
+  isRoutineReportPolicy,
   isTimeLimit,
   PROMPT_CHARS,
   ROUTINE_HARNESSES as SHARED_ROUTINE_HARNESSES,
@@ -27,17 +35,22 @@ import {
   ROUTINE_NAME_FROM_PROMPT,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_REPORT_POLICIES,
   TIME_LIMITS,
   WORKING_RUNS,
   type PermissionScope,
   type Routine,
   type RoutineChanges,
   type RoutineDraft,
+  type RoutineHold,
   type RoutineOption,
+  type RoutineReportPolicy,
   type RoutineRun,
   type RoutineView,
   type Schedule,
 } from '@shared/routines'
+import { joinedHold, routineHoldOf } from '@shared/routine-hold'
+import type { RoutineWaitReason } from '@shared/routine-wait'
 import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type {
   ConfigOption,
@@ -184,13 +197,23 @@ const SETTINGS: Record<string, object> = {
     enum: [...WORKFLOW_PERMISSION_MODES, null],
     description:
       'Optional session permission preset for runs: ask, accept-edits, auto, or full-access; ' +
-      'null (default) keeps the scope-gated sandbox.',
+      'null (default) keeps the scope-gated sandbox. For Bot-bound Routines, capped by the ' +
+      "Bot's grant for the target project/folder (full-access is allowed in the Bot's own " +
+      'workspace or on targets with a full grant).',
   },
   allowSubsessions: {
     type: 'boolean',
     description:
       'Whether runs of this Routine may call start_session to spawn sub-sessions (false by default). ' +
       'When true, sub-sessions are capped to this Routine permission ceiling.',
+  },
+  reportPolicy: {
+    type: 'string',
+    enum: [...ROUTINE_REPORT_POLICIES],
+    description:
+      'When a Bot-bound Routine wakes the owning Bot main chat upon completion: always (default), ' +
+      'on_error (only on failure/expiry), or never (silent completion; run history, results, and ' +
+      'interactive permission prompts are always preserved).',
   },
   timeLimitMinutes: {
     type: 'integer',
@@ -208,8 +231,9 @@ const ROUTINE_ARG: Record<string, object> = {
 }
 
 const WAITS =
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
+  'In Full access and Auto it is done at once and the thread keeps a line of it. Otherwise it ' +
+  'may wait for the user to answer a card in this session, and nothing happens until they ' +
+  'approve; declined or unanswered for 10 minutes, nothing happens. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 
@@ -310,7 +334,7 @@ export function isRoutineToolName(name: string): boolean {
 /** What a card asks, as the host adds it to the thread. */
 export type RoutineAsk = Pick<
   RoutineChangeEntry,
-  'action' | 'routineId' | 'routine' | 'before' | 'sessions'
+  'action' | 'routineId' | 'routine' | 'before' | 'sessions' | 'hold'
 >
 
 /** The user's answer to a card, or how it ended without one. */
@@ -328,14 +352,22 @@ export interface RoutineBotInfo {
 
 export interface RoutineToolsDeps {
   list(): Promise<RoutineList>
-  create(draft: RoutineDraft): Promise<RoutineView>
-  update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
+  create(draft: RoutineDraft, by: RoutineHold | null): Promise<RoutineView>
+  update(routineId: string, changes: RoutineChanges, by: RoutineHold | null): Promise<RoutineView>
   delete(routineId: string): Promise<void>
-  runNow(routineId: string): Promise<RoutineRun>
+  runNow(routineId: string, by: RoutineHold | null): Promise<RoutineRun>
+  /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
+  holdOf?(sessionId: string): RoutineHold | null
   /** The agents of this host. */
   agents(): readonly AgentStatus[]
-  /** The agent's cached options, which list its models and efforts; null before a read. */
+  /** The agent's effective options (including bound Model API providers); null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /**
+   * Whether native cached options exist for `agentId`, independent of custom provider models
+   * merged into `agentOptions`. Used to avoid skipping official option probes when custom
+   * provider models are already merged into `agentOptions`.
+   */
+  hasRawOptions?(agentId: AgentId): boolean
   /** Whether the agent's cached options are stale due to an external config change. */
   optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
@@ -347,6 +379,14 @@ export interface RoutineToolsDeps {
   sessionBot?(sessionId: string): string | null
   /** Lists Bots on this Home Host for `bot` lookup, inheritance, and display. */
   listBots?(): Promise<readonly RoutineBotInfo[]> | readonly RoutineBotInfo[]
+  /**
+   * Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace
+   * `projectPath === null`, target project/folder grant level, or `null` when ungranted).
+   */
+  botRoutineGrantLevel?(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null> | BotGrantLevel | null
   /** Whether `sessionId` may see or reference `botId` (hides private Bots from other Bots). */
   canSeeBot?(sessionId: string, botId: string): boolean
   /** The canonical path of one of Kettu's projects on this host; null when it is none. */
@@ -364,8 +404,11 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
-  /** True when `sessionId` is in Full access mode (applies create, update, delete, and run directly). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update, delete and
+   * run directly; `default` keeps `directApply`.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
@@ -401,6 +444,13 @@ const ACTION_WORDS: Record<
   update: { tool: UPDATE_ROUTINE, button: 'Change', done: 'changed', verb: 'change' },
   delete: { tool: DELETE_ROUTINE, button: 'Delete', done: 'deleted', verb: 'delete' },
   run: { tool: RUN_ROUTINE, button: 'Run', done: 'run', verb: 'run' },
+}
+
+const WAIT_WORDS: Record<RoutineWaitReason, string> = {
+  plan_limit: "its agent's plan limit",
+  overlap: 'its last run to end',
+  bot_slots: 'a free slot of its Bot',
+  bot_daily: "its Bot's daily limit to start over",
 }
 
 const LEVEL_WORDS: Record<PermissionScope['level'], string> = {
@@ -611,6 +661,12 @@ function allowSubsessionsOf(value: unknown): boolean | undefined {
   return value
 }
 
+function reportPolicyOf(value: unknown): RoutineReportPolicy | undefined {
+  if (value === undefined || value === null) return undefined
+  if (isRoutineReportPolicy(value)) return value
+  throw new Refusal(`reportPolicy must be ${ROUTINE_REPORT_POLICIES.join(', ')}.`)
+}
+
 function timeLimitOf(value: unknown): Routine['timeLimitMinutes'] {
   if (!isTimeLimit(value)) {
     throw new Refusal(`timeLimitMinutes must be one of ${TIME_LIMITS.join(', ')}.`)
@@ -669,12 +725,15 @@ export class RoutineTools {
           : name === UPDATE_ROUTINE
             ? await this.planUpdate(caller, input)
             : name === DELETE_ROUTINE
-              ? await this.planDelete(input)
-              : await this.planRun(input)
+              ? await this.planDelete(caller, input)
+              : await this.planRun(caller, input)
       if ('result' in plan) return plan.result
+      const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
       if (
-        this.deps.fullAccess?.(caller.sessionId) ||
-        (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId))
+        gate === 'allow' ||
+        (gate === 'default' &&
+          plan.ask.action !== 'delete' &&
+          this.deps.directApply?.(caller.sessionId))
       ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
@@ -688,6 +747,51 @@ export class RoutineTools {
   private async botsById(): Promise<Map<string, RoutineBotInfo>> {
     const list = this.deps.listBots ? await this.deps.listBots() : []
     return new Map(list.map((bot) => [bot.id, bot]))
+  }
+
+  /**
+   * Resolves the Bot's target grant ceiling when the host bridge is wired (or `'full'` for the
+   * Bot's own workspace). Returns `undefined` when no grant resolver is supplied by a test mock
+   * for a non-workspace path.
+   */
+  private async resolveBotGrantCeiling(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null | undefined> {
+    if (this.deps.botRoutineGrantLevel) {
+      return await this.deps.botRoutineGrantLevel(botId, projectPath)
+    }
+    if (projectPath === null) return 'full'
+    return undefined
+  }
+
+  /** Rejects a Bot-bound routine permissionMode that exceeds the Bot's grant for its target. */
+  private async assertBotPermissionModeWithinGrant(
+    bot: RoutineBotInfo | null,
+    botId: string,
+    projectPath: string | null,
+    permissionMode: WorkflowPermissionMode | null | undefined,
+  ): Promise<void> {
+    if (!permissionMode) return
+    const grantLevel = await this.resolveBotGrantCeiling(botId, projectPath)
+    if (grantLevel === undefined) return
+    const botLabel = bot ? `"${bot.name}" (@${bot.handle})` : botId
+    const targetLabel = projectPath ?? 'its workspace'
+    if (grantLevel === null) {
+      throw new Refusal(
+        `Nothing was done: Bot ${botLabel} has no grant for ${targetLabel}, so permissionMode ` +
+          `"${permissionMode}" cannot be applied. Grant the Bot access first, target the Bot's ` +
+          'workspace (project: null), or set permissionMode to null.',
+      )
+    }
+    const capped = capBotRoutinePermissionMode(permissionMode, grantLevel)
+    if (capped !== permissionMode) {
+      throw new Refusal(
+        `Nothing was done: permissionMode "${permissionMode}" exceeds Bot ${botLabel}'s ` +
+          `"${grantLevel}" grant for ${targetLabel} (maximum allowed mode: "${capped}"). ` +
+          `Lower permissionMode to "${capped}" or null, or raise the Bot's grant first.`,
+      )
+    }
   }
 
   /** Resolves a Bot id or @handle argument, checking existence and private-Bot visibility. */
@@ -748,7 +852,15 @@ export class RoutineTools {
     if (routines.length === 0) {
       return reply(`There are no Routines${scopeLabel} on this computer.${note}`, { routines: [] })
     }
-    const lines = routines.map((routine) => this.describe(routine, bots))
+    const lines = await Promise.all(
+      routines.map(async (routine) => {
+        const grantLevel =
+          routine.botId && routine.permissionMode
+            ? await this.resolveBotGrantCeiling(routine.botId, routine.projectPath)
+            : undefined
+        return this.describe(routine, bots, grantLevel)
+      }),
+    )
     return reply(
       `${routines.length} Routine${routines.length === 1 ? '' : 's'}${scopeLabel} on this computer, in its local time:${note}\n${lines.map((l) => l.line).join('\n')}`,
       { routines: lines.map((l) => l.data) },
@@ -758,6 +870,7 @@ export class RoutineTools {
   private describe(
     view: RoutineView,
     bots: ReadonlyMap<string, RoutineBotInfo>,
+    botGrantLevel?: BotGrantLevel | null,
   ): { line: string; data: Record<string, unknown> } {
     const bot = view.botId ? (bots.get(view.botId) ?? null) : null
     const card = this.cardOf(view, bots)
@@ -768,6 +881,9 @@ export class RoutineTools {
         : view.state === 'done'
           ? 'off, its one run done'
           : view.state
+    const owes = view.waiting
+      ? `, still to run once, waiting for ${WAIT_WORDS[view.waiting.for]}`
+      : ''
     const next = view.nextRunAt === null ? '' : `, next run ${localTime(view.nextRunAt)}`
     const model = [card.model, card.effort].filter(Boolean).join(', ')
     const run = view.activeRun ?? view.lastRun
@@ -776,12 +892,29 @@ export class RoutineTools {
         (run.startedAt !== null ? ` at ${localTime(run.startedAt)}` : '') +
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
+    const reportPolicy = effectiveRoutineReportPolicy(view.reportPolicy)
+    const configuredPermissionMode = view.permissionMode ?? null
+    const effectivePermissionMode =
+      view.botId && configuredPermissionMode !== null && botGrantLevel !== undefined
+        ? capBotRoutinePermissionMode(configuredPermissionMode, botGrantLevel)
+        : configuredPermissionMode
+    const modeCapped =
+      configuredPermissionMode !== null && effectivePermissionMode !== configuredPermissionMode
+    const modeText =
+      configuredPermissionMode === null
+        ? ''
+        : !modeCapped
+          ? `, mode ${effectivePermissionMode}`
+          : effectivePermissionMode !== null
+            ? `, mode ${effectivePermissionMode} (configured ${configuredPermissionMode}, capped by Bot ${botGrantLevel} grant)`
+            : `, mode none (configured ${configuredPermissionMode}, blocked: Bot has no grant)`
     const permissionExtra =
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
-      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      modeText +
       (view.allowSubsessions ? ', sub-sessions allowed' : '') +
+      (reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY ? `, report ${reportPolicy}` : '') +
       (view.quiet ? ', no notification when nothing is found' : '')
     const botPrefix = view.botId
       ? bot
@@ -793,7 +926,7 @@ export class RoutineTools {
       (view.botId ? `Bot workspace (${bot?.name ?? view.botId})` : "the Routine's own folder")
     const inheritSuffix = view.inheritBotAgent && bot ? ', inherits Bot' : ''
     const line =
-      `- ${view.id} "${view.name}": ${state}${next}\n` +
+      `- ${view.id} "${view.name}": ${state}${owes}${next}\n` +
       `  schedule: ${scheduleText(schedule)}\n` +
       `  ${botPrefix}` +
       `agent ${card.agentId} (${this.agentName(card.agentId)}${model ? `, ${model}` : ''}${inheritSuffix}); ` +
@@ -808,6 +941,7 @@ export class RoutineTools {
         name: view.name,
         state: view.state,
         enabled: view.enabled,
+        waitingFor: view.waiting?.for ?? null,
         botId: view.botId ?? null,
         bot: bot ? { id: bot.id, handle: bot.handle, name: bot.name } : null,
         inheritBotAgent: view.inheritBotAgent === true,
@@ -821,9 +955,16 @@ export class RoutineTools {
         readRoots: view.readRoots ?? [],
         scope: view.scope.level,
         web: view.scope.web,
-        permissionMode: view.permissionMode ?? null,
+        permissionMode: effectivePermissionMode,
+        ...(modeCapped
+          ? {
+              configuredPermissionMode,
+              botGrantLevel: botGrantLevel ?? null,
+            }
+          : {}),
         allowSubsessions: view.allowSubsessions === true,
         quiet: view.quiet === true,
+        reportPolicy,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -887,16 +1028,24 @@ export class RoutineTools {
   private async optionsOf(agentId: AgentId, pick: StartPick): Promise<AgentOptions | null> {
     const cached = this.deps.agentOptions(agentId)
     if (pick.model === undefined && pick.effort === undefined) return cached
-    if (cached && !((await this.deps.optionsStale?.(agentId)) ?? false)) return cached
-    const name = this.agentName(agentId)
-    try {
-      await this.deps.readOptions(agentId)
-    } catch (error) {
-      if (!cached) {
-        throw new Refusal(
-          `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-            'Leave model and effort out, or try again.',
-        )
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions ? this.deps.hasRawOptions(agentId) : cached !== null
+    if (
+      !skipOfficialProbe &&
+      (!hasCached || ((await this.deps.optionsStale?.(agentId)) ?? false))
+    ) {
+      try {
+        await this.deps.readOptions(agentId)
+      } catch (error) {
+        if (!this.deps.agentOptions(agentId)) {
+          throw new Refusal(
+            `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+              'Leave model and effort out, or try again.',
+          )
+        }
       }
     }
     const options = this.deps.agentOptions(agentId)
@@ -933,7 +1082,9 @@ export class RoutineTools {
     const options = this.deps.agentOptions(agentId)
     if (!options) return {}
     const kept = new Set(
-      options.config.filter((o) => KEPT_CATEGORIES.has(o.category)).map((o) => o.id),
+      [...options.config, ...Object.values(options.levels)]
+        .filter((o) => KEPT_CATEGORIES.has(o.category))
+        .map((o) => o.id),
     )
     return Object.fromEntries(Object.entries(options.remembered).filter(([id]) => kept.has(id)))
   }
@@ -1013,6 +1164,7 @@ export class RoutineTools {
       ...(routine.allowSubsessions !== undefined
         ? { allowSubsessions: routine.allowSubsessions }
         : {}),
+      ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
     }
@@ -1086,6 +1238,7 @@ export class RoutineTools {
     caller: Caller,
     input: unknown,
   ): Promise<Plan | { result: CallToolResult }> {
+    const by = this.holdOf(caller)
     const o = fields(input, Object.keys(SETTINGS))
     const now = this.now()
     const prompt = promptOf(o.prompt)
@@ -1130,7 +1283,11 @@ export class RoutineTools {
       ? []
       : await this.routineOptions(agentId, this.remembered(agentId), pick)
     const projectPath =
-      'project' in o ? await this.projectOf(o.project) : this.deps.sessionProject(caller.sessionId)
+      'project' in o
+        ? await this.projectOf(o.project)
+        : caller.external
+          ? caller.project || null
+          : this.deps.sessionProject(caller.sessionId)
     const readRoots =
       o.readRoots === undefined || o.readRoots === null
         ? undefined
@@ -1140,7 +1297,16 @@ export class RoutineTools {
       web: o.web === undefined || o.web === null ? DEFAULT_SCOPE.web : webOf(o.web),
     }
     const permissionMode = permissionModeOf(o.permissionMode)
+    if (targetBot !== null && permissionMode) {
+      await this.assertBotPermissionModeWithinGrant(
+        targetBot,
+        targetBot.id,
+        projectPath,
+        permissionMode,
+      )
+    }
     const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
+    const reportPolicy = reportPolicyOf(o.reportPolicy)
     const draft: RoutineDraft = {
       name,
       prompt,
@@ -1154,6 +1320,7 @@ export class RoutineTools {
       scope,
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(allowSubsessions !== undefined ? { allowSubsessions } : {}),
+      ...(reportPolicy !== undefined ? { reportPolicy } : {}),
       timeLimitMinutes:
         o.timeLimitMinutes === undefined || o.timeLimitMinutes === null
           ? DEFAULT_TIME_LIMIT
@@ -1162,9 +1329,16 @@ export class RoutineTools {
     }
     const routine = this.cardOf({ ...draft, name: routineName(name, prompt), enabled: true }, bots)
     return {
-      ask: { action: 'create', routineId: null, routine, before: null, sessions: null },
+      ask: {
+        action: 'create',
+        routineId: null,
+        routine,
+        before: null,
+        sessions: null,
+        ...(by ? { hold: by } : {}),
+      },
       apply: async () => {
-        const view = await this.deps.create(draft)
+        const view = await this.deps.create(draft, by)
         const next =
           view.nextRunAt === null ? '' : ` Its first run is at ${localTime(view.nextRunAt)}.`
         const botNote = targetBot
@@ -1180,6 +1354,7 @@ export class RoutineTools {
             bot: targetBot
               ? { id: targetBot.id, handle: targetBot.handle, name: targetBot.name }
               : null,
+            reportPolicy: effectiveRoutineReportPolicy(view.reportPolicy),
             nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
           },
         }
@@ -1191,6 +1366,7 @@ export class RoutineTools {
     caller: Caller,
     input: unknown,
   ): Promise<Plan | { result: CallToolResult }> {
+    const by = this.holdOf(caller)
     const o = fields(input, ['routine', ...Object.keys(SETTINGS), 'enabled'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     const now = this.now()
@@ -1282,10 +1458,33 @@ export class RoutineTools {
       const nextMode = permissionModeOf(o.permissionMode) ?? null
       if (nextMode !== (view.permissionMode ?? null)) changes.permissionMode = nextMode
     }
+    const resultingProjectPath =
+      changes.projectPath !== undefined ? changes.projectPath : view.projectPath
+    const resultingPermissionMode =
+      changes.permissionMode !== undefined ? changes.permissionMode : (view.permissionMode ?? null)
+    const permissionTargetTouched =
+      'permissionMode' in o || changes.botId !== undefined || changes.projectPath !== undefined
+    if (nextBotId !== null && resultingPermissionMode !== null && permissionTargetTouched) {
+      await this.assertBotPermissionModeWithinGrant(
+        bots.get(nextBotId) ?? null,
+        nextBotId,
+        resultingProjectPath,
+        resultingPermissionMode,
+      )
+    }
     if (o.allowSubsessions !== undefined && o.allowSubsessions !== null) {
       const nextAllow = allowSubsessionsOf(o.allowSubsessions)
       if (nextAllow !== undefined && nextAllow !== (view.allowSubsessions === true)) {
         changes.allowSubsessions = nextAllow
+      }
+    }
+    if (o.reportPolicy !== undefined && o.reportPolicy !== null) {
+      const nextReportPolicy = reportPolicyOf(o.reportPolicy)
+      if (
+        nextReportPolicy !== undefined &&
+        nextReportPolicy !== effectiveRoutineReportPolicy(view.reportPolicy)
+      ) {
+        changes.reportPolicy = nextReportPolicy
       }
     }
     if (o.timeLimitMinutes !== undefined && o.timeLimitMinutes !== null) {
@@ -1332,9 +1531,16 @@ export class RoutineTools {
       bots,
     )
     return {
-      ask: { action: 'update', routineId: view.id, routine: after, before, sessions: null },
+      ask: {
+        action: 'update',
+        routineId: view.id,
+        routine: after,
+        before,
+        sessions: null,
+        ...heldAsk(view, by),
+      },
       apply: async () => {
-        const next = await this.deps.update(view.id, changes)
+        const next = await this.deps.update(view.id, changes, by)
         const changed = Object.keys(changes).map((key) =>
           key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
         )
@@ -1347,13 +1553,24 @@ export class RoutineTools {
         return {
           routineId: next.id,
           text: `The user pressed Change. Routine ${next.id} "${next.name}" is changed: ${changed.join(', ')}.${when}`,
-          data: { routine: next.id, changed, botId: next.botId ?? null },
+          data: {
+            routine: next.id,
+            changed,
+            botId: next.botId ?? null,
+            reportPolicy: effectiveRoutineReportPolicy(next.reportPolicy),
+          },
         }
       },
     }
   }
 
-  private async planDelete(input: unknown): Promise<Plan> {
+  /** Read when it asks: its turn may be another one by the time the user answers the card. */
+  private holdOf(caller: Caller): RoutineHold | null {
+    return this.deps.holdOf?.(caller.sessionId) ?? null
+  }
+
+  private async planDelete(caller: Caller, input: unknown): Promise<Plan> {
+    const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     return {
@@ -1363,6 +1580,7 @@ export class RoutineTools {
         routine: this.cardOf(view, bots),
         before: null,
         sessions: view.sessions,
+        ...(by ? { hold: by } : {}),
       },
       apply: async () => {
         await this.deps.delete(view.id)
@@ -1377,7 +1595,8 @@ export class RoutineTools {
     }
   }
 
-  private async planRun(input: unknown): Promise<Plan> {
+  private async planRun(caller: Caller, input: unknown): Promise<Plan> {
+    const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     if (view.activeRun) {
@@ -1393,9 +1612,10 @@ export class RoutineTools {
         routine: this.cardOf(view, bots),
         before: null,
         sessions: null,
+        ...heldAsk(view, by),
       },
       apply: async () => {
-        const run = await this.deps.runNow(view.id)
+        const run = await this.deps.runNow(view.id, by)
         const queued =
           run.status === 'queued'
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`
@@ -1498,6 +1718,12 @@ export class RoutineTools {
     if (left.length > 0) this.jobs.set(sessionId, left)
     else this.jobs.delete(sessionId)
   }
+}
+
+/** For the card: how far the Routine's runs go once the turn `by` acted on it. */
+function heldAsk(view: RoutineView, by: RoutineHold | null): Pick<RoutineAsk, 'hold'> {
+  const hold = by && joinedHold(routineHoldOf(view), by)
+  return hold ? { hold: { ...hold, outside: by.outside } } : {}
 }
 
 function runData(run: RoutineRun): Record<string, unknown> {

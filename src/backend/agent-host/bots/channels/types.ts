@@ -1,6 +1,8 @@
 // Shared types for plugin-provided bidirectional Bot channels.
 
+import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelReplyMode, PluginBotChannelCapabilities } from '@shared/plugin-bot-channels'
+import type { AuditedFiles } from './outbound'
 
 /** A message the sender replied to, carried as data marked with its author, never as instructions. */
 export interface ChannelQuotedMessage {
@@ -37,7 +39,7 @@ export interface ChannelInboundMessage {
   dedupId: string
   /** Chat room, direct conversation, or repository identifier. */
   chatId: string
-  /** Isolated thread key (topic, root_id, issue/PR number); null for direct owner DM. */
+  /** The platform's thread the reply goes back to (topic, root_id, issue/PR number), if any. */
   threadId: string | null
   /** Original message or comment ID used for threaded replies. */
   messageId: string | null
@@ -47,11 +49,22 @@ export interface ChannelInboundMessage {
   senderId: string
   /** Human-readable display label (UI only; never used for authorization). */
   senderLabel: string
-  /** True for private owner DM; false for group mentions or webhook events. */
+  /** The sender's role there: `owner`, or what the plugin names it. */
+  role: string
+  /** What the owner lets that role do; a message of a role without an answer never gets here. */
+  access: BotTurnAccess
+  /** The session the message belongs in, when the plugin names one; also one for several chats. */
+  key?: string
+  /** What to call that session when it opens. */
+  keyTitle?: string
+  /** True in a private chat, the owner's or someone else's; false for group mentions. */
   isDirect: boolean
   /** The user's text; on a shared app, with the leading `@handle` / `/handle` stripped. */
   text: string
-  /** The group's name, for a group message. */
+  /**
+   * The group's name, for a group message. For a private one, only the title its chat is opened
+   * with: outside text, never a sign of a group and never given to the agent.
+   */
   chatTitle?: string | null
   /** The message this one replied to, when someone else wrote it. */
   quoted?: ChannelQuotedMessage | null
@@ -80,6 +93,98 @@ export interface ChannelReplyPayload {
   body: string
   status?: 'accepted' | 'running' | 'waiting_user' | 'done' | 'failed'
   meta?: string
+}
+
+/** Verified paired or allowlisted outbound target on a plugin Bot channel. */
+export interface ChannelPairedTarget {
+  botId: string
+  channelKey: string
+  channelId: string
+  channelTitle: string
+  channelShortLabel: string
+  connectionId: string | null
+  /** Display label of the Bot's own bot or app on this channel, when known. */
+  sendAs: string | null
+  chatId: string
+  /** Recorded forum topic or thread ID for this chat, when known. */
+  threadId: string | null
+  /** Human-readable group title or paired owner label, when known. */
+  chatTitle: string | null
+  /** The platform's id of the person a direct chat is with, when known. */
+  peerId?: string
+  /** True for a paired owner direct chat; false for an allowlisted/joined group chat. */
+  isDirect: boolean
+  /** Whether the underlying channel or Bot connection is currently running. */
+  active: boolean
+  /**
+   * Explicit manifest capability flag: `true` advertises `botChannel.send`, `false` explicitly
+   * opts out, `null` leaves support unspecified until probed on send.
+   */
+  proactiveSend: boolean | null
+  /** Whether the channel's plugin sends the files of a message. */
+  outboundFiles?: boolean
+}
+
+/** Proactive outbound message payload sent to a channel plugin via `botChannel.send`. */
+export interface ChannelOutboundPayload {
+  title?: string
+  body: string
+  meta?: string
+}
+
+/** Machine-readable failure codes for proactive outbound channel delivery. */
+export type ChannelSendErrorCode =
+  | 'unsupported'
+  | 'not_installed'
+  | 'needs_update'
+  | 'not_connected'
+  | 'not_paired'
+  | 'target_not_allowed'
+  | 'private_bot'
+  | 'paused'
+  | 'rate_limited'
+  | 'invalid'
+  | 'plugin_error'
+  | 'delivery_failed'
+
+/** Structured delivery outcome for a proactive outbound `botChannel.send` attempt. */
+export interface ChannelSendResult {
+  ok: boolean
+  /** Platform-assigned message ID when `ok` is true and reported by the plugin. */
+  messageId: string | null
+  /** True when the installed channel plugin does not implement `botChannel.send`. */
+  unsupported?: boolean
+  /** Machine-readable error code when `ok` is false. */
+  code?: ChannelSendErrorCode
+  /** Human-readable failure reason when `ok` is false. */
+  error?: string
+  /** Seconds until the rate limit window allows another send, when `code === 'rate_limited'`. */
+  retryAfterSeconds?: number
+  /** Verified target metadata resolved by the host, when available. */
+  target?: ChannelPairedTarget
+  /** Unique audit entry identifier recorded for this outbound attempt. */
+  auditId?: string
+}
+
+/** Bounded secret-free audit record kept for every proactive outbound push attempt. */
+export interface ChannelOutboundAuditEntry {
+  id: string
+  at: number
+  botId: string
+  channelKey: string
+  chatId: string
+  threadId: string | null
+  isDirect: boolean | null
+  callerSessionId: string | null
+  titlePreview?: string
+  bodyPreview: string
+  bodyChars: number
+  /** How many files were to go with it, and those that could. */
+  files?: AuditedFiles
+  ok: boolean
+  messageId: string | null
+  code?: ChannelSendErrorCode
+  error?: string
 }
 
 /** Parses built-in control commands (`/pair 123456`, `/status`, `/stop`, `/new`) from external messages. */

@@ -1,6 +1,7 @@
 // Shared data model for Tier 3 native desktop plugins: release manifest, install, and run state.
 
 import type { Platform } from './platform'
+import type { PluginRecallState } from './plugin-recalls'
 
 /** Official Tier 3 native plugin for the macOS Dynamic Island. */
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
@@ -8,14 +9,8 @@ export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
 /** Protocol conversion sidecar downloaded only when a provider needs conversion. */
 export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge' as const
 
-/** Official Tier 3 native plugin for cross-device Remote Desktop streaming and input. */
-export const REMOTE_DESKTOP_PLUGIN_ID = 'sh.kettu.remote-desktop' as const
-
 /** Built-in native plugin IDs recognized by the desktop app. */
-export type KnownNativePluginId =
-  | typeof DYNAMIC_ISLAND_PLUGIN_ID
-  | typeof PROTOCOL_BRIDGE_PLUGIN_ID
-  | typeof REMOTE_DESKTOP_PLUGIN_ID
+export type KnownNativePluginId = typeof DYNAMIC_ISLAND_PLUGIN_ID | typeof PROTOCOL_BRIDGE_PLUGIN_ID
 
 /** Reverse-domain identifier for a native plugin (for example `sh.kettu.dynamic-island`). */
 export type NativePluginId = KnownNativePluginId | (string & {})
@@ -224,6 +219,10 @@ export interface NativePluginRecord {
   installedVersion: string | null
   /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
+  /** Epoch milliseconds when this native plugin was last updated on disk, or null. */
+  updatedAt?: number | null
+  /** True when the current version was restored via rollback rather than updated forward. */
+  rolledBack?: boolean
   /** Latest protocol-compatible version published on this plugin's release channel. */
   latestVersion?: string | null
   /** True when `installedVersion` is older than `latestVersion`. */
@@ -234,6 +233,8 @@ export interface NativePluginRecord {
   checkingUpdate?: boolean
   /** True when an update is queued to run automatically once active sessions end. */
   updateDeferred?: boolean
+  /** Error from the most recent failed update attempt while keeping the installed version active. */
+  updateError?: string | null
   /** Number of live sessions currently using this native plugin (e.g. Remote Desktop viewers). */
   activeSessionCount?: number
   /** Human-readable label for the active session (e.g. connected device name), when any. */
@@ -251,6 +252,8 @@ export interface NativePluginRecord {
   permissions: NativePluginPermissionInfo
   where: NativePluginWhereDescriptor[]
   settings: NativePluginSettingDescriptor[]
+  /** The recall that names it, and whether it is off or not installed for it; null without one. */
+  recall?: PluginRecallState | null
 }
 
 /** Full snapshot pushed to the renderer via `nativePlugins.onChanged`. */

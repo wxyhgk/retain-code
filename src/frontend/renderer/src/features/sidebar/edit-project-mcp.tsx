@@ -25,7 +25,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { openFileInDefaultApp } from '@renderer/features/files/operations'
 import { changeServer } from '@renderer/features/marketplace/actions'
 import { keptItemKey } from '@renderer/features/marketplace/model'
-import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import { openHostSettingsItem } from '@renderer/stores/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -247,7 +247,7 @@ export function EditProjectMcpSection({
 
   const openProjectConfigSettings = (): void => {
     onClose()
-    openHostSettingsItem(hostId, 'project-config', null)
+    openHostSettingsItem(hostId, 'permissions', 'always-allow-project-config')
   }
 
   const scopePillLabel = (kind: ProjectManagedMcpScope): string => {
@@ -327,7 +327,7 @@ export function EditProjectMcpSection({
           </button>
           <span
             className={cn(
-              'shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium',
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium',
               isScopedAccent ? 'bg-control-on-tint text-control-on' : 'bg-muted text-tertiary',
             )}
           >
@@ -415,21 +415,21 @@ export function EditProjectMcpSection({
                       {entry.name}
                     </span>
                     <span
-                      className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary"
+                      className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary"
                       title={entry.filePath}
                     >
                       {t('project.edit.mcp.sourceProjectFile', { file: fileLabel })}
                     </span>
                     {entry.consent === 'skipped' ? (
-                      <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                      <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-warning">
                         {t('project.edit.mcp.consentSkipped')}
                       </span>
                     ) : entry.consent === 'pending' ? (
-                      <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                      <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-warning">
                         {t('project.edit.mcp.consentPending')}
                       </span>
                     ) : (
-                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary">
                         {t('project.edit.mcp.readOnly')}
                       </span>
                     )}

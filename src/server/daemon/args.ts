@@ -21,12 +21,13 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
+import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
-import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
+import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS } from './logs'
 
 export type Command =
@@ -54,15 +55,17 @@ export type Command =
   | { kind: 'requests-add'; name: string | null }
   | { kind: 'requests-reject' }
   /**
-   * `noQr`：省略终端二维码，仅输出短码与配对链接（`--link` / `--no-qr`）；
+   * `noQr`：省略终端二维码，仅输出配对链接（`--link` / `--no-qr`）；
+   * `code`: also make an 8-character code, which hands the link to the account service (`--code`);
    * `yes`：跳过本次配对确认与命名提示，自动使用设备默认名称确认添加（`-y` / `--yes`）。
    */
-  | { kind: 'pair'; noQr: boolean; yes: boolean }
+  | { kind: 'pair'; noQr: boolean; code: boolean; yes: boolean }
   | { kind: 'direct' }
   /** `yes`: change it without asking. */
   | { kind: 'direct-port'; port: number; yes: boolean }
   | { kind: 'direct-add'; address: DirectAddress }
   | { kind: 'direct-remove'; address: DirectAddress }
+  | { kind: 'direct-listen'; listen: DirectListen }
   | { kind: 'direct-web'; enabled: boolean }
   | { kind: 'web-admin' }
   | { kind: 'web-admin-set'; enabled: boolean }
@@ -94,6 +97,8 @@ export type Command =
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
+  /** `port`: loopback port on 127.0.0.1 bridged to stdio for Windows local WSL 2 connections. */
+  | { kind: 'bridge'; port: number }
   /**
    * `description`: null to ask for it; `output`: null for a file in the current folder.
    */
@@ -123,6 +128,8 @@ export type Command =
   | { kind: 'mcp-set'; patch: Partial<ExternalMcpSettings> }
   /** `mcp rotate-token`: 轮换本地 HTTP 端点的独立 Bearer Token。 */
   | { kind: 'mcp-rotate-token' }
+  /** `agents ...`: local CLI agent control subcommand family (progressive disclosure). */
+  | { kind: 'agents'; args: string[] }
   /** `sync` 子命令族：管理本 daemon 的 E2EE 配置云同步。 */
   | { kind: 'sync-status' }
   | { kind: 'sync-init' }
@@ -157,7 +164,9 @@ Commands:
   hosts pair <relay-id>        Pair with a discovered host of your Kettu account
   hosts ssh <user@host[:port]> Add a remote machine over SSH
   hosts remove <id>            Remove a paired remote host and disconnect it
-  pair [--link] [--yes]        Add a device: QR code, 8-character code, link, or live account approval
+  pair [--link] [--code] [--yes]
+                               Add a device: QR code, link, or live account approval, and an
+                               8-character code with --code
   requests [--watch]           Show or interactively watch account pairing requests
   requests add [<name>]        Add it, under another name if given, once the codes match
   requests reject              Turn it down
@@ -165,14 +174,16 @@ Commands:
   direct port <port>           Listen on another port, from 1024 to 65535
   direct add <host>:<port>     Add an address of your own, such as a forwarded port
   direct remove <host>:<port>  Remove an address of your own
+  direct listen all|<name>...  Listen on every address, or only on the interfaces and IP
+                               addresses named, such as tailscale0, eth0/ipv4 or 100.64.0.1;
+                               one that is not there is waited for, never replaced by all
   direct web on|off            Serve the web client over cleartext HTTP on the direct port
                                (off by default; trusted private network or VPN only)
   web-admin [status]           Say whether paired web clients may manage relays and pairing
   web-admin on|off             Allow or disallow paired web clients to manage this host's
                                relays, discovery and device pairing (off by default)
-  terminal                     Say whether devices may use this computer's terminal
-  terminal on                  Let devices use the terminal, which runs any command
-  terminal off                 Stop it; devices' terminals close but keep running here
+  terminal                     Say that paired devices may use this computer's terminal, which runs
+                               any command; devices remove takes a device's access away
   relay status                 Say which relays devices reach this computer through
   relay list                   List routing mode, slot order, cloud pools and saved self-hosted relays
   relay add <link> [--name <n>] Check and add a self-hosted relay (up to 8 saved, 5 enabled)
@@ -214,6 +225,8 @@ Commands:
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
   mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
   mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint
+  agents <subcommand>          Control local or paired agents (list, run, send, wait, show, history, sessions;
+                               run \`kettu agents --help\` for full usage)
   sync [status]                Show E2EE cloud sync status, backend, quota and domains
   sync init                    Create a new 256-bit E2EE master key and run initial sync
   sync restore <code>          Restore an existing E2EE master key from a recovery code
@@ -239,7 +252,9 @@ Options:
                                kettu sync reset: confirm wiping the remote encrypted sync vault
   --force                      kettu restart / update: restart without prompting even when built-in
                                terminals or Linux kettu.service cgroup background processes run
-  --link                       kettu pair: omit the terminal QR code (print short code and link only)
+  --link                       kettu pair: omit the terminal QR code (print the link only)
+  --code                       kettu pair: also make an 8-character code to type on the device,
+                               which hands the link to the Kettu account service for a while
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   --server <url>               kettu login: your own account server; https://www.kettu.sh goes back
                                to Kettu's. kettu sync sign-in: the account server sync goes to
@@ -275,6 +290,8 @@ Environment:
   KETTU_ACCOUNT_URL            The account service to sign in to instead of https://www.kettu.sh
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
+  KETTU_DIRECT_LISTEN          Where direct connections listen, applied at every start: all, or
+                               interfaces and IP addresses separated by commas
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
   KETTU_RELAY_LINKS            Comma- or newline-separated self-hosted relay links applied at start
   KETTU_RELAY_MODE             Host relay routing mode (priority or auto), applied at start
@@ -324,6 +341,7 @@ const OPTIONS = {
   beta: { type: 'boolean' },
   channel: { type: 'string' },
   link: { type: 'boolean' },
+  code: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
   server: { type: 'string' },
   listen: { type: 'string' },
@@ -358,6 +376,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   link: 'pair',
   listen: 'serve',
   create: 'login',
+  code: 'pair',
   watch: 'requests',
   reverse: 'hosts-pair',
   port: 'hosts-ssh',
@@ -388,6 +407,7 @@ type Given = Map<OptionName, { raw: string; value: string | undefined }>
 export function parseCommand(argv: readonly string[]): Command {
   // 仅 `kettu mcp connect ...` 原样透传给轻量原生桥接二进制，其余 `kettu mcp ...` 子命令交由守护进程管理。
   if (argv[0] === 'mcp' && argv[1] === 'connect') return { kind: 'mcp', args: [...argv] }
+  if (argv[0] === 'agents') return { kind: 'agents', args: argv.slice(1) }
   const { tokens } = parseArgs({
     args: [...argv],
     options: OPTIONS,
@@ -495,7 +515,9 @@ export function parseCommand(argv: readonly string[]): Command {
     }
   }
   const noQr = given.has('no-qr')
-  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
+  if (command.kind === 'pair') {
+    return { ...command, noQr: noQr || given.has('link'), code: given.has('code'), yes }
+  }
   if (command.kind === 'login') {
     const server = given.get('server')?.value
     return {
@@ -651,9 +673,17 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':
-      return extra(0) ?? { kind: 'pair', noQr: false, yes }
+      return extra(0) ?? { kind: 'pair', noQr: false, code: false, yes }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
+
+    case 'bridge': {
+      const check = extra(1)
+      if (check) return check
+      const port = parsePort(rest[0] ?? '')
+      if (port === null) return { kind: 'usage', message: PORT_PROBLEM }
+      return { kind: 'bridge', port }
+    }
     // Their options are read once the command is known.
     case 'report':
       return (
@@ -1046,6 +1076,12 @@ function parseSync(rest: string[], yes: boolean): Command {
 function parseDirect(rest: string[], yes: boolean): Command {
   const [action, value, extra] = rest
   if (action === undefined) return { kind: 'direct' }
+  if (action === 'listen') {
+    const parsed = parseListenWords(rest.slice(1))
+    return parsed
+      ? { kind: 'direct-listen', listen: parsed.listen }
+      : { kind: 'usage', message: LISTEN_PROBLEM }
+  }
   if (action !== 'port' && action !== 'add' && action !== 'remove' && action !== 'web') {
     return { kind: 'usage', message: `Unknown direct command ${quote(action)}` }
   }

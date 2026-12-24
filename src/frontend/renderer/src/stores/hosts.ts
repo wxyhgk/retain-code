@@ -1,19 +1,34 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
+import {
+  findHostWorkspace,
+  resolveShownHostIds,
+  resolveWorkspaceNewSessionScope,
+  type HostWorkspace,
+  type WorkspaceNewSessionScope,
+} from '@shared/host-workspaces'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
   hostDisplayName,
   hostOriginalName,
   isHostOnline,
-  normalizeHostDisplayName,
   resolveHostDisplayLabel,
   type HostConnection,
+  type HostRelayRoute,
   type HostsStatus,
   type HostStatus,
   type SshManageResult,
   type SshRoute,
+  type WslManageResult,
+  type WslRoute,
 } from '@shared/remote/hosts'
+import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
+import type { HostRelay } from '@shared/remote/relay'
+import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
+import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -21,7 +36,8 @@ import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
-import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from './view'
+import { THIS_COMPUTER, useViewStore } from './view'
+import { useWebHostStore } from './web-host'
 
 /** What the window shows of another host this computer connects to. */
 export interface OtherHost {
@@ -38,6 +54,14 @@ export interface OtherHost {
   lastOnlineAt: number | null
   /** Added over SSH, and reached through it. */
   ssh?: SshRoute
+  /** Local WSL 2 distribution on Windows. */
+  wsl?: WslRoute
+  /** The device id it connects to other computers as, when it said. */
+  deviceId?: string
+  /** Relay endpoints, cloud pool groups, and routing policy advertised by the host. */
+  relay?: HostRelay
+  /** Per-host relay route preference override. */
+  relayRoute?: HostRelayRoute
 }
 
 interface HostsStore {
@@ -51,11 +75,17 @@ interface HostsStore {
   connecting: DiscoveredHost | DiscoveredHost[] | null
   /** Updates of hosts added over SSH, by host id: under way to a version, or how one failed. */
   sshUpdates: Record<string, SshUpdate>
+  /** Updates of local WSL 2 hosts, by host id. */
+  wslUpdates: Record<string, WslUpdate>
 }
 
 export type SshUpdate =
   | { state: 'updating'; version: string }
   | { state: 'failed'; version: string; result: Extract<SshManageResult, { ok: false }> }
+
+export type WslUpdate =
+  | { state: 'updating'; version: string }
+  | { state: 'failed'; version: string; result: Extract<WslManageResult, { ok: false }> }
 
 const KEPT_KEY = 'hosts.known'
 
@@ -87,13 +117,18 @@ export const useHostsStore = create<HostsStore>()(() => ({
   discovered: null,
   connecting: null,
   sshUpdates: {},
+  wslUpdates: {},
 }))
 
 function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): void {
   const platforms: Record<string, Platform> = {}
+  const wslDistros: Record<string, string> = {}
   for (const host of state.kept) platforms[host.id] = host.platform
-  for (const host of state.status?.hosts ?? []) platforms[host.id] = host.platform
-  syncHostPlatforms(platforms)
+  for (const host of state.status?.hosts ?? []) {
+    platforms[host.id] = host.platform
+    if (host.wsl?.distro) wslDistros[host.id] = host.wsl.distro
+  }
+  syncHostPlatforms(platforms, wslDistros)
 }
 
 syncKnownHostPlatforms(useHostsStore.getState())
@@ -116,13 +151,35 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
   try {
     result = await window.kettu.hosts.updateSsh(id)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     result = { ok: false, reason: 'ssh_failed', detail }
   }
   setSshUpdate(id, result.ok ? null : { state: 'failed', version, result })
 }
 
 export const dismissSshUpdate = (id: string): void => setSshUpdate(id, null)
+
+const setWslUpdate = (id: string, update: WslUpdate | null): void =>
+  useHostsStore.setState((s) => {
+    const rest = Object.fromEntries(Object.entries(s.wslUpdates).filter(([key]) => key !== id))
+    return { wslUpdates: update ? { ...rest, [id]: update } : rest }
+  })
+
+/** Installs this computer's `version` inside a local WSL 2 host, keeping progress across page navigation. */
+export async function updateWslHost(id: string, version: string): Promise<void> {
+  if (useHostsStore.getState().wslUpdates[id]?.state === 'updating') return
+  setWslUpdate(id, { state: 'updating', version })
+  let result: WslManageResult
+  try {
+    result = await window.kettu.hosts.updateWsl(id)
+  } catch (error) {
+    const detail = errorMessage(error)
+    result = { ok: false, reason: 'wsl_failed', detail }
+  }
+  setWslUpdate(id, result.ok ? null : { state: 'failed', version, result })
+}
+
+export const dismissWslUpdate = (id: string): void => setWslUpdate(id, null)
 
 const otherHostByStatus = new WeakMap<HostStatus, OtherHost>()
 const lastOtherHostById = new Map<string, OtherHost>()
@@ -142,7 +199,11 @@ function toOtherHost(host: HostStatus): OtherHost {
     prev.version === host.version &&
     prev.lastOnlineAt === host.lastOnlineAt &&
     mergeStructural(prev.connection, host.connection) === prev.connection &&
-    mergeStructural(prev.ssh, host.ssh) === prev.ssh
+    mergeStructural(prev.ssh, host.ssh) === prev.ssh &&
+    mergeStructural(prev.wsl, host.wsl) === prev.wsl &&
+    mergeStructural(prev.relay, host.relay) === prev.relay &&
+    prev.relayRoute === host.relayRoute &&
+    prev.deviceId === host.deviceId
   ) {
     otherHostByStatus.set(host, prev)
     return prev
@@ -156,6 +217,10 @@ function toOtherHost(host: HostStatus): OtherHost {
     connection: host.connection,
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: host.ssh } : {}),
+    ...(host.wsl ? { wsl: host.wsl } : {}),
+    ...(host.relay ? { relay: host.relay } : {}),
+    ...(host.relayRoute !== undefined ? { relayRoute: host.relayRoute } : {}),
+    ...(host.deviceId ? { deviceId: host.deviceId } : {}),
   }
   otherHostByStatus.set(host, next)
   lastOtherHostById.set(host.id, next)
@@ -192,9 +257,8 @@ export function nextLocalHostName(
   systemName: string,
   draft: string,
 ): { changed: boolean; value: string | null } {
-  const normalized = normalizeHostDisplayName(draft)
-  const value = normalized === null || normalized === systemName ? null : normalized
-  return { changed: value !== currentCustomName, value }
+  const { changed, value } = resolveLocalHostNameCommit(currentCustomName, systemName, draft)
+  return { changed, value }
 }
 
 /** Reactive label for this computer across sidebar headers and host selectors. */
@@ -310,17 +374,60 @@ export function shownHosts(
   hosts: readonly OtherHost[],
   filter: string | null,
   order: readonly string[] = [],
+  workspaces: readonly HostWorkspace[] = useSettingsStore.getState().settings.hostWorkspaces,
 ): (string | null)[] {
-  const all = orderedHosts([null, ...hosts.map((h) => h.id)], order)
-  if (filter === null) return all
-  if (filter === ONLINE_HOSTS) {
-    const onlineIds = new Set(
-      hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
-    )
-    return all.filter((id) => id === null || onlineIds.has(id))
-  }
-  const one = filter === THIS_COMPUTER ? null : filter
-  return all.includes(one) ? [one] : all
+  const orderedAll = orderedHosts([null, ...hosts.map((h) => h.id)], order)
+  const onlineRemoteIds = new Set(
+    hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
+  )
+  return resolveShownHostIds({
+    orderedAll,
+    onlineRemoteIds,
+    filter,
+    workspaces,
+  })
+}
+
+export type ActiveWorkspaceNewSessionScope = WorkspaceNewSessionScope<
+  OtherHost & { online: boolean; connecting: boolean }
+>
+
+function buildWorkspaceNewSessionScope(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+  workspaces: readonly HostWorkspace[],
+): ActiveWorkspaceNewSessionScope | null {
+  if (hosts.length === 0) return null
+  const workspace = findHostWorkspace(workspaces, filter)
+  if (!workspace) return null
+  return resolveWorkspaceNewSessionScope(
+    workspace,
+    hosts.map((host) => ({
+      ...host,
+      online: isHostOnline(host.connection),
+      connecting: host.connection.state === 'connecting',
+    })),
+  )
+}
+
+/** Active workspace's New Session host scope, or null when no workspace is active. */
+export function activeWorkspaceNewSessionScope(): ActiveWorkspaceNewSessionScope | null {
+  return buildWorkspaceNewSessionScope(
+    otherHosts(useHostsStore.getState()),
+    useViewStore.getState().hostFilter,
+    useSettingsStore.getState().settings.hostWorkspaces,
+  )
+}
+
+/** Reactive subscription to the active workspace's New Session host scope. */
+export function useActiveWorkspaceNewSessionScope(): ActiveWorkspaceNewSessionScope | null {
+  const filter = useViewStore((s) => s.hostFilter)
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  const hosts = useOtherHosts()
+  return useMemo(
+    () => buildWorkspaceNewSessionScope(hosts, filter, workspaces),
+    [hosts, filter, workspaces],
+  )
 }
 
 /**
@@ -365,7 +472,29 @@ export function orderedHosts(
 export function sidebarHosts(): (string | null)[] | null {
   const hosts = otherHosts(useHostsStore.getState())
   const { hostFilter, hostOrder } = useViewStore.getState()
-  return hosts.length > 0 ? shownHosts(hosts, hostFilter, hostOrder) : null
+  if (hosts.length === 0) return null
+  const shown = shownHosts(hosts, hostFilter, hostOrder)
+  return useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat'
+    ? flatHostOrder(shown, hosts)
+    : shown
+}
+
+/**
+ * The order the Flat arrangement lists computers' projects in: this computer, then the other
+ * computers by name, the ones offline last.
+ */
+export function flatHostOrder(
+  ids: readonly (string | null)[],
+  hosts: readonly OtherHost[],
+): (string | null)[] {
+  const byId = new Map(hosts.map((host) => [host.id, host]))
+  const rank = (id: string | null) =>
+    id === null ? 0 : isAway(byId.get(id)?.connection ?? null) ? 2 : 1
+  const name = (id: string | null) => (id === null ? '' : (byId.get(id)?.name ?? id))
+  return [...ids].sort(
+    (a, b) =>
+      rank(a) - rank(b) || name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }),
+  )
 }
 
 /** The other hosts whose sessions show greyed now. */
@@ -422,6 +551,92 @@ export function useTerminalAllowed(projectPath: string | null): boolean {
   const hostId = projectPath ? hostOfPath(projectPath) : null
   // Read again on each change of the status, which the set follows.
   return useHostsStore((s) => (s.status, projectPath !== null && allowsTerminal(hostId)))
+}
+
+/**
+ * Whether `hostId` advertises `SESSION_EXISTING_WORKTREE_FEATURE` so `sessions.create` accepts
+ * `worktree: { path }`. Local desktop host always supports it; older remote/web hosts hide the UI.
+ */
+export function hostSupportsExistingWorktree(hostId: string | null): boolean {
+  const webConn = isWeb ? useWebHostStore.getState().host?.connection : undefined
+  const remoteHosts = useHostsStore.getState().status?.hosts?.map((host) => ({
+    id: host.id,
+    online: host.connection.state === 'online',
+    features: host.connection.state === 'online' ? host.connection.features : undefined,
+  }))
+  return hostAdvertisesExistingWorktree({
+    isWeb,
+    hostId,
+    webOnline: webConn?.state === 'online',
+    webFeatures: webConn?.state === 'online' ? webConn.features : undefined,
+    remoteHosts,
+  })
+}
+
+/** Reactive subscription to whether `hostId` supports starting a new session on an existing worktree. */
+export function useHostSupportsExistingWorktree(hostId: string | null): boolean {
+  const webSupports = useWebHostStore((state) => {
+    if (!isWeb || hostId !== null) return false
+    const conn = state.host?.connection
+    return hostAdvertisesExistingWorktree({
+      isWeb: true,
+      hostId: null,
+      webOnline: conn?.state === 'online',
+      webFeatures: conn?.state === 'online' ? conn.features : undefined,
+    })
+  })
+  const remoteSupports = useHostsStore((state) => {
+    if (hostId === null) return false
+    const remoteHosts = state.status?.hosts?.map((host) => ({
+      id: host.id,
+      online: host.connection.state === 'online',
+      features: host.connection.state === 'online' ? host.connection.features : undefined,
+    }))
+    return hostAdvertisesExistingWorktree({ isWeb, hostId, remoteHosts })
+  })
+  if (hostId === null) return isWeb ? webSupports : true
+  return remoteSupports
+}
+
+/** A session or task whose unread mark is to change. */
+export interface UnreadMarkTarget {
+  hostId: string | null
+  /** It is in view, where a host from before `MANUAL_UNREAD_FEATURE` drops the mark at once. */
+  shown: boolean
+}
+
+/** Why a host cannot change an unread mark now: it is not connected, or its Kettu is too old. */
+export interface UnreadMarkBlock {
+  hostId: string | null
+  reason: 'offline' | 'outdated'
+}
+
+function unreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  for (const { hostId, shown } of targets) {
+    if (hostId === null && !isWeb) continue
+    const connection =
+      hostId === null
+        ? useWebHostStore.getState().host?.connection
+        : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
+    if (connection?.state !== 'online') return { hostId, reason: 'offline' }
+    if (unread && shown && !connection.features?.includes(MANUAL_UNREAD_FEATURE)) {
+      return { hostId, reason: 'outdated' }
+    }
+  }
+  return null
+}
+
+/** The first thing that keeps `targets` from being marked `unread`, or read; null when all can. */
+export function useUnreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  const find = () => unreadMarkBlock(targets, unread)
+  useWebHostStore(useShallow(find))
+  return useHostsStore(useShallow(find))
 }
 
 function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {

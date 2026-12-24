@@ -1,18 +1,34 @@
+import { realpath } from 'node:fs/promises'
+import path from 'node:path'
 import { branchFormatProblem } from '@shared/branch-name'
 import type { WorktreeInspection } from '@shared/git'
-import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
+import type { Platform } from '@shared/platform'
+import {
+  commandFailureText,
+  failureText,
+  GIT_TIMEOUT_MS,
+  type Exec,
+  type ExecResult,
+} from '../git/exec'
+import { canonicalizePath, isAbsolutePath, isInside, samePath } from '../../../common/node/paths'
 import type { WorktreeRecord } from '../storage'
+import type { RemoveWorktreeOptions, RemoveWorktreeResult } from '../worktrees/api'
+import { resolveGitPath } from '../worktrees/git'
 
 export const PROTECTED_BRANCHES = new Set(['main', 'master'])
+const NOT_A_GIT_REPO_RE = /\bnot a git repository\b/i
 
 export interface AutoFixWorktrees {
-  create(projectPath: string, request: { base: string; text: string }): Promise<WorktreeRecord>
+  create(
+    projectPath: string,
+    request: { base: string; text: string; singleRepository?: boolean },
+  ): Promise<WorktreeRecord>
   inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
   remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
-  ): Promise<{ branchDeleted?: boolean } | unknown>
+    options: RemoveWorktreeOptions,
+  ): Promise<RemoveWorktreeResult>
 }
 
 export interface PreparedAutoFixWorkspace {
@@ -106,15 +122,197 @@ async function revParse(exec: Exec, cwd: string, ref: string): Promise<string | 
   return ok(result) ? result.stdout.trim() || null : null
 }
 
+function workspaceGitError(command: string, cwd: string, result: ExecResult): Error {
+  const detail = `${result.stderr}\n${result.message}`
+  if (NOT_A_GIT_REPO_RE.test(detail)) {
+    return new Error(`AutoFix workspace is not a Git repository (${cwd}): ${failureText(result)}`)
+  }
+  return new Error(commandFailureText(command, result))
+}
+
+async function readHeadSha(exec: Exec, cwd: string): Promise<string> {
+  const result = await git(exec, cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+  if (!ok(result)) {
+    throw workspaceGitError('git rev-parse HEAD', cwd, result)
+  }
+  const sha = result.stdout.trim()
+  if (!sha) {
+    throw new Error(`AutoFix workspace has no readable HEAD commit (${cwd})`)
+  }
+  return sha
+}
+
 async function isDirty(exec: Exec, cwd: string): Promise<boolean> {
   const result = await git(exec, cwd, ['status', '--porcelain=v1', '-z'])
   if (!ok(result)) return true
   return result.stdout.trim().length > 0
 }
 
-async function currentBranchName(exec: Exec, cwd: string): Promise<string | null> {
+async function readDirty(exec: Exec, cwd: string): Promise<boolean> {
+  const result = await git(exec, cwd, ['status', '--porcelain=v1', '-z'])
+  if (!ok(result)) {
+    throw workspaceGitError('git status', cwd, result)
+  }
+  return result.stdout.trim().length > 0
+}
+
+async function readCurrentBranch(exec: Exec, cwd: string): Promise<string | null> {
   const result = await git(exec, cwd, ['branch', '--show-current'])
-  return ok(result) ? result.stdout.trim() || null : null
+  if (!ok(result)) {
+    throw workspaceGitError('git branch --show-current', cwd, result)
+  }
+  return result.stdout.trim() || null
+}
+
+async function canonicalizeOrResolve(value: string, platform: Platform): Promise<string> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return canonicalizePath(value, platform, realpath).catch(() => p.resolve(value))
+}
+
+function pickMostSpecificMatch<T>(
+  candidates: readonly { entry: T; canonicalDir: string }[],
+  platform: Platform,
+): T | null {
+  if (candidates.length === 0) return null
+  if (candidates.length === 1) return candidates[0]!.entry
+  let best = candidates[0]!
+  for (let i = 1; i < candidates.length; i++) {
+    const candidate = candidates[i]!
+    if (
+      isInside(candidate.canonicalDir, best.canonicalDir, platform) ||
+      (!isInside(best.canonicalDir, candidate.canonicalDir, platform) &&
+        candidate.canonicalDir.length > best.canonicalDir.length)
+    ) {
+      best = candidate
+    }
+  }
+  return best.entry
+}
+
+async function isInsideGitWorkTree(exec: Exec, cwd: string): Promise<boolean> {
+  const result = await git(exec, cwd, ['rev-parse', '--is-inside-work-tree'])
+  return ok(result) && result.stdout.trim() === 'true'
+}
+
+async function readGitTopLevel(
+  exec: Exec,
+  cwd: string,
+  platform: Platform,
+): Promise<string | null> {
+  const result = await git(exec, cwd, ['rev-parse', '--show-toplevel'])
+  if (!ok(result)) return null
+  const raw = result.stdout.trim()
+  if (!raw) return null
+  if (
+    !isAbsolutePath(raw, platform) &&
+    !(platform === 'win32' && /^\/[A-Za-z](?:\/|$)/.test(raw))
+  ) {
+    return null
+  }
+  const resolved = resolveGitPath(cwd, raw, platform)
+  return canonicalizeOrResolve(resolved, platform)
+}
+
+async function readGitCommonDir(
+  exec: Exec,
+  cwd: string,
+  platform: Platform,
+): Promise<string | null> {
+  const result = await git(exec, cwd, ['rev-parse', '--git-common-dir'])
+  if (!ok(result)) return null
+  const raw = result.stdout.trim()
+  if (!raw) return null
+  if (
+    raw !== '.git' &&
+    !raw.includes('/') &&
+    !raw.includes('\\') &&
+    !isAbsolutePath(raw, platform)
+  ) {
+    return null
+  }
+  const resolved = resolveGitPath(cwd, raw, platform)
+  return canonicalizeOrResolve(resolved, platform)
+}
+
+/**
+ * Resolves the target repository worktree directory for AutoFix from a WorktreeRecord.
+ * For multi-repo task-folder records, selects the linked worktree matching `projectPath`
+ * separately from the container directory (`record.path`) used for WorktreeManager cleanup.
+ */
+export async function resolveWorktreeTargetPath(params: {
+  exec: Exec
+  projectPath: string
+  record: WorktreeRecord
+  platform?: Platform
+}): Promise<string> {
+  const { exec, projectPath, record } = params
+  const platform = params.platform ?? process.platform
+
+  if (record.repositories && record.repositories.length > 0) {
+    const canonicalProject = await canonicalizeOrResolve(projectPath, platform)
+    const entries = await Promise.all(
+      record.repositories.map(async (entry) => ({
+        entry,
+        canonicalRepo: await canonicalizeOrResolve(entry.repo, platform),
+        canonicalPath: await canonicalizeOrResolve(entry.path, platform),
+      })),
+    )
+
+    const exactRepo = entries.find((item) =>
+      samePath(canonicalProject, item.canonicalRepo, platform),
+    )
+    if (exactRepo) return exactRepo.entry.path
+
+    const enclosingRepos = entries
+      .filter((item) => isInside(canonicalProject, item.canonicalRepo, platform))
+      .map((item) => ({ entry: item.entry, canonicalDir: item.canonicalRepo }))
+    const deepestRepo = pickMostSpecificMatch(enclosingRepos, platform)
+    if (deepestRepo) return deepestRepo.path
+
+    const projectTop = await readGitTopLevel(exec, projectPath, platform)
+    if (projectTop) {
+      const byTop = entries.find((item) => samePath(projectTop, item.canonicalRepo, platform))
+      if (byTop) return byTop.entry.path
+    }
+
+    const projectCommon = await readGitCommonDir(exec, projectPath, platform)
+    if (projectCommon) {
+      for (const item of entries) {
+        const entryCommon = await readGitCommonDir(exec, item.entry.repo, platform)
+        if (entryCommon && samePath(projectCommon, entryCommon, platform)) {
+          return item.entry.path
+        }
+      }
+    }
+
+    if (record.cwd) {
+      const canonicalCwd = await canonicalizeOrResolve(record.cwd, platform)
+      const exactCwd = entries.find((item) => samePath(canonicalCwd, item.canonicalPath, platform))
+      if (exactCwd) return exactCwd.entry.path
+
+      const enclosingWorktrees = entries
+        .filter((item) => isInside(canonicalCwd, item.canonicalPath, platform))
+        .map((item) => ({ entry: item.entry, canonicalDir: item.canonicalPath }))
+      const deepestWorktree = pickMostSpecificMatch(enclosingWorktrees, platform)
+      if (deepestWorktree) return deepestWorktree.path
+    }
+
+    throw new Error(
+      `AutoFix worktree container (${record.path}) does not include target repository ${projectPath}`,
+    )
+  }
+
+  if (record.cwd && !samePath(record.cwd, record.path, platform)) {
+    const rootIsWorkTree = await isInsideGitWorkTree(exec, record.path)
+    if (!rootIsWorkTree) {
+      const cwdIsWorkTree = await isInsideGitWorkTree(exec, record.cwd)
+      if (cwdIsWorkTree) {
+        return (await readGitTopLevel(exec, record.cwd, platform)) ?? record.cwd
+      }
+    }
+  }
+
+  return record.path
 }
 
 /**
@@ -129,9 +327,11 @@ export async function prepareAutoFixWorkspace(params: {
   headBranch: string
   baseBranch: string
   hasActiveSiblingWrites: boolean
+  platform?: Platform
 }): Promise<PreparedAutoFixWorkspace> {
   const { exec, worktrees, projectPath, prNumber, headBranch, baseBranch, hasActiveSiblingWrites } =
     params
+  const platform = params.platform ?? process.platform
   const { head, base } = normalizePushTarget(headBranch, baseBranch)
 
   const fetchRes = await git(exec, projectPath, [
@@ -151,22 +351,42 @@ export async function prepareAutoFixWorkspace(params: {
     const record = await worktrees.create(projectPath, {
       base: startRef,
       text: `autofix pr-${prNumber} ${head}`,
+      singleRepository: true,
     })
-    const baseSha = await revParse(exec, record.path, 'HEAD')
-    return {
-      workPath: record.path,
-      projectPath,
-      isolated: true,
-      worktreeRecord: record,
-      headBranch: head,
-      baseBranch: base,
-      baseSha,
+    try {
+      const workPath = await resolveWorktreeTargetPath({
+        exec,
+        projectPath,
+        record,
+        platform,
+      })
+      const baseSha = await readHeadSha(exec, workPath)
+      return {
+        workPath,
+        projectPath,
+        isolated: true,
+        worktreeRecord: record,
+        headBranch: head,
+        baseBranch: base,
+        baseSha,
+      }
+    } catch (error) {
+      await cleanupAutoFixWorkspace(worktrees, {
+        workPath: record.path,
+        projectPath,
+        isolated: true,
+        worktreeRecord: record,
+        headBranch: head,
+        baseBranch: base,
+        baseSha: null,
+      })
+      throw error
     }
   }
 
   const [dirty, branch] = await Promise.all([
     isDirty(exec, projectPath),
-    currentBranchName(exec, projectPath),
+    readCurrentBranch(exec, projectPath),
   ])
   const canWorkInPlace = !dirty && !hasActiveSiblingWrites && branch === head
   if (!canWorkInPlace) {
@@ -179,7 +399,7 @@ export async function prepareAutoFixWorkspace(params: {
       throw new Error(commandFailureText('git merge --ff-only', mergeRes))
     }
   }
-  const baseSha = await revParse(exec, projectPath, 'HEAD')
+  const baseSha = await readHeadSha(exec, projectPath)
   return {
     workPath: projectPath,
     projectPath,
@@ -196,7 +416,7 @@ async function assertExpectedWorkspaceBranch(
   workspace: PreparedAutoFixWorkspace,
 ): Promise<void> {
   const { head, base } = normalizePushTarget(workspace.headBranch, workspace.baseBranch)
-  const current = await currentBranchName(exec, workspace.workPath)
+  const current = await readCurrentBranch(exec, workspace.workPath)
   if (!current) {
     throw new Error('AutoFix workspace is on a detached HEAD')
   }
@@ -227,7 +447,10 @@ async function assertExpectedWorkspaceBranch(
       'HEAD',
     ])
     if (!ok(ancestorRes)) {
-      throw new Error('AutoFix HEAD diverged from base commit; refusing rewrite/push')
+      if (ancestorRes.failure === null && ancestorRes.code === 1) {
+        throw new Error('AutoFix HEAD diverged from base commit; refusing rewrite/push')
+      }
+      throw workspaceGitError('git merge-base --is-ancestor', workspace.workPath, ancestorRes)
     }
   }
 }
@@ -243,15 +466,15 @@ export async function commitAndPushAutoFix(params: {
   const pushArgs = buildNonForcePushArgs(headBranch, baseBranch)
   await assertExpectedWorkspaceBranch(exec, workspace)
 
-  if (await isDirty(exec, workPath)) {
+  if (await readDirty(exec, workPath)) {
     const addRes = await git(exec, workPath, ['add', '-A'])
     if (!ok(addRes)) throw new Error(commandFailureText('git add', addRes))
     const commitRes = await git(exec, workPath, ['commit', '-m', `fix: autofix PR #${prNumber}`])
     if (!ok(commitRes)) throw new Error(commandFailureText('git commit', commitRes))
   }
 
-  const headSha = await revParse(exec, workPath, 'HEAD')
-  if (!headSha || headSha === baseSha) {
+  const headSha = await readHeadSha(exec, workPath)
+  if (headSha === baseSha) {
     return { pushed: false, sha: headSha }
   }
 
@@ -262,55 +485,22 @@ export async function commitAndPushAutoFix(params: {
   return { pushed: true, sha: headSha }
 }
 
-/** Removes temporary isolated worktrees and force-deletes their ephemeral local branches. */
+/**
+ * Removes a temporary isolated worktree with its local branch. One that still holds changes or
+ * commits kept nowhere else stays, and its path is returned.
+ */
 export async function cleanupAutoFixWorkspace(
   worktrees: AutoFixWorktrees | null,
   workspace: PreparedAutoFixWorkspace | null,
-  exec?: Exec,
-): Promise<void> {
-  if (!workspace?.isolated || !workspace.worktreeRecord || !worktrees) return
-  const record = workspace.worktreeRecord
-  let branchDeleted = false
+): Promise<string | null> {
+  if (!workspace?.isolated || !workspace.worktreeRecord || !worktrees) return null
+  const { projectPath, worktreeRecord: record } = workspace
   try {
-    const expected = await worktrees.inspect(workspace.projectPath, record)
-    const removed = await worktrees.remove(workspace.projectPath, record, {
-      branch: 'delete',
-      expected,
-    })
-    if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
-      branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
-    }
+    const expected = await worktrees.inspect(projectPath, record)
+    const { kept } = await worktrees.remove(projectPath, record, { branch: 'discard', expected })
+    return kept?.length ? record.path : null
   } catch {
-    // Retry once after discarding temporary worktree dirt (for example failed multi-repo runs).
-    if (exec && record.path !== workspace.projectPath) {
-      try {
-        await git(exec, record.path, ['reset', '--hard'])
-        await git(exec, record.path, ['clean', '-fd'])
-        const refreshed = await worktrees.inspect(workspace.projectPath, record)
-        const removed = await worktrees.remove(workspace.projectPath, record, {
-          branch: 'delete',
-          expected: refreshed,
-        })
-        if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
-          branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
-        }
-      } catch {
-        // Cleanup stays best-effort so it never masks the AutoFix result.
-      }
-    }
-  }
-
-  const branch = record.branch?.trim()
-  const branchLower = branch?.toLowerCase()
-  if (
-    !branchDeleted &&
-    exec &&
-    branch &&
-    branchLower &&
-    !PROTECTED_BRANCHES.has(branchLower) &&
-    branchLower !== workspace.headBranch.trim().toLowerCase() &&
-    branchLower !== workspace.baseBranch.trim().toLowerCase()
-  ) {
-    await git(exec, workspace.projectPath, ['branch', '-D', '--', branch]).catch(() => {})
+    // Cleanup stays best-effort so it never masks the AutoFix result.
+    return record.path
   }
 }

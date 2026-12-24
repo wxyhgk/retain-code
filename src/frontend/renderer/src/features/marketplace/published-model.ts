@@ -1,7 +1,12 @@
 // What Marketplace › Published works out from what the host answered: its item keys, a listing's
 // tile, where a version came from, the days of its installs and asking an agent to publish.
 
-import { Globe02Icon, SquareLock02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import {
+  Globe02Icon,
+  SquareLock02Icon,
+  ViewOffSlashIcon,
+  Link01Icon,
+} from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import type {
   ListingVisibility,
@@ -23,16 +28,23 @@ import { homeShort } from './model'
 import type { ItemKind } from './rows'
 import { communitySubject, type TileSubject } from './tile-art'
 
-export { KETTU_ITEM, publishedIdOf, publishedItem } from './published-keys'
+export { publishedIdOf, publishedItem } from '@renderer/stores/published-keys'
 
 export const VISIBILITY_ICON: Record<ListingVisibility, IconSvgElement> = {
   public: Globe02Icon,
+  link: Link01Icon,
   private: SquareLock02Icon,
   unlisted: ViewOffSlashIcon,
 }
 
 export function kindOf(kind: PublishKind): ItemKind {
-  return kind === 'mcp-server' ? 'mcp' : kind === 'agent-plugin' ? 'plugin' : kind
+  return kind === 'mcp-server'
+    ? 'mcp'
+    : kind === 'agent-plugin'
+      ? 'plugin'
+      : kind === 'avatar-pack'
+        ? 'avatarPack'
+        : kind
 }
 
 /**

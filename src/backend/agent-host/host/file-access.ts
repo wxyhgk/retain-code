@@ -8,10 +8,10 @@ import { HostError } from '../errors'
 import { probeFullDiskAccess } from '../file-access/probe'
 import { FileAccessTools } from '../file-access/service'
 import { t } from '../i18n'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
 
 export class HostFileAccess {
   /** Pending main-process macOS file access helper calls. */
@@ -84,7 +84,7 @@ export class HostFileAccess {
     resolve(status)
   }
 
-  private pickAndCopyFileViaMain(
+  pickAndCopyFileViaMain(
     sessionId: string,
     defaultPath: string,
   ): Promise<{ copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }> {
@@ -147,7 +147,7 @@ export class HostFileAccess {
     resolve({ copiedPath, ...(error ? { error } : {}) })
   }
 
-  private requestFileAccessReopenViaMain(params: {
+  requestFileAccessReopenViaMain(params: {
     sessionId: string
     entryId: string
     paths: string[]

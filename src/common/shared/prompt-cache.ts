@@ -2,7 +2,7 @@
 // else estimated from the shortest retention the agent's provider documents for its model.
 
 import type { AgentAccount } from './agent-host'
-import type { LastRequest } from './model-requests'
+import { cacheHitShare, type LastRequest } from './model-requests'
 import {
   harnessOf,
   type AgentId,
@@ -273,6 +273,19 @@ export function cacheHitOf(lastRequest: LastRequest | null | undefined): CacheHi
 }
 
 /**
+ * The latest request's cache hit as the composer tray shows it, or null to show none. A request
+ * still running may not have its input counted yet, so the share shown before it stays until then
+ * instead of blinking out at the start of every request.
+ */
+export function shownCacheHitShare(
+  lastRequest: LastRequest | null | undefined,
+  shownBefore: number | null,
+): number | null {
+  if (!lastRequest) return null
+  return cacheHitShare(lastRequest) ?? (lastRequest.output === null ? shownBefore : null)
+}
+
+/**
  * Folds a main-thread request into the turn's cumulative cache totals, replacing the previous
  * contribution when an incremental update arrives for the same request (`at`). Returns null when
  * the request carries no usable cache-read count.
@@ -341,6 +354,21 @@ export function addTurnCacheSample(
     requests: previous.requests + 1,
     lastStep: step,
   }
+}
+
+/**
+ * Next cumulative cache patch value: totals to store, null to clear a previous turn's stale
+ * totals when the new turn's request lacks cache counts, or undefined to leave them unchanged.
+ */
+export function patchTurnCache(
+  previous: TurnCacheTotals | null | undefined,
+  request: LastRequest | null | undefined,
+  turnSince: number | null,
+): TurnCacheTotals | null | undefined {
+  const next = addTurnCacheSample(previous, request, turnSince)
+  if (next) return next
+  if (previous && previous.since !== turnSince) return null
+  return undefined
 }
 
 /** Cumulative cache hit breakdown for the active/latest turn, or null when empty. */

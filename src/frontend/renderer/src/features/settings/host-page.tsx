@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   Cancel01Icon,
   CloudIcon,
@@ -6,21 +6,20 @@ import {
   FolderOpenIcon,
   QrCodeIcon,
   Shield01Icon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
-import { DEVICE_NAME_CHARS } from '@shared/remote/device'
+import { resolveDeviceNameCommit } from '@shared/settings-draft-input'
 import {
   hostDisplayName,
   hostOriginalName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
-  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshRoute,
+  type WslRoute,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -50,16 +49,8 @@ import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browse
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
-import {
-  CONFIRM,
-  ControlError,
-  DangerButton,
-  IconAction,
-  Pill,
-  Segmented,
-  SetButton,
-  SetInput,
-} from './controls'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
+import { ControlError, DangerButton, IconAction, Pill, SetButton, SetInput } from './controls'
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
@@ -68,11 +59,17 @@ import {
   ReconnectNow,
   RemoveSshHost,
 } from './host-ssh-manage'
-import { openHostSettings } from './host-sections'
+import {
+  RemoveWslHost,
+  WslConnectionActions,
+  WslKettuRow,
+  WslKettuUpdateFailure,
+  WslStartupRow,
+} from './host-wsl-manage'
+import { openHostSettings } from '@renderer/stores/host-sections'
 import {
   changeHost,
   hostChainItemLabel,
-  hostHasDualRelay,
   hostOriginalNameText,
   hostVersionText,
   mainRelayOrigin,
@@ -81,31 +78,16 @@ import {
   routeName,
   routeText,
 } from './host-text'
-import { relayLatencyTier } from './relay-latency'
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
-  hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
-  parseHostRelayRouteUi,
-  relayHostLabel,
-  type HostRelayPreferenceMode,
 } from './relay-ui-model'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
 import { PairDialog } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
-import {
-  BlockLine,
-  GroupLabel,
-  GroupNote,
-  ItemPageHeader,
-  Notice,
-  RowFrame,
-  RowGroup,
-  RowShell,
-  RowText,
-} from './rows'
+import { GroupLabel, GroupNote, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -113,11 +95,9 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 const back = () => openSettingsItem('hosts', null)
-
-const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
-  event.nativeEvent.isComposing || event.keyCode === 229
 
 /**
  * A known host's page: whether it is online, how it is reached and at which addresses, this
@@ -126,16 +106,19 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 export function HostPage({ id }: { id: string }) {
   const { t } = useTranslation('settings')
   const host = useHostsStore((s) => s.status?.hosts?.find((entry) => entry.id === id) ?? null)
-  // Kept past the host: adding it over SSH again replaces it with one of a new id.
-  const [again, setAgain] = useState<{ ssh?: SshAddress } | null>(null)
+  // Kept past the host: adding it over SSH/WSL again replaces it with one of a new id.
+  const [again, setAgain] = useState<{ ssh?: SshAddress; wsl?: boolean } | null>(null)
   return (
     <>
       {host ? (
-        <HostPageBody host={host} onAddAgain={() => setAgain({ ssh: host.ssh })} />
+        <HostPageBody
+          host={host}
+          onAddAgain={() => setAgain({ ssh: host.ssh, wsl: host.wsl !== undefined })}
+        />
       ) : (
         <>
           <ItemPageHeader
-            back={t('sections.remote')}
+            back={t('sections.hosts')}
             onBack={back}
             item={id}
             icon={null}
@@ -150,6 +133,7 @@ export function HostPage({ id }: { id: string }) {
           if (!open) setAgain(null)
         }}
         ssh={again?.ssh}
+        initialTab={again?.wsl ? 'wsl' : undefined}
         onAdded={(added) => openSettingsItem('hosts', added.id)}
       />
     </>
@@ -165,7 +149,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
-  const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
+  const wslHost = host.wsl ? (host as HostStatus & { wsl: WslRoute }) : null
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
   const [browserOpen, setBrowserOpen] = useState(false)
@@ -173,7 +157,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   return (
     <>
       <ItemPageHeader
-        back={t('sections.remote')}
+        back={t('sections.hosts')}
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
@@ -210,7 +194,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               // The SSH address has a row of its own, and so does Kettu's version there.
               <>
                 <RowFrame
-                  text={<RowText name={t('hosts.page.route')} description={routeName(t, host)} />}
+                  text={
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={routeName(t, host, relayNodes)}
+                    />
+                  }
                 >
                   <ReconnectNow host={sshHost} />
                 </RowFrame>
@@ -234,6 +223,41 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
                 {version && <KettuRow host={sshHost} version={version} />}
+              </>
+            ) : wslHost ? (
+              <>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={routeText(t, wslHost, mainRelayUrl, relayNodes)}
+                    />
+                  }
+                >
+                  <WslConnectionActions host={wslHost} />
+                </RowFrame>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.wsl.distro')}
+                      description={
+                        <span data-selectable="" className="k-mono">
+                          {wslHost.wsl.distro}
+                          {' · '}
+                          {t(
+                            wslHost.wsl.managedRun
+                              ? 'hosts.page.wsl.modeDirect'
+                              : 'hosts.page.wsl.modeSystemd',
+                          )}
+                        </span>
+                      }
+                    />
+                  }
+                >
+                  <Pill tone={online ? 'success' : 'neutral'}>{t('hosts.via.wsl')}</Pill>
+                </RowFrame>
+                <WslStartupRow host={wslHost} />
+                {version && <WslKettuRow host={wslHost} version={version} />}
               </>
             ) : (
               <>
@@ -268,6 +292,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                       )}
                       <HostRoutePill host={host} showDual={false} />
                     </span>
+                  ) : host.connection.state === 'offline' && host.connection.disconnected ? (
+                    <SetButton onClick={() => void window.kettu.hosts.reconnect(host.id)}>
+                      {t('hosts.away.reconnect')}
+                    </SetButton>
                   ) : (
                     <Pill>{t('hosts.page.notConnected')}</Pill>
                   )}
@@ -305,7 +333,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     )}
                   </Pill>
                 </RowFrame>
-                {multiRelay && <HostRelayPreferenceRow host={host} />}
                 <RowFrame
                   text={
                     <RowText
@@ -339,11 +366,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             )}
           </RowGroup>
           {sshHost && <KettuUpdateFailure host={sshHost} />}
+          {wslHost && <WslKettuUpdateFailure host={wslHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : multiRelay
-                ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
+              : host.wsl
+                ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
                 : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
@@ -440,6 +468,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             >
               {sshHost ? (
                 <RemoveSshHost host={sshHost} onRemoved={back} />
+              ) : wslHost ? (
+                <RemoveWslHost host={wslHost} onRemoved={back} />
               ) : (
                 <RemoveHost host={host} />
               )}
@@ -526,197 +556,34 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
 function DeviceNameField({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const name = hostDisplayName(host)
-  const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const online = host.connection.state === 'online'
-  const commit = (): void => {
-    if (draft === null) return
-    const next = draft.trim()
-    setDraft(null)
-    if (next === '' || next === host.deviceName || [...next].length > DEVICE_NAME_CHARS) return
-    void changeHost(t, host, () => window.kettu.hosts.rename(host.id, next)).then(setError)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: host.deviceName,
+    onBeforeFocus: () => setError(null),
+    onCommit: (currentDraft) => {
+      const resolved = resolveDeviceNameCommit(currentDraft, host.deviceName)
+      if (resolved.changed) {
+        void changeHost(t, host, () => window.kettu.hosts.rename(host.id, resolved.value)).then(
+          setError,
+        )
+      }
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <ControlError error={error} />
       <SetInput
         aria-label={t('hosts.add.nameLabel', { name })}
-        value={draft ?? host.deviceName}
         disabled={!online}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
         className="k-input--wide"
-        onFocus={() => {
-          setError(null)
-          setDraft(host.deviceName)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
-  )
-}
-
-/**
- * Per-host relay preference override shown whenever a non-SSH host advertises >= 2 relays:
- * Follow host policy / Auto (fastest) / Prefer a specific relay in the host's configured chain.
- */
-function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
-  const { t } = useTranslation('settings')
-  const name = hostDisplayName(host)
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const mainRelayUrl = mainRelayOrigin(relayNodes)
-  const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
-  const persisted: HostRelayRoute = host.relayRoute ?? 'follow'
-  const [optimistic, setOptimistic] = useState<HostRelayRoute | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [seenHost, setSeenHost] = useState(persisted)
-  if (seenHost !== persisted) {
-    setSeenHost(persisted)
-    setOptimistic(null)
-  }
-  const value = optimistic ?? persisted
-  const ui = parseHostRelayRouteUi(value, chain)
-
-  const choose = async (next: HostRelayRoute): Promise<void> => {
-    setError(null)
-    setOptimistic(next)
-    const failed = await changeHost(t, host, () => window.kettu.hosts.setRelayRoute(host.id, next))
-    if (failed) {
-      setOptimistic(null)
-      setError(failed)
-    }
-  }
-
-  const chooseMode = (nextMode: HostRelayPreferenceMode): void => {
-    if (nextMode === 'follow') {
-      void choose('follow')
-      return
-    }
-    if (nextMode === 'auto') {
-      void choose('auto')
-      return
-    }
-    const defaultSlot = ui.preferredSlot ?? chain[0]?.slot
-    if (defaultSlot) void choose(hostRelayRouteFromSlot(defaultSlot))
-  }
-
-  const preferredItem = chain.find((item) => item.slot === ui.preferredSlot) ?? null
-  const explain =
-    ui.mode === 'follow'
-      ? t('hosts.page.relayPreference.noteFollow', { name })
-      : ui.mode === 'auto'
-        ? t('hosts.page.relayPreference.noteAuto')
-        : preferredItem
-          ? t('hosts.page.relayPreference.notePrefer', {
-              name,
-              target: hostChainItemLabel(t, preferredItem),
-            })
-          : t('hosts.page.relayPreference.noteAuto')
-
-  return (
-    <RowShell id="relay-route">
-      <div className="k-block">
-        <BlockLine
-          text={
-            <RowText
-              name={t('hosts.page.relayPreference.name')}
-              description={t('hosts.page.relayPreference.descriptionMulti')}
-            />
-          }
-        >
-          <ControlError error={error} />
-          <Segmented<HostRelayPreferenceMode>
-            size="md"
-            label={t('hosts.page.relayPreference.name')}
-            value={ui.mode}
-            options={[
-              { value: 'follow', label: t('hosts.page.relayPreference.follow') },
-              { value: 'auto', label: t('hosts.page.relayPreference.auto') },
-              { value: 'prefer', label: t('hosts.page.relayPreference.prefer') },
-            ]}
-            onChange={chooseMode}
-          />
-        </BlockLine>
-        {ui.mode === 'prefer' && chain.length > 0 && (
-          <ul
-            className="k-inset k-list k-relay-nodes"
-            role="radiogroup"
-            aria-label={t('hosts.page.relayPreference.preferList')}
-          >
-            {chain.map((item) => {
-              const selected = ui.preferredSlot === item.slot
-              const tier = relayLatencyTier(item.rtt)
-              const ms = tier !== null && item.rtt !== null ? Math.round(item.rtt) || 0 : null
-              const label = hostChainItemLabel(t, item)
-              const sub =
-                item.kind === 'own' && item.origin
-                  ? item.pinned
-                    ? `${relayHostLabel(item.origin)} · ${t('remote.relay.own.state.pinned')}`
-                    : relayHostLabel(item.origin)
-                  : item.kind === 'official'
-                    ? t('remote.relay.combo.supportsRd')
-                    : t('hosts.page.rdPath.communitySkippedShort')
-              return (
-                <li key={item.slot} className="k-relay-node-item">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className="k-list__row k-relay-node"
-                    data-selected={selected || undefined}
-                    onClick={() => void choose(hostRelayRouteFromSlot(item.slot))}
-                  >
-                    <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
-                      {selected && <Icon icon={Tick02Icon} size={11} />}
-                    </span>
-                    <span className="k-relay-node__text">
-                      <span className="k-list__name k-relay-node__title">
-                        <span>{label}</span>
-                        {item.kind === 'official' && (
-                          <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
-                        )}
-                        {item.kind === 'community' && (
-                          <Pill>{t('remote.relay.combo.freeBadge')}</Pill>
-                        )}
-                        {item.kind === 'own' && (
-                          <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>
-                        )}
-                      </span>
-                      <span className="k-relay-node__sub">{sub}</span>
-                    </span>
-                    {ms !== null && tier !== null ? (
-                      <Pill tone={item.active ? 'success' : undefined}>
-                        <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
-                          {t('remote.relay.rtt', { ms })}
-                        </span>
-                      </Pill>
-                    ) : item.active ? (
-                      <Pill tone="success">{t('hosts.relayNodes.state.inUse')}</Pill>
-                    ) : null}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        <div className="k-inset k-inset--callout k-inset--info">
-          <Icon icon={Shield01Icon} size={15} />
-          <span>{explain}</span>
-        </div>
-      </div>
-    </RowShell>
   )
 }
 
@@ -776,7 +643,7 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
       <SetButton ref={trigger} onClick={() => onOpenChange(true)}>
         {t('hosts.page.updateRelay.button')}
       </SetButton>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog protected surface="sign-in" open={open} onOpenChange={onOpenChange}>
         <SettingsDialogContent finalFocus={trigger}>
           <UpdateHostRelayFlow key={round} host={host} open={open} onDone={() => setOpen(false)} />
         </SettingsDialogContent>
@@ -1073,6 +940,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const remove = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     const failed = await changeHost(t, host, () => window.kettu.hosts.remove(host.id))
@@ -1081,27 +949,35 @@ function RemoveHost({ host }: { host: HostStatus }) {
       setBusy(false)
       return
     }
-    setOpen(false)
     back()
   }
+  const name = hostDisplayName(host)
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('hosts.page.remove.button')}</DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('hosts.page.remove.button')}
+      </DangerButton>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('hosts.page.remove.title', { name: hostDisplayName(host) })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('hosts.page.remove.body', { name: hostDisplayName(host) })}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('hosts.page.remove.body', { name })}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('hosts.page.remove.keepsHost', { name }),
+                  t('hosts.page.remove.keepsList', { name }),
+                ],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
               {t('hosts.page.remove.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

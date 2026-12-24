@@ -1,12 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
+import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
-import type { ArtifactSession, ArtifactWritingPlace } from '@shared/artifacts'
+import { versionInHand, type ArtifactSession, type ArtifactWritingPlace } from '@shared/artifacts'
 import { ArtifactStore } from './store'
 import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
@@ -14,11 +15,17 @@ import { ArtifactTools, TOOLS, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
 import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
+import { exportVersion } from './types/export'
+import { changesFor, forCaller } from './known-types'
+import type { ArtifactTypeName } from '@shared/artifact-types'
+import { type Diagram, isPlaced, parseDiagram } from '@shared/diagram/format'
+import { readMermaid } from '@shared/diagram/mermaid'
 
 let dir: string
 let work: string
 let tools: ArtifactTools
 let store: ArtifactStore
+let threads: ThreadStore
 let caller: Caller
 
 /** The thread service in this thread, answering as the worker would. */
@@ -52,8 +59,9 @@ beforeEach(() => {
   mkdirSync(path.join(work, 'assets'), { recursive: true })
   writeFileSync(path.join(work, 'app.js'), 'console.log(1)')
   writeFileSync(path.join(dir, 'secret.txt'), 'secret')
+  threads = threadsAt(dir)
   store = new ArtifactStore({
-    threads: threadsAt(dir),
+    threads,
     contentDir: path.join(dir, 'content'),
     log: () => {},
     changed: () => {},
@@ -510,6 +518,212 @@ describe('the pieces an agent holds while its turn writes', () => {
       ],
     })
     expect(bad.error?.message).toContain('b2')
+  })
+})
+
+describe('a diagram', () => {
+  const FLOW = `flowchart LR
+  subgraph shop [Shop]
+    ask([Asked]) --> check{Within 30 days?}
+  end
+  subgraph bank [Bank]
+    pay[Pay back]
+  end
+  check -->|yes| pay`
+
+  const make = (files: unknown) =>
+    call('create_artifact_from_type', { type: 'diagram', title: 'Refunds', files })
+  const read = async (id: string, version?: number) => {
+    const found = await store.get(id, version === undefined ? {} : { version })
+    expect(found.files.map((f) => f.path)).toEqual(['diagram.json'])
+    const parsed = parseDiagram((await store.bytes(found, found.files[0]!)).toString('utf8'))
+    if (!('diagram' in parsed)) throw new Error(parsed.problems.join(' '))
+    return parsed.diagram
+  }
+
+  it('is made from Mermaid or JSON, placed, and one changed step moves no other', async () => {
+    const made = await make([{ path: 'diagram.mmd', content: FLOW }])
+    expect(made.error).toBeNull()
+    expect(made.value).toMatchObject({ type: 'diagram' })
+    const id = made.value.id as string
+    const first = await read(id)
+    expect(first.pages[0]!.nodes.map((n) => n.id).toSorted()).toEqual(
+      ['ask', 'bank', 'check', 'pay', 'shop'].toSorted(),
+    )
+    expect(first.pages[0]!.nodes.every(isPlaced)).toBe(true)
+
+    // Without positions, as an agent writes it.
+    const bare = {
+      pages: first.pages.map((page) => ({
+        ...page,
+        nodes: page.nodes.map((n) => ({
+          ...n,
+          x: undefined,
+          y: undefined,
+          w: undefined,
+          h: undefined,
+        })),
+      })),
+    }
+    const json = await make([{ path: 'diagram.json', content: JSON.stringify(bare) }])
+    expect(json.error).toBeNull()
+    expect((await read(json.value.id as string)).pages[0]!.nodes.every(isPlaced)).toBe(true)
+
+    // The page again as Mermaid, one step renamed and one added.
+    const changed = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [
+        {
+          path: 'diagram.mmd',
+          content: FLOW.replace('Pay back', 'Refund').replace('pay[', 'log[(Ledger)]\n    pay['),
+        },
+      ],
+    })
+    expect(changed.error).toBeNull()
+    const second = await read(id)
+    const boxes = (d: Diagram) =>
+      Object.fromEntries(
+        d.pages[0]!.nodes.filter((n) => n.shape !== 'lane').map(({ id: node, x, y, w, h }) => [
+          node,
+          { x, y, w, h },
+        ]),
+      )
+    expect(boxes(second)).toMatchObject(boxes(first))
+    expect(second.pages[0]!.nodes.find((n) => n.id === 'pay')!.text).toBe('Refund')
+    expect(second.pages[0]!.nodes.find((n) => n.id === 'log')).toMatchObject({ shape: 'data' })
+    expect(changed.value.places).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'node', name: 'Refund' })]),
+    )
+
+    // And the whole file without positions: the nodes it still names stay where they were.
+    const again = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: 'diagram.json', content: JSON.stringify(bare) }],
+    })
+    expect(again.error).toBeNull()
+    expect(boxes(await read(id))).toEqual(boxes(first))
+  })
+
+  it('names the lines, fields and limits a refused write has to fix, and stores nothing', async () => {
+    const refused = async (files: unknown) => {
+      const { error } = await make(files)
+      expect(error?.code).toBe('invalid')
+      return error!.message
+    }
+    expect(
+      await refused([{ path: 'diagram.mmd', content: 'flowchart LR\na --> b\na ==?? b' }]),
+    ).toMatch(/line 3/i)
+    expect(await refused([{ path: 'diagram.mmd', content: 'sequenceDiagram\nA->>B: hi' }])).toMatch(
+      /line 1/i,
+    )
+    const page = (nodes: unknown[], edges: unknown[] = []) => [
+      {
+        path: 'diagram.json',
+        content: JSON.stringify({ pages: [{ id: 'p', name: 'P', nodes, edges }] }),
+      },
+    ]
+    expect(await refused(page([{ id: 'a', shape: 'blob', text: 'A' }]))).toContain('nodes[0].shape')
+    expect(
+      await refused(page([{ id: 'a', shape: 'step', text: 'A' }], [{ from: 'a', to: 'gone' }])),
+    ).toContain('gone')
+    const many = Array.from({ length: 301 }, (_, i) => ({ id: `n${i}`, shape: 'step', text: 'x' }))
+    expect(await refused(page(many))).toContain('300')
+    expect(
+      await refused([
+        { path: 'diagram.mmd', content: FLOW },
+        { path: 'diagram.json', content: '{}' },
+      ]),
+    ).toContain('not both')
+    expect(
+      await refused([
+        ...page([{ id: 'a', shape: 'step', text: 'A' }]),
+        { path: 'extra.svg', content: '<svg onload="alert(1)"/>' },
+      ]),
+    ).toContain('extra.svg')
+    expect(await count()).toBe(0)
+  })
+
+  it('tells of Mermaid lines it leaves out', async () => {
+    const result = await tools.call(caller, 'create_artifact_from_type', {
+      type: 'diagram',
+      title: 'Styled',
+      files: [
+        { path: 'diagram.mmd', content: 'flowchart LR\na --> b\nclick a "https://example.com"' },
+      ],
+    })
+    expect(result.isError).toBeFalsy()
+    const said = result.content.map((c) => ('text' in c ? c.text : '')).join('')
+    expect(said).toMatch(/Not taken as written: .*line 3/i)
+  })
+
+  it('keeps a comment on its nodes through versions, and says when they are gone', async () => {
+    const { value } = await make([{ path: 'diagram.mmd', content: FLOW }])
+    const id = value.id as string
+    const page = (await read(id)).pages[0]!
+    await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: { number: 1, name: page.name },
+        offset: null,
+        tag: 'node',
+        text: 'Pay back',
+        nodes: { page: page.id, ids: ['pay'] },
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Who signs this?',
+    })
+    const update = (base: number, content: string) =>
+      call('update_artifact', {
+        id,
+        base_version: base,
+        files: [{ path: 'diagram.mmd', content }],
+      })
+    await update(1, FLOW.replace('Pay back', 'Refund'))
+    expect((await store.threads(id))[0]!.anchor).toMatchObject({
+      version: 2,
+      text: 'Refund',
+      missing: false,
+    })
+    const comments = await call('read_comments', { id })
+    expect(comments.error).toBeNull()
+    expect(JSON.stringify(comments.value)).toContain('"nodes":["pay"]')
+    await update(2, 'flowchart LR\nask --> check')
+    expect((await store.threads(id))[0]!.anchor.missing).toBe(true)
+  })
+
+  it('exports a page as SVG without scripts and as Mermaid that reads back', async () => {
+    const { value } = await make([
+      { path: 'diagram.mmd', content: 'flowchart LR\na["<script>x</script>"] --> b' },
+    ])
+    const found = await store.get(value.id as string)
+    const [svg] = await exportVersion(store, found, 'svg')
+    const text = Buffer.from(svg!.bytes).toString('utf8')
+    expect(text).toMatch(/^<svg/)
+    expect(text).not.toMatch(/<script|<image|<foreignObject|href=|url\(\s*['"]?http/i)
+    const [mmd] = await exportVersion(store, found, 'mmd')
+    const back = readMermaid(Buffer.from(mmd!.bytes).toString('utf8'))
+    expect(back.problems).toEqual([])
+    expect(back.page!.nodes.find((n) => n.id === 'a')!.text).toBe('<script>x</script>')
+  })
+
+  it('shows as a plain page of files to an app that has no viewer for it', () => {
+    const nodes = { kind: 'nodes' as const, nodes: [] }
+    const typeFor = (type: ArtifactTypeName, device: string | null, known?: string[]) =>
+      forCaller({ type }, device, known).type
+    expect(typeFor('diagram', null)).toBe('diagram')
+    expect(typeFor('diagram', 'phone')).toBeNull()
+    expect(typeFor('diagram', 'phone', ['document'])).toBeNull()
+    expect(typeFor('diagram', 'laptop', ['diagram'])).toBe('diagram')
+    expect(typeFor('sheet', 'phone')).toBe('sheet')
+    expect(changesFor(nodes, 'phone', undefined)).toEqual({
+      kind: 'files',
+      paths: ['diagram.json'],
+    })
+    expect(changesFor(nodes, 'laptop', ['diagram'])).toBe(nodes)
   })
 })
 
@@ -1036,6 +1250,53 @@ describe('where an agent is writing, as the viewers see it', () => {
     await settled()
     expect(latest()).toBeUndefined()
   })
+
+  it('names the next version only while a write is going on', async () => {
+    const id = await create({ html: '<p>v1</p>' })
+    await store.watch(id, 'port')
+    const named = (head: number, sessionId = 's1') => {
+      const session = seen.at(-1)?.find((s) => s.sessionId === sessionId)
+      expect(session?.editing).toBe(true)
+      return versionInHand(head, session?.writing)
+    }
+    const shows = (head: number, version: number, sessionId = 's1') =>
+      vi.waitFor(() => expect(named(head, sessionId)).toBe(version), { timeout: 10_000 })
+    let calls = 0
+    const edit = (version: number, sessionId = 's1') => {
+      const input = {
+        id,
+        base_version: version,
+        edits: [{ old_text: `v${version}`, new_text: `v${version + 1}` }],
+      }
+      const call = `tu${++calls}`
+      writers.streamed(sessionId, call, 'update_artifact', JSON.stringify(input), 'done')
+      return () => tools.call({ ...caller, sessionId }, 'update_artifact', input)
+    }
+
+    // The turn that made it still runs.
+    expect(named(1)).toBe(1)
+
+    for (const head of [1, 2]) {
+      const land = edit(head)
+      await shows(head, head + 1)
+      expect((await land()).isError).toBeFalsy()
+      await shows(head + 1, head + 1)
+    }
+
+    // One that fails, here on an old base, leaves the latest.
+    const stale = edit(1)
+    await shows(3, 4)
+    expect((await stale()).isError).toBe(true)
+    await shows(3, 3)
+
+    // Another session's write is its own: the first one stays on the latest.
+    const other = edit(3, 's2')
+    await shows(3, 4, 's2')
+    expect(named(3)).toBe(3)
+    expect((await other()).isError).toBeFalsy()
+    await shows(4, 4, 's2')
+    await shows(4, 4)
+  })
 })
 
 describe('blank optional arguments on artifact tools', () => {
@@ -1560,5 +1821,107 @@ describe('blank optional arguments on artifact tools', () => {
         })
       ).error?.code,
     ).toBe('invalid')
+  })
+})
+
+describe('canvas serialized size limits via artifact tools (#7470)', () => {
+  const penPoints = Array.from({ length: 9000 }, (_, j) => (j % 3 === 2 ? 0.5 : j))
+
+  function oversizedCanvasDoc(strokeCount: number): CanvasDoc {
+    return {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: strokeCount }, (_, i) => ({
+        id: `n${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: null,
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+  }
+
+  it('refuses create_artifact when compact canvas.json expands past the read limit on storage', async () => {
+    const compact = JSON.stringify(oversizedCanvasDoc(43))
+    expect(compact.length).toBeLessThan(CANVAS_LIMITS.chars)
+
+    const created = await call('create_artifact', {
+      title: 'Compact Oversized Canvas',
+      files: [{ path: CANVAS_FILE, content: compact }],
+    })
+    expect(created.error?.code).toBe('too_large')
+    expect(await store.list({ project: work })).toEqual([])
+  })
+
+  it('refuses update_artifact canvas ops that overflow the read limit and keeps head readable', async () => {
+    const created = await call('create_artifact', {
+      title: 'Near Limit Canvas',
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(oversizedCanvasDoc(42)) }],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    const updated = await call('update_artifact', {
+      id,
+      base_version: 1,
+      canvas: [
+        {
+          op: 'add',
+          object: {
+            type: 'note',
+            kind: 'pen',
+            canvas: 'canvas-1',
+            id: 'n42',
+            points: penPoints,
+            color: 'ink',
+          },
+        },
+      ],
+    })
+    expect(updated.error?.code).toBe('too_large')
+
+    const found = await store.get(id)
+    expect(found.artifact.head).toBe(1)
+    const state = await store.canvases.state(id)
+    expect(state.version).toBe(1)
+    expect(state.doc?.notes).toHaveLength(42)
+  })
+
+  it('allows update_artifact to repair a pre-existing oversized canvas.json by replacing the file', async () => {
+    const created = await call('create_artifact', {
+      title: 'Legacy Oversized Canvas',
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(parseCanvasDoc('{}')) }],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    const rawOversized = Buffer.from(JSON.stringify(oversizedCanvasDoc(43), null, 2) + '\n', 'utf8')
+    await threads.artifact('write', {
+      id,
+      baseVersion: 1,
+      changes: [{ path: CANVAS_FILE, data: rawOversized }],
+      pages: 0,
+      author: null,
+      note: null,
+      project: null,
+      accountId: null,
+      at: Date.now(),
+    } as never)
+
+    const repaired = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(parseCanvasDoc('{}')) }],
+    })
+    expect(repaired.error).toBeNull()
+    expect(repaired.value.version).toBe(3)
+    const state = await store.canvases.state(id)
+    expect(state.version).toBe(3)
+    expect(state.doc?.notes).toEqual([])
   })
 })

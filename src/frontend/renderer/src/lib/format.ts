@@ -7,7 +7,8 @@ import {
   type WindowParts,
 } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
-import { formatCostAxis } from '@shared/usage-trend-layout'
+import { formatCompactAgo } from '@shared/sidebar-activity-time'
+import { formatCostAxis, USD_FORMAT } from '@shared/usage-trend-layout'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
 import { hostPath } from './host-paths'
@@ -48,38 +49,34 @@ function makeFormatters(locale: string) {
       minute: '2-digit',
     }),
     clock: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
+    date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
     full: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }),
     integer: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
     tenths: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }),
     percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }),
     usdCents: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }),
     usdTurn: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 3,
     }),
     usdMicro: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 4,
     }),
     usdExact: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 5,
     }),
     usdWhole: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       maximumFractionDigits: 0,
     }),
   }
@@ -101,6 +98,11 @@ export function shortAgo(at: number, now = Date.now()): string {
   if (delta < WEEK) return i18n.t('time.daysShort', { count: Math.floor(delta / DAY) })
   if (delta < 4 * WEEK) return i18n.t('time.weeksShort', { count: Math.floor(delta / WEEK) })
   return format().monthDay.format(at)
+}
+
+/** Ultra-compact relative time for sidebar rows: localized "now", then "5m", "2h", "3d", "2w", "1y". */
+export function compactAgo(at: number, now = Date.now()): string {
+  return formatCompactAgo(at, now, i18n.t('time.now'))
 }
 
 /**
@@ -149,6 +151,11 @@ export function resetDay(at: number, now = Date.now()): string {
 
 export function fullTime(at: number): string {
   return format().full.format(at)
+}
+
+/** The calendar date with the year: "Dec 31, 2026", "2026年12月31日". */
+export function calendarDate(at: number): string {
+  return format().date.format(at)
 }
 
 /** The clock time alone: "14:32", or "2:32 PM" in English. */
@@ -339,6 +346,8 @@ const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
   'budget',
   'usage',
   'unlimited',
+  'resource_pack',
+  'org_resource_pack',
 ])
 
 /** Concise notice naming exhausted secondary model pools, or null when none are exhausted. */
@@ -485,7 +494,10 @@ export function money(amount: number, currency: string): string {
   const upper = trimmed.toUpperCase()
   if (isIsoCurrencyCode(upper)) {
     try {
-      return new Intl.NumberFormat(locale, { style: 'currency', currency: upper }).format(amount)
+      return new Intl.NumberFormat(
+        locale,
+        upper === 'USD' ? USD_FORMAT : { style: 'currency', currency: upper },
+      ).format(amount)
     } catch {
       return `${formatDecimalAmount(amount, locale)} ${upper}`
     }
@@ -521,9 +533,13 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Org resource pack': 'usage:limits.orgResourcePack',
+  'Dedicated credits': 'usage:limits.dedicatedCredits',
   'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',
+  'Bonus credits': 'usage:limits.bonusCredits',
+  'Paid overage on': 'usage:limits.paidOverage',
 } as const
 
 /** A balance's name in the interface language. */

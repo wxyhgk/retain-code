@@ -3,7 +3,7 @@
 // the recording of steps to reproduce.
 
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
 import JSZip from 'jszip'
@@ -26,8 +26,10 @@ import type { SettingsFile } from '@shared/settings'
 import type { ReportRecording } from '@shared/ipc'
 import type { DeviceReport } from '@shared/remote/host-admin'
 import type { ReportUpload } from './account/service'
+import { copyExportFileAtomic } from './export-write'
 import { t } from './i18n'
 import { createLogger } from '../../common/node/log'
+import { liveContents } from './live-contents'
 
 const log = createLogger('report')
 
@@ -105,7 +107,8 @@ export class Reports {
    * only then so the dialog opens without waiting for it.
    */
   async capture(window: BrowserWindow): Promise<void> {
-    const image = await window.webContents.capturePage()
+    const image = await liveContents(window)?.capturePage()
+    if (!image) return
     this.shots.set(window.id, image)
     window.once('closed', () => this.shots.delete(window.id))
   }
@@ -201,7 +204,7 @@ export class Reports {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return null
-    await copyFile(kept.file, result.filePath)
+    await copyExportFileAtomic(kept.file, result.filePath)
     log.info('Saved a problem report', { files: kept.files.length, size: kept.size })
     return result.filePath
   }

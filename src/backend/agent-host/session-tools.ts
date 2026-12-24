@@ -6,22 +6,26 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Caller } from './artifacts/tools'
-import type { SessionToolsDeps } from './session-tools/deps'
 import { createSessionToolParts, type SessionToolParts } from './session-tools/parts'
+import type { SessionToolsDeps } from './session-tools/types'
 
 export {
-  isSessionToolName,
   LIST_DEFAULT,
   LIST_LIMIT,
   MAX_REPLY_LIMIT,
+  TEXT_CHARS,
+  TITLE_CHARS,
+} from './session-tools/limits'
+export {
+  isSessionToolName,
   SESSION_TOOLS,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  TEXT_CHARS,
-  TITLE_CHARS,
-} from './session-tools/definitions'
+} from './session-tools/schema'
 export type {
+  BotDispatchBridgeResult,
   SessionToolsDeps,
+  StartCandidate,
   StoppedSessionRef,
   ToolChoices,
   ToolDelivery,
@@ -29,10 +33,10 @@ export type {
   ToolSession,
   ToolSessionOrigin,
   ToolStopResult,
-} from './session-tools/deps'
-export type { BotDispatchBridgeResult } from './session-tools/deps'
-export { combineReportTexts, reportText, sliceReply } from './session-tools/results'
-export { canStop, startLimit, toolAgentStatus, type StartCandidate } from './session-tools/rules'
+} from './session-tools/types'
+export { combineReportTexts, reportText } from './session-tools/reports'
+export { sliceReply } from './session-tools/reply'
+export { canStop, startLimit, toolAgentStatus } from './session-tools/status'
 
 /** Each method is explained where a part implements it. */
 export class SessionTools {

@@ -4,8 +4,10 @@
 // kept per Bot in the home computer's key store and every message belongs to the Bot whose
 // connection received it. A shared app (GitHub) keeps one connection for every Bot and routes by
 // @handle. Kettu enforces 6-digit /pair owner binding, 24h deduplication and client-only approval,
-// and delivers outbound replies and alerts back to the plugin via `botChannel.reply`.
+// and delivers outbound replies, proactive sends and alerts back to the plugin via
+// `botChannel.reply` and `botChannel.send`.
 
+import type { PluginBotChannelRole } from './bot-channel-roles'
 import type { PluginSetting, PluginTexts } from './plugins'
 
 /** Reply modes a Bot channel binding may declare or select. */
@@ -94,6 +96,10 @@ export interface PluginBotChannelCapabilities {
   scopes?: boolean
   /** One app shared by every Bot (GitHub), routed by `@handle`; chat channels declare `connection`. */
   sharedApp?: boolean
+  /** Supports host-initiated proactive outbound push via `botChannel.send`. */
+  proactiveSend?: boolean
+  /** Sends the files of `botChannel.reply` and `botChannel.send` with `network.upload`. */
+  outboundFiles?: boolean
 }
 
 /** Field types a connection credential may take; a switch is not a credential. */
@@ -150,6 +156,10 @@ export interface PluginBotChannelDecl {
   howToAsk?: string
   /** Present on chat channels that give each Bot its own bot or app. */
   connection?: PluginBotChannelConnectionDecl
+  /** Who can be on this platform and what each may do unless the owner decides otherwise. */
+  roles?: PluginBotChannelRole[]
+  /** Whether an answer to someone whose changes wait is shown to the owner first; true when absent. */
+  replyReview?: boolean
 }
 
 /** Events delivered between agent-host and Bot channel plugin scripts. */
@@ -157,6 +167,7 @@ export const PLUGIN_BOT_CHANNEL_EVENTS = {
   start: 'botChannel.start',
   stop: 'botChannel.stop',
   reply: 'botChannel.reply',
+  send: 'botChannel.send',
   test: 'botChannel.test',
 } as const
 
@@ -168,9 +179,8 @@ export const PLUGIN_WS_EVENTS = {
   error: 'network.ws.error',
 } as const
 
-/** Per-plugin WebSocket resource caps enforced by the agent host. */
+/** What one frame of a plugin's WebSocket may hold; how many sockets it has is up to the plugin. */
 export const PLUGIN_WS_LIMITS = {
-  maxSockets: 4,
   maxFrameBytes: 256 * 1024,
 } as const
 

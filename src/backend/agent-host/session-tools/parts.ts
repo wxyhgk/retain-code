@@ -8,13 +8,13 @@ import { BotAccess } from './bot-access'
 import { BotMainStarts } from './bot-main-starts'
 import { ToolCalls } from './calls'
 import { ChildSlots } from './child-slots'
-import type { SessionToolsDeps } from './deps'
 import { SessionEdits } from './edits'
 import { SessionReads } from './reads'
 import { SessionSends } from './sends'
 import { SessionStarts } from './starts'
 import { SessionStops } from './stops'
 import { ToolTargets } from './targets'
+import type { SessionToolsDeps } from './types'
 
 export interface SessionToolParts {
   readonly agentLists: AgentLists
@@ -45,7 +45,7 @@ export function createSessionToolParts(deps: SessionToolsDeps): SessionToolParts
     picks: new AgentPicks(deps),
     reads: new SessionReads(deps, parts),
     sends: new SessionSends(deps, parts),
-    slots: new ChildSlots(deps),
+    slots: new ChildSlots(deps, parts),
     starts: new SessionStarts(deps, parts),
     stops: new SessionStops(deps, parts),
     targets: new ToolTargets(deps, parts),

@@ -16,13 +16,22 @@ import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
 import { revealFindEntry, useFindRevealGroupNonce } from '@renderer/stores/find'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { NoticeEntry } from './basic'
 import { GeneratedImageGallery } from './generated-images'
-import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
+import {
+  labelText,
+  runLabels,
+  runSummary,
+  toolLabel,
+  type RunStep,
+  type SummaryPart,
+} from './helpers'
 import { RowThumbs } from './row-thumbs'
 import {
+  runProgress,
   runSnapshotCacheKey,
   selectCachedRunSnapshot,
   type CachedRunSelection,
@@ -107,6 +116,9 @@ async function showStep(entryId: string): Promise<void> {
 // What an agent's own label for a run names, so the counts after it leave these out.
 const LABELLED = new Set(['read', 'search', 'fetch'])
 
+// More than the widest line shows, so a script passed as a command is not laid out whole.
+const NAMED_CHARS = 500
+
 // A step's row is 30 px tall, so a window this tall shows at most its height over this many.
 const STEP_PX = 30
 
@@ -133,6 +145,18 @@ function useRunSnapshot(
     })
     cache.current = next
     return next.snapshot
+  })
+}
+
+/** A call in words as its card's row has them, alone in changing with the call. */
+function useCallText(sessionId: string, entryId: string | null, projectPath: string): string {
+  return useThreadsStore((s) => {
+    const entry = entryId === null ? undefined : s.replicas[sessionId]?.state?.byId[entryId]
+    if (entry?.kind !== 'tool') return ''
+    return labelText(toolLabel(entry, projectPath, entry.status === 'completed')).slice(
+      0,
+      NAMED_CHARS,
+    )
   })
 }
 
@@ -175,8 +199,9 @@ const OpenedStep = memo(function OpenedStep({
  * The work between messages on affectUI's Tool Call Group: one line that says what it did ("Read
  * plan.md · Edited ui.md +3 −0 · Ran 3 commands") over the stacked icons of its last steps, how
  * many failed and how long it took, opening to a card per step. An agent's own label for the work
- * comes first. While the work runs, or is the last thing in a turn that still runs, the line ends
- * with the latest thought's heading. A lone step shows as its card alone.
+ * comes first. While the work runs, or is the last thing in a turn that still runs, the line names
+ * the call that runs, or ran last, and how many are done; the latest thought's heading follows
+ * between two calls. A lone step shows as its card alone.
  */
 export const RunGroup = memo(function RunGroup({
   sessionId,
@@ -226,7 +251,7 @@ export const RunGroup = memo(function RunGroup({
   const open = useCallback(
     (next: boolean) => {
       if (next && !opened) {
-        const fit = Math.ceil(window.innerHeight / STEP_PX)
+        const fit = Math.ceil(window.innerHeight / (STEP_PX * uiScale()))
         setShownSteps(fit)
         setLateFrom(fit)
       }
@@ -299,6 +324,13 @@ export const RunGroup = memo(function RunGroup({
     requestAnimationFrame(() => void showStep(firstFailure))
   }, [sessionId, firstFailure])
 
+  // A folded turn is over, whatever a call of it still says.
+  const progress = useMemo(
+    () => (grouped && !fold ? runProgress(snapshot.items, latest) : null),
+    [grouped, fold, snapshot, latest],
+  )
+  const callText = useCallText(sessionId, progress?.entryId ?? null, projectPath)
+
   const trail = useMemo(
     () =>
       snapshot.pictures.length > 0 ? (
@@ -368,6 +400,16 @@ export const RunGroup = memo(function RunGroup({
   if (snapshot.lastThoughtTitle) texts.push(snapshot.lastThoughtTitle)
   if (fold) texts.push(...fold.extra)
   const label = texts.join(t('summary.separator'))
+  const ongoing = progress !== null && callText !== ''
+  const thinking =
+    ongoing && !progress.running && snapshot.items.at(-1)?.kind === 'thought'
+      ? snapshot.lastThoughtTitle
+      : null
+  const runningLabel = !ongoing
+    ? label
+    : thinking
+      ? `${callText}${t('summary.separator')}${thinking}`
+      : callText
 
   // The fold's rows go before the step they came before; one whose step is gone goes last.
   const rowsBefore = new Map<string | null, ReactNode[]>()
@@ -398,7 +440,12 @@ export const RunGroup = memo(function RunGroup({
       <ToolCallGroup
         className={cn('min-w-0', animation, opening && 'ks-run-opening')}
         label={label}
-        runningLabel={label}
+        runningLabel={runningLabel}
+        runningNote={
+          ongoing && progress.done > 0 ? t('summary.done', { done: progress.done }) : undefined
+        }
+        runningAnnouncement={labels.usingTools}
+        ongoing={ongoing}
         chevron="before"
         labels={labels}
         time={computed.known}

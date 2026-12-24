@@ -30,6 +30,7 @@ import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
 
 export interface RequestContext {
   portId: string
@@ -52,6 +53,8 @@ export interface PortHubDeps {
   validators: Validators
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
+  /** Sees every event broadcast, whether or not a port is open. */
+  broadcasted?(event: HostEvent): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -85,6 +88,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.unwatch',
   'sessions.cancel',
   'sessions.cancelContinue',
+  'sessions.cancelRestart',
   'permissions.respond',
   'sessions.toolRespondPermission',
   'settings.answerChange',
@@ -103,8 +107,10 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.trustGeminiFolder',
   'control.answerAsk',
   'browser.answerOrigin',
+  'artifacts.edits',
   'browser.tabs',
   'browser.reportTabs',
+  'browser.bind',
   'devices.answerAccess',
   'surfaces.answerAccess',
   'computer.answerApp',
@@ -126,6 +132,10 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'reminders.set',
+  'reminders.cancel',
+  'reminders.complete',
+  'reminders.undo',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
@@ -133,6 +143,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'controlTree.endGrant',
   'ssh.stopForward',
   'timers.cancel',
+  'ssh.cancelDraftProbe',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */
@@ -408,6 +421,16 @@ export class PortHub {
     return this.ports.has(portId) && !this.takes.has(portId)
   }
 
+  /**
+   * Whether `portId` is a window of the app or a paired device, where a request is the user's own:
+   * not the menu bar panel, main's port, or a program that reached the host's socket unnamed.
+   */
+  isUserPort(portId: string): boolean {
+    return (
+      this.isInteractivePort(portId) && (this.devices.has(portId) || this.windowIds.has(portId))
+    )
+  }
+
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */
   browserPort(deviceId: string): string | null {
     let found: string | null = null
@@ -419,31 +442,23 @@ export class PortHub {
 
   /** Sends the event to every port, or every one but `except`. */
   broadcast(event: HostEvent, except?: string): void {
-    const cache: OutboundEventCache = {}
-    for (const [portId, channel] of this.ports) {
-      if (portId === except || !this.takesEvent(portId, event)) continue
-      const sent = adaptOutboundEvent(
-        event,
-        this.readsImageRefs(portId),
-        this.readsStructuredDiffs(portId),
-        cache,
-      )
-      const pacer = this.pacers.get(portId)
-      if (pacer) pacer.enqueue(sent)
-      else channel.send({ type: 'event', event: sent })
-    }
+    this.deps.broadcasted?.(event)
+    const ports = [...this.ports.keys()]
+    this.send(except === undefined ? ports : ports.filter((id) => id !== except), event)
   }
 
   send(portIds: Iterable<string>, event: HostEvent): void {
     const cache: OutboundEventCache = {}
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
-      const sent = adaptOutboundEvent(
+      const adapted = adaptOutboundEvent(
         event,
         this.readsImageRefs(portId),
         this.readsStructuredDiffs(portId),
         cache,
       )
+      const sent = this.takesPluginAgents(portId) ? adapted : eventWithoutPluginAgents(adapted)
+      if (!sent) continue
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else this.ports.get(portId)?.send({ type: 'event', event: sent })
@@ -471,6 +486,12 @@ export class PortHub {
   private readsStructuredDiffs(portId: string): boolean {
     const device = this.devices.get(portId)
     return !device || device.structuredDiff === true
+  }
+
+  /** A window's port, or a device's that negotiated `PLUGIN_AGENTS_FEATURE`. */
+  private takesPluginAgents(portId: string): boolean {
+    const device = this.devices.get(portId)
+    return !device || device.pluginAgents === true
   }
 
   /**
@@ -595,6 +616,9 @@ export class PortHub {
         }
         if (!this.readsImageRefs(portId)) {
           next = withoutImageRefs(next)
+        }
+        if (!this.takesPluginAgents(portId) && typeof method === 'string') {
+          next = resultWithoutPluginAgents(method, next)
         }
         if (next !== response.result) sent = { ...response, result: next }
       }

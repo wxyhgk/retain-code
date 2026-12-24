@@ -23,22 +23,29 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
+import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { resolveRoutineBot } from '@shared/routine-bot'
+import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import {
   activeRoutineEditingError,
   displayedRoutineFields,
   type RoutineSaveOutcome,
 } from '@shared/routine-editing-draft'
 import {
-  DEFAULT_KEPT_RUN_SESSIONS,
-  DEFAULT_SCHEDULE,
-  DEFAULT_SCOPE,
-  DEFAULT_TIME_LIMIT,
-  KEPT_RUN_SESSIONS,
+  applyNewRoutineProjectChange,
+  newRoutineDraftKey,
+  newRoutineHostScope,
+  resolveInitialNewRoutineForm,
+  resolveNewRoutineTargetHost,
+  validateNewRoutineSubmission,
+  type AgentAvailability,
+} from '@shared/routine-new-draft'
+import {
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
-  type KeptRunSessions,
   type PermissionScope,
   type RoutineChanges,
   type RoutineView,
@@ -51,35 +58,28 @@ import { backTo } from '@renderer/stores/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { useProjectHostVersion } from '@renderer/features/sidebar'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import {
   readHostDefaultAgent,
   resolveHostDefaultAgent,
 } from '@renderer/features/session/new-session/default-agent'
 import {
   applyMenuModelChoice,
+  canStart,
   startValues,
 } from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
-import { botHost, botKey, errorMessage, hostOfBotKey, routineHost } from '@renderer/lib/host'
+import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -88,14 +88,17 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { agentName, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   acquireRoutineDraftSaver,
   clearNewRoutineDraft,
   disposeRoutineDraftSaver,
+  getNewRoutineDraft,
   hostTimeZoneOf,
   loadRoutinePage,
   routinesRead,
@@ -110,13 +113,19 @@ import {
   useViewStore,
   type RoutinesSectionView,
 } from '@renderer/stores/view'
-import { useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
+import {
+  useHostAway,
+  useWindowHost,
+  useWindowHostAway,
+  windowHost,
+} from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun } from './actions'
+import { DeliveryField } from './delivery-field'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { routineExample, type RoutineExampleId } from './examples'
+import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
-  cloneSchedule,
   firstRunHint,
   minutesLabel,
   optionValues,
@@ -126,6 +135,7 @@ import {
   stateText,
   type RoutineDuplicateDraft,
 } from './model'
+import { useHoldText } from './hold-text'
 import { PermissionField } from './permission-field'
 import { PromptField } from './prompt-field'
 import { routineMenu } from './menu-items'
@@ -150,6 +160,7 @@ export default function RoutinePage({
   example,
   duplicate = null,
   botId = null,
+  projectPath = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
@@ -158,9 +169,16 @@ export default function RoutinePage({
   duplicate?: RoutineDuplicateDraft | null
   /** The Bot New routine starts named, when it opened from that Bot's settings. */
   botId?: string | null
+  /** The project New routine pre-fills, when it opened from a project folder menu. */
+  projectPath?: string | null
 }) {
   return routineId === null ? (
-    <NewRoutine example={example} duplicate={duplicate} bot={botId} />
+    <NewRoutine
+      example={example}
+      duplicate={duplicate}
+      bot={botId}
+      initialProjectPath={projectPath}
+    />
   ) : (
     <ExistingRoutine routineId={routineId} />
   )
@@ -219,6 +237,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
 
 function RoutineBody({ routine }: { routine: RoutineView }) {
   const { t } = useTranslation('routines')
+  const holdText = useHoldText(routine)
   const hostId = routineHost(routine.id)
   const hostTimeZone = useRoutinesStore((s) => hostTimeZoneOf(s, hostId))
   const away = useWindowHostAway()?.id === hostId && hostId !== null
@@ -232,8 +251,6 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const [initialEditingPrompt] = useState(() => saver.getState().prompt.draft !== null)
   const { name, prompt } = displayedRoutineFields(draftState, routine)
   const error = activeRoutineEditingError(draftState) ?? pageError
-  // A lower number of kept run sessions that would remove some, until it is confirmed.
-  const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
   const nameCancelled = useRef(false)
 
   // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
@@ -274,10 +291,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     void saver.revertPrompt(previousValue)
   }
 
-  const saveKept = (keptRunSessions: KeptRunSessions) => {
-    if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else save({ keptRunSessions })
-  }
+  const keptRuns = useKeptRuns(routine, save, setNonDraftError)
 
   const activeRun = routine.activeRun
   const stopping = !!activeRun && stoppingRunId === activeRun.id
@@ -539,8 +553,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             }}
             timeLimit={routine.timeLimitMinutes}
             onTimeLimit={(timeLimitMinutes) => save({ timeLimitMinutes })}
-            kept={routine.keptRunSessions}
-            onKept={saveKept}
+            kept={keptRuns}
+            holdText={holdText}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
             readRoots={routine.readRoots ?? []}
@@ -559,6 +573,14 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                 ...(botId === null && routine.inheritBotAgent ? { inheritBotAgent: false } : {}),
               })
             }
+            deliverTo={routine.deliverTo ?? null}
+            onDeliverTo={(to) => {
+              setNonDraftError(null)
+              useRoutinesStore
+                .getState()
+                .setDelivery(routine.id, to)
+                .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
+            }}
             schedule={routine.trigger.schedule}
             savedSchedule={routine.trigger.schedule}
             done={routine.state === 'done'}
@@ -582,37 +604,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
           }}
         />
       )}
-      <AlertDialog
-        open={trimming !== null}
-        onOpenChange={(open) => {
-          if (!open) setTrimming(null)
-        }}
-      >
-        {trimming !== null && (
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t('routine.keptConfirmTitle', { count: trimming })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('routine.keptConfirm', { count: routine.sessions - trimming })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('routine.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  save({ keptRunSessions: trimming })
-                  setTrimming(null)
-                }}
-              >
-                {t('routine.keptConfirmAction')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        )}
-      </AlertDialog>
+      {keptRuns.dialog}
     </RoutineShell>
   )
 }
@@ -621,142 +613,164 @@ function NewRoutine({
   example,
   duplicate,
   bot,
+  initialProjectPath,
 }: {
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
+  initialProjectPath: string | null
 }) {
-  const { t } = useTranslation('routines')
-  const projects = useProjectsStore((s) => s.projects)
-  const windowHost = useWindowHost()
+  const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
   // host shown, the chosen project's.
-  const fixedHost = windowHost.kind === 'one' ? windowHost.hostId : undefined
-  const away = useWindowHostAway() !== null
-  const draftKey = `new:${example ?? ''}:${duplicate?.sourceId ?? ''}:${bot ?? ''}`
-  const [restoredDraft] = useState(() => {
-    const keptDraft = useRoutinesStore.getState().newDraft
-    return keptDraft?.key === draftKey ? keptDraft : null
+  const fixedHost = currentWindowHost.kind === 'one' ? currentWindowHost.hostId : undefined
+  const draftKey = newRoutineDraftKey({
+    fixedHost,
+    example,
+    duplicateSourceId: duplicate?.sourceId ?? null,
+    botId: bot,
+    projectPath: initialProjectPath,
   })
-  const [seed] = useState(() => (example ? routineExample(example) : null))
-  const [copy] = useState(() => duplicate)
-  const [name, setName] = useState(restoredDraft?.name ?? copy?.draft.name ?? seed?.name ?? '')
-  const [prompt, setPrompt] = useState(
-    restoredDraft?.prompt ?? copy?.draft.prompt ?? seed?.prompt ?? '',
+  return (
+    <NewRoutineForm
+      key={draftKey}
+      fixedHost={fixedHost}
+      draftKey={draftKey}
+      example={example}
+      duplicate={duplicate}
+      bot={bot}
+      initialProjectPath={initialProjectPath}
+    />
   )
-  const [creating, setCreating] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const nameField = useRef<HTMLInputElement>(null)
-  const promptField = useRef<HTMLTextAreaElement>(null)
-  const discardingRef = useRef(false)
-  const userPickedAgentRef = useRef(restoredDraft ? restoredDraft.userPickedAgent : copy !== null)
-  const [projectPath, setProjectPath] = useState<string | null>(() => {
-    if (restoredDraft) return restoredDraft.projectPath
-    if (copy) {
-      const path = copy.draft.projectPath
-      if (path === null) return null
-      if (fixedHost !== undefined && hostOfPath(path) !== fixedHost) return null
-      return path
-    }
+}
+
+function NewRoutineForm({
+  fixedHost,
+  draftKey,
+  example,
+  duplicate,
+  bot,
+  initialProjectPath,
+}: {
+  fixedHost: string | null | undefined
+  draftKey: string
+  example: RoutineExampleId | null
+  duplicate: RoutineDuplicateDraft | null
+  bot: string | null
+  initialProjectPath: string | null
+}) {
+  const { t } = useTranslation('routines')
+  const away = useWindowHostAway() !== null
+  const hostScope = newRoutineHostScope(fixedHost)
+  const [copy] = useState(() => duplicate)
+  const [initial] = useState(() => {
+    const seed = example ? routineExample(example) : null
     const view = useViewStore.getState()
     const shown =
       view.main.kind === 'session'
         ? useSessionsStore.getState().byId[view.main.sessionId]
         : undefined
-    const inProject = (path: string | null | undefined): path is string =>
-      !!path &&
-      (fixedHost === undefined || hostOfPath(path) === fixedHost) &&
-      projects.some((project) => project.path === path)
-    if (shown && !shown.scratch && inProject(shown.projectPath)) return shown.projectPath
-    return inProject(view.projectPath) ? view.projectPath : null
+    const knownProjectPaths = new Set(
+      useProjectsStore.getState().projects.map((project) => project.path),
+    )
+    const agentsState = useAgentsStore.getState()
+    return resolveInitialNewRoutineForm({
+      fixedHost,
+      savedDraft: getNewRoutineDraft(draftKey, fixedHost),
+      seed,
+      copy: duplicate,
+      bot,
+      projectPath: initialProjectPath,
+      preferredProjectPaths: [shown && !shown.scratch ? shown.projectPath : null, view.projectPath],
+      knownProjectPaths,
+      resolveDefaultAgent: (targetHost) => readHostDefaultAgent(targetHost, agentsState),
+      resolveInitialValues: initialValues,
+      checkAgentAvailability: (candidateAgent, targetHost) =>
+        checkHostAgentAvailability(agentsState, candidateAgent, targetHost),
+      resolveBotHome,
+      isHostKnown: isKnownRemoteHost,
+      hostOfPath,
+    })
   })
-  const [projectChosen, setProjectChosen] = useState(
-    restoredDraft ? restoredDraft.projectChosen : copy !== null || projectPath !== null,
+  const [name, setName] = useState(initial.form.name)
+  const [prompt, setPrompt] = useState(initial.form.prompt)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const nameField = useRef<HTMLInputElement>(null)
+  const promptField = useRef<HTMLTextAreaElement>(null)
+  const discardingRef = useRef(false)
+  const dirtyRef = useRef(initial.restored)
+  const [userPickedAgent, setUserPickedAgent] = useState(initial.form.userPickedAgent)
+  const [projectPath, setProjectPath] = useState<string | null>(initial.form.projectPath)
+  const [projectChosen, setProjectChosen] = useState(initial.form.projectChosen)
+  const defaultHostId =
+    fixedHost !== undefined
+      ? fixedHost
+      : copy && (copy.hostId === null || isKnownRemoteHost(copy.hostId))
+        ? copy.hostId
+        : null
+  const { hostId, projectHostMismatch } = resolveNewRoutineTargetHost({
+    fixedHost,
+    projectPath,
+    defaultHostId,
+    hostOfPath,
+  })
+  const hostKnown = useHostsStore(
+    (s) => hostId === null || s.status === null || otherHosts(s).some((h) => h.id === hostId),
   )
-  const defaultHostId = fixedHost !== undefined ? fixedHost : (copy?.hostId ?? null)
-  const hostOf = (path: string | null): string | null =>
-    fixedHost !== undefined ? fixedHost : path === null ? defaultHostId : hostOfPath(path)
-  const hostId = hostOf(projectPath)
   const hostDefault = useHostDefaultAgent(hostId)
   const resolvedDefaultAgent = useAgentsStore((s) =>
     resolveHostDefaultAgent(hostId, s, hostDefault),
   )
-  const [agentId, setAgentId] = useState<AgentId | null>(() =>
-    restoredDraft
-      ? restoredDraft.agentId
-      : copy
-        ? copy.draft.agentId
-        : readHostDefaultAgent(hostId, useAgentsStore.getState()),
+  const [agentId, setAgentId] = useState<AgentId | null>(initial.form.agentId)
+  const [values, setValues] = useState<OptionValues>(initial.form.values)
+  const agentAvailability = useAgentsStore((s) =>
+    agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  const [values, setValues] = useState<OptionValues>(() =>
-    restoredDraft
-      ? restoredDraft.values
-      : copy
-        ? optionValues(copy.draft.options)
-        : initialValues(agentId, hostId),
-  )
-  useEffect(() => {
-    if (userPickedAgentRef.current || agentId !== null || resolvedDefaultAgent === null) return
+  if (agentId !== null && agentAvailability === false) {
+    const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
+    setUserPickedAgent(false)
+    setAgentId(nextAgent)
+    setValues(initialValues(nextAgent, hostId))
+  } else if (!userPickedAgent && agentId === null && resolvedDefaultAgent !== null) {
     setAgentId(resolvedDefaultAgent)
     setValues(initialValues(resolvedDefaultAgent, hostId))
-  }, [agentId, hostId, resolvedDefaultAgent])
-  const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(
-    restoredDraft?.timeLimit ?? copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
-  )
-  const [kept, setKept] = useState<KeptRunSessions>(
-    restoredDraft?.kept ?? copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
-  )
-  const [scope, setScope] = useState<PermissionScope>(() =>
-    restoredDraft
-      ? { ...restoredDraft.scope }
-      : copy
-        ? { ...copy.draft.scope }
-        : (seed?.scope ?? DEFAULT_SCOPE),
-  )
-  const [readRoots, setReadRoots] = useState<string[]>(() =>
-    restoredDraft
-      ? [...restoredDraft.readRoots]
-      : copy?.draft.readRoots
-        ? [...copy.draft.readRoots]
-        : [],
-  )
+  }
+  const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(initial.form.timeLimit)
+  const [kept, setKept] = useState<KeptRuns>(initial.form.kept)
+  const keptOptions = useKeptRunsOptions(hostId, kept)
+  const [scope, setScope] = useState<PermissionScope>(initial.form.scope)
+  const [readRoots, setReadRoots] = useState<string[]>(initial.form.readRoots)
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
-    restoredDraft ? restoredDraft.permissionMode : (copy?.draft.permissionMode ?? null),
+    initial.form.permissionMode,
   )
-  const [allowSubsessions, setAllowSubsessions] = useState(
-    restoredDraft ? restoredDraft.allowSubsessions : copy?.draft.allowSubsessions === true,
-  )
-  const [quiet, setQuiet] = useState(
-    restoredDraft ? restoredDraft.quiet : copy?.draft.quiet === true,
-  )
-  const [botId, setBotId] = useState<string | null>(() => {
-    if (restoredDraft) return restoredDraft.botId
-    if (copy) return copy.hostId === hostId ? (copy.draft.botId ?? null) : null
-    if (!bot) return null
-    const botHome = useBotsStore.getState().homes[bot] ?? botHost(bot)
-    return botHome === hostId ? bot : null
-  })
-  const [schedule, setSchedule] = useState<Schedule>(() =>
-    restoredDraft
-      ? cloneSchedule(restoredDraft.schedule)
-      : copy
-        ? cloneSchedule(copy.draft.trigger.schedule)
-        : (seed?.schedule ?? DEFAULT_SCHEDULE),
-  )
+  const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
+  const [quiet, setQuiet] = useState(initial.form.quiet)
+  const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
+  const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
+  const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
 
-  // 持续同步未提交的新建例程表单草稿，切去其他会话再返回时保留已填内容。
+  const markDirty = () => {
+    dirtyRef.current = true
+  }
+
+  // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
   useEffect(() => {
-    if (discardingRef.current) return
+    if (discardingRef.current || !dirtyRef.current || projectHostMismatch || !hostKnown) return
     setNewRoutineDraft({
       key: draftKey,
+      hostScope,
+      hostId,
       name,
       prompt,
       projectPath,
       projectChosen,
       agentId,
-      userPickedAgent: userPickedAgentRef.current,
+      userPickedAgent,
       values,
       timeLimit,
       kept,
@@ -766,15 +780,21 @@ function NewRoutine({
       allowSubsessions,
       quiet,
       botId,
+      deliverTo,
       schedule,
     })
   }, [
     draftKey,
+    hostScope,
+    hostId,
+    projectHostMismatch,
+    hostKnown,
     name,
     prompt,
     projectPath,
     projectChosen,
     agentId,
+    userPickedAgent,
     values,
     timeLimit,
     kept,
@@ -784,6 +804,7 @@ function NewRoutine({
     allowSubsessions,
     quiet,
     botId,
+    deliverTo,
     schedule,
   ])
 
@@ -806,9 +827,9 @@ function NewRoutine({
     ? t('routine.createHostAway')
     : !prompt.trim()
       ? t('routine.createMissingPrompt')
-      : !projectChosen
+      : !projectChosen || projectHostMismatch || !hostKnown
         ? t('routine.createMissingProject')
-        : !agentId
+        : !agentId || agentAvailability === false
           ? t('routine.createMissingAgent')
           : scheduleProblem
             ? t('routine.createMissingSchedule')
@@ -816,10 +837,50 @@ function NewRoutine({
 
   const create = async () => {
     if (missing || !agentId || creating) return
+    const liveWindowHost = windowHost()
+    const liveFixedHost = liveWindowHost.kind === 'one' ? liveWindowHost.hostId : undefined
+    const agentsState = useAgentsStore.getState()
+    const submitNow = Date.now()
+    const validation = validateNewRoutineSubmission({
+      fixedHost,
+      liveFixedHost,
+      projectPath,
+      projectChosen,
+      agentId,
+      botId,
+      readRoots,
+      defaultHostId,
+      schedule,
+      now: submitNow,
+      checkAgentAvailability: (candidateAgent, targetHost) =>
+        checkHostAgentAvailability(agentsState, candidateAgent, targetHost),
+      resolveBotHome,
+      isHostKnown: isKnownRemoteHost,
+      hostOfPath,
+    })
+    if (!validation.ok) {
+      if (validation.reason === 'invalid_schedule') {
+        setScheduleProblem(validation.scheduleProblem)
+        setScheduleValidatedAt(submitNow)
+        setError(t('routine.createMissingSchedule'))
+      } else if (
+        validation.reason === 'project_host_mismatch' ||
+        validation.reason === 'missing_project'
+      ) {
+        setError(t('routine.createMissingProject'))
+      } else if (
+        validation.reason === 'agent_not_on_host' ||
+        validation.reason === 'missing_agent'
+      ) {
+        setError(t('routine.createMissingAgent'))
+      }
+      return
+    }
+    const targetHostId = validation.hostId
     setCreating(true)
     setError(null)
     try {
-      const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
+      const entry = optionsOn(useAgentOptionsStore.getState(), targetHostId)[agentId]
       const routine = await useRoutinesStore.getState().create(
         {
           name: name.trim(),
@@ -835,12 +896,19 @@ function NewRoutine({
           ...(quiet ? { quiet: true } : {}),
           ...(botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
-          keptRunSessions: kept,
+          ...keptRunsFields(kept),
         },
-        hostId,
+        targetHostId,
       )
+      if (botId && deliverTo) {
+        // The Routine is made by now: its page opens either way, without the chat it could not take.
+        await useRoutinesStore
+          .getState()
+          .setDelivery(routine.id, deliverTo)
+          .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
+      }
       discardingRef.current = true
-      clearNewRoutineDraft()
+      clearNewRoutineDraft(draftKey)
       openRoutine(routine.id, { replace: true })
     } catch (failure) {
       setError(errorMessage(failure))
@@ -851,7 +919,7 @@ function NewRoutine({
 
   const cancelNew = () => {
     discardingRef.current = true
-    clearNewRoutineDraft()
+    clearNewRoutineDraft(draftKey)
     openRoutines({ toList: true, restoreScroll: true })
   }
 
@@ -864,6 +932,7 @@ function NewRoutine({
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
         ...(bot ? { botId: bot } : {}),
+        ...(initialProjectPath ? { projectPath: initialProjectPath } : {}),
       }}
       bar={
         <>
@@ -878,7 +947,10 @@ function NewRoutine({
               aria-label={t('routine.name')}
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                markDirty()
+                setName(event.target.value)
+              }}
             />
           </span>
           <span className="k-routine__state">
@@ -921,29 +993,50 @@ function NewRoutine({
             hostId={hostId}
             projectHost={fixedHost}
             prompt={prompt}
-            onPrompt={setPrompt}
+            onPrompt={(nextPrompt) => {
+              markDirty()
+              setPrompt(nextPrompt)
+            }}
             promptField={promptField}
             projectPath={projectPath}
             noProject={projectChosen && projectPath === null}
             onProject={(path) => {
-              setProjectPath(path)
-              setProjectChosen(true)
-              const on = hostOf(path)
-              // Another host's agents are its own: the choice starts again from its default.
-              if (on !== hostId) {
-                userPickedAgentRef.current = false
-                const start = readHostDefaultAgent(on, useAgentsStore.getState())
-                setAgentId(start)
-                setValues(initialValues(start, on))
-                setReadRoots([])
-                setBotId(null)
+              const next = applyNewRoutineProjectChange({
+                current: {
+                  hostId,
+                  agentId,
+                  userPickedAgent,
+                  values,
+                  readRoots,
+                  botId,
+                },
+                fixedHost,
+                defaultHostId,
+                nextProjectPath: path,
+                resolveDefaultAgent: (on) => readHostDefaultAgent(on, useAgentsStore.getState()),
+                resolveInitialValues: initialValues,
+                isHostKnown: isKnownRemoteHost,
+                hostOfPath,
+              })
+              if (!next) return
+              markDirty()
+              setProjectPath(next.projectPath)
+              setProjectChosen(next.projectChosen)
+              if (next.hostId !== hostId) {
+                setUserPickedAgent(next.userPickedAgent)
+                setAgentId(next.agentId)
+                setValues(next.values)
+                setReadRoots(next.readRoots)
+                setBotId(next.botId)
+                setDeliverTo(null)
               }
             }}
             onProjectError={setError}
             agentId={agentId}
             values={values}
             onChoose={(id, model) => {
-              userPickedAgentRef.current = true
+              markDirty()
+              setUserPickedAgent(true)
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
               const seed =
@@ -952,33 +1045,77 @@ function NewRoutine({
                   : { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
               setValues(applyMenuModelChoice(entry, id, seed, model))
             }}
-            onValues={(optionId, value) =>
+            onValues={(optionId, value) => {
+              markDirty()
               setValues((current) => ({ ...current, [optionId]: value }))
-            }
+            }}
             timeLimit={timeLimit}
-            onTimeLimit={setTimeLimit}
-            kept={kept}
-            onKept={setKept}
+            onTimeLimit={(nextTimeLimit) => {
+              markDirty()
+              setTimeLimit(nextTimeLimit)
+            }}
+            kept={{
+              ...keptOptions,
+              choose: (value) => {
+                markDirty()
+                setKept(parseKeptRuns(value))
+              },
+            }}
             scope={scope}
-            onScope={setScope}
+            onScope={(nextScope) => {
+              markDirty()
+              setScope(nextScope)
+            }}
             readRoots={readRoots}
-            onReadRoots={setReadRoots}
+            onReadRoots={(nextReadRoots) => {
+              markDirty()
+              setReadRoots(nextReadRoots)
+            }}
             onReadRootsError={setError}
             permissionMode={permissionMode}
-            onPermissionMode={setPermissionMode}
+            onPermissionMode={(nextPermissionMode) => {
+              markDirty()
+              setPermissionMode(nextPermissionMode)
+            }}
             allowSubsessions={allowSubsessions}
-            onAllowSubsessions={setAllowSubsessions}
+            onAllowSubsessions={(nextAllowSubsessions) => {
+              markDirty()
+              setAllowSubsessions(nextAllowSubsessions)
+            }}
             quiet={quiet}
             onQuiet={setQuiet}
             botId={botId}
-            onBotId={setBotId}
+            onBotId={(nextBotId) => {
+              if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
+              markDirty()
+              setBotId(nextBotId)
+              setDeliverTo(null)
+            }}
+            deliverTo={deliverTo}
+            onDeliverTo={(to) => {
+              markDirty()
+              setDeliverTo(to)
+            }}
             schedule={schedule}
             savedSchedule={null}
-            onSchedule={setSchedule}
-            onScheduleProblem={setScheduleProblem}
+            {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
+            onSchedule={(nextSchedule) => {
+              markDirty()
+              setSchedule(nextSchedule)
+            }}
+            onScheduleProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === t('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
           <RunsCard>
-            <RunsEmpty hint={firstRunHint(schedule, now)} />
+            <RunsEmpty
+              hint={scheduleProblem ? t('runsHint.new') : firstRunHint(schedule, previewNow)}
+            />
           </RunsCard>
         </div>
       </AwayContent>
@@ -999,8 +1136,6 @@ function RoutineShell({
   currentView?: RoutinesSectionView
 }) {
   const { t } = useTranslation('routines')
-  // The corner's controls sit where Back would.
-  const cornered = useCornered()
   const scroller = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -1013,24 +1148,25 @@ function RoutineShell({
   }, [scrollKey])
 
   return (
-    <div
-      ref={scroller}
-      className="k-scroll"
-      onScroll={(event) => {
-        if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
-      }}
-    >
+    <div data-kettu-region="routines" className="flex h-full flex-col">
       <SettingsStyles />
-      <div className="k-routine">
-        <header className="k-routine__bar app-region-drag" data-cornered={cornered || undefined}>
-          {cornered && <CornerControlsSpace />}
-          <button type="button" className="k-back" onClick={leaveRoutine}>
-            <Icon icon={ArrowLeft01Icon} size={15} />
-            {t('routine.back')}
-          </button>
-          {bar}
-        </header>
-        <div className="k-routine__body">{children}</div>
+      <TopBar className="k-routine__bar">
+        <button type="button" className="k-back" onClick={leaveRoutine}>
+          <Icon icon={ArrowLeft01Icon} size={15} />
+          {t('routine.back')}
+        </button>
+        {bar}
+      </TopBar>
+      <div
+        ref={scroller}
+        className="k-scroll"
+        onScroll={(event) => {
+          if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
+        }}
+      >
+        <div className="k-routine">
+          <div className="k-routine__body">{children}</div>
+        </div>
       </div>
     </div>
   )
@@ -1067,7 +1203,7 @@ function RoutineFields({
   timeLimit,
   onTimeLimit,
   kept,
-  onKept,
+  holdText = null,
   scope,
   onScope,
   readRoots,
@@ -1081,8 +1217,11 @@ function RoutineFields({
   onQuiet,
   botId,
   onBotId,
+  deliverTo,
+  onDeliverTo,
   schedule,
   savedSchedule,
+  scheduleValidatedAt,
   done = false,
   timeZone,
   onSchedule,
@@ -1112,8 +1251,13 @@ function RoutineFields({
   onValues: (optionId: string, value: string | boolean) => void
   timeLimit: TimeLimitMinutes
   onTimeLimit: (timeLimit: TimeLimitMinutes) => void
-  kept: KeptRunSessions
-  onKept: (kept: KeptRunSessions) => void
+  kept: KeptRunsOptions & {
+    choose: (value: `${KeptRuns}`) => void
+    disabled?: boolean
+    review?: ReactNode
+  }
+  /** Why its runs go no further than the turn that asked for it. */
+  holdText?: string | null
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
   readRoots: readonly string[]
@@ -1127,8 +1271,11 @@ function RoutineFields({
   onQuiet: (quiet: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
+  deliverTo: RoutineDelivery | null
+  onDeliverTo: (to: RoutineDelivery | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
+  scheduleValidatedAt?: number
   /** A one-time routine that has run. */
   done?: boolean
   /** Host fallback IANA time zone for existing legacy schedules that store none. */
@@ -1139,25 +1286,50 @@ function RoutineFields({
   const { t } = useTranslation('routines')
   const { t: tBots } = useTranslation('bots')
   const projects = useProjectsStore((s) => s.projects)
+  const hostPlatform =
+    useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
+    (hostId === null ? platform : 'linux')
+  const hostOffline = useHostAway(hostId) !== null
+  const delivers = hostSendsRoutineResults(useProjectHostVersion(hostId))
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
-  const botsKnown = useBotsStore((s) => (hostId ?? '') in s.syncedAt)
+  const botsLoaded = useBotsStore((s) => (hostId ?? '') in s.loadedHosts)
+  const botsLoading = useBotsStore((s) => (hostId ?? '') in s.loadingHosts)
+  const botsError = useBotsStore((s) =>
+    hostId === null ? s.error !== null : hostId in s.remoteErrors,
+  )
   useEffect(() => {
+    if (hostOffline) return
     const state = useBotsStore.getState()
-    if ((hostId ?? '') in state.syncedAt) return
+    const hostKey = hostId ?? ''
+    if (hostKey in state.loadedHosts || hostKey in state.loadingHosts) return
     void state.load(hostId)
-  }, [hostId])
+  }, [hostId, hostOffline])
   const hostBots = sortBotsByPriority(botsOn(botsById, botHomes, hostId))
-  const scopedBotId =
-    botId === null ? null : hostOfBotKey(botId) === null ? botKey(hostId, botId) : botId
-  const hasSelectedBot = scopedBotId !== null && hostBots.some((bot) => bot.id === scopedBotId)
+  const resolvedBot = resolveRoutineBot({
+    hostId,
+    botId,
+    byId: botsById,
+    homes: botHomes,
+    botsLoaded,
+    botsLoading,
+    botsError,
+    hostOffline,
+  })
+  const botGrantLevel =
+    resolvedBot.bot !== null
+      ? botRoutineGrantLevel(resolvedBot.bot, projects, hostId, projectPath, hostPlatform)
+      : null
+  const selectedBotValue = resolvedBot.scopedBotId ?? botId
+  const hasSelectedBot =
+    resolvedBot.bot !== null && hostBots.some((bot) => bot.id === resolvedBot.bot!.id)
   const botOptions = [
     { value: '', label: tBots('channels.routineAssignNone') },
-    ...(scopedBotId !== null && !hasSelectedBot
+    ...(selectedBotValue !== null && !hasSelectedBot
       ? [
           {
-            value: scopedBotId,
-            label: botsKnown ? t('row.missingBot') : tBots('work.botFallback'),
+            value: selectedBotValue,
+            label: resolvedBot.missingBot ? t('row.missingBot') : tBots('work.botFallback'),
           },
         ]
       : []),
@@ -1178,10 +1350,6 @@ function RoutineFields({
   const limitOptions = TIME_LIMITS.map((minutes) => ({
     value: String(minutes) as `${TimeLimitMinutes}`,
     label: minutesLabel(minutes),
-  }))
-  const keptOptions = KEPT_RUN_SESSIONS.map((count) => ({
-    value: String(count) as `${KeptRunSessions}`,
-    label: t('routine.keptRunsOption', { count }),
   }))
 
   return (
@@ -1220,18 +1388,21 @@ function RoutineFields({
             />
           </span>
         </Row>
-        {(hostBots.length > 0 || scopedBotId !== null) && (
+        {(hostBots.length > 0 || selectedBotValue !== null) && (
           <Row
             title={tBots('channels.routineAssignTitle')}
             note={tBots('channels.routineAssignHint')}
           >
             <Select
               label={tBots('channels.routineAssignTitle')}
-              value={scopedBotId ?? ''}
+              value={selectedBotValue ?? ''}
               options={botOptions}
               onChange={(value) => onBotId(value ? value : null)}
             />
           </Row>
+        )}
+        {botId !== null && delivers && (
+          <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
         )}
       </div>
       <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
@@ -1240,10 +1411,19 @@ function RoutineFields({
         saved={savedSchedule}
         done={done}
         {...(timeZone ? { timeZone } : {})}
+        {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
         onSchedule={onSchedule}
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
+      {holdText && (
+        <div className="ui-sg-card k-perm-extra">
+          <div className="k-perm-notice" role="note">
+            <Icon icon={Alert02Icon} size={15} />
+            <span>{holdText}</span>
+          </div>
+        </div>
+      )}
       <PermissionField
         scope={scope}
         agentId={agentId}
@@ -1257,6 +1437,7 @@ function RoutineFields({
         allowSubsessions={allowSubsessions}
         onAllowSubsessions={onAllowSubsessions}
         botBound={botId !== null}
+        botGrantLevel={botGrantLevel}
       />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">
@@ -1268,12 +1449,14 @@ function RoutineFields({
             onChange={(value) => onTimeLimit(Number(value) as TimeLimitMinutes)}
           />
         </Row>
-        <Row title={t('routine.keptRuns')} note={t('routine.keptRunsDescription')}>
+        <Row title={t('routine.keptRuns')} note={kept.description}>
+          {kept.review}
           <Select
             label={t('routine.keptRuns')}
-            value={String(kept) as `${KeptRunSessions}`}
-            options={keptOptions}
-            onChange={(value) => onKept(Number(value) as KeptRunSessions)}
+            value={kept.value}
+            options={kept.options}
+            disabled={kept.disabled}
+            onChange={kept.choose}
           />
         </Row>
         <Row title={t('routine.quiet')} note={t('routine.quietDescription')}>
@@ -1303,6 +1486,28 @@ function useBackOnEscape(): void {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+}
+
+function checkHostAgentAvailability(
+  agentsState: Pick<AgentsStore, 'loaded' | 'order' | 'byId' | 'hosts' | 'hostsLoaded'>,
+  agentId: AgentId,
+  hostId: string | null,
+): AgentAvailability {
+  const candidate = agentsOn(agentsState, hostId).byId[agentId]
+  if (candidate) return canStart(candidate) && !candidate.hidden
+  const loaded = hostId === null ? agentsState.loaded : agentsState.hostsLoaded[hostId] === true
+  return loaded ? false : 'unknown'
+}
+
+function resolveBotHome(botId: string): string | null {
+  const { homes } = useBotsStore.getState()
+  return Object.hasOwn(homes, botId) ? (homes[botId] ?? null) : botHost(botId)
+}
+
+function isKnownRemoteHost(hostId: string): boolean {
+  const state = useHostsStore.getState()
+  if (state.status === null) return true
+  return otherHosts(state).some((h) => h.id === hostId)
 }
 
 function initialValues(agentId: AgentId | null, hostId: string | null): OptionValues {

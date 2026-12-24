@@ -3,12 +3,14 @@
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
 import { PRODUCT_NAME } from '@shared/product'
-import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInstalledText } from './use-item-text'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Copy01Icon,
+  CursorCircleSelection01Icon,
   Delete02Icon,
   FileExportIcon,
   FolderOpenIcon,
@@ -24,7 +26,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { bundledThemesInfo } from 'shiki/themes'
 import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
-import { readThemeMix } from '@shared/theme-mix'
+import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
 import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
 import {
@@ -70,6 +72,7 @@ import {
 } from '@shared/themes'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -83,7 +86,7 @@ import {
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
-import { CONFIRM, SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
+import { SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -91,30 +94,40 @@ import {
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
-import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import {
+  chooseTheme,
+  loadLocalThemes,
+  localThemesPushVersion,
+  receiveThemes,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
+import { backLabelForTab } from './item-page-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
-import { useCanPublishNow } from './published-hooks'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
 import { checkPluginUpdate } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
-import type { PublishSource } from './publish-dialogs'
+import { openPublishSource, type PublishSource } from '@renderer/stores/publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { SourceCopyLink } from './share-link'
+import { setInspecting } from '@renderer/components/theme-components/sync'
+import { ThemeComponentsSection } from './theme-components'
+import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
   return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
@@ -159,32 +172,45 @@ export function ThemeHome({
 }) {
   const { t } = useTranslation('marketplace')
   const themesState = useThemesStore((s) => s.state)
+  const themesLoaded = useThemesStore((s) => s.loaded)
   const revision = useThemesStore((s) => s.revision)
   const appDark = useDark()
-  const [loadedOnce, setLoadedOnce] = useState(() => themesState.installed.length > 0)
+  const [checkedMissingId, setCheckedMissingId] = useState<string | null>(null)
 
   useEffect(() => {
+    const current = useThemesStore.getState()
+    const present =
+      id === BUILTIN_THEME_ID || current.state.installed.some((item) => item.id === id)
+    if (current.loaded && present) {
+      void loadLocalThemes().catch(() => {})
+      return
+    }
     let active = true
-    void window.kettu.themes
-      .get()
-      .then((next) => {
-        receiveThemes(next)
-        if (active) setLoadedOnce(true)
-      })
-      .catch(() => {
-        if (active) setLoadedOnce(true)
+    const request = loadLocalThemes({ bypassFreshness: current.loaded })
+    void request
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setCheckedMissingId(id)
       })
     return () => {
       active = false
     }
   }, [id])
 
+  const texts = useInstalledText()
   const isBuiltIn = id === BUILTIN_THEME_ID
   const baseInstalled: InstalledTheme | null = useMemo(
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
     [id, isBuiltIn, themesState.installed],
   )
-  const backLabel = tab === 'installed' ? t('themes.home.backToThemes') : undefined
+  const loadedOnce =
+    (themesLoaded && (isBuiltIn || baseInstalled !== null)) || checkedMissingId === id
+  const backLabel = backLabelForTab(tab, t)
+  const themeName = isBuiltIn
+    ? PRODUCT_NAME
+    : baseInstalled
+      ? texts.theme(baseInstalled).name
+      : null
 
   if (!isBuiltIn && !baseInstalled) {
     return (
@@ -195,7 +221,7 @@ export function ThemeHome({
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={themeName} rise>
       <ThemeHomeInner
         key={id}
         id={id}
@@ -231,24 +257,29 @@ function ThemeHomeInner({
   appDark: boolean
   back: () => void
 }) {
-  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files', 'components'])
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const reason = useReason()
-  const [publishSource, setPublishSource] = useState<PublishSource | null>(null)
   const [resolvingPublish, setResolvingPublish] = useState(false)
   const appearance = useSettingsStore((s) => s.settings.appearance)
   const themesState = useThemesStore((s) => s.state)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
 
   const baseTheme: Theme | null = baseInstalled?.theme ?? null
-  const themeName = baseTheme?.name ?? PRODUCT_NAME
+  const text = useInstalledText()
+  const ownText = baseInstalled ? text.theme(baseInstalled) : null
+  const themeName = ownText?.name ?? PRODUCT_NAME
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)
-  const isActive = themesState.chosen === id && !themesState.failed
+  // A pack of components alone has no look of its own to preview or adjust.
+  const isPack = baseInstalled !== null && isComponentPack(baseInstalled)
+  const isActive = isPack
+    ? packInUse(baseInstalled, appearance.themeComponents)
+    : themesState.chosen === id && !themesState.failed
   const safeModeActive = themesState.safeMode?.active === true
 
   const storedTweak = useMemo(() => storedRecord?.tweak ?? emptyThemeTweak(), [storedRecord])
@@ -542,7 +573,7 @@ function ThemeHomeInner({
 
   const applyTheme = async () => {
     try {
-      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+      await chooseTheme(id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -783,7 +814,7 @@ function ThemeHomeInner({
   // Marketplace update check
   const standings = communityInstalled?.standings
   const updateVer =
-    baseInstalled?.marketplace && !cloudOff
+    baseInstalled?.marketplace && !catalogOff
       ? updateFor(
           standings?.[baseInstalled.marketplace.listingId],
           baseInstalled.marketplace.version,
@@ -794,11 +825,12 @@ function ThemeHomeInner({
     const listingId = baseInstalled?.marketplace?.listingId
     if (!listingId || updating) return
     setUpdating(true)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { update: true })
       .then(async (result) => {
         if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           toast(t('marketplace:themes.toast.updated', { name: themeName }), undefined, {
             tone: 'success',
@@ -859,14 +891,7 @@ function ThemeHomeInner({
 
   const isLocalTheme = !isBuiltIn && !baseInstalled?.plugin && !baseInstalled?.marketplace
 
-  const launchPublishSource = (next: PublishSource) => {
-    if (!canPublish) {
-      toast(t('marketplace:redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishSource(next)
-  }
+  const launchPublishSource = (next: PublishSource) => openPublishSource(next)
 
   const handleHeaderPublish = async () => {
     // Non-local themes (built-in, Marketplace, plugin) or locally tweaked themes export first
@@ -875,17 +900,12 @@ function ThemeHomeInner({
       setSaveDialogOpen(true)
       return
     }
-    if (!canPublish) {
-      toast(t('marketplace:redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
     setResolvingPublish(true)
     try {
       const { themes } = await scope.request('market.localThemes', undefined)
       const found = themes.find((item) => item.id === id)
       if (found?.path) {
-        setPublishSource({ kind: 'folder', path: found.path, draftId: null })
+        openPublishSource({ kind: 'folder', path: found.path, draftId: null })
       } else {
         setSaveDialogOpen(true)
       }
@@ -898,7 +918,7 @@ function ThemeHomeInner({
 
   const descriptionLine = isBuiltIn
     ? t('marketplace:themes.builtInDescription')
-    : baseTheme?.description
+    : ownText?.description
 
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
@@ -910,7 +930,7 @@ function ThemeHomeInner({
           listingId: baseInstalled.marketplace.listingId,
           installedVersion: baseInstalled.marketplace.version,
           name: themeName,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setCheckingUpdates(false)
@@ -922,7 +942,7 @@ function ThemeHomeInner({
         .getState()
         .plugins?.find((item) => item.id === baseInstalled.plugin!.id)
       if (owner && owner.source.kind !== 'local') {
-        if (owner.source.kind === 'kettu' && cloudOff) {
+        if (owner.source.kind === 'kettu' && catalogOff) {
           toast(t('marketplace:updates.cloudOff'), undefined, { tone: 'warning' })
           return
         }
@@ -962,6 +982,11 @@ function ThemeHomeInner({
     })
   }
   overflowItems.push({
+    label: t('components:inspect.start'),
+    icon: CursorCircleSelection01Icon,
+    onSelect: () => setInspecting(true),
+  })
+  overflowItems.push({
     label: t('marketplace:themes.home.export.savePackage'),
     icon: FileExportIcon,
     onSelect: () => setSaveDialogOpen(true),
@@ -974,12 +999,27 @@ function ThemeHomeInner({
       icon: isWeb ? Copy01Icon : FolderOpenIcon,
       onSelect: revealInFiles,
     })
+    const marketplaceListingId = baseInstalled?.marketplace?.listingId
     overflowItems.push({
-      label: t('settings:appearance.theme.remove'),
+      label: marketplaceListingId
+        ? t('settings:appearance.theme.removeImmediate')
+        : t('settings:appearance.theme.remove'),
       icon: Delete02Icon,
       danger: true,
       divider: true,
-      onSelect: () => setRemoveOpen(true),
+      onSelect: () => {
+        if (marketplaceListingId) {
+          void uninstallMarketplaceTheme({
+            id,
+            name: themeName,
+            listingId: marketplaceListingId,
+            formatReason: reason,
+            onRemoved: back,
+          })
+          return
+        }
+        setRemoveOpen(true)
+      },
     })
   }
 
@@ -994,25 +1034,18 @@ function ThemeHomeInner({
       <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
     </span>
   ) : (
-    <div
-      className="mx-tweak-seg"
-      role="radiogroup"
+    <SegmentedControl
+      variant="tray"
+      size="sm"
+      className="ui-segc--row"
       aria-label={t('marketplace:themes.tweaks.editModeLabel')}
-    >
-      {(['light', 'dark'] as const).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          role="radio"
-          aria-checked={editMode === mode}
-          className="mx-tweak-seg__btn"
-          data-active={editMode === mode || undefined}
-          onClick={() => setSelectedMode(mode)}
-        >
-          {t(`settings:appearance.colorMode.${mode}`)}
-        </button>
-      ))}
-    </div>
+      value={editMode}
+      onChange={setSelectedMode}
+      options={(['light', 'dark'] as const).map((mode) => ({
+        value: mode,
+        label: t(`settings:appearance.colorMode.${mode}`),
+      }))}
+    />
   )
 
   const declaredOptions = baseTheme?.options ?? []
@@ -1076,17 +1109,20 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={resolvingPublish}
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            onClick={() => void handleHeaderPublish()}
-          >
-            {isLocalTheme && !isTweaked
-              ? t('marketplace:themes.home.publishToMarket')
-              : t('marketplace:themes.home.exportAndPublish')}
-          </Button>
+          {!cloudOff && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={resolvingPublish}
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              onClick={() => void handleHeaderPublish()}
+            >
+              {isLocalTheme && !isTweaked
+                ? t('marketplace:themes.home.publishToMarket')
+                : t('marketplace:themes.home.exportAndPublish')}
+            </Button>
+          )}
+          <SourceCopyLink listingId={baseInstalled?.marketplace?.listingId ?? null} size="sm" />
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1144,20 +1180,22 @@ function ThemeHomeInner({
         </div>
       )}
 
-      <ThemeTweakPreview
-        themeId={id}
-        effectiveTheme={effectiveTheme}
-        editMode={editMode}
-        revision={revision}
-        contrastIssues={modeContrastIssues}
-        otherMode={otherMode}
-        otherModeIssueCount={otherModeContrastCount}
-        darkenFixes={darkenFixes}
-        onDarkenOverlay={() => applyDarkenOverlay()}
-        headerExtra={modeSwitcher}
-        quietOk
-        className="mx-theme-home__preview"
-      />
+      {!isPack && (
+        <ThemeTweakPreview
+          themeId={id}
+          effectiveTheme={effectiveTheme}
+          editMode={editMode}
+          revision={revision}
+          contrastIssues={modeContrastIssues}
+          otherMode={otherMode}
+          otherModeIssueCount={otherModeContrastCount}
+          darkenFixes={darkenFixes}
+          onDarkenOverlay={() => applyDarkenOverlay()}
+          headerExtra={modeSwitcher}
+          quietOk
+          className="mx-theme-home__preview"
+        />
+      )}
 
       {declaredOptions.length > 0 && (
         <section className="mx-group">
@@ -1292,7 +1330,9 @@ function ThemeHomeInner({
         </section>
       )}
 
-      <section className="mx-group">
+      {baseInstalled && <ThemeComponentsSection item={baseInstalled} />}
+
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.overridesTitle')}</h3>
         </div>
@@ -1684,7 +1724,7 @@ function ThemeHomeInner({
         </div>
       </section>
 
-      <section className="mx-group">
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.customizeTitle')}</h3>
         </div>
@@ -1810,31 +1850,9 @@ function ThemeHomeInner({
         onPublishExported={launchPublishSource}
       />
 
-      {publishSource && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={
-              publishSource.kind === 'folder'
-                ? { path: publishSource.path, draftId: publishSource.draftId }
-                : null
-            }
-            initialGithubUrl={publishSource.kind === 'github' ? publishSource.url : null}
-            initialZip={
-              publishSource.kind === 'zip'
-                ? { fileName: publishSource.fileName, dataBase64: publishSource.dataBase64 }
-                : null
-            }
-            onOpenChange={(open) => {
-              if (!open) setPublishSource(null)
-            }}
-          />
-        </Suspense>
-      )}
-
       {!isBuiltIn && !baseInstalled?.plugin && (
-        <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-          <AlertDialogContent className={CONFIRM}>
+        <AlertDialog protected surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {t('settings:appearance.theme.removeTitle', { name: themeName })}
@@ -1849,10 +1867,11 @@ function ThemeHomeInner({
                 variant="destructive"
                 onClick={() => {
                   setRemoveOpen(false)
+                  const pushVersion = localThemesPushVersion()
                   void window.kettu.themes
                     .remove(id)
                     .then(async () => {
-                      receiveThemes(await window.kettu.themes.get())
+                      await syncLocalThemesAfterMutation(pushVersion)
                       toast(t('settings:appearance.theme.removed', { name: themeName }))
                       back()
                     })

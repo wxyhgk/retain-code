@@ -1,15 +1,11 @@
 // Kettu's memory of the user and of each project, which every session is handed.
 
-import type { MemorySource } from '@shared/memory'
 import path from 'node:path'
 import { MemoryService } from '../memory/service'
-import { memoryCall } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
-
-/** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
-const BY_USER: MemorySource = { agentId: null, sessionId: null }
+import { memoryCall, BY_USER } from './helpers'
 
 export class HostMemory {
   /** Kettu's memory of the user and of each project, which every session is handed. */
@@ -94,6 +90,7 @@ export class HostMemory {
       'memory.backendStatus': ({ backendId }) => memoryCall(() => memory.backendStatus(backendId)),
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
+      'memory.undo': ({ undo }) => memoryCall(() => this.memory.undo(undo)),
     }
   }
 }

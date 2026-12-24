@@ -28,6 +28,9 @@ import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
 import { describeOmpForm } from '../omp-elicitation'
 import { parseAcpRetryUpdate } from '../agy-stream-retry'
+import { ROUTER_CAPABILITIES_NOTIFICATION } from '../agy-access'
+import { UnsupportedQuestionError } from '../../connection'
+import { askDroidInCard, describeDroidForm } from '../droid-questions'
 
 /** The `sessionUpdate` of a `session/update` notification the SDK does not know, or null. */
 function unknownVariant(message: AnyMessage): string | null {
@@ -46,7 +49,7 @@ export class AcpWire {
     private readonly core: AcpCore,
     private readonly parts: Pick<
       AcpParts,
-      'auth' | 'omp' | 'permissions' | 'turns' | 'updates' | 'waits'
+      'agyModels' | 'auth' | 'hidden' | 'omp' | 'permissions' | 'turns' | 'updates' | 'waits'
     >,
   ) {}
 
@@ -200,6 +203,11 @@ export class AcpWire {
         (params: unknown) => params,
         (ctx) => this.parts.turns.countGooseCall(ctx.params),
       )
+      .onNotification(
+        ROUTER_CAPABILITIES_NOTIFICATION,
+        (params: unknown) => params,
+        (ctx) => this.parts.agyModels.applyRouterCapabilities(ctx.params),
+      )
       .onNotification('*', (ctx) => {
         // `$/cancel_request` is handled by the SDK itself before it reaches here.
         if (!ctx.method.startsWith('$/')) hooks.ignored(null, `notification ${ctx.method}`)
@@ -224,11 +232,16 @@ export class AcpWire {
       this.parts.waits.onAgyCardStart(sessionId)
       try {
         const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-          askInCard(ctx.params, asked, signal, (message) =>
+          askInCard(ctx.params, asked, signal, this.core.version, (message) =>
             hooks.log('info', message, { sessionId }),
           ),
         )
         if (answer) return answer
+      } catch (error) {
+        if (error instanceof UnsupportedQuestionError) {
+          throw RequestError.invalidParams(undefined, error.message)
+        }
+        throw error
       } finally {
         this.parts.waits.onAgyCardEnd(sessionId)
       }
@@ -249,13 +262,34 @@ export class AcpWire {
         return { action: 'decline' }
       }
     }
+    if (
+      this.core.agy &&
+      asksQuestions(this.core.version) &&
+      !asked &&
+      typeof sessionId === 'string' &&
+      this.parts.hidden.collectors.has(sessionId) &&
+      ctx.params.mode === 'form'
+    ) {
+      const detail =
+        'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
+      hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
+      throw RequestError.invalidParams(undefined, detail)
+    }
     if (this.core.omp && asked && typeof sessionId === 'string') {
-      const ompResponse = await this.parts.omp.handleOmpElicitation(
-        sessionId,
-        ctx.params,
-        asked,
-        ctx.signal,
-      )
+      let ompResponse: CreateElicitationResponse | null
+      try {
+        ompResponse = await this.parts.omp.handleOmpElicitation(
+          sessionId,
+          ctx.params,
+          asked,
+          ctx.signal,
+        )
+      } catch (error) {
+        if (error instanceof UnsupportedQuestionError) {
+          throw RequestError.invalidParams(undefined, error.message)
+        }
+        throw error
+      }
       if (ompResponse) return ompResponse
       if (ctx.params.mode === 'form') {
         const info = describeOmpForm(ctx.params)
@@ -265,6 +299,37 @@ export class AcpWire {
         // Returning an RPC error lets OMP surface the schema mismatch as a tool error instead
         // of falsely aborting the turn as "Ask tool was cancelled by the user".
         throw RequestError.invalidParams(undefined, detail)
+      }
+    }
+    if (this.core.droid && asked && typeof sessionId === 'string') {
+      let answer: CreateElicitationResponse | null
+      try {
+        answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+          askDroidInCard(ctx.params, {
+            fallbackToolCallId: `droid-elicit-${++this.parts.omp.droidElicitationSeq}`,
+            target: asked,
+            signal,
+            agentName: this.deps.hooks.name,
+            log: (message) => hooks.log('info', message, { sessionId }),
+          }),
+        )
+      } catch (error) {
+        if (error instanceof UnsupportedQuestionError) {
+          throw RequestError.invalidParams(undefined, error.message)
+        }
+        throw error
+      }
+      if (answer) return answer
+      if (ctx.params.mode === 'form') {
+        const info = describeDroidForm(ctx.params)
+        const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+        hooks.ignored(sessionId, detail)
+        hooks.log('warn', detail, {
+          sessionId,
+          toolCallId: info.toolCallId,
+          keys: info.keys,
+        })
+        return { action: 'decline' }
       }
     }
     // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.

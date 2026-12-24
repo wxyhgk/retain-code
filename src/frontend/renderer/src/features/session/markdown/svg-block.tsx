@@ -2,7 +2,6 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { Download01Icon, SourceCodeIcon, Sun03Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { CodeBlock } from 'streamdown'
 import { useDark } from '@renderer/hooks/use-dark'
 import { bytes } from '@renderer/lib/format'
 import { TurnDots } from '../turn-dots'
@@ -15,6 +14,7 @@ import {
   PreviewSourceSwitch,
 } from './block-frame'
 import { useBlockSource } from './block-source'
+import { CodeBody } from './code-body'
 import { fenceFileName } from './code-meta'
 import { CodeFrame, type BlockProps } from './code-frame'
 import { downloadText } from './download'
@@ -245,7 +245,7 @@ export function SvgBlock(props: BlockProps) {
           </>
         }
       >
-        <CodeBlock code={code} language="svg" isIncomplete lineNumbers />
+        <CodeBody code={code} language="svg" isIncomplete />
       </BlockFrame>
     )
   }
@@ -332,7 +332,7 @@ export function SvgBlock(props: BlockProps) {
         </>
       }
     >
-      <CodeBlock code={code} language="svg" lineNumbers />
+      <CodeBody code={code} language="svg" />
     </BlockFrame>
   )
 }

@@ -1,14 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { SANDBOX_FRAME_PATHS, SANDBOX_SHELL_HTML, sandboxFrameCsp } from '@shared/artifact-policy'
 import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import type { Transport } from '@shared/remote/transport'
 import { HandshakeLimits } from './limits'
 import { MAX_HTTP_CONNECTIONS, MAX_HTTP_CONNECTIONS_PER_SOURCE, WebServer } from './web'
+import { GzipCache } from './web-gzip'
 
 const TOKEN = 'A'.repeat(43)
 
@@ -76,6 +79,7 @@ describe("the direct port's artifact frames", () => {
     expect(csp).not.toContain("'self' ")
     expect(csp).toContain("frame-ancestors 'self'")
     expect(page.headers.get('access-control-allow-origin')).toBeNull()
+    expect(page.headers.get('x-dns-prefetch-control')).toBe('off')
     const css = await fetch(`${base}/frame/${TOKEN}/style.css`, { headers: { Origin: 'null' } })
     expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8')
     expect(css.headers.get('x-content-type-options')).toBe('nosniff')
@@ -102,6 +106,18 @@ describe("the direct port's artifact frames", () => {
     expect(tight).toContain(`connect-src ${new URL(base).host}/frame/${TOKEN}/ data: blob:;`)
   })
 
+  it('refuses every connection in the empty document cards and pages of plugins get', async () => {
+    const shell = await fetch(`${base}/_kettu/frame-plugin`)
+    expect(shell.status).toBe(200)
+    expect(shell.headers.get('connection-allowlist')).toBe('()')
+    expect(shell.headers.get('x-dns-prefetch-control')).toBe('off')
+    const csp = shell.headers.get('content-security-policy')!
+    expect(csp).toMatch(/^sandbox /)
+    expect(csp).not.toContain('allow-same-origin')
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).not.toMatch(/https?:|\*|-src [^;]*'self'/)
+  })
+
   it.each([
     `/frame/${'B'.repeat(43)}/index.html`,
     `/frame/${TOKEN}/missing.css`,
@@ -110,6 +126,30 @@ describe("the direct port's artifact frames", () => {
     const missing = await fetch(`${base}${pathname}`, { headers: { Origin: 'null' } })
     expect(missing.status).toBe(404)
     expect(missing.headers.get('access-control-allow-origin')).toBe('null')
+    const part = await fetch(`${base}${pathname}`, { headers: { Range: 'bytes=0-1' } })
+    expect(part.status).toBe(404)
+    expect(part.headers.get('content-range')).toBeNull()
+  })
+
+  it('serves the part of a file a request asks for, and a page whole', async () => {
+    const ask = (name: string, range: string, method = 'GET') =>
+      fetch(`${base}/frame/${TOKEN}/${name}`, { method, headers: { Range: range } })
+    const part = await ask('style.css', 'bytes=1-')
+    expect(part.status).toBe(206)
+    expect(part.headers.get('content-range')).toBe('bytes 1-2/3')
+    expect(part.headers.get('content-length')).toBe('2')
+    expect(part.headers.get('content-security-policy')).toMatch(/^sandbox /)
+    expect(await part.text()).toBe('{}')
+    const outside = await ask('style.css', 'bytes=3-')
+    expect(outside.status).toBe(416)
+    expect(outside.headers.get('content-range')).toBe('bytes */3')
+    const head = await ask('style.css', 'bytes=1-', 'HEAD')
+    expect(head.status).toBe(200)
+    expect(head.headers.get('accept-ranges')).toBe('bytes')
+    expect(head.headers.get('content-length')).toBe('3')
+    const page = await ask('index.html', 'bytes=1-')
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('hi</p>')
   })
 })
 
@@ -154,11 +194,159 @@ describe('the direct port web client SPA routes with cache-busting query params'
       const asset = await fetch(`${spaBase}/assets/app-abc123.js`)
       expect(asset.status).toBe(200)
       expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+
+      // The empty document a plugin's own page is written into.
+      const shell = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.plugin}`)
+      expect(await shell.text()).toBe(SANDBOX_SHELL_HTML)
+      expect(shell.headers.get('content-security-policy')).toBe(sandboxFrameCsp('strict'))
+      expect(shell.headers.get('connection-allowlist')).toBe('()')
+      expect(shell.headers.get('x-frame-options')).toBeNull()
+      // A plugin's file editor is written into the same one.
+      const editor = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.strict}`)
+      expect(await editor.text()).toBe(SANDBOX_SHELL_HTML)
+      expect(editor.headers.get('content-security-policy')).toBe(sandboxFrameCsp('strict'))
+      expect(editor.headers.get('connection-allowlist')).toBe('()')
     } finally {
       spaWeb.endAll()
       await new Promise((resolve) => spaListener.close(resolve))
       rmSync(webRoot, { recursive: true, force: true })
     }
+  })
+})
+
+describe("the direct port's compressed web client", () => {
+  const SCRIPT = 'console.log("kettu")\n'.repeat(500)
+  let root: string
+  let client: WebServer
+  let port: Server
+
+  beforeEach(async () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'kettu-web-gzip-'))
+    mkdirSync(path.join(root, 'assets'))
+    const page = `<!doctype html><html><body>${'kettu '.repeat(500)}</body></html>`
+    const files: Record<string, string> = {
+      'index.html': page,
+      'assets/app-1.js': SCRIPT,
+      'assets/app-1.css': 'p{color:red}'.repeat(500),
+      'assets/mark-1.svg': `<svg>${'<g/>'.repeat(500)}</svg>`,
+      'assets/tiny-1.js': 'x',
+      'assets/photo-1.png': 'png '.repeat(500),
+      'assets/font-1.woff2': 'font '.repeat(500),
+    }
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(root, name), text)
+    client = new WebServer({
+      root,
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        frameFile: async (_token, _version, wanted) =>
+          wanted === 'data.js'
+            ? { file: path.join(root, 'assets/app-1.js'), size: SCRIPT.length, strict: false }
+            : null,
+      },
+      limits: new HandshakeLimits(),
+      log: () => {},
+    })
+    port = createServer((socket) => client.take(socket))
+    await new Promise<void>((resolve) => port.listen(0, '127.0.0.1', resolve))
+  })
+
+  afterEach(async () => {
+    client.endAll()
+    await new Promise((resolve) => port.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  /** The answer as sent, which `fetch` would unpack. */
+  function ask(pathname: string, headers: Record<string, string> = {}, method = 'GET') {
+    const address = port.address()
+    const at = typeof address === 'object' && address ? address.port : 0
+    return new Promise<{ status?: number; headers: IncomingHttpHeaders; body: Buffer }>(
+      (resolve, reject) => {
+        const options = { host: '127.0.0.1', port: at, path: pathname, method, headers }
+        const request = httpRequest({ ...options, agent: false }, (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () =>
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
+          )
+        })
+        request.on('error', reject)
+        request.end()
+      },
+    )
+  }
+
+  const GZIP = { 'Accept-Encoding': 'gzip, deflate' }
+
+  it.each(['/', '/pair', '/assets/app-1.js', '/assets/app-1.css', '/assets/mark-1.svg'])(
+    'sends %s compressed only to a browser that takes it',
+    async (pathname) => {
+      const plain = await ask(pathname)
+      expect(plain.headers['content-encoding']).toBeUndefined()
+      expect(plain.headers['content-length']).toBe(String(plain.body.length))
+      const small = await ask(pathname, GZIP)
+      expect(small.headers['content-encoding']).toBe('gzip')
+      expect(small.headers['content-length']).toBe(String(small.body.length))
+      expect(small.body.length).toBeLessThan(plain.body.length)
+      expect(gunzipSync(small.body).equals(plain.body)).toBe(true)
+      for (const name of ['content-type', 'cache-control', 'content-security-policy']) {
+        expect(small.headers[name], name).toBe(plain.headers[name])
+      }
+      for (const { headers } of [plain, small]) expect(headers.vary).toBe('Accept-Encoding')
+    },
+  )
+
+  it.each([
+    ['br', false],
+    ['gzip;q=0, *', false],
+    ['*;q=0', false],
+    ['br, GZIP;q=0.5', true],
+    ['*', true],
+  ])('reads Accept-Encoding: %s', async (accepted, compressed) => {
+    const { headers } = await ask('/assets/app-1.js', { 'Accept-Encoding': accepted })
+    expect(headers['content-encoding']).toBe(compressed ? 'gzip' : undefined)
+  })
+
+  it('answers a HEAD with the headers of the GET and no body', async () => {
+    const get = await ask('/assets/app-1.js', GZIP)
+    const head = await ask('/assets/app-1.js', GZIP, 'HEAD')
+    expect(head.body).toHaveLength(0)
+    expect(head.headers['content-encoding']).toBe('gzip')
+    expect(head.headers['content-length']).toBe(get.headers['content-length'])
+    const plain = await ask('/assets/app-1.js', {}, 'HEAD')
+    expect(plain.headers['content-length']).toBe(String(SCRIPT.length))
+  })
+
+  it('leaves images, fonts and what would grow as they are', async () => {
+    for (const name of ['photo-1.png', 'font-1.woff2', 'tiny-1.js']) {
+      const { headers, body } = await ask(`/assets/${name}`, GZIP)
+      expect(headers['content-encoding'], name).toBeUndefined()
+      expect(headers['content-length'], name).toBe(String(body.length))
+    }
+  })
+
+  it("leaves an artifact's files, whole or in part, as they are", async () => {
+    const whole = await ask(`/frame/${TOKEN}/data.js`, GZIP)
+    expect(whole.headers['content-encoding']).toBeUndefined()
+    expect(whole.headers.vary).toBe('Origin')
+    expect(whole.body.toString()).toBe(SCRIPT)
+    const part = await ask(`/frame/${TOKEN}/data.js`, { ...GZIP, Range: 'bytes=8-10' })
+    expect(part.status).toBe(206)
+    expect(part.headers['content-encoding']).toBeUndefined()
+    expect(part.body.toString()).toBe(SCRIPT.slice(8, 11))
+  })
+
+  it('compresses a file once, until it changes', async () => {
+    const cache = new GzipCache()
+    const file = path.join(root, 'assets', 'app-1.js')
+    const facts = statSync(file)
+    const [one, two] = await Promise.all([cache.get(file, facts), cache.get(file, facts)])
+    expect(two).toBe(one)
+    expect(await cache.get(file, facts)).toBe(one)
+    writeFileSync(file, 'changed '.repeat(500))
+    const next = await cache.get(file, statSync(file))
+    expect(gunzipSync(next!).toString()).toBe('changed '.repeat(500))
   })
 })
 

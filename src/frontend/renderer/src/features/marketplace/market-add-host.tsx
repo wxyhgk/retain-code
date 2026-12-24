@@ -1,0 +1,266 @@
+// Shared controller and dialogs for the rail's + (the Add dialog) and the agent import flow so
+// they work from any Marketplace page.
+
+import { useCallback, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { BundlePlan } from '@shared/market-community'
+import type { MarketInspectItem } from '@shared/market-inspect'
+import type { ThemeInstallResult } from '@shared/themes'
+import { toast } from '@renderer/components/ui/toast'
+import type { Conflict } from '@renderer/features/settings/theme-section'
+import { useReason } from '@renderer/features/settings/theme-reason'
+import { basename } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
+import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { loadLocalThemes } from '@renderer/stores/themes'
+import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
+import { installSkill, releaseLocalItems } from './actions'
+import type { SmartAddTab } from './add-dialogs'
+import { MarketAddDialogs } from './market-add-dialogs'
+import { itemKey } from './model'
+import { usePluginInstall } from './plugin-hooks'
+import { avatarPackReady } from './ready'
+import { retryWorkflows } from './workflow-actions'
+
+export interface MarketAddController {
+  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server. */
+  openAdd: () => void
+  /** Opens the Add dialog on its GitHub tab, as search with no results does. */
+  openAddGithub: () => void
+  /** Imports what the agents already have, from Installed › Skills › Found elsewhere. */
+  openImportAgents: (targetHostId?: string | null) => void
+  dialogs: ReactNode
+}
+
+export function useMarketAddController(): MarketAddController {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const themeReason = useReason()
+  const pluginInstall = usePluginInstall()
+
+  const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
+  const [mcpDialog, setMcpDialog] = useState<{ open: boolean; initialText: string }>({
+    open: false,
+    initialText: '',
+  })
+  const [importHostId, setImportHostId] = useState<string | null | undefined>(undefined)
+  const [localSkills, setLocalSkills] = useState<MarketInspectItem[]>([])
+  const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
+  const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
+
+  const refreshLocalThemes = useCallback(async () => {
+    if (scope.hostId === null) {
+      await loadLocalThemes({ bypassFreshness: true })
+    }
+  }, [scope.hostId])
+
+  const handleThemeInstallResult = useCallback(
+    async (name: string, result: ThemeInstallResult) => {
+      if (result.status === 'conflict') {
+        setThemeConflict(result)
+        return
+      }
+      if (result.status === 'failed') {
+        toast(t('toast.installFailed', { name, error: themeReason(result.error) }), undefined, {
+          tone: 'warning',
+        })
+        return
+      }
+      if (result.status === 'installed') {
+        await refreshLocalThemes()
+        toast(t('redesign.smartAdd.themeInstalled', { name }), undefined, { tone: 'success' })
+      }
+    },
+    [refreshLocalThemes, t, themeReason],
+  )
+
+  const handleInstallGithubItems = useCallback(
+    (items: MarketInspectItem[], canonicalUrl: string) => {
+      void (async () => {
+        const single = items.length === 1
+        for (const item of items) {
+          const url = item.githubUrl ?? canonicalUrl
+          if (item.kind === 'agent-plugin') {
+            await pluginInstall.start(
+              { kind: 'github', url },
+              {
+                onInstalled: () => {
+                  if (single) setMarketplaceTab('installed', 'plugins')
+                },
+              },
+            )
+          } else if (item.kind === 'theme') {
+            try {
+              const res = await scope.request('market.installGithubTheme', { url, use: true })
+              await handleThemeInstallResult(item.name, res)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'skill') {
+            await installSkill(scope, { kind: 'github', url }, 'all', url)
+          } else if (item.kind === 'workflow') {
+            try {
+              const entry = await scope.request('workflows.add', { kind: 'url', url })
+              await retryWorkflows(scope)
+              toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
+                tone: 'success',
+              })
+              if (single) {
+                openMarketplace({
+                  item: itemKey({ kind: 'workflow', id: entry.id }),
+                  tab: 'installed',
+                })
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'mcp-server') {
+            setMcpDialog({ open: true, initialText: url })
+          }
+        }
+      })()
+    },
+    [handleThemeInstallResult, pluginInstall, scope, t],
+  )
+
+  const handleInstallLocalItems = useCallback(
+    (items: MarketInspectItem[]) => {
+      void (async () => {
+        const single = items.length === 1
+        const skills = items.filter((item) => item.kind === 'skill' && item.localPath)
+        for (const item of items) {
+          const target = item.localPath
+          if (!target || item.kind === 'skill') continue
+          if (item.kind === 'agent-plugin') {
+            await pluginInstall.start(
+              { kind: 'local', path: target },
+              {
+                onInstalled: () => {
+                  if (single) setMarketplaceTab('installed', 'plugins')
+                },
+              },
+            )
+          } else if (item.kind === 'theme') {
+            try {
+              const res = await scope.request('market.installLocalTheme', {
+                path: target,
+                use: true,
+              })
+              await handleThemeInstallResult(item.name, res)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'workflow' && item.workflowText) {
+            try {
+              const entry = await scope.request('workflows.add', {
+                kind: 'file',
+                name: basename(target) || `${item.slug ?? 'workflow'}.yaml`,
+                text: item.workflowText,
+              })
+              await retryWorkflows(scope)
+              toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
+                tone: 'success',
+              })
+              if (single) {
+                openMarketplace({
+                  item: itemKey({ kind: 'workflow', id: entry.id }),
+                  tab: 'installed',
+                })
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'avatar-pack') {
+            try {
+              const res = await useAvatarPacksStore.getState().installFolder(target, scope.hostId)
+              if (!res.ok) {
+                toast(res.problems[0]?.message ?? t('appearance.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                avatarPackReady(scope, res.pack.name)
+                if (single) setMarketplaceTab('installed', 'avatars')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'mcp-server' && target.toLowerCase().endsWith('.mcpb')) {
+            try {
+              const staged = await scope.request('market.bundlePrepareLocal', { path: target })
+              setLocalBundlePlan(staged)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          }
+        }
+        if (skills.length > 0) setLocalSkills(skills)
+      })()
+    },
+    [handleThemeInstallResult, pluginInstall, scope, t],
+  )
+
+  const closeLocalSkills = useCallback(() => {
+    releaseLocalItems(scope, localSkills)
+    setLocalSkills([])
+  }, [localSkills, scope])
+
+  const openAddGithub = useCallback(() => setSmartAddTab('github'), [])
+  const openImportAgents = useCallback(
+    (targetHostId?: string | null) =>
+      setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId),
+    [scope.hostId],
+  )
+
+  const dialogs = (
+    <MarketAddDialogs
+      smartAddTab={smartAddTab}
+      onSmartAddTabChange={setSmartAddTab}
+      importHostId={importHostId}
+      onImportHostIdChange={setImportHostId}
+      mcpDialog={mcpDialog}
+      onMcpDialogChange={setMcpDialog}
+      localSkills={localSkills}
+      onLocalSkillsClose={closeLocalSkills}
+      localBundlePlan={localBundlePlan}
+      onLocalBundlePlanChange={setLocalBundlePlan}
+      themeConflict={themeConflict}
+      onThemeConflictChange={setThemeConflict}
+      onInstallGithubItems={handleInstallGithubItems}
+      onInstallLocalItems={handleInstallLocalItems}
+      onThemeInstallResult={handleThemeInstallResult}
+      pluginDialogs={pluginInstall.dialogs}
+    />
+  )
+
+  return {
+    openAdd: openAddGithub,
+    openAddGithub,
+    openImportAgents,
+    dialogs,
+  }
+}

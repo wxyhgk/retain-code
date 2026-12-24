@@ -8,10 +8,11 @@ import { t } from '../i18n'
 import { RoutinesManager } from '../routines/manager'
 import { ROUTINE_WAIT_MS, RoutineTools } from '../routines/tools'
 import { routinesFile } from '../storage'
-import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { fromDevice } from './helpers'
+import { routineBots } from './routine-bots'
 
 export class HostRoutines {
   /** The saved routines and the lifecycle of their runs. */
@@ -25,7 +26,16 @@ export class HostRoutines {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'agents' | 'artifacts' | 'bots' | 'clients' | 'notices' | 'providers'
+      | 'agents'
+      | 'artifacts'
+      | 'bots'
+      | 'cards'
+      | 'clients'
+      | 'externalMcp'
+      | 'lifecycle'
+      | 'lightTasks'
+      | 'notices'
+      | 'providers'
     >,
   ) {}
 
@@ -72,15 +82,23 @@ export class HostRoutines {
   buildTools(): void {
     this._routineTools = new RoutineTools({
       list: () => this._routines.list(),
-      create: (draft) => this._routines.create(draft),
-      update: (routineId, changes) => this._routines.update(routineId, changes),
+      create: (draft, by) => this.routines.create(draft, by),
+      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this._routines.delete(routineId),
-      runNow: (routineId) => this._routines.runNow(routineId),
+      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      holdOf: (sessionId) => this.core.sessions.routineHold(sessionId),
       agents: () => this.core.agents.statuses(),
-      agentOptions: (agentId) => this.parts.agents.agentOptions.get(agentId),
-      optionsStale: (agentId) => this.core.agents.hasStaleConfigOptions(agentId),
-      readOptions: (agentId) => this.core.agents.readFirstOptions(agentId),
-      sessionAgent: (sessionId) => this.core.sessions.sessionAgent(sessionId),
+      agentOptions: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
+      hasRawOptions: (agentId) => this.parts.agents.agentOptions.withConfig(agentId) !== null,
+      optionsStale: (agentId) =>
+        this.parts.providers.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve(false)
+          : this.core.agents.hasStaleConfigOptions(agentId),
+      readOptions: (agentId) =>
+        this.parts.providers.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve()
+          : this.core.agents.readFirstOptions(agentId),
+      sessionAgent: (sessionId) => this.parts.externalMcp.callerAgent(sessionId),
       sessionProject: (sessionId) => {
         const projectPath = this.core.sessions.sessionProject(sessionId)
         return projectPath === null ? null : (this.core.projects.find(projectPath)?.path ?? null)
@@ -101,6 +119,8 @@ export class HostRoutines {
           model: bot.model,
           effort: bot.effort,
         })),
+      botRoutineGrantLevel: (botId, projectPath) =>
+        this.parts.bots.bots.routineGrantLevel(botId, projectPath),
       canSeeBot: (sessionId, botId) => this.parts.bots.bots.canSeeBot(sessionId, botId),
       project: async (value) => {
         const found = this.core.projects.find(value)
@@ -113,7 +133,7 @@ export class HostRoutines {
       settle: (sessionId, entryId, outcome) =>
         this.core.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       recordApplied: (sessionId, ask, outcome) =>
         this.core.sessions.routineApplied(sessionId, ask, outcome),
     })
@@ -125,6 +145,7 @@ export class HostRoutines {
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     this._routines = new RoutinesManager({
+      runsHeld: () => this.parts.bots.runsHeld(),
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.parts.artifacts.threads,
@@ -136,27 +157,25 @@ export class HostRoutines {
         cancel: (sessionId) => this.core.sessions.cancel(sessionId),
         delete: (sessionId) => this.core.sessions.delete(sessionId),
         has: (sessionId) => this.core.sessions.has(sessionId),
+        runHold: (sessionId) => this.core.sessions.runRetention.hold(sessionId),
+        settledRunHold: (sessionId) => this.core.sessions.runRetention.settledHold(sessionId),
+        isUnreadable: (sessionId) => this.core.sessions.isUnreadable(sessionId),
         summary: (sessionId) =>
           this.core.sessions.has(sessionId) ? this.core.sessions.summary(sessionId) : null,
       },
       agents: {
         limits: (agentId) => this.core.agents.limitsOf(agentId),
         modelOption: (agentId) =>
-          this.parts.agents.agentOptions
-            .get(agentId)
+          this.parts.lightTasks
+            .toolAgentOptions(agentId)
             ?.config.find((option) => option.category === 'model'),
         readLimits: (agentId) => this.core.agents.refreshLimits(agentId),
         name: (agentId) => this.core.agents.name(agentId),
         isOfficialDisabled: (agentId) =>
           this.parts.providers.agentProviders?.isOfficialDisabled(agentId) ?? false,
+        added: () => this.core.settings.addedAgents,
       },
-      bots: {
-        resolveAgent: (botId, routine) => this.parts.bots.bots.resolveRoutineAgent(botId, routine),
-        prepareRun: (botId, routine) => this.parts.bots.bots.prepareRoutineRun(botId, routine),
-        recordRun: (params) => this.parts.bots.bots.recordRoutineRun(params),
-        notifyRunEnded: (botId, routine, run) =>
-          this.parts.bots.bots.notifyRoutineRunEnded(botId, routine, run),
-      },
+      bots: routineBots(() => this.parts.bots.bots),
       log,
       platform,
       resolveProject: (value) => this.core.projects.resolveDirectory(value),
@@ -164,19 +183,24 @@ export class HostRoutines {
       ...(options.routineClock ? { clock: options.routineClock } : {}),
       limitView: () => this.core.settings.usage.limits ?? 'used',
       events: {
-        changed: (routine) => this.core.broadcast({ type: 'routine.changed', routine }),
-        removed: (routineId) => this.core.broadcast({ type: 'routine.removed', routineId }),
+        changed: (routine) => {
+          this.core.broadcast({ type: 'routine.changed', routine })
+          this.core.sessions.refreshRoutineTitles(routine.id)
+        },
+        removed: (routineId) => {
+          this.core.broadcast({ type: 'routine.removed', routineId })
+          this.core.sessions.refreshRoutineTitles(routineId)
+        },
         run: (run) => this.core.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
-        attention: (kind, sessionId, title, body) =>
-          this.parts.notices.attend({
-            type: 'host:attention',
-            sessionId,
-            kind,
-            title,
-            body,
-            front: this.parts.clients.front(sessionId),
-          }),
+        attention: (kind, sessionId, title, body, full) => {
+          const front = this.parts.clients.front(sessionId)
+          this.parts.notices.attend(
+            { type: 'host:attention', sessionId, kind, title, body, front },
+            null,
+            full,
+          )
+        },
         paused: (agentId, title, body) =>
           this.parts.notices.attend({
             type: 'host:attention',
@@ -192,8 +216,10 @@ export class HostRoutines {
 
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
-    this._routines.power(state)
-    if (state === 'resume') this._agentTimers.resumed()
+    // While runs are held the schedule stays stopped, and goes on once they are released.
+    if (state === 'suspend' || !this.parts.lifecycle.folderChange.held) this.routines.power(state)
+    if (state === 'resume') this.parts.cards.reminders.store.woke()
+    if (state === 'resume') this.agentTimers.resumed()
     void this.parts.bots.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -216,6 +242,15 @@ export class HostRoutines {
       'timers.cancel': ({ sessionId, id }) => ({
         cancelled: this._agentTimers.cancel(sessionId, id),
       }),
+      'routines.deliveryTargets': async ({ botId }) => ({
+        targets: await this.parts.bots.bots.routineResults.choices(botId),
+      }),
+      'routines.setDelivery': async ({ routineId, to }) =>
+        this.routines.setDelivery(
+          routineId,
+          to && (await this.parts.bots.bots.routineResults.pick(to)),
+        ),
+      'routines.countRemoved': (params) => this.routines.countRemoved(params),
     }
   }
 }

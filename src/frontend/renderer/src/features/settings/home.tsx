@@ -29,14 +29,14 @@ import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import type { SettingsPart } from '@renderer/stores/view'
 import { SetButton } from './controls'
-import { HOST_SECTIONS } from './host-sections'
+import { HOST_SECTIONS } from '@renderer/stores/host-sections'
 import { rowText, type RowDef, type SectionDef } from './model'
 import { openSettingsList } from './settings-lists'
 import { EmptyCard, ItemRow, PageHeader, Row, RowGroup, RowShell } from './rows'
 import { useApply } from './use-apply'
 
-const OURS: readonly SettingsPart[] = ['account', 'remote', 'updates']
-const ON_HOST: readonly SettingsPart[] = ['agents', 'providers', 'permissions', 'storage']
+const OURS: readonly SettingsPart[] = ['account', 'hosts', 'updates']
+const ON_HOST: readonly SettingsPart[] = ['agents', 'providers', 'permissions', 'remote', 'storage']
 const LOOKS: readonly SettingsPart[] = ['appearance', 'notifications']
 
 function named(sections: readonly SectionDef[], ids: readonly SettingsPart[]): SectionDef[] {
@@ -52,7 +52,7 @@ function useStates(scope: HostScope): Partial<Record<SettingsPart, string>> {
   return {
     ...(account === 'signed-in' ? { account: t('home.account.signedIn') } : {}),
     ...(hosts.length > 0
-      ? { remote: t('home.computers.state', { count: hosts.length + 1, online }) }
+      ? { hosts: t('home.computers.state', { count: hosts.length + 1, online }) }
       : {}),
     ...(agents > 0 ? { agents: t('home.agents.state', { count: agents }) } : {}),
   }
@@ -169,7 +169,7 @@ export function AllSettings({
   groups,
   onChoose,
 }: {
-  groups: readonly SectionDef[][]
+  groups: readonly (readonly SectionDef[])[]
   onChoose: (id: SettingsPart) => void
 }) {
   const { t } = useTranslation('settings')
@@ -180,7 +180,12 @@ export function AllSettings({
         {groups.map((group) => (
           <div key={group[0]?.id} className="ui-sg-card kettu-settings__all">
             {group.map((section) => (
-              <button key={section.id} type="button" onClick={() => onChoose(section.id)}>
+              <button
+                key={section.id}
+                type="button"
+                data-settings-section={section.id}
+                onClick={() => onChoose(section.id)}
+              >
                 <Icon icon={section.icon} size={16} />
                 <span>{section.title}</span>
                 <Icon icon={ArrowRight01Icon} size={12} />
