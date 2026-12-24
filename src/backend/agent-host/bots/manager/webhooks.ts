@@ -23,6 +23,7 @@ import {
   parseBotChannelProject,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import { HostError, invalidParams, notFound } from '../../errors'
 import { t } from '../../i18n'
 import type { BotRuntimeState } from '../storage'
@@ -394,7 +395,7 @@ export class BotWebhooks {
       answerNow({ status: 'rejected', reason }, { answer: { status: 'rejected', reason }, cause })
     const secret = this.deps.webhooks?.secret(hook.id) ?? null
     if (hook.authMode !== 'none' && !secret) {
-      return refuse('no_secret', 'This entry has no secret; make a new one in Kettu.')
+      return refuse('no_secret', `This entry has no secret; make a new one in ${PRODUCT_NAME}.`)
     }
     const now = this.core.now()
     const auth = checkWebhookAuth(call, secret, now, {

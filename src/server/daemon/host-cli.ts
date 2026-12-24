@@ -42,9 +42,9 @@ const FAILURES: Record<HostPairingFailure, string> = {
   ssh_host_unknown: 'Unknown SSH host key; run ssh once in a terminal to verify its fingerprint.',
   ssh_host_changed: 'The SSH host key changed; check your known_hosts before retrying.',
   ssh_forwarding: 'The SSH server refused TCP forwarding.',
-  ssh_unsupported: 'That machine platform is not supported by the Kettu daemon.',
-  ssh_install: 'Installing or updating the Kettu daemon over SSH failed.',
-  ssh_not_running: 'Kettu is installed there, but the daemon is not running.',
+  ssh_unsupported: `That machine platform is not supported by the ${PRODUCT_NAME} daemon.`,
+  ssh_install: `Installing or updating the ${PRODUCT_NAME} daemon over SSH failed.`,
+  ssh_not_running: `${PRODUCT_NAME} is installed there, but the daemon is not running.`,
   ssh_failed: 'Adding the host over SSH failed.',
 }
 
@@ -162,9 +162,9 @@ function sshStepLine(step: SshStep): string {
     case 'connecting':
       return 'Connecting over SSH…'
     case 'installing':
-      return `Installing Kettu ${step.version} on the remote machine…`
+      return `Installing ${PRODUCT_NAME} on the remote machine…`
     case 'updating':
-      return `Updating Kettu from ${step.from} to ${step.to}…`
+      return `Updating ${PRODUCT_NAME} on the remote machine…`
     case 'adding':
       return 'Registering this computer on the remote daemon…'
     case 'opening':

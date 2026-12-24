@@ -15,10 +15,9 @@
 
 <p>
   <a href="#install"><b>Download</b></a> &nbsp;·&nbsp;
-  <a href="https://app.kettu.sh">Web App</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh/docs/">Docs</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh">Website</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh/community/">Community</a> &nbsp;·&nbsp;
+  <a href="https://github.com/wxyhgk/retain-code/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="https://github.com/wxyhgk/retain-code/issues">Issues</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/docs/">Kettu's docs</a> &nbsp;·&nbsp;
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
@@ -29,21 +28,14 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
 
-<p><sub>Sponsored by · <a href="https://www.kettu.sh/partners/">Become a partner</a></sub></p>
-
-<p>
-  <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-en-dark.svg"><img src="./assets/sponsors/yuyu-api-card-en-light.svg" alt="YUYU.API — Unified Claude, GPT &amp; Gemini API" width="270"></picture></a>
-  <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg"><img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
-</p>
-
 </div>
 
-> **RetainCode is a modified version of [Kettu](https://github.com/KettuAI/Kettu)**, under the same [AGPL-3.0 license](./LICENSE). It adds one account for all your computers with your own server, password sign-in on the web, settings, SSH hosts and keys kept in sync, and file plugins. Its desktop downloads and issues are here; the rest of this page, with the phone apps, website and services, is the original project's.
+> **RetainCode is a modified version of [Kettu](https://github.com/KettuAI/Kettu)**, under the same [AGPL-3.0 license](./LICENSE). It adds one account for all your computers with your own server, password sign-in on the web, settings, SSH hosts and keys kept in sync, and file plugins. Its desktop and daemon downloads and its issues are here; the phone apps, app.kettu.sh, the website, the Marketplace and the Kettu account and relay on this page are the original project's.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.webp">
-    <img src="./assets/hero-light.webp" width="100%" alt="Kettu running Claude Code and Codex side by side: a syntax-highlighted file diff waiting for one-key approval on the left, and a structured multi-step question card on the right">
+    <img src="./assets/hero-light.webp" width="100%" alt="RetainCode running Claude Code and Codex side by side: a syntax-highlighted file diff waiting for one-key approval on the left, and a structured multi-step question card on the right">
   </picture>
 </p>
 
@@ -51,7 +43,7 @@
 
 ## Download & Install
 
-Kettu is free and open source. Everything on your own computers and local network works **without an account**.
+RetainCode is free and open source. Everything on your own computers and local network works **without an account**.
 
 | Platform       | Target & Requirements                                              | Download                                                                                                                                        |
 | :------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,18 +60,20 @@ Kettu is free and open source. Everything on your own computers and local networ
 
 <br>
 
-**Daemon on a Linux or macOS dev machine** ([documentation](https://www.kettu.sh/docs/devices/daemon/)):
+**Daemon on a Linux or macOS dev machine** ([Kettu's documentation](https://www.kettu.sh/docs/devices/daemon/)):
 
 ```sh
-curl -fsSL https://kettu.sh/install | sh
+curl -fsSL https://raw.githubusercontent.com/wxyhgk/retain-code/main/tools/daemon/install.sh | sh
 ```
 
-_(You can also add any SSH machine directly from the desktop app under **Settings › Hosts** — Kettu sets itself up there automatically. On Linux, `kettu.service` keeps `KillMode=mixed` to avoid orphan leaks, so `kettu restart` / `kettu update` and remote desktop updates warn and ask for confirmation whenever built-in terminals or `nohup`/`setsid` background processes remain in its cgroup; pass `--force` or `-y` for non-interactive CLI restarts.)_
+_(You can also add any SSH machine directly from the desktop app under **Settings › Hosts** — RetainCode sets itself up there automatically. On Linux, `kettu.service` keeps `KillMode=mixed` to avoid orphan leaks, so `kettu restart` / `kettu update` and remote desktop updates warn and ask for confirmation whenever built-in terminals or `nohup`/`setsid` background processes remain in its cgroup; pass `--force` or `-y` for non-interactive CLI restarts.)_
 
-**Docker** (`amd64` and `arm64`, keeping host identity in the `kettu` volume and projects in `/workspace`):
+**Docker** (`amd64` and `arm64`, built from the latest release, keeping host identity in the `kettu` volume and projects in `/workspace`):
 
 ```sh
-docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace ghcr.io/kettuai/kettu
+git clone --depth 1 https://github.com/wxyhgk/retain-code && cd retain-code
+docker build -t retain-code -f tools/daemon/Dockerfile tools/daemon
+docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace retain-code
 docker exec kettu kettu direct add <your-server-address>:4567
 docker exec -it kettu kettu pair
 ```
@@ -124,7 +118,7 @@ Open the address to make the account; after the first one, the server takes no m
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="A Kettu session alongside the unified side panel showing a live Q4 Retention Deck slide preview, project files, and Git tabs">
+    <img src="./assets/workbench-light.webp" width="100%" alt="A RetainCode session alongside the unified side panel showing a live Q4 Retention Deck slide preview, project files, and Git tabs">
   </picture>
 </p>
 
@@ -171,7 +165,7 @@ Open the address to make the account; after the first one, the server takes no m
 - **Safe file edits**: Edits an agent makes while you type are merged line by line, earlier versions of saved files can be restored, single changes can be reverted from the diff, and search can replace across the project.
 - **Computational chemistry files**: The [chemistry plugin](./packages/plugin-chemistry) opens Gaussian and ORCA outputs, structures and cube files in 3D, edits Gaussian inputs as a form and draws reaction energy diagrams.
 - **Pick up on another device**: An unsent message follows you between your devices, and search lists the sessions open on the others.
-- **Local-first & E2EE**: Code, sessions, and credentials stay on your machines with zero conversation telemetry; remote traffic and optional workspace config sync are end-to-end encrypted. _(Download counts log version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
+- **Local-first & E2EE**: Code, sessions, and credentials stay on your machines with zero conversation telemetry; remote traffic and optional workspace config sync are end-to-end encrypted. _(RetainCode updates from this repository. Plugin and agent downloads may use Kettu's download service, which logs version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
 
 <a id="agents"></a>
 
@@ -500,25 +494,15 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 <!-- contributors:end -->
 
-[See the full contributors wall on kettu.sh →](https://www.kettu.sh/contributors/)
+[See Kettu's full contributors wall on kettu.sh →](https://www.kettu.sh/contributors/)
 
 <a id="community"></a>
 
 ## Community & Support
 
-- **Feedback & community**: Open an [issue](https://github.com/wxyhgk/retain-code/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
+- **Feedback**: Open an [issue](https://github.com/wxyhgk/retain-code/issues/new/choose) in any language.
 - **Contributing**: See [ROADMAP.md](./ROADMAP.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [SECURITY.md](./SECURITY.md).
-- **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); Model API & brand partnerships at [kettu.sh/partners](https://www.kettu.sh/partners/) or [hello@kettu.sh](mailto:hello@kettu.sh).
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=kettuai%2Fkettu&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
- </picture>
-</a>
+- **The original project**: RetainCode builds on the work of [Kettu](https://github.com/KettuAI/Kettu) and its contributors, whose phone apps, services and [community](https://www.kettu.sh/community/) are their own. To support Kettu, see [kettu.sh/sponsor](https://www.kettu.sh/sponsor/).
 
 ## License
 

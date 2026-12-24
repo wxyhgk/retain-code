@@ -1,5 +1,7 @@
 # Roadmap
 
+> This is the roadmap of [Kettu](https://github.com/KettuAI/Kettu), which RetainCode is a modified version of. "Kettu", its versions and its issues below are the original project's. For RetainCode, see its [releases](https://github.com/wxyhgk/retain-code/releases) and [issues](https://github.com/wxyhgk/retain-code/issues).
+
 What Kettu has and what comes next. Releases have no fixed dates: a feature ships as soon as it is done, and smaller fixes with the next release, so the order here is firmer than the timing. Each item links to its issue, where you can follow it or tell us what you need; the [release notes](https://github.com/KettuAI/Kettu/releases) list everything that shipped, fixes included. [简体中文](./ROADMAP.zh-CN.md)
 
 ## Available now
@@ -52,4 +54,4 @@ Asked for and being weighed. A thumbs-up on the issue helps:
 - [ ] Devices connecting to your computers directly through NAT traversal ([#1527](https://github.com/KettuAI/Kettu/issues/1527))
 - [ ] More agents on their own interfaces instead of ACP: GitHub Copilot, Cursor, OMP, Muse Code and Amp ([#2021](https://github.com/KettuAI/Kettu/issues/2021)), then Kilo Code, Qoder and Factory Droid ([#2022](https://github.com/KettuAI/Kettu/issues/2022))
 
-Missing something? [Open an issue](https://github.com/KettuAI/Kettu/issues/new/choose) and tell us what you need.
+Missing something in RetainCode? [Open an issue](https://github.com/wxyhgk/retain-code/issues/new/choose) and tell us what you need.

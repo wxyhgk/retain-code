@@ -15,6 +15,7 @@ import {
   type BetaVerificationSummary,
   type BetaVoteInput,
 } from '@shared/updates'
+import { PRODUCT_NAME } from './product'
 
 export const ACCOUNT_URL = 'https://www.kettu.sh'
 
@@ -882,7 +883,11 @@ export class AccountApi {
   }
 
   private unexpected(path: string): AccountServiceError {
-    return new AccountServiceError('server_error', `${path} gave an answer Kettu cannot read`, 200)
+    return new AccountServiceError(
+      'server_error',
+      `${path} gave an answer ${PRODUCT_NAME} cannot read`,
+      200,
+    )
   }
 }
 

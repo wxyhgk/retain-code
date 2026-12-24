@@ -16,7 +16,7 @@ export const PAGE_TOKEN = 'KETTU_PAGE_TOKEN'
 // Always prints the address: nothing tells the script whether a page was shown. tmux and screen
 // drop sequences they do not know, so nothing is written inside them.
 const SCRIPT = `#!/bin/sh
-# Written by Kettu: opens a page in the Kettu that shows this terminal.
+# Written by RetainCode: opens a page in the RetainCode that shows this terminal.
 case $1 in
   http://* | https://*)
     if [ -n "$${PAGE_TOKEN}" ] && [ -z "$TMUX$STY" ]; then

@@ -8,12 +8,13 @@ import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { hashFileSha256 } from './manifest'
+import { PRODUCT_NAME } from '@shared/product'
 
 const execFileAsync = promisify(execFile)
 
 export const REMOTE_DESKTOP_HELPER_APP_NAME = 'Kettu Remote Desktop.app'
 export const REMOTE_DESKTOP_HELPER_BUNDLE_ID = 'sh.kettu.remote-desktop.helper'
-export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = 'Kettu Remote Desktop'
+export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = `${PRODUCT_NAME} Remote Desktop`
 export const REMOTE_DESKTOP_HELPER_EXECUTABLE = 'kettu-remote-desktop'
 
 export interface MaterializeHelperAppOptions {
@@ -83,7 +84,7 @@ export function buildRemoteDesktopHelperInfoPlist(
     '  <key>LSUIElement</key>',
     '  <true/>',
     '  <key>NSScreenCaptureUsageDescription</key>',
-    '  <string>Kettu Remote Desktop captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>',
+    `  <string>${PRODUCT_NAME} Remote Desktop captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>`,
     '</dict>',
     '</plist>',
     '',

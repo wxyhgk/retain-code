@@ -8,6 +8,7 @@ import {
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
 import type { ComputerControlAction } from '@shared/host-control'
+import { PRODUCT_NAME } from '@shared/product'
 import { ComputerDriver, probePermissions } from '../computer/driver'
 import { ComputerToolsRouter } from '../computer/remote-router'
 import { ComputerUse } from '../computer/service'
@@ -203,7 +204,7 @@ export class HostComputer {
           return answer.data as RemoteComputerCallResult
         }
         if (!this._computer) {
-          const message = `Computer use is not available on “${this.parts.settings.localHostName()}”: it runs only in the Kettu desktop app.`
+          const message = `Computer use is not available on “${this.parts.settings.localHostName()}”: it runs only in the ${PRODUCT_NAME} desktop app.`
           return {
             content: [{ type: 'text' as const, text: message }],
             structuredContent: { code: 'unavailable', message },

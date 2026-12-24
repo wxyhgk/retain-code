@@ -18,6 +18,7 @@ import {
   type ControlWaitOptions,
   type SurfaceControls,
 } from '@shared/control'
+import { PRODUCT_NAME } from '@shared/product'
 import { isNeverOpened } from './policy'
 import { asCdpTarget, type CdpTarget, type CdpTargetLike } from './transport'
 
@@ -743,10 +744,10 @@ export function checkAgentNavigation(url: string): string {
   }
   if (parsed.href === 'about:blank') return parsed.href
   if (isNeverOpened(parsed)) {
-    throw new ToolFailure('not_allowed', `${parsed.protocol} pages never open in Kettu.`)
+    throw new ToolFailure('not_allowed', `${parsed.protocol} pages never open in ${PRODUCT_NAME}.`)
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new ToolFailure('not_allowed', `${parsed.protocol} pages never open in Kettu.`)
+    throw new ToolFailure('not_allowed', `${parsed.protocol} pages never open in ${PRODUCT_NAME}.`)
   }
   return parsed.href
 }

@@ -5,6 +5,7 @@
 
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
+import { PRODUCT_NAME } from '@shared/product'
 import { GITHUB_RELEASES_LIST_API_URL, type UpdateChannel } from '@shared/updates'
 import { readBody } from '../../common/node/read-body'
 import { normalizeEtag } from '../../backend/main/release-notes-cache'
@@ -63,7 +64,7 @@ export function daemonPackageFile(platform: NodeJS.Platform, arch: string): stri
     (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
     (platform === 'darwin' && arch === 'arm64')
   if (!supported) {
-    throw new UpdateError(`The Kettu daemon has no package for ${platform}-${arch}`)
+    throw new UpdateError(`The ${PRODUCT_NAME} daemon has no package for ${platform}-${arch}`)
   }
   return `kettu-daemon-${platform}-${arch}.tar.gz`
 }

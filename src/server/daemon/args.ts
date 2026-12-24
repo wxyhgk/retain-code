@@ -195,8 +195,7 @@ Commands:
                                computer is in it, as is any other that signs in to the address
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
-  update [--force|-y] [--beta|--channel <stable|beta>]
-                               Update to the latest release, and restart the service with it
+  update [--force|-y]          Update to the latest release, and restart the service with it
   login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
   login --server <url> [--create]
                                Sign in to your own account server with an email address and a
@@ -240,8 +239,6 @@ Options:
                                kettu sync reset: confirm wiping the remote encrypted sync vault
   --force                      kettu restart / update: restart without prompting even when built-in
                                terminals or Linux kettu.service cgroup background processes run
-  --beta                       kettu update: update from the beta channel (shorthand for --channel beta)
-  --channel <stable|beta>      kettu update: release channel to check (stable or beta)
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   --server <url>               kettu login: your own account server; https://www.kettu.sh goes back
@@ -1104,7 +1101,7 @@ function parseHosts(rest: string[]): Command {
     if (shortCode) {
       return { kind: 'hosts-add-code', code: shortCode }
     }
-    return { kind: 'usage', message: 'That is not a valid Kettu pairing link or 8-character code' }
+    return { kind: 'usage', message: 'That is not a valid pairing link or 8-character code' }
   }
   if (action === 'pair') {
     if (value === undefined) return { kind: 'usage', message: "Name the host's relay id to pair" }

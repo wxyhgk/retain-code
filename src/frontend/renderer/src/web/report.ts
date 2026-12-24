@@ -68,7 +68,7 @@ export function webReports(admin: AdminCall, options?: WebReportOptions): KettuA
     save: async (id) => {
       const entry = kept.get(id)
       if (!entry) throw new Error('This report is no longer prepared')
-      const name = `kettu-report-${new Date().toISOString().slice(0, 10)}.zip`
+      const name = `retaincode-report-${new Date().toISOString().slice(0, 10)}.zip`
       downloadFile(new Blob([entry.bytes], { type: 'application/zip' }), name)
       return name
     },

@@ -19,6 +19,7 @@ import {
   projectFileProblem,
 } from '@shared/artifact-project-file'
 import { IMAGES_FOLDER } from '@shared/artifact-types'
+import { PRODUCT_NAME } from '@shared/product'
 import { HostError } from '../errors'
 import { JsonFile, type LogFn } from '../storage'
 import type { FoundVersion } from './store'
@@ -807,7 +808,10 @@ export class ArtifactProjectFiles {
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
       if (!sameStamp(expectedStamp, now)) {
-        throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
+        throw new HostError(
+          'conflict',
+          `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
+        )
       }
     }
     let bytes = await this.deps.office(found, link.format)
@@ -819,7 +823,10 @@ export class ArtifactProjectFiles {
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
       if (!sameStamp(expectedStamp, now)) {
-        throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
+        throw new HostError(
+          'conflict',
+          `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
+        )
       }
     }
     await this.deps.write(project, link.path, bytes, true, expectedStamp)

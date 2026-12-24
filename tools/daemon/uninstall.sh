@@ -1,6 +1,6 @@
 #!/bin/sh
-# Uninstalls the Kettu daemon that the install script installed for this user, without root. Kettu
-# runs it over SSH in `sh -s`, so it works whatever version is installed:
+# Uninstalls the RetainCode daemon that the install script installed for this user, without root. The
+# app runs it over SSH in `sh -s`, so it works whatever version is installed:
 #
 #   1. stops and removes the service with the installed `kettu service uninstall`;
 #   2. deletes ~/.local/bin/kettu, when it links into ~/.local/share/kettu/versions, and that
@@ -24,7 +24,7 @@ fail() {
 trimmed() { printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 foreign() {
   printf '%s foreign %s\n' "$mark" "$1"
-  fail "$1 was not installed by Kettu's install script, so it is left as it is; nothing was removed"
+  fail "$1 was not installed by RetainCode's install script, so it is left as it is; nothing was removed"
 }
 # Deletes a folder of Kettu's, never the home folder or one named in a roundabout way.
 remove() {
@@ -97,7 +97,7 @@ if [ -n "$kettu" ]; then
   # A daemon run by hand, as with kettu run, would keep running from the files deleted next.
   if "$kettu" status > /dev/null 2>&1; then
     printf '%s running\n' "$mark"
-    fail 'A Kettu daemon still runs here outside its service, as kettu run does; stop it and try again. Only the service was removed'
+    fail 'A RetainCode daemon still runs here outside its service, as kettu run does; stop it and try again. Only the service was removed'
   fi
   rm -f "$link"
   say "Deleted $link"

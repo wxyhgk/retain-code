@@ -1,29 +1,31 @@
 #!/bin/sh
-# Installs the Kettu daemon for this user, without root:
+# Installs the RetainCode daemon for this user, without root:
 #
-#   curl -fsSL https://kettu.sh/install | sh
+#   curl -fsSL https://raw.githubusercontent.com/wxyhgk/retain-code/main/tools/daemon/install.sh | sh
 #
-# It downloads the package for this system from Kettu's download service, or from Kettu's GitHub
-# releases when that fails, checks it against the checksums from the same place, unpacks it into
-# ~/.local/share/kettu/versions/<version>, links ~/.local/bin/kettu to it and sets up the daemon's
-# service. `kettu update` runs it again for a newer release. Pass options after `sh -s --`:
+# It downloads the package for this system from RetainCode's GitHub releases, checks it against the
+# checksum published beside it, unpacks it into ~/.local/share/kettu/versions/<version>, links
+# ~/.local/bin/kettu to it and sets up the daemon's service, which then updates itself. Pass
+# options after `sh -s --`:
 #
-#   --version <version>       Install that release instead of the latest
-#   --channel <stable|beta>   Release channel to install from (default: stable)
-#   --beta                    Shorthand for --channel beta
+#   --version <release>       Install that release, such as 2026.12.24, instead of the latest
 #   --no-service              Do not set up the service, as in a container; run `kettu run` instead
 #   --local-archive <path>    Install from a local package archive verified against KETTU_CHECKSUMS
+#   --channel <stable|beta>   With KETTU_RELEASES_URL: the release channel (default: stable)
+#   --beta                    Shorthand for --channel beta
 #
-# KETTU_RELEASES_URL names the one place to download releases from, laid out as GitHub's.
+# KETTU_RELEASES_URL names another place to download releases from, laid out as Kettu's on GitHub:
+# tags with a v, which name the package's own version, and one kettu-daemon-sha256sums.txt.
 # KETTU_PACKAGE_URL names the one folder to download the package from, with KETTU_CHECKSUMS given.
-# KETTU_CHECKSUMS holds the text of kettu-daemon-sha256sums.txt that the caller has already
-# verified; the checksums are then not downloaded, and the package must match them.
+# KETTU_CHECKSUMS holds the text of the release's checksums that the caller has already verified;
+# they are then not downloaded, and the package must match them.
 # KETTU_PACKAGE_FILE names a pre-downloaded package archive to verify against KETTU_CHECKSUMS and
 # install locally without re-downloading; if missing or invalid, it falls back to remote download.
 set -eu
 
-downloads=https://download.kettu.sh
-github=https://github.com/KettuAI/Kettu/releases
+releases=https://github.com/wxyhgk/retain-code/releases
+# 1 while the package comes from those, whose tags are days while the package reports its version.
+own=0
 wanted=''
 channel='stable'
 service=1
@@ -73,7 +75,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" 2>/dev/null || say 'See https://kettu.sh/install'
+      sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" 2>/dev/null || say 'See https://github.com/wxyhgk/retain-code#install'
       exit 0
       ;;
     *) fail "Unknown option $1" ;;
@@ -93,24 +95,24 @@ esac
 case $(uname -s) in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
-  *) fail 'The Kettu daemon runs on Linux and macOS' ;;
+  *) fail 'The RetainCode daemon runs on Linux and macOS' ;;
 esac
 case $(uname -m) in
   x86_64 | amd64) arch=x64 ;;
   aarch64 | arm64) arch=arm64 ;;
-  *) fail "The Kettu daemon has no package for $(uname -m) processors" ;;
+  *) fail "The RetainCode daemon has no package for $(uname -m) processors" ;;
 esac
 if [ "$os" = darwin ] && [ "$arch" = x64 ]; then
   # A shell under Rosetta reports x86_64 on Apple silicon.
   if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
     arch=arm64
   else
-    fail 'The Kettu daemon runs on Macs with Apple silicon'
+    fail 'The RetainCode daemon runs on Macs with Apple silicon'
   fi
 fi
 if [ "$os" = linux ]; then
   case $(ldd --version 2>&1 || true) in
-    *musl*) fail 'The Kettu daemon needs glibc; systems with musl, such as Alpine, are not supported' ;;
+    *musl*) fail 'The RetainCode daemon needs glibc; systems with musl, such as Alpine, are not supported' ;;
   esac
 fi
 
@@ -159,10 +161,10 @@ if [ -L "$link" ]; then
   previous=$(readlink "$link")
   case $previous in
     "$versions"/*/bin/kettu) previous=${previous%/bin/kettu} ;;
-    *) fail "$link links to $previous, not to a Kettu daemon; move it and run this again" ;;
+    *) fail "$link links to $previous, not to a RetainCode daemon; move it and run this again" ;;
   esac
 elif [ -e "$link" ]; then
-  fail "$link is not the Kettu daemon's; move it and run this again"
+  fail "$link is not the RetainCode daemon's; move it and run this again"
 fi
 
 mkdir -p "$versions"
@@ -245,8 +247,12 @@ use_local_package() {
 # checks the package, or sets why not.
 fetch() {
   has_fallback=${2:-0}
+  sums=kettu-daemon-sha256sums.txt
   if [ -n "${KETTU_PACKAGE_URL:-}" ]; then
     from=$1
+  elif [ "$own" = 1 ]; then
+    if [ -n "$wanted" ]; then from=$1/download/$wanted; else from=$1/latest/download; fi
+    sums=$file.sha256
   elif [ -n "$wanted" ]; then
     from=$1/download/v$wanted
   elif [ "$channel" = beta ]; then
@@ -256,14 +262,16 @@ fetch() {
   fi
   rm -f "$work/$file"
   say "Downloading $file from $1"
-  if ! download "$from/$file" "$work/$file" "$has_fallback"; then
+  # macOS's curl can report success for a failed download when it was told to retry.
+  if ! download "$from/$file" "$work/$file" "$has_fallback" || [ ! -s "$work/$file" ]; then
     rm -f "$work/$file"
     why="Could not download $from/$file"
     return 1
   fi
-  if [ "$given" = 0 ] && ! download "$from/kettu-daemon-sha256sums.txt" "$work/sums" "$has_fallback"; then
+  if [ "$given" = 0 ] &&
+    { ! download "$from/$sums" "$work/sums" "$has_fallback" || [ ! -s "$work/sums" ]; }; then
     rm -f "$work/$file"
-    why="Could not download $from/kettu-daemon-sha256sums.txt"
+    why="Could not download $from/$sums"
     return 1
   fi
   expected=$(expected_checksum)
@@ -291,11 +299,10 @@ if ! use_local_package; then
     fetch "$KETTU_PACKAGE_URL" 1 || fail "$why; nothing was installed"
   elif [ -n "${KETTU_RELEASES_URL:-}" ]; then
     fetch "$KETTU_RELEASES_URL" 0 || fail "$why; nothing was installed"
-  elif [ "$channel" = beta ] && [ -z "$wanted" ]; then
-    fetch "$downloads" 0 || fail "$why; nothing was installed"
-  elif ! fetch "$downloads" 1; then
-    say "$why; trying GitHub" >&2
-    fetch "$github" 0 || fail "$why; nothing was installed"
+  else
+    [ "$channel" = stable ] || fail 'RetainCode has no beta releases; nothing was installed'
+    own=1
+    fetch "$releases" 0 || fail "$why; nothing was installed"
   fi
 fi
 
@@ -305,14 +312,14 @@ package=$work/kettu-daemon-$os-$arch
 [ -x "$package/bin/kettu" ] || fail "$file holds no bin/kettu; nothing was installed"
 if ! version=$("$package/bin/kettu" --version 2>&1); then
   printf '%s\n' "$version" >&2
-  if [ "$os" = linux ]; then say 'The Kettu daemon needs glibc 2.28 or later.' >&2; fi
-  fail 'This computer cannot run the Kettu daemon; nothing was installed'
+  if [ "$os" = linux ]; then say 'The RetainCode daemon needs glibc 2.28 or later.' >&2; fi
+  fail 'This computer cannot run the RetainCode daemon; nothing was installed'
 fi
 case $version in
   [0-9]*.[0-9]*.[0-9]*) ;;
   *) fail "The package reports '$version' as its version; nothing was installed" ;;
 esac
-if [ -n "$wanted" ] && [ "$version" != "$wanted" ]; then
+if [ "$own" = 0 ] && [ -n "$wanted" ] && [ "$version" != "$wanted" ]; then
   fail "The package for $wanted reports $version; nothing was installed"
 fi
 
@@ -333,7 +340,7 @@ activate() {
 }
 
 say_installed() {
-  say "Installed the Kettu daemon $version in $target"
+  say "Installed the RetainCode daemon $version in $target"
   case :$PATH: in
     *:"$bin":*) ;;
     *)
@@ -373,8 +380,8 @@ if [ "$service" = 1 ]; then
     activate
     say_installed
     say 'Next steps:'
-    say '  • Connect from your phone (Linux-only): run `kettu login`, then `kettu pair`.'
-    say '  • Connect from Kettu Desktop: open Settings › Computers › Add computer › SSH.'
+    say '  • Connect from the Kettu phone app (Linux-only): run `kettu login`, then `kettu pair`.'
+    say '  • Connect from RetainCode on another computer: open Settings › Computers › Add computer › SSH.'
   else
     after_status=''
     if [ -n "$previous" ]; then

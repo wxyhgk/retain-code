@@ -1,6 +1,8 @@
 // The files of an artifact: the paths they may have, the limits on them and the types they are
 // served with, alike for the host that keeps them and the clients that serve and export them.
 
+import { PRODUCT_NAME } from './product'
+
 /** The page an artifact opens on; every version has it. */
 export const ARTIFACT_ENTRY = 'index.html'
 
@@ -42,7 +44,7 @@ export function artifactPathProblem(path: string): string | null {
     if (/[. ]$/.test(segment)) return 'has a name that ends in a dot or a space'
   }
   if (path.startsWith(ARTIFACT_RESERVED)) {
-    return `starts with ${ARTIFACT_RESERVED}, which Kettu keeps for itself`
+    return `starts with ${ARTIFACT_RESERVED}, which ${PRODUCT_NAME} keeps for itself`
   }
   return null
 }

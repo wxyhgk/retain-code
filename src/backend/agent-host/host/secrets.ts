@@ -1,6 +1,7 @@
 // The secrets main's key store holds, as main pushes them: the Marketplace keys, agents'
 // environment keys, the Bot channels' and webhooks' credentials, and the provider keys.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
 import { parseSignIns } from '../marketplace/oauth'
@@ -213,13 +214,13 @@ export class HostSecrets {
   /** Main is gone: every call awaiting it fails, as its own limit would. */
   failCalls(): void {
     for (const resolve of this.botChannelSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.botChannelSecretCalls.clear()
     for (const resolve of this.botWebhookSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.botWebhookSecretCalls.clear()
     for (const resolve of this.providerKeyCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.providerKeyCalls.clear()
   }
 

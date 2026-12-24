@@ -7,6 +7,7 @@
 // the same way, once one was given.
 
 import { join } from 'node:path'
+import { PRODUCT_NAME } from '@shared/product'
 import { generateKeyPair } from '@shared/remote/noise'
 import { rm } from 'node:fs/promises'
 import { isAccessKey } from '@shared/remote/own-relay'
@@ -108,7 +109,7 @@ async function loadKey(
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
     if (typeof version === 'number' && version > VERSION) {
-      throw new Error(`remote/${name} is from a newer version of Kettu`)
+      throw new Error(`remote/${name} is from a newer version of ${PRODUCT_NAME}`)
     }
   }
   const file = read.kind === 'ok' ? parseFile(read.value) : null

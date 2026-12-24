@@ -1,6 +1,7 @@
 // "Save as theme" modal: exports the chosen theme merged with its active tweaks as a validated
 // format 2 theme package (folder or .zip), ready to share or publish to the Marketplace.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ThemePackageExportMetadata } from '@shared/theme-tweaks'
@@ -51,7 +52,7 @@ export function SaveThemeDialog({
 }
 
 function defaultExportName(themeId: string, baseTheme: Theme | null): string {
-  if (themeId === BUILTIN_THEME_ID || !baseTheme) return 'My Kettu Theme'
+  if (themeId === BUILTIN_THEME_ID || !baseTheme) return `My ${PRODUCT_NAME} Theme`
   return `${baseTheme.name} Custom`.slice(0, 64)
 }
 

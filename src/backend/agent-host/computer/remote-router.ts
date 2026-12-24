@@ -15,6 +15,7 @@ import {
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import { PRODUCT_NAME } from '@shared/product'
 import type { ComputerUseView } from '@shared/thread'
 import type { LogFn } from '../storage'
 import type { ComputerUse } from './service'
@@ -113,7 +114,7 @@ export class ComputerToolsRouter {
     if (!this.enabled()) {
       return failure(
         'unavailable',
-        'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.',
+        `Computer use is disabled in ${PRODUCT_NAME} settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.`,
       )
     }
 
@@ -148,7 +149,7 @@ export class ComputerToolsRouter {
       if (!this.deps.local) {
         return failure(
           'unavailable',
-          'Computer use is not available on this host: it runs in the Kettu desktop app.',
+          `Computer use is not available on this host: it runs in the ${PRODUCT_NAME} desktop app.`,
         )
       }
       return this.deps.local.call(sessionId, name, rest)

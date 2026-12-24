@@ -5,6 +5,7 @@
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, loweredLevel } from '@shared/effort'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   booleanConfigValue,
   type AgentId,
@@ -87,7 +88,7 @@ export const SIDE_INSTRUCTIONS = [
     'finished or interrupted: the session is running or waiting on it, and its result will not ' +
     'come from you. Answer from the history when it already says; use only read-only file, ' +
     'search, or web-search tools when you need to look something up.',
-  'Answer it directly and briefly. Do not run shell commands, call MCP or Kettu tools, modify ' +
+  `Answer it directly and briefly. Do not run shell commands, call MCP or ${PRODUCT_NAME} tools, modify ` +
     'files, git state or any other state, or start or message subagents or sessions. If ' +
     'answering requires running commands, calling external or MCP tools, or making changes, ' +
     'reply in plain text explaining that limitation and suggest asking in the main conversation.',
@@ -111,7 +112,7 @@ export function sidePromptBlocks(
 
 /** For a hidden session given carried context instead of the session's own history. */
 export const HIDDEN_INSTRUCTIONS = [
-  "Kettu asks you a side question about one of the user's sessions with a coding agent. You are " +
+  `${PRODUCT_NAME} asks you a side question about one of the user's sessions with a coding agent. You are ` +
     'not that agent and do not take the session over.',
   'Answer from the conversation below, directly and briefly, without tools. If answering needs ' +
     'reading files or running commands, say so and suggest asking in the session itself.',

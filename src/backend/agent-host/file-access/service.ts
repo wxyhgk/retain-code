@@ -19,6 +19,7 @@ import {
   type FileAccessStatus,
 } from '@shared/file-access'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import type { Caller } from '../artifacts/tools'
 
 export { FILE_ACCESS_TOOL }
@@ -204,7 +205,7 @@ export class FileAccessTools {
     if (!this.deps.isDesktopApp) {
       return resultPayload(
         'not_applicable',
-        'Interactive macOS file access prompts are only available in the Kettu desktop app, not in the macOS daemon.',
+        `Interactive macOS file access prompts are only available in the ${PRODUCT_NAME} desktop app, not in the macOS daemon.`,
         { reason: 'daemon' },
       )
     }
@@ -237,7 +238,7 @@ export class FileAccessTools {
     if (initialStatus === 'granted') {
       return resultPayload(
         'granted',
-        'Full Disk Access is already enabled for Kettu. Retry accessing the path(s).',
+        `Full Disk Access is already enabled for ${PRODUCT_NAME}. Retry accessing the path(s).`,
       )
     }
 
@@ -434,7 +435,7 @@ export class FileAccessTools {
     if (info.outcome === 'granted') {
       return resultPayload(
         'granted',
-        'Full Disk Access is now enabled for Kettu. Retry accessing the original path(s).',
+        `Full Disk Access is now enabled for ${PRODUCT_NAME}. Retry accessing the original path(s).`,
       )
     }
     if (info.outcome === 'copied' && info.copied && info.copied.length > 0) {

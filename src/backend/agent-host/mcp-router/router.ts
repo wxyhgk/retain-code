@@ -22,6 +22,7 @@ import {
   type McpRunState,
   type McpServerLog,
 } from '@shared/mcp-insight'
+import { PRODUCT_NAME } from '@shared/product'
 import type { LogFn } from '../storage'
 import {
   allowsLocalMcpFetch,
@@ -392,7 +393,8 @@ export class McpRouter {
   upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string): void {
     const server = this.deps.servers().find((item) => item.name === name && item.on)
     if (!server && caller.terminal) return this.upgradeEmpty(socket, head, name)
-    if (!server) return refuseUpgrade(socket, 404, `Kettu has no MCP server named ${name}`)
+    if (!server)
+      return refuseUpgrade(socket, 404, `${PRODUCT_NAME} has no MCP server named ${name}`)
     if (!caller.servers.has(server.id)) {
       if (caller.terminal) return this.upgradeEmpty(socket, head, name)
       return refuseUpgrade(socket, 403, `${name} was not given to this session`)
@@ -930,7 +932,7 @@ export class McpRouter {
  * fix it, rather than an HTTP 401 that would send its own client to sign in at Kettu's address.
  */
 function signInNeeded(name: string): string {
-  return `${name} needs sign-in; sign in to it in Kettu's Marketplace`
+  return `${name} needs sign-in; sign in to it in ${PRODUCT_NAME}'s Marketplace`
 }
 
 /** Whether a caller is, or takes in, the session. */

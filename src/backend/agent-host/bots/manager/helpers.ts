@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotChangeFailReason } from '@shared/bots'
+import { PRODUCT_NAME } from '@shared/product'
 import type { HostSettings } from '@shared/settings'
 import { HostError, invalidParams } from '../../errors'
 
@@ -45,7 +46,9 @@ export function assertBotAgentUsable(
   if (settings.mcp.kettu.off.includes(agentId)) {
     throw botChangeError(
       'agent_unusable',
-      invalidParams(`Kettu MCP server is turned off for ${agentId}. Enable it to run a Bot.`),
+      invalidParams(
+        `${PRODUCT_NAME} MCP server is turned off for ${agentId}. Enable it to run a Bot.`,
+      ),
     )
   }
   const status = agents.find((a) => a.id === agentId)

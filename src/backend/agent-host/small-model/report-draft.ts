@@ -2,6 +2,7 @@
 // observed when the user opened the report: where it was opened, the error and the host's recent
 // warnings. It runs in a hidden session removed afterwards, as the commit message's does.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { REPORT_DRAFT_MAX, REPORT_ERROR_MAX, type ReportOrigin } from '@shared/report'
 import type { AgentEvent, LogEntry } from '../agent-config/diagnostics'
 import { askSmallModel, type ModelPick } from './outline-titles'
@@ -17,17 +18,17 @@ export const DRAFT_TIMEOUT_MS = 45_000
 
 const WHERE: Record<ReportOrigin, string> = {
   turn: "a failed turn's error card in a session",
-  error: 'an error Kettu showed with Retry beside it',
+  error: `an error ${PRODUCT_NAME} showed with Retry beside it`,
   artifact: 'an artifact whose files could not be read',
   usage: 'the Usage page, which could not load',
-  host: "the notice that Kettu's agent host stopped and could not be restarted",
-  crash: 'the notice that Kettu quit unexpectedly the last time it ran',
+  host: `the notice that ${PRODUCT_NAME}'s agent host stopped and could not be restarted`,
+  crash: `the notice that ${PRODUCT_NAME} quit unexpectedly the last time it ran`,
   recording: 'the end of a recording of steps to reproduce a problem',
 }
 
 const INSTRUCTIONS = [
-  'A user of Kettu, a desktop app for coding agents, is reporting a problem to its maintainers. ' +
-    'Write the description of the report for them from the facts below, which Kettu observed.',
+  `A user of ${PRODUCT_NAME}, a desktop app for coding agents, is reporting a problem to its maintainers. ` +
+    `Write the description of the report for them from the facts below, which ${PRODUCT_NAME} observed.`,
   '- Two to four short sentences in plain words, in the first person where it reads naturally: ' +
     'what the user was doing if the facts say so, and what happened, quoting the key part of ' +
     'the error exactly.',

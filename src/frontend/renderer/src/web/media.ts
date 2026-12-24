@@ -593,7 +593,7 @@ export async function downloadRemoteArchiveWeb(
 ): Promise<{ transferId: string }> {
   const transferId = `web-zip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const startedAt = Date.now()
-  const displayName = params.archiveName?.trim() || 'kettu-archive.zip'
+  const displayName = params.archiveName?.trim() || 'retaincode-archive.zip'
   const cancel = new AbortController()
   activeWebTransfers.set(transferId, cancel)
   onEvent({

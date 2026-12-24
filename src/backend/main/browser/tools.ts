@@ -17,6 +17,7 @@ import {
   type ControlOutcome,
   type SurfaceControl,
 } from '@shared/control'
+import { PRODUCT_NAME } from '@shared/product'
 import { BrowserCdp, ToolFailure, waitFailure } from './cdp'
 import {
   builtinBrowserTarget,
@@ -313,7 +314,7 @@ export class BrowserTools {
       if (isolated) {
         return error(
           'not_allowed',
-          'Isolated Bot sessions cannot control your desktop browser. Use Kettu built-in browser instead.',
+          `Isolated Bot sessions cannot control your desktop browser. Use ${PRODUCT_NAME} built-in browser instead.`,
         )
       }
       if (tool === 'browser_upload_file' && external.engineOf(sessionId) === 'extension') {
@@ -517,14 +518,14 @@ export class BrowserTools {
     if (isolated && lower !== 'builtin') {
       return error(
         'not_allowed',
-        'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+        `Isolated Bot work sessions are restricted to ${PRODUCT_NAME} built-in browser and cannot switch to an external desktop browser.`,
       )
     }
     if (lower === 'builtin') {
       const currentTarget = builtinBrowserTarget(builtinOnline)
       return {
         result: {
-          text: 'This session is already bound to Kettu built-in browser.',
+          text: `This session is already bound to ${PRODUCT_NAME} built-in browser.`,
           value: {
             switched: false,
             engine: 'builtin',

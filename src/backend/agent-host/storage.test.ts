@@ -2544,7 +2544,7 @@ describe('the host files', () => {
       expect(first.worktreeSettings('/work/app').defaultWorkspace).toBeUndefined()
 
       first.setWorktreeSettings('/work/app', {
-        branchTemplate: 'kettu/{slug}',
+        branchTemplate: 'retaincode/{slug}',
         copy: [],
         setup: null,
         waitForSetup: true,
@@ -2561,7 +2561,7 @@ describe('the host files', () => {
 
       // Resetting back to 'inherit' removes the stored override and omits worktreeDefault.
       reloaded.setWorktreeSettings('/work/app', {
-        branchTemplate: 'kettu/{slug}',
+        branchTemplate: 'retaincode/{slug}',
         copy: [],
         setup: null,
         waitForSetup: true,

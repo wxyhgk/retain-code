@@ -1,6 +1,7 @@
 // Carrying on by itself, where the user turned that on, a session a crash or an ordinary restart
 // cut off: which ones, and what they are told.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { SessionInterrupted } from '@shared/thread'
 
 /** Older work is left for the user: what it was about has likely moved on. */
@@ -34,12 +35,15 @@ export function nextAutoResumes(
  * Inc., https://github.com/pingdotgg/t3code).
  */
 export function restartResumePrompt(interrupted: SessionInterrupted): string {
-  const what = interrupted.reason === 'crash' ? 'Kettu exited unexpectedly' : 'Kettu restarted'
+  const what =
+    interrupted.reason === 'crash'
+      ? `${PRODUCT_NAME} exited unexpectedly`
+      : `${PRODUCT_NAME} restarted`
   const when = interrupted.waitingBackground
     ? 'while this session was waiting on background tasks or subagents'
     : 'in the middle of your last turn'
   return (
-    `${what} ${when}. Kettu is sending this by itself; the user may not be watching. ` +
+    `${what} ${when}. ${PRODUCT_NAME} is sending this by itself; the user may not be watching. ` +
     'Carry on from where you were cut off. Commands and operations you had started may have ' +
     'finished, or may still be running. Before you repeat any step that changes something, such as ' +
     'writing files, installing, submitting a job, pushing or sending, first check that it did not ' +

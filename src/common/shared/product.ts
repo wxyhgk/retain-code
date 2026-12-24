@@ -18,12 +18,16 @@ export const PRODUCT_REPOSITORY = 'wxyhgk/retain-code'
 export const PRODUCT_REPOSITORY_URL = `https://github.com/${PRODUCT_REPOSITORY}`
 
 // What follows the name where it is Kettu's own service: an account, the cloud, a relay, the
-// marketplace, something official, in English and Chinese. Before or after it, part of a longer
+// marketplace, something official, its browser extension or publisher, in English and Chinese. Before or after it, part of a longer
 // name, such as KettuAI/Kettu or X-Kettu-Key.
 const SERVICE = [
   ' (?:[Aa]ccounts?|[Cc]loud|[Rr]elays?|[Mm]arketplace|[Oo]fficial|Pro|services)\\b',
   "['\u2019]s (?:official|account|cloud|relay|[Mm]arketplace|services?|download service)\\b",
   ' ?(?:\u8d26\u53f7|\u4e91|\u4e2d\u7ee7|\u5e02\u573a|\u5b98\u65b9)',
+  ' Browser Connector\\b',
+  ' ?\u6d4f\u89c8\u5668(?:\u8fde\u63a5\u5668|\u6269\u5c55)',
+  "['\u2019]s own publisher\\b",
+  ' ?\u81ea\u5df1\u7684\u53d1\u5e03\u8005',
   ' \u7684(?:\u670d\u52a1(?!\u5668)|\u4e2d\u7ee7|\u4e91)',
 ]
 const OURS = new RegExp(`(?<![\\w/@-])Kettu(?![\\w/@]|${SERVICE.join('|')})`, 'g')
@@ -32,16 +36,39 @@ const OFFICIAL = /\b(?:official|Official) $|\u5b98\u65b9 ?$/
 // Messages about Kettu's services, phone apps, browser extension or releases in other
 // words, by key or the start of one.
 const THEIRS = [
+  'artifacts.history.publishedHere',
   'artifacts.share.',
+  'artifacts.viewer.previewOnly.published',
+  'artifacts.viewer.previewOnly.unpublished',
   'bots.manage.webhook',
+  'host.marketPublish.check.takenDown',
+  'host.marketPublish.failure.taken_down',
+  'host.plugins.kettuVersion',
+  'main.market.answeredStatus',
+  'main.market.failure.takenDown',
+  'marketplace.builtin.whileSignedIn',
+  'marketplace.community.kettu',
+  'marketplace.community.preview.takenDown',
+  'marketplace.community.signedOut',
+  'marketplace.published.dialogs.details.hint.public',
+  'marketplace.published.listing.takenDown',
   'marketplace.redesign.publisher.',
+  'marketplace.redesign.sections.communitySub',
+  'marketplace.redesign.sections.featuredSub',
+  'marketplace.redesign.signedOut.title',
+  'marketplace.redesign.workflows.fromKettu',
   'onboarding.choose.account.note',
   'onboarding.choose.account.web',
   'onboarding.choose.selfHosted.',
+  'onboarding.signIn.title',
+  'onboarding.stage.caption',
+  'session.marketPublish.visibilityHint.public',
   'settings.about.source.',
   'settings.about.updates.githubUnreachableDetail',
   'settings.about.version.basedOn',
+  'settings.about.version.modes.hosted',
   'settings.account.note',
+  'settings.account.reasons.admin',
   'settings.account.storage.',
   'settings.agentSettings.warning.cloud',
   'settings.browser.engine.connectionDescription',
@@ -56,17 +83,29 @@ const THEIRS = [
   'settings.sharing.',
   'settings.sync.backend.',
   'settings.sync.crypto.description',
-  'settings.sync.free.signInAction',
   'settings.sync.dialogs.key.zeroKnowledgeWarn',
+  'settings.sync.free.signInAction',
+  'sidebar.account.signIn',
   'updates.beta.',
-  // What only a computer that still runs Kettu is told.
-  'updates.fleet.dialogForeground',
-  'updates.fleet.dialogLinkOnly',
-  'updates.fleet.dialogOldDaemon',
-  'updates.fleet.taskLinkOnlyTitle',
-  'updates.fleet.taskOldDaemon',
   'web.hosted.problem.unreachable',
+  'web.hosted.signIn.reasons.admin',
 ]
+// What this app itself does, among those.
+const OWN = [
+  'bots.manage.webhookCallback',
+  'bots.manage.webhookSigningNone',
+  'settings.remote.relay.choice.own.older',
+  'settings.remote.relay.conflict',
+  'settings.remote.relay.errorHint.',
+  'settings.remote.relay.note.switch',
+  'settings.remote.relay.own.problem.protocol',
+  'settings.sharing.account.description',
+  'settings.sharing.account.removeBody',
+  'settings.sharing.none.body',
+]
+// The phone app is Kettu's, the computer after it runs this one.
+const PHONE_THEN_COMPUTER = 'settings.remote.devices.emptyHint'
+
 /** Text with the original's name replaced where it means this app. */
 export function withProductName(text: string): string {
   if (!text.includes('Kettu')) return text
@@ -79,7 +118,8 @@ function renamed(value: unknown, key: string): unknown {
   const under = (prefix: string): boolean => key.startsWith(prefix)
   if (typeof value === 'string') {
     if (!value.includes('Kettu')) return value
-    return THEIRS.some(under) ? value : withProductName(value)
+    if (under(PHONE_THEN_COMPUTER)) return value.replace(/Kettu(?!.*Kettu)/s, PRODUCT_NAME)
+    return THEIRS.some(under) && !OWN.some(under) ? value : withProductName(value)
   }
   if (value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) return value.map((item, i) => renamed(item, `${key}.${i}`))

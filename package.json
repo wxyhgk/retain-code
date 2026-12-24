@@ -5,12 +5,12 @@
   "version": "0.0.0",
   "private": true,
   "description": "A beautifully crafted desktop workbench for terminal coding agents.",
-  "author": "Amigoer",
+  "author": "wxyhgk",
   "license": "AGPL-3.0-only",
-  "homepage": "https://github.com/KettuAI/Kettu",
+  "homepage": "https://github.com/wxyhgk/retain-code",
   "repository": {
     "type": "git",
-    "url": "https://github.com/KettuAI/Kettu.git"
+    "url": "https://github.com/wxyhgk/retain-code.git"
   },
   "main": "./out/main/index.js",
   "packageManager": "pnpm@10.11.1",

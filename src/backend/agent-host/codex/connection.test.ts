@@ -193,7 +193,7 @@ describe('the handshake', () => {
     expect(server.requests[0]).toEqual({
       method: 'initialize',
       params: {
-        clientInfo: { name: 'Kettu', title: 'Kettu', version: '1.2.3' },
+        clientInfo: { name: 'Kettu', title: 'RetainCode', version: '1.2.3' },
         capabilities: {
           experimentalApi: true,
           requestAttestation: false,

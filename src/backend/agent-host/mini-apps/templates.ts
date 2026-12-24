@@ -70,7 +70,7 @@ ${STYLE.trimEnd().replace(/^/gm, '      ')}
         saving += 1
         try {
           await data?.set('counter', { count: value })
-          note.textContent = data ? 'Saved' : 'Not saved outside Kettu'
+          note.textContent = data ? 'Saved' : 'Not saved outside RetainCode'
         } catch (error) {
           // Another window wrote it first: show what it saved.
           if (error.code === 'conflict') await load()
@@ -153,7 +153,7 @@ createRoot(document.getElementById('root')!).render(
 )
 `,
     'src/style.css': STYLE,
-    'src/kettu.ts': `// What Kettu answers for this app's pages; null where it does not, as in a browser of its own.
+    'src/kettu.ts': `// What RetainCode answers for this app's pages; null where it does not, as in a browser of its own.
 export interface Data {
   get(name: string): Promise<unknown>
   set(name: string, value: unknown): Promise<{ revision: number }>
@@ -198,7 +198,7 @@ export function App() {
     setCount(count + 1)
     try {
       const saved = await (await data)?.set('counter', { count: count + 1 })
-      setNote(saved ? 'Saved' : 'Not saved outside Kettu')
+      setNote(saved ? 'Saved' : 'Not saved outside RetainCode')
     } catch (error) {
       // Another window wrote it first: show what it saved.
       await load()

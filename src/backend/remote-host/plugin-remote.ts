@@ -20,7 +20,7 @@ import { PortRequestError } from '@shared/port-rpc'
 import { isValidPluginId, type LaneTarget } from '@shared/remote/data-lane'
 import { sanitizeInboxFilename, type InboxRecentItem } from '@shared/remote/inbox'
 import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
-import type { RemoteInboxSettings } from '@shared/settings'
+import { UNKNOWN_INBOX_DISPLAY, type RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { OpenDataStreamOptions } from './data-lane'
 import { computeBytesSha256, InboxTransferError, sendBytesToInbox } from './inbox'
@@ -43,6 +43,12 @@ export interface PluginRemoteInboundMessage {
   payload: unknown
 }
 
+interface PluginInboxSnapshot {
+  resolvedDir: string
+  config: RemoteInboxSettings
+  recent: InboxRecentItem[]
+}
+
 export interface PluginRemoteBridgeDeps {
   openDataStream: (
     hostId: string,
@@ -53,11 +59,7 @@ export interface PluginRemoteBridgeDeps {
   /** 可选覆盖外部权限检查器（测试直接注入时优先使用，否则读同步过来的动态权限表）。 */
   externalPermissions?: PluginPermissionChecker
   /** 实时读取本机收件箱配置与最近接收记录（用于 `remote.inbox.status`）。 */
-  getInboxSnapshot?: () => {
-    resolvedDir: string
-    config: RemoteInboxSettings
-    recent: InboxRecentItem[]
-  }
+  getInboxSnapshot?: () => PluginInboxSnapshot | Promise<PluginInboxSnapshot>
   /** 判断本机回环端口是否被 Kettu 内部保留。 */
   isBlockedLocalPort?: (port: number) => boolean
   /** 查询目标配对主机当前传输路径（direct / relay）。 */
@@ -74,7 +76,7 @@ export interface PluginRemoteBridgeDeps {
 /** 将本机收件箱绝对路径中的用户主目录前缀折叠为 `~` 以便安全脱敏展示。 */
 export function formatDisplayInboxDir(dir: string): string {
   const normalized = dir.trim()
-  if (!normalized) return '~/Downloads/Kettu Drop'
+  if (!normalized) return UNKNOWN_INBOX_DISPLAY
   const home = os.homedir()
   if (home && normalized === home) return '~'
   if (home && (normalized.startsWith(`${home}/`) || normalized.startsWith(`${home}\\`))) {
@@ -347,7 +349,7 @@ export class PluginRemoteBridge {
         }
         case 'inbox.status': {
           this.assertPermission(pluginId, 'remote.stream')
-          const snap = this.deps.getInboxSnapshot?.()
+          const snap = await this.deps.getInboxSnapshot?.()
           if (!snap) {
             throw new PortRequestError({
               code: 'unavailable',

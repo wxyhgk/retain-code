@@ -4,6 +4,7 @@
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import { writeLog } from '@shared/log/process-log'
 import type { PortErrorCode } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/product'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { PortDevice } from '@shared/remote/device'
 import {
@@ -257,13 +258,19 @@ export class HostSurfaces {
   failCalls(): void {
     for (const resolve of this.deviceCalls.values()) {
       resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the device answered.' },
+        error: {
+          code: 'unavailable',
+          message: `${PRODUCT_NAME} stopped before the device answered.`,
+        },
       })
     }
     this.deviceCalls.clear()
     for (const resolve of this.terminalCalls.values()) {
       resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the terminal answered.' },
+        error: {
+          code: 'unavailable',
+          message: `${PRODUCT_NAME} stopped before the terminal answered.`,
+        },
       })
     }
     this.terminalCalls.clear()

@@ -13816,7 +13816,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         interrupted: { at: Date.now() - 1000, reason: 'update' as const, fromVersion: '0.1.57' },
         expectedEvent: { kind: 'resumed' as const, reason: 'update' as const, version: '0.1.58' },
         expectedText:
-          'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
+          'RetainCode restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
       },
       {
         id: 'sess-update-no-ver',
@@ -13824,7 +13824,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         interrupted: { at: Date.now() - 1000, reason: 'update' as const },
         expectedEvent: { kind: 'resumed' as const, reason: 'update' as const },
         expectedText:
-          'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
+          'RetainCode restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
       },
       {
         id: 'sess-restart-bg',
@@ -13841,7 +13841,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
           version: '0.1.58',
         },
         expectedText:
-          'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.',
+          'RetainCode restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.',
       },
       {
         id: 'sess-crash-user',
@@ -13858,7 +13858,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
           version: '0.1.58',
         },
         expectedText:
-          'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.',
+          'RetainCode restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.',
       },
     ]
 

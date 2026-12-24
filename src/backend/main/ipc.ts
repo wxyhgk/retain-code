@@ -89,6 +89,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import { PRODUCT_NAME } from '@shared/product'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
   isReleaseHighlightLang,
@@ -1685,7 +1686,7 @@ export function registerIpcHandlers({
         ? archiveName.trim()
         : paths.length === 1
           ? `${basename((paths[0] as string).replace(/[\\/]+$/, '')) || 'archive'}.zip`
-          : 'kettu-archive.zip'
+          : 'retaincode-archive.zip'
     const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
@@ -2095,7 +2096,7 @@ export function registerIpcHandlers({
   handle('browser:set-session-engine', 2, (_, id, engine) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page) && engine !== 'builtin') {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error(`Isolated Bot sessions must use ${PRODUCT_NAME} built-in browser`)
     }
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
       throw new Error('A session browser engine must be builtin, extension or autoconnect')
@@ -2109,7 +2110,7 @@ export function registerIpcHandlers({
   handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error(`Isolated Bot sessions must use ${PRODUCT_NAME} built-in browser`)
     }
     return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
   })

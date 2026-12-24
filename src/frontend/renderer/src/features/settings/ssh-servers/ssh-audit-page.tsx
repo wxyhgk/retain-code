@@ -102,7 +102,7 @@ export function SshAuditPage() {
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
-      anchor.download = `kettu-ssh-audit-${new Date().toISOString().slice(0, 10)}.jsonl`
+      anchor.download = `retaincode-ssh-audit-${new Date().toISOString().slice(0, 10)}.jsonl`
       document.body.appendChild(anchor)
       anchor.click()
       anchor.remove()

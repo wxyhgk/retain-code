@@ -17,6 +17,7 @@ import type {
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { isPortError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/product'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 
@@ -346,7 +347,7 @@ export async function handleHostBridgeCall(params: {
       return {
         ok: false,
         code: 'failed',
-        message: 'Remote Desktop screen automation is only available in the Kettu desktop app.',
+        message: `Remote Desktop screen automation is only available in the ${PRODUCT_NAME} desktop app.`,
       }
     }
     try {
@@ -504,7 +505,7 @@ export async function handleHostBridgeCall(params: {
               ok: false,
               code: 'failed',
               message:
-                "That computer runs a Kettu too old to hold a Bot's message to its level; update Kettu there first.",
+                "The app on that computer is too old to hold a Bot's message to its level; update it there first.",
             }
           }
         }
@@ -743,7 +744,7 @@ export async function handleHostBridgeCall(params: {
           return {
             ok: false,
             code: 'failed',
-            message: `Computer “${label}” needs a newer version of Kettu to share its control tree.`,
+            message: `Computer “${label}” needs a newer version of the app to share its control tree.`,
           }
         }
       }
@@ -762,7 +763,7 @@ export async function handleHostBridgeCall(params: {
           return {
             ok: false,
             code: 'failed',
-            message: `Computer “${label}” needs a newer version of Kettu to support remote Agent computer use.`,
+            message: `Computer “${label}” needs a newer version of the app to support remote Agent computer use.`,
           }
         }
       }

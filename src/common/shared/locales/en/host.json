@@ -1932,7 +1932,7 @@
     "schema": "its plugin.json targets a version of the plugin format Kettu doesn’t read ({{schema}}).",
     "field": "its plugin.json has no valid {{field}}.",
     "format": "it’s written for version {{version}} of Kettu’s plugin content, and this Kettu reads version {{reads}}. Update Kettu to install it.",
-    "kettuVersion": "it needs Kettu {{range}}, and this is Kettu {{version}}.",
+    "kettuVersion": "it needs Kettu {{range}}, and this app is based on Kettu {{version}}.",
     "api": "its script asks for version {{version}} of the plugin API, which this Kettu doesn’t have.",
     "permission": "it asks for a permission Kettu doesn’t know, {{permission}}.",
     "noScript": "its script, {{path}}, isn’t in the package.",

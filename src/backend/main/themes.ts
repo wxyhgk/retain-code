@@ -22,6 +22,7 @@ import {
 } from '@shared/market-publish'
 import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/product'
 import type { HostThemes } from '@shared/remote/host-admin'
 import {
   normalizePackageAssetPath,
@@ -1339,7 +1340,7 @@ export class ThemeStore {
     if (!entry) return applyThemeOptions(base, undefined)
     if (!isEmptyThemeTweak(entry.tweak)) return mergeThemeWithTweak(base, entry.tweak)
     if (id === BUILTIN_THEME_ID && entry.cssText !== null) {
-      return { format: 2, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
+      return { format: 2, name: PRODUCT_NAME, light: { colors: {} }, dark: { colors: {} } }
     }
     return applyThemeOptions(base, undefined)
   }

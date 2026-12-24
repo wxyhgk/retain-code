@@ -1,6 +1,6 @@
 # Theme Tokens and Selectors Reference
 
-This reference documents the tokens and stable DOM selectors exposed by the Kettu renderer for themes.
+This reference documents the tokens and stable DOM selectors exposed by the RetainCode renderer for themes.
 
 - Non-color value tokens are defined in `src/common/shared/theme-tokens.ts` (`THEME_VALUE_TOKENS`) with their CSS custom property defaults in `src/frontend/renderer/src/styles/theme.css` and `src/frontend/renderer/src/styles/tokens.css`.
 - Color tokens are defined in `src/common/shared/themes.ts` (`THEME_TOKENS`) with light and dark defaults in `src/frontend/renderer/src/styles/tokens.css`.
@@ -9,9 +9,9 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 ## Precedence and Boundaries
 
 - **User font sizes stay user-owned**: Base prose size (`--prose-size`, `--thread-prose-size`) and base code size (`--text-code`, `--code-size`, `--code-size-offset`) are controlled exclusively by Settings > Appearance. Themes only adjust type-scale ratios, line heights, letter spacing, and font weights; switching themes never changes the user's chosen text size or code font size.
-- **Reduce motion wins over themes**: When the operating system enables `prefers-reduced-motion: reduce` or the user sets Settings > Appearance > Reduce motion to `always`, Kettu forces `--motion-scale: 0` and `--motion-none: on` with `!important` and disables JavaScript-driven transitions and animations.
-- **Reduce transparency wins over themes**: When the operating system enables `prefers-reduced-transparency: reduce`, Kettu forces every `--blur-*` token to `0px`, disables `backdrop-filter`, and flattens translucent sidebar, popover, and dialog backgrounds to opaque colors.
-- **Brand marks stay outside themes**: Kettu's app mark (`--app-mark`, `--app-mark-tile`) and each agent's brand colors (`--brand-*`) are intentionally excluded from `THEME_TOKENS` and `THEME_VALUE_TOKENS`.
+- **Reduce motion wins over themes**: When the operating system enables `prefers-reduced-motion: reduce` or the user sets Settings > Appearance > Reduce motion to `always`, RetainCode forces `--motion-scale: 0` and `--motion-none: on` with `!important` and disables JavaScript-driven transitions and animations.
+- **Reduce transparency wins over themes**: When the operating system enables `prefers-reduced-transparency: reduce`, RetainCode forces every `--blur-*` token to `0px`, disables `backdrop-filter`, and flattens translucent sidebar, popover, and dialog backgrounds to opaque colors.
+- **Brand marks stay outside themes**: RetainCode's app mark (`--app-mark`, `--app-mark-tile`) and each agent's brand colors (`--brand-*`) are intentionally excluded from `THEME_TOKENS` and `THEME_VALUE_TOKENS`.
 - **Component slots fall back to the theme palette**: Every component-slot color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
 
 ## Non-Color Value Tokens
@@ -62,7 +62,7 @@ Each key `<name>` in `THEME_VALUE_TOKENS` (`src/common/shared/theme-tokens.ts`) 
 
 ### Backdrop Blur
 
-When `blur-surface`, `blur-sidebar`, or `blur-overlay` is greater than `0px`, Kettu applies `backdrop-filter: blur(...)` to matching floating surfaces, the sidebar, or modal scrims. System `prefers-reduced-transparency: reduce` overrides all blur tokens to `0px`.
+When `blur-surface`, `blur-sidebar`, or `blur-overlay` is greater than `0px`, RetainCode applies `backdrop-filter: blur(...)` to matching floating surfaces, the sidebar, or modal scrims. System `prefers-reduced-transparency: reduce` overrides all blur tokens to `0px`.
 
 | Token          | Kind     | Range       | Default | Notes                                                |
 | -------------- | -------- | ----------- | ------- | ---------------------------------------------------- |

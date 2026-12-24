@@ -2,6 +2,7 @@
 // reports a session gets when a turn it asked for ends.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SessionUsage, StopReason } from '@shared/thread'
 import type { OfferedModel } from '../turns/started-options'
 import { LAST_REPLY_BYTES } from './definitions'
@@ -181,14 +182,14 @@ export function reportText(
       : 'the turn'
   if (tokenLimit !== undefined) {
     return (
-      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped: the session reached ` +
+      `${PRODUCT_NAME}: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped: the session reached ` +
       `the ${tokenLimit} tokens the user lets a started session use. Its work is partial. Read it with ` +
       'get_session and go on from there; do not start the same task again as a whole.'
     )
   }
   if (stopReason === 'cancelled') {
     return (
-      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +
+      `${PRODUCT_NAME}: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +
       'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with get_session if relevant.'
     )
   }
@@ -201,7 +202,7 @@ export function reportText(
           ? 'failed'
           : 'ended at a limit'
   return (
-    `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
+    `${PRODUCT_NAME}: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'
   )
 }
@@ -213,7 +214,7 @@ export function reportText(
 export function combineReportTexts(texts: readonly string[]): string {
   if (texts.length <= 1) return texts[0] ?? ''
   return [
-    `Kettu: ${texts.length} sessions you started have finished. Read their replies with get_session:`,
+    `${PRODUCT_NAME}: ${texts.length} sessions you started have finished. Read their replies with get_session:`,
     ...texts.map((text, index) => `${index + 1}. ${text}`),
   ].join('\n')
 }

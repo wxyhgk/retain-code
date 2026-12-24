@@ -15,6 +15,7 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron'
 import type { BusyCounts } from '@shared/host-control'
+import { PRODUCT_NAME } from '@shared/product'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
 import {
   DEFAULT_SETTINGS,
@@ -316,7 +317,7 @@ export class KettuTray {
     // Until the async OS query answers, Linux defaults to white and Windows uses Electron's hint.
     this.white = whiteGlyph(this.platform)
     this.tray = new Tray(this.image())
-    this.tray.setToolTip(app.name)
+    this.tray.setToolTip(PRODUCT_NAME)
     if (this.platform === 'darwin') {
       // No context menu is set, since macOS would open it on a left click as well.
       this.tray.on('click', (event, bounds) => {
@@ -411,7 +412,7 @@ export class KettuTray {
     return Menu.buildFromTemplate([
       ...status,
       {
-        label: t('tray.open', { name: app.name }),
+        label: t('tray.open', { name: PRODUCT_NAME }),
         ...key('CmdOrCtrl+O'),
         click: () => this.deps.open(),
       },
@@ -432,7 +433,7 @@ export class KettuTray {
         : []),
       { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
       {
-        label: t('tray.quit', { name: app.name }),
+        label: t('tray.quit', { name: PRODUCT_NAME }),
         ...key('CmdOrCtrl+Q'),
         click: () => this.deps.quit(),
       },

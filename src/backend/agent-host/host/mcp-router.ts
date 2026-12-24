@@ -14,6 +14,7 @@ import {
   type McpToolInfo,
   type SessionMcpServer,
 } from '@shared/mcp-insight'
+import { PRODUCT_NAME } from '@shared/product'
 import type { HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { createHash } from 'node:crypto'
@@ -474,7 +475,7 @@ export class HostMcpRouter {
     if (handed.how === 'agent') {
       throw new HostError(
         'conflict',
-        'The agent runs this server itself, so Kettu cannot change it',
+        `The agent runs this server itself, so ${PRODUCT_NAME} cannot change it`,
       )
     }
     if (action === 'reconnect') return this._mcpRouter.reconnect(sessionId, serverId)

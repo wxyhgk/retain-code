@@ -11,6 +11,7 @@ import {
   type RuntimeAnswer,
   type RuntimeErrorCode,
 } from '@shared/artifact-capabilities'
+import { PRODUCT_NAME } from '@shared/product'
 import type { LogFn } from '../../storage'
 import type { DeclaredArtifact } from './calls'
 
@@ -169,7 +170,10 @@ export class RuntimeDispatcher {
     const refuse = (code: RuntimeErrorCode, text: string): RuntimeAnswer =>
       message.kind === 'use' ? none : errorAnswer(message, code, text)
     if (!RUNTIME_VERSIONS.includes(v)) {
-      return refuse('unsupported', `This Kettu does not answer version ${v} of the runtime.`)
+      return refuse(
+        'unsupported',
+        `This ${PRODUCT_NAME} does not answer version ${v} of the runtime.`,
+      )
     }
     if (message.kind === 'cancel') return { v, id, ok: true, value: null }
     if (messageBytes(input.message) > RUNTIME_MESSAGE_BYTES) {
@@ -184,7 +188,7 @@ export class RuntimeDispatcher {
     })
     if (!artifact || artifact.deleted) return refuse('not_found', 'The artifact is not there.')
     const handler = this.handlers.get(message.cap)
-    if (!handler) return refuse('unsupported', `Kettu has no capability ${message.cap}.`)
+    if (!handler) return refuse('unsupported', `${PRODUCT_NAME} has no capability ${message.cap}.`)
     if (!artifact.capabilities.includes(message.cap)) {
       return refuse('not_declared', `The artifact does not declare ${message.cap}.`)
     }

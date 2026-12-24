@@ -1,32 +1,33 @@
-# The Kettu daemon in a container, built from the package of a published release:
+# The RetainCode daemon in a container, built from the package of the latest published release, or
+# of the one VERSION names:
 #
-#   docker build --build-arg VERSION=0.1.6 -f tools/daemon/Dockerfile tools/daemon
+#   docker build -t retain-code -f tools/daemon/Dockerfile tools/daemon
+#   docker build -t retain-code --build-arg VERSION=2026.12.24 -f tools/daemon/Dockerfile tools/daemon
 #
-# The release's checksums are checked before the package is unpacked. RELEASES_URL names another
-# place to download from, laid out as GitHub's releases. The image is built once a release is
-# published, by .github/workflows/docker.yml.
+# The package's checksum is checked before it is unpacked. RELEASES_URL names another place to
+# download from, laid out as this repository's releases.
 
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS package
 ARG VERSION
 ARG TARGETARCH
-ARG RELEASES_URL=https://github.com/KettuAI/Kettu/releases
+ARG RELEASES_URL=https://github.com/wxyhgk/retain-code/releases
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /download
 RUN set -eu; \
-  test -n "$VERSION" || { echo 'Set --build-arg VERSION=<release>, such as 0.1.6' >&2; exit 1; }; \
   case "${TARGETARCH:-}" in \
     amd64) arch=x64 ;; \
     arm64) arch=arm64 ;; \
     *) echo "The daemon has no package for '${TARGETARCH:-}'; build with BuildKit" >&2; exit 1 ;; \
   esac; \
   file="kettu-daemon-linux-$arch.tar.gz"; \
-  from="$RELEASES_URL/download/v$VERSION"; \
+  if [ -n "${VERSION:-}" ]; then from="$RELEASES_URL/download/$VERSION"; \
+  else from="$RELEASES_URL/latest/download"; fi; \
   curl -fsSL --retry 3 -o "$file" "$from/$file"; \
-  curl -fsSL --retry 3 -o sums "$from/kettu-daemon-sha256sums.txt"; \
+  curl -fsSL --retry 3 -o sums "$from/$file.sha256"; \
   expected="$(awk -v name="$file" '$2 == name || $2 == "*" name { print $1; exit }' sums)"; \
-  test -n "$expected" || { echo "The checksums list no $file" >&2; exit 1; }; \
+  test -n "$expected" || { echo "The checksum is not that of $file" >&2; exit 1; }; \
   echo "$expected  $file" | sha256sum -c -; \
   mkdir /opt/kettu; \
   tar -xzf "$file" -C /opt/kettu --strip-components=1

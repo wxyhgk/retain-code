@@ -2,6 +2,7 @@
 // user's queue and not held by its pause, and reach a session as a new turn or steered into the
 // running one. Reports that arrive together go as one.
 
+import { PRODUCT_NAME } from '@shared/product'
 import {
   samePendingInterSessionTasks,
   toPendingInterSessionTasks,
@@ -690,7 +691,7 @@ export class InterSessionMessages {
     if (plan === null) {
       throw new HostError(
         'restricted',
-        `Kettu cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
+        `${PRODUCT_NAME} cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
         { botGrantTooNarrow: true },
       )
     }

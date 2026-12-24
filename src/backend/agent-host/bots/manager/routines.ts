@@ -13,6 +13,7 @@ import {
   scopeLevelOf,
 } from '@shared/bot-grants'
 import type { BotGrantLevel, BotRequest, BotSessionRef } from '@shared/bots'
+import { PRODUCT_NAME } from '@shared/product'
 import type { PermissionScope, Routine, RoutineRun } from '@shared/routines'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
@@ -235,7 +236,7 @@ export class BotRoutines {
       await this.core.channels.notifyOwnerAlert(
         botId,
         `Routine failed: ${routine.name}`,
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
+        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen ${PRODUCT_NAME} to inspect the session.`,
       )
     }
   }

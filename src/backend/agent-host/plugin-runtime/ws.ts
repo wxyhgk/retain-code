@@ -10,6 +10,7 @@ import type https from 'node:https'
 import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
+import { PRODUCT_NAME } from '@shared/product'
 import type { Env } from '../../../common/node/find-command'
 import {
   createProxyAgent,
@@ -80,7 +81,7 @@ function parseHeaders(raw: unknown): Record<string, string> {
       throw new Error(`Header "${name.slice(0, 100)}" is invalid`)
     }
     if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-      throw new Error(`Header "${name}" is managed by Kettu`)
+      throw new Error(`Header "${name}" is managed by ${PRODUCT_NAME}`)
     }
     out[name] = value
   }

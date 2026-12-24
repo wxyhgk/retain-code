@@ -2,7 +2,8 @@
 // tray, so Electron can still receive WM_QUERYENDSESSION / WM_ENDSESSION during OS shutdown or
 // logout, and binds matching session-end listeners onto real app windows.
 
-import { app, BaseWindow } from 'electron'
+import { BaseWindow } from 'electron'
+import { PRODUCT_NAME } from '@shared/product'
 
 // Win32 WM_ENDSESSION message id; wParam == 0 indicates a previously queried shutdown was cancelled.
 export const WM_ENDSESSION = 0x0016
@@ -59,7 +60,7 @@ export function attachWindowsSessionEndListeners(
 
 function defaultCreateWindow(): SessionEndWindow {
   return new BaseWindow({
-    title: app.name,
+    title: PRODUCT_NAME,
     show: false,
     skipTaskbar: true,
     focusable: false,

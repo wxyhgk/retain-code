@@ -1,6 +1,7 @@
 // Formats a workflow task's final step outcomes and replies into a completion report
 // delivered back to the originating main session over the inter-session channel.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { FromSession } from '@shared/thread'
 import { stepName, type RoundView, type TaskDeliverable, type TaskView } from '@shared/workflow'
 
@@ -97,7 +98,7 @@ export function formatWorkflowCompletionReport(
       .map((round) => round.stepId),
   ).size
   const lines: string[] = [
-    `Kettu: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
+    `${PRODUCT_NAME}: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
   ]
 
   if (finalSteps.length > 0) {

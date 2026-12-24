@@ -1,7 +1,7 @@
 // What `kettu status`, `kettu devices` and `kettu terminal` print.
 
 import { platformName } from '@shared/platform'
-import { PRODUCT_NAME } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RelayStatus } from '@shared/remote/relay-host'
 import type { RelayReport } from '@shared/remote/status'
@@ -125,10 +125,10 @@ ${rows(inspectors.length > 0 ? inspectors : [['Inspectors', 'none open yet']])}
 ${debug.file ? `They are also listed in ${debug.file}.\n` : ''}`
 }
 
-export function stoppedReport(version: string, dataPath: string, account: string): string {
+export function stoppedReport(dataPath: string, account: string): string {
   return `${PRODUCT_NAME} daemon is not running
 ${rows([
-  ['Version', version],
+  ['Version', PRODUCT_RELEASE],
   ['Data folder', dataPath],
   ['Account', account],
 ])}

@@ -5,7 +5,7 @@ so the API and its types change together.
 
 A plugin script runs in its own sandbox on the host with one global, `kettu`: `kettu.call(name,
 ...args)` resolves with a call's result and `kettu.on(name, listener)` listens to an event. Nothing
-else of Kettu is reachable. `index.d.ts` lists every call and event.
+else of RetainCode is reachable. `index.d.ts` lists every call and event.
 
 ## Permissions
 
@@ -30,7 +30,7 @@ permission fails with an error that names it.
 
 A plugin with the `tools` permission lists its tools in its manifest under `tools`: a name, a
 description and the arguments each takes (strings, numbers, integers and booleans). The script
-exports a function of the same name; Kettu lists the tool on its MCP service as `<plugin>__<tool>`
+exports a function of the same name; RetainCode lists the tool on its MCP service as `<plugin>__<tool>`
 for every agent, asks about a call as it does for any tool, and answers the agent with an error
 when the script throws, crashes or runs past its time limit. Tools go when the plugin is turned
 off or removed.
@@ -40,7 +40,7 @@ drawn on the plugin's page in the Marketplace and listed for agents, who may cha
 secrets. A script reads them with `settings.get` and `settings.secret`, and hears of a change as
 `settings.changed`. A secret is kept in the system's key store and shown only as set or not set. A
 text or a secret the plugin cannot work without is marked `"required": true`: while one is empty,
-Kettu shows the plugin as needing setup and asks for it on the plugin's page.
+RetainCode shows the plugin as needing setup and asks for it on the plugin's page.
 
 ```json
 "settings": [{ "key": "token", "type": "secret", "title": "API token", "required": true }]
@@ -49,7 +49,7 @@ Kettu shows the plugin as needing setup and asks for it on the plugin's page.
 `status.set(text)` keeps one line about the plugin that the user sees under its name, such as
 who it is signed in as or that a key was refused: plain text of at most 120 characters, with line
 breaks and runs of spaces folded into one space; null or an empty text clears it. It needs no
-permission and is kept until the script sets another, the plugin's state that Kettu judges (ready,
+permission and is kept until the script sets another, the plugin's state that RetainCode judges (ready,
 needs setup, off or stopped after crashing) never follows it.
 
 Each plugin also has a small storage of its own, read and written with `storage.get`,
@@ -82,10 +82,10 @@ sandbox stays loaded between calls, with its variables and its pending timers, u
 - the script passes a limit, which stops it: a call, listener or timer callback that runs too long
   without yielding (2 seconds, 500 ms for the two hooks that answer in 500 ms) or memory past
   64 MB. Three such stops in a minute turn the plugin off until the user turns it on again;
-- Kettu's plugin host or agent host restarts, as when the app quits or is updated, or crashes.
+- RetainCode's plugin host or agent host restarts, as when the app quits or is updated, or crashes.
 
 Nothing unloads a script for being idle, and a timer neither keeps a script loaded nor drops it:
-Kettu stops its plugin host only when no script is loaded. So a script that polls with
+RetainCode stops its plugin host only when no script is loaded. So a script that polls with
 `setTimeout` can rely on staying loaded for as long as none of the above happens, and on nothing
 more. Its timers and everything in memory go with the sandbox, which no listener can see coming,
 and a script that was dropped runs again only when something it declares wakes it. A script that
@@ -95,7 +95,7 @@ and 256 calls that have not been answered.
 
 ## Events
 
-Besides `app.locale` and `app.colorMode`, Kettu sends its own events to the plugins that name them in
+Besides `app.locale` and `app.colorMode`, RetainCode sends its own events to the plugins that name them in
 `extensions["sh.kettu"].events` and hold the permission each needs, and loads a plugin's script only
 when one of them happens. Every event is listed in `index.d.ts` with its permission and payload.
 Events come only from sessions the user works in, and a plugin never gets what was said in a
@@ -107,7 +107,7 @@ it deny a request for a tool, never allow it. The second is not sent in Full acc
 agent does not ask.
 
 Whatever is granted, a script cannot run commands, read project files, ask for system permissions,
-read an agent's or GitHub's credentials, reach another plugin's data or touch Kettu's window.
+read an agent's or GitHub's credentials, reach another plugin's data or touch RetainCode's window.
 
 ## Views
 
@@ -115,7 +115,7 @@ A manifest declares views under `extensions["sh.kettu"].views`, each with an `id
 `detail`, `form` or `actions`), a `title` by language and optionally a `description` and an `icon`.
 A plugin that declares views needs a script. Opening a view wakes the script, which answers the
 `view.data` hook with the data of the declared kind, and an action the user runs reaches its
-`view.action` hook. Neither needs a permission. Kettu checks the answer and draws it with its own
+`view.action` hook. Neither needs a permission. RetainCode checks the answer and draws it with its own
 components, in the desktop app and in the web client, so a script only gives data and never
 draws; an answer that does not fit, a script that throws or one that is not done in 30 seconds
 shows as an error in that view and nothing else. A script that throws is shown its own message,
@@ -196,10 +196,10 @@ for the files they take, and keeps the user's pick for each file type.
 - `entry` is one HTML page of at most 4 MB that holds its own scripts and styles. It runs in a
   sandbox of its own without a network: it reaches no other file, no storage and no other page.
 
-The page has one global of Kettu's, `kettuEditor`, typed as `KettuFileEditor` in `index.d.ts`. Its
+The page has one global of RetainCode's, `kettuEditor`, typed as `KettuFileEditor` in `index.d.ts`. Its
 `onOpen` listener gets the file, and again whenever it changed outside the page. `change(text)` makes
 the whole text the file's unsaved edits, which the user saves, undoes and drops as any other; it
-counts only while the user works in the page. `Mod+S` in the page saves. Kettu's color tokens, such
+counts only while the user works in the page. `Mod+S` in the page saves. RetainCode's color tokens, such
 as `--bg-surface`, `--text-primary` and `--border-default`, are set on the page and follow the theme.
 
 ## Mentions and links
@@ -223,7 +223,7 @@ once the script has answered `link.card` with a title and optional structured sl
 does not, the link stays as it was. `template` picks a layout (`summary`, `grid`, `media-row`,
 `media-banner`, or `reference` for the compact issue/PR reference card style), defaulting to
 `summary`. Images in `media.src` and `footer.image` may be base64 PNG/JPEG/WebP `data:` URLs (up to
-512 KB) or `https://` URLs on hosts the plugin's network permissions cover, which Kettu fetches,
+512 KB) or `https://` URLs on hosts the plugin's network permissions cover, which RetainCode fetches,
 verifies by magic bytes and transcodes on the host; any image that fails checks is silently omitted
 without failing the card. Neither answer needs a permission beyond those above. A script that throws
 is shown its own message as plain text cut at 300 characters, under `@` for a source and on hover for
@@ -233,11 +233,11 @@ a link that stays plain.
 
 A plugin with a script may declare channels under `extensions["sh.kettu"].channels`: an `id`, a
 `title` and an optional `description`. On the plugin's page in Settings the user picks which kinds
-of Kettu's notices go to each channel, none by default. A notice reaches the script as the
+of RetainCode's notices go to each channel, none by default. A notice reaches the script as the
 `channel.notice` event, with its channel, kind and title. What a notice says, and the session it
 names, come only with `sessions.content`; without it the title is a plain one for the kind.
 Delivery waits in the plugin's queue and is held to the time limit of a call, so a slow channel
-never delays Kettu's own notice.
+never delays RetainCode's own notice.
 
 ```json
 "channels": [{ "id": "chat", "title": { "en": "Team chat", "zh-CN": "团队聊天" } }]
@@ -246,7 +246,7 @@ never delays Kettu's own notice.
 A plugin with `requests.answer` is also told what a permission request that waits asks for: its
 `request` has the `id`, and the `tool`, `kind`, `command` and `paths` that `session.permissionRequested`
 gives, and the notice's title is the session's. This permission therefore receives the commands an
-agent asks to run, which Kettu says when the plugin is installed. The plugin may answer once with
+agent asks to run, which RetainCode says when the plugin is installed. The plugin may answer once with
 `kettu.call('requests.answer', { request, decision, from })`. The decision is `allow_once` or `deny`,
 never always allow, and the call fails for a request that no longer waits or that no notice told
 the plugin of in this way. Questions and plans are never answered this way. The thread shows the
@@ -274,7 +274,7 @@ and its `capabilities` (`semanticSearch`, `write`, `update`, `delete`, `sessionC
 }
 ```
 
-Kettu wakes the script on demand using the `memoryBackend:<id>` activation trigger and invokes
+RetainCode wakes the script on demand using the `memoryBackend:<id>` activation trigger and invokes
 seven hooks:
 
 - `memory.getStatus` (5,000 ms deadline): returns `{ healthy, summary?, counts?, quota? }`.
@@ -294,9 +294,9 @@ output bounding remain enforced by the host.
 
 ## Versions
 
-A plugin names the API version it was written for in `api`. Kettu adds calls inside one version and
+A plugin names the API version it was written for in `api`. RetainCode adds calls inside one version and
 never changes or removes one; a change that would is a new version, and an older one keeps working
-for as long as Kettu lists it.
+for as long as RetainCode lists it.
 
 ## Sample
 
@@ -308,4 +308,4 @@ of a file's bytes. `../plugin-chemistry` is a larger one, whose pages are built 
 
 ## License
 
-This folder, the types, this README and the samples, is under the [MIT license](./LICENSE), so a plugin may copy `index.d.ts` into its own repository. The rest of Kettu is under AGPL-3.0.
+This folder, the types, this README and the samples, is under the [MIT license](./LICENSE), so a plugin may copy `index.d.ts` into its own repository. The rest of RetainCode is under AGPL-3.0, as Kettu, which it is a modified version of.

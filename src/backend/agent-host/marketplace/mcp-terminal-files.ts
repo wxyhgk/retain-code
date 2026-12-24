@@ -9,6 +9,7 @@ import { parse as parseToml, patch as patchToml } from '@decimalturn/toml-patch'
 import type { HarnessId } from '@shared/agents'
 import { MCP_BRIDGE_NAME } from '@shared/mcp-bridge'
 import { redactMcpPreviewUrlsInText, type McpTerminalApp } from '@shared/mcp-terminal'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   jsonLineColumn,
   McpConfigError,
@@ -316,7 +317,7 @@ export function editServers(
   }
   const got = serversAt(parseTerminalText(next, format), container)
   if (entryDigest(got) !== entryDigest(want)) {
-    throw new Error('The file would not hold the entries Kettu meant to write')
+    throw new Error(`The file would not hold the entries ${PRODUCT_NAME} meant to write`)
   }
   return next
 }
@@ -325,7 +326,7 @@ export function editServers(
 export function editKey(text: string, key: readonly string[], value: unknown): string {
   const next = editJson(text, [{ key: [...key], value }])
   if (entryDigest(valueAt(parseTerminalText(next, 'json'), key)) !== entryDigest(value)) {
-    throw new Error('The file would not hold the setting Kettu meant to write')
+    throw new Error(`The file would not hold the setting ${PRODUCT_NAME} meant to write`)
   }
   return next
 }

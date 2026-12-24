@@ -318,7 +318,7 @@ describe('what an agent may use of a server', () => {
     const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['where'])
     await expect(client.callTool({ name: 'erase', arguments: {} })).rejects.toThrow(
-      /turned off in Kettu/,
+      /turned off in RetainCode/,
     )
     expect(calls.map((call) => [call.outcome.tool, call.outcome.result])).toEqual([
       ['erase', 'refused'],
@@ -493,7 +493,7 @@ describe('a remote Streamable HTTP server', () => {
 })
 
 describe('a remote server that needs sign-in', () => {
-  it('answers the agent with an error that says to sign in in Kettu, never an HTTP 401', async () => {
+  it('answers the agent with an error that says to sign in in the app, never an HTTP 401', async () => {
     const remote = await streamableServer('fresh')
     const notes: MarketServer = {
       id: 'manual:notes',
@@ -523,7 +523,7 @@ describe('a remote server that needs sign-in', () => {
     })
     expect(answer.status).not.toBe(401)
     expect(await answer.text()).toContain(
-      "notes needs sign-in; sign in to it in Kettu's Marketplace",
+      "notes needs sign-in; sign in to it in RetainCode's Marketplace",
     )
     expect(remote.seen).toHaveLength(0)
   })

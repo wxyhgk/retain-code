@@ -1015,8 +1015,8 @@ export type MainToRemoteHost =
       sshPort?: number | null
       /** The Kettu relay, for serving devices through it and reaching other hosts. */
       relay?: RelayInit
-      /** The push gateway's origin, which the devices' notifications go through. */
-      push?: string
+      /** The push gateway's origin, which the devices' notifications go through; null for none. */
+      push?: string | null
       /** What waits for the user and whether they are at the computer, as last told. */
       waiting?: Record<string, string[]>
       liveActivity?: HostActivitySnapshot

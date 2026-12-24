@@ -1,4 +1,4 @@
-# Kettu in one container, built from this checkout: the web page, the account server and the computer
+# RetainCode in one container, built from this checkout: the web page, the account server and the computer
 # it controls, on one port, with no relay beside it:
 #
 #   docker build -t kettu-serve -f tools/daemon/serve.Dockerfile .

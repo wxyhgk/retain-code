@@ -226,7 +226,7 @@ export async function dispatchRemoteBotSession(params: {
     return {
       ok: false,
       code: 'failed',
-      message: `Remote computer "${hostLabel}" is running an older version of Kettu that does not enforce Bot permission scopes. Upgrade Kettu on "${hostLabel}" before dispatching work there.`,
+      message: `Remote computer "${hostLabel}" is running an older version of the app that does not enforce Bot permission scopes. Upgrade the app on "${hostLabel}" before dispatching work there.`,
     }
   }
 
@@ -286,7 +286,7 @@ export async function dispatchRemoteBotSession(params: {
       return {
         ok: false,
         code: 'failed',
-        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Kettu on "${hostLabel}" to enforce Bot permissions.`,
+        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade the app on "${hostLabel}" to enforce Bot permissions.`,
       }
     }
     return botRemoteErrorAnswer(error)

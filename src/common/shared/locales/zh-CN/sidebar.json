@@ -832,7 +832,7 @@
     "defaultWorkspaceLocal": "本地",
     "defaultWorkspaceWorktree": "新工作树",
     "branch": "分支名",
-    "branchHint": "{slug} 取自第一条消息开头的几个词，{type} 是改动的类型，{issue} 是 issue 号。默认是 kettu/{slug}。",
+    "branchHint": "{slug} 取自第一条消息开头的几个词，{type} 是改动的类型，{issue} 是 issue 号。默认是 retaincode/{slug}。",
     "copy": "要复制的文件",
     "copyHint": "相对项目的路径，一行一个，会复制到每个新工作树。项目里的 .worktreeinclude 也会读取。",
     "setup": "初始化命令",

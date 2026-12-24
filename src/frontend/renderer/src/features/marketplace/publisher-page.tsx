@@ -7,7 +7,6 @@ import { useTranslation } from 'react-i18next'
 import type { PublishKind } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { BrandIcon } from '@renderer/components/brand'
 import { count } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -111,15 +110,9 @@ export function PublisherPage({
   return (
     <ListingFrame back={back} label={backLabel} rise>
       <header className="mx-profile">
-        {isOfficial ? (
-          <span className="mx-av" data-size="lg" data-tone="kettu" aria-hidden="true">
-            <BrandIcon icon="kettu" size={38} />
-          </span>
-        ) : (
-          <span className="mx-av" data-size="lg" aria-hidden="true">
-            {handle.charAt(0).toUpperCase() || '?'}
-          </span>
-        )}
+        <span className="mx-av" data-size="lg" aria-hidden="true">
+          {handle.charAt(0).toUpperCase() || '?'}
+        </span>
         <div className="mx-profile__text">
           <h1>
             <span>{displayName}</span>

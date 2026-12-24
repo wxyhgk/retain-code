@@ -67,11 +67,11 @@ const MOBILE_TABLET_UA =
 
 const EXTERNAL_UNAVAILABLE =
   'External Chrome is not connected. Open Chrome 144+, enable remote debugging at ' +
-  'chrome://inspect/#remote-debugging, or switch this session back to Kettu built-in browser.'
+  `chrome://inspect/#remote-debugging, or switch this session back to ${PRODUCT_NAME} built-in browser.`
 
 const EXTENSION_UNAVAILABLE =
   'Kettu browser extension is not connected. Install Kettu Browser Connector in Chrome or Edge ' +
-  '(or open your browser profile), or switch this session to Chrome direct / Kettu built-in browser.'
+  `(or open your browser profile), or switch this session to Chrome direct / ${PRODUCT_NAME} built-in browser.`
 
 interface ExternalSession {
   readonly sessionId: string
@@ -184,7 +184,7 @@ export function builtinBrowserTarget(online: boolean): BrowserCurrentTarget {
   return {
     id: 'builtin',
     engine: 'builtin',
-    name: 'Kettu built-in browser',
+    name: `${PRODUCT_NAME} built-in browser`,
     profileName: null,
     browserId: null,
     browserName: null,
@@ -209,7 +209,7 @@ export function formatBrowserTargetsText(data: {
   ]
   if (data.isolated) {
     lines.push(
-      'Session policy: isolated Bot work session — locked to Kettu built-in browser; external desktop browser targets are unavailable.',
+      `Session policy: isolated Bot work session — locked to ${PRODUCT_NAME} built-in browser; external desktop browser targets are unavailable.`,
     )
     return lines.join('\n')
   }
@@ -615,7 +615,7 @@ export class ExternalBrowserManager {
         const currentTarget = builtinBrowserTarget(options.builtinOnline)
         return {
           result: {
-            text: 'This isolated Bot work session is already locked to Kettu built-in browser.',
+            text: `This isolated Bot work session is already locked to ${PRODUCT_NAME} built-in browser.`,
             value: {
               switched: false,
               engine: 'builtin',
@@ -628,8 +628,7 @@ export class ExternalBrowserManager {
       return {
         error: {
           code: 'not_allowed',
-          message:
-            'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+          message: `Isolated Bot work sessions are restricted to ${PRODUCT_NAME} built-in browser and cannot switch to an external desktop browser.`,
         },
       }
     }
@@ -641,7 +640,7 @@ export class ExternalBrowserManager {
       if (prevEngine === 'builtin') {
         return {
           result: {
-            text: 'This session is already bound to Kettu built-in browser.',
+            text: `This session is already bound to ${PRODUCT_NAME} built-in browser.`,
             value: {
               switched: false,
               engine: 'builtin',
@@ -658,7 +657,7 @@ export class ExternalBrowserManager {
       }).teardown
       return {
         result: {
-          text: 'Switched this session to Kettu built-in browser. Subsequent browser_* calls will use the built-in browser.',
+          text: `Switched this session to ${PRODUCT_NAME} built-in browser. Subsequent browser_* calls will use the built-in browser.`,
           value: {
             switched: true,
             engine: 'builtin',

@@ -14,6 +14,7 @@ import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
+import { PRODUCT_NAME } from '@shared/product'
 import os from 'node:os'
 import path from 'node:path'
 import { CommandsService } from '../commands/service'
@@ -721,7 +722,7 @@ export class HostPlugins {
       resolve({
         ok: false,
         code: 'unavailable',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.pluginRemoteCalls.clear()
@@ -730,7 +731,7 @@ export class HostPlugins {
   /** Main is gone: every call awaiting it fails, as its own limit would. */
   failSecretCalls(): void {
     for (const resolve of this.pluginSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.pluginSecretCalls.clear()
   }
 

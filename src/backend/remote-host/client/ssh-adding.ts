@@ -1,6 +1,7 @@
 // Adding a machine over SSH: setting up its daemon, then pairing with it through the tunnel.
 
 import type { DaemonDelegationMode } from '@shared/account-api'
+import { PRODUCT_NAME } from '@shared/product'
 import { deviceId, isDeviceModel, normalizeDeviceName } from '@shared/remote/device'
 import { startDeviceChannel } from '@shared/remote/device-channel'
 import {
@@ -60,7 +61,7 @@ export class SshAdding {
     const wanted = options.client.version
     const device: SshDevice = {
       publicKey: Buffer.from(options.key.publicKey).toString('base64'),
-      name: normalizeDeviceName(options.name()) ?? 'Kettu',
+      name: normalizeDeviceName(options.name()) ?? PRODUCT_NAME,
       kind: options.client.kind,
       platform: options.client.platform,
       model: isDeviceModel(model) ? model : '',

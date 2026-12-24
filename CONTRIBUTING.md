@@ -1,12 +1,12 @@
-# Contributing to Kettu
+# Contributing to RetainCode
 
-Thanks for helping shape Kettu.
+Thanks for helping shape RetainCode, a modified version of [Kettu](https://github.com/KettuAI/Kettu).
 
 ## How to contribute
 
-Kettu takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
+RetainCode takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
 
-- **Bugs and ideas**: open an issue through the [issue forms](https://github.com/KettuAI/Kettu/issues/new/choose), in any language. A screenshot helps.
+- **Bugs and ideas**: open an issue through the [issue forms](https://github.com/wxyhgk/retain-code/issues/new/choose), in any language. A screenshot helps.
 - **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue.
 
 ## Run from source
@@ -18,9 +18,9 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` keeps its data in its own folder, `Kettu Dev`, so it never touches the sessions of an installed Kettu. To run several worktrees at once, give each one a folder of its own with `KETTU_USER_DATA`, such as `KETTU_USER_DATA=/tmp/kettu-feature-x pnpm dev`; a second run on the same folder quits.
+`pnpm dev` keeps its data in its own folder, `Kettu Dev`, so it never touches the sessions of an installed RetainCode. To run several worktrees at once, give each one a folder of its own with `KETTU_USER_DATA`, such as `KETTU_USER_DATA=/tmp/kettu-feature-x pnpm dev`; a second run on the same folder quits.
 
-Debug mode, which an installed Kettu starts with `--debug`, starts in development with `KETTU_DEBUG=1 pnpm dev`, or `KETTU_DEBUG=<port>` for its DevTools port, since Electron hands `--debug` to Node.js there. A debug run opens the renderer's Chrome DevTools Protocol port and main's and every host's Node.js inspector on `127.0.0.1`, lists them in `debug-ports.json` in the logs folder and in Settings › Advanced, and shows a mark in the window's corner. `REMOTE_DEBUGGING_PORT` alone stays a plain development port, without the mark.
+Debug mode, which an installed RetainCode starts with `--debug`, starts in development with `KETTU_DEBUG=1 pnpm dev`, or `KETTU_DEBUG=<port>` for its DevTools port, since Electron hands `--debug` to Node.js there. A debug run opens the renderer's Chrome DevTools Protocol port and main's and every host's Node.js inspector on `127.0.0.1`, lists them in `debug-ports.json` in the logs folder and in Settings › Advanced, and shows a mark in the window's corner. `REMOTE_DEBUGGING_PORT` alone stays a plain development port, without the mark.
 
 Development builds also list a **Fake agent**, which needs no account or network and plays scripted scenarios such as a long answer, a burst of tool calls or three approvals at once. Type `/` in its composer to see them; they are written in [`tools/fake-agent/scenarios.ts`](./tools/fake-agent/scenarios.ts).
 

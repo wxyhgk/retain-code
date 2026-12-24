@@ -2,6 +2,7 @@
 // back or reminded, and the facts it picks from. Agents read these, so they are English whatever
 // the user's language.
 
+import { PRODUCT_NAME } from '@shared/product'
 import {
   DELIVERABLE_DETAIL_CHARS,
   DELIVERABLE_PATH_CHARS,
@@ -255,20 +256,20 @@ export function carryOnPrompt(picking: boolean, interactive = false): string {
 export function resumePrompt(owed: readonly string[] | null, interactive = false): string {
   if (owed) {
     return (
-      `Kettu restarted after it accepted your report, before you picked who does the next steps. ` +
+      `${PRODUCT_NAME} restarted after it accepted your report, before you picked who does the next steps. ` +
       `Call \`${PICK_TOOL}\` with a pick for each of these steps: ` +
       `${owed.map((id) => `"${id}"`).join(', ')}. Do not report the step again.`
     )
   }
   if (interactive) {
     return (
-      `Kettu restarted while you worked on this interactive step. Check where you stopped and ` +
+      `${PRODUCT_NAME} restarted while you worked on this interactive step. Check where you stopped and ` +
       `continue your reply or discussion with the user. Do not call \`${REPORT_TOOL}\` until the ` +
       `user confirms this step is done.`
     )
   }
   return (
-    `Kettu restarted while you worked on this step. Check where you stopped, finish the step and ` +
+    `${PRODUCT_NAME} restarted while you worked on this step. Check where you stopped, finish the step and ` +
     `call \`${REPORT_TOOL}\`.`
   )
 }
@@ -482,13 +483,13 @@ export function structuredCarryOnPrompt(interactive = false): string {
 export function structuredResumePrompt(interactive = false): string {
   if (interactive) {
     return (
-      `Kettu restarted while you worked on this interactive step. Check where you stopped and ` +
+      `${PRODUCT_NAME} restarted while you worked on this interactive step. Check where you stopped and ` +
       `continue your reply or discussion with the user. Only end your reply with a fenced ` +
       `\`${REMOTE_REPORT_FENCE}\` JSON block once the user confirms this step is done.`
     )
   }
   return (
-    `Kettu restarted while you worked on this step. Check where you stopped, finish the step ` +
+    `${PRODUCT_NAME} restarted while you worked on this step. Check where you stopped, finish the step ` +
     `and end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`
   )
 }

@@ -250,7 +250,7 @@ const ORCA_SHIM = `(function (EXTENSIONS) {
     return new Proxy({}, { get: function (_, name) {
       if (typeof name !== 'string' || name === 'then') return undefined;
       return function () {
-        return Promise.reject(failure('unsupported', 'orca.' + area + '.' + name + ' is not available in Kettu'));
+        return Promise.reject(failure('unsupported', 'orca.' + area + '.' + name + ' is not available in RetainCode'));
       };
     } });
   }
@@ -303,7 +303,7 @@ const ORCA_SHIM = `(function (EXTENSIONS) {
     if (!edit || edit.baseVersion !== current.version) return Promise.reject(failure('conflict', 'The document changed'));
     var content = edit.content;
     if (!content || content.kind !== 'text' || typeof content.text !== 'string') {
-      return Promise.reject(failure('not_permitted', 'Kettu saves text edits only'));
+      return Promise.reject(failure('not_permitted', 'RetainCode saves text edits only'));
     }
     current = Object.freeze({ version: current.version, readOnly: false, content: { kind: 'text', text: content.text }, fileType: current.fileType });
     k.change(content.text);

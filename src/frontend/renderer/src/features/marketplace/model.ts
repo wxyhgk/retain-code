@@ -22,6 +22,7 @@ import {
   type CommunityStanding,
 } from '@shared/market-community'
 import { compareVersions } from '@shared/market-publish'
+import { PRODUCT_NAME } from '@shared/product'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { basename } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -163,7 +164,7 @@ export function listingTitle(scope: HostScope, key: string): string | null {
   const ref = parseItem(key)
   if (!ref) return null
   if (ref.kind === 'theme') {
-    if (ref.id === BUILTIN_THEME_ID) return 'Kettu'
+    if (ref.id === BUILTIN_THEME_ID) return PRODUCT_NAME
     return (
       useThemesStore.getState().state.installed.find((item) => item.id === ref.id)?.theme.name ??
       null

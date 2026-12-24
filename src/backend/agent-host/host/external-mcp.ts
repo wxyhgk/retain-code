@@ -7,6 +7,7 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
+import { PRODUCT_NAME, withProductName } from '@shared/product'
 import os from 'node:os'
 import path from 'node:path'
 import { isExecutableFile } from '../../../common/node/find-command'
@@ -271,18 +272,20 @@ export class HostExternalMcp {
     )
   }
 
-  /** For Settings › MCP servers: Kettu's own server and where each agent keeps its own. */
+  /** For Settings › MCP servers, in the interface's words: Kettu's own server and where each agent keeps its own. */
   private async mcpStatus(): Promise<McpStatus> {
     const service = this.parts.service.artifactService
     return {
       servers: [
         {
           name: SERVICE_NAME,
-          title: 'Kettu',
+          title: PRODUCT_NAME,
           builtIn: true,
           running: service.listeningPort !== null,
           error: service.error,
-          tools: service.toolSummaries(),
+          tools: service
+            .toolSummaries()
+            .map((tool) => ({ ...tool, description: withProductName(tool.description) })),
         },
       ],
       places: await this.core.agents.mcpPlaces(),

@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { utils as sshUtils } from 'ssh2'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
@@ -185,7 +186,7 @@ export class SshSecretsStore {
     if (read.kind === 'ok' && isRecord(read.value)) {
       const version = read.value.version
       if (typeof version === 'number' && version > VERSION) {
-        throw new Error('ssh-secrets.json is from a newer version of Kettu.')
+        throw new Error(`ssh-secrets.json is from a newer version of ${PRODUCT_NAME}.`)
       }
       const encrypted = read.value.encrypted === true
       const payload = read.value.payload

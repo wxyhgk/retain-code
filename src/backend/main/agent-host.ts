@@ -88,6 +88,7 @@ import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
+import { PRODUCT_NAME } from '@shared/product'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
@@ -1096,7 +1097,9 @@ export class AgentHost {
     answer: (answer: RuntimeAnswer) => void,
   ): () => void {
     const gone = (): void =>
-      answer(errorAnswer(messageHeader(message), 'failed', 'Kettu cannot answer right now.'))
+      answer(
+        errorAnswer(messageHeader(message), 'failed', `${PRODUCT_NAME} cannot answer right now.`),
+      )
     if (this.host.state !== 'ready') {
       gone()
       return () => {}
@@ -1875,7 +1878,7 @@ export class AgentHost {
         if (isRuntimeAnswer(message.answer)) deliver(message.answer)
         else {
           log.warn('The host answered a page with something that is not an answer')
-          deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Kettu could not answer.'))
+          deliver(errorAnswer({ v: 1, id: '' }, 'failed', `${PRODUCT_NAME} could not answer.`))
         }
         break
       }
@@ -2061,7 +2064,9 @@ export class AgentHost {
     for (const resolve of this.listRequests.values()) resolve(null)
     this.listRequests.clear()
     for (const deliver of [...this.runtimeRequests.values()]) {
-      deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Kettu stopped before it answered.'))
+      deliver(
+        errorAnswer({ v: 1, id: '' }, 'failed', `${PRODUCT_NAME} stopped before it answered.`),
+      )
     }
     this.runtimeRequests.clear()
     this.deps.onMediaRevoke(null)

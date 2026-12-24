@@ -4,6 +4,7 @@
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { writeLog } from '@shared/log/process-log'
+import { PRODUCT_NAME } from '@shared/product'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
 import type { AgentId } from '@shared/thread'
 import os from 'node:os'
@@ -383,7 +384,7 @@ export class HostProviders {
   /** Main is gone: every call awaiting it fails, as its own limit would. */
   failCalls(): void {
     for (const call of this.protocolBridgeCalls.values()) {
-      call.settle({ path: null, error: { code: 'unknown', message: 'Kettu stopped' } })
+      call.settle({ path: null, error: { code: 'unknown', message: `${PRODUCT_NAME} stopped` } })
     }
     this.protocolBridgeCalls.clear()
   }

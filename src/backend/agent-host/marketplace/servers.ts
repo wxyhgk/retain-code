@@ -18,6 +18,7 @@ import { servedInProject } from '@shared/mcp-insight'
 import type { NodeRuntime } from '@shared/host-control'
 import { createRedactor } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId } from '@shared/thread'
 import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
@@ -211,7 +212,7 @@ export function serverCommand(
 ): ServerCommand | string {
   const { spec } = server
   if (spec.type !== 'stdio') return `${server.name} is not a command`
-  if (spec.runtime === 'node' && !node) return `${server.name} needs Kettu's Node.js`
+  if (spec.runtime === 'node' && !node) return `${server.name} needs ${PRODUCT_NAME}'s Node.js`
   const values = filled(spec.env, keys.get(server.id), { env, platform })
   if (!values) return `${server.name} is missing a required value`
   const out: Record<string, string> = {}

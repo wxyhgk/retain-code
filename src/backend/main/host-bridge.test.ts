@@ -750,7 +750,7 @@ describe('main host-bridge', () => {
       },
     })
     expect(oldCallRes.ok).toBe(false)
-    if (!oldCallRes.ok) expect(oldCallRes.message).toMatch(/newer version of Kettu/i)
+    if (!oldCallRes.ok) expect(oldCallRes.message).toMatch(/newer version of the app/i)
   })
 
   it('routes remote_desktop_agent_call and remote_desktop_agent_control hooks locally and fails cleanly when unavailable (#5904)', async () => {

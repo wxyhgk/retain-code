@@ -4,6 +4,7 @@
 
 import { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer } from '../artifact-capabilities'
 import { artifactPathProblem, isHtmlPath } from '../artifact-files'
+import { PRODUCT_NAME } from '../product'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
 import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
@@ -660,7 +661,7 @@ export function noCapability(message: { id: string; kind: string }): RuntimeAnsw
     v: RUNTIME_VERSION,
     id: message.id,
     ok: false,
-    error: { code: 'unsupported', message: 'Kettu offers no such capability here' },
+    error: { code: 'unsupported', message: `${PRODUCT_NAME} offers no such capability here` },
   }
 }
 

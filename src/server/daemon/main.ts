@@ -800,7 +800,7 @@ async function report(
     } catch (error) {
       throw new Failure((error as Error).message, 2)
     }
-    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
+    const output = path.resolve(command.output ?? `retaincode-report-${stamp(new Date())}.zip`)
     let from: string
     try {
       // A bundle with recent messages or crash dumps takes a while to pack.
@@ -1142,7 +1142,7 @@ async function run(
     case 'status': {
       const status = await statusOf(socket)
       const signedIn = await statusAccount(data)
-      out(status ? runningReport(status, signedIn) : stoppedReport(version, data, signedIn))
+      out(status ? runningReport(status, signedIn) : stoppedReport(data, signedIn))
       return status ? 0 : 3
     }
 

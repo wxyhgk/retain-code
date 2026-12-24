@@ -985,7 +985,7 @@ export interface ProjectWorktreeSettings {
   defaultWorkspace?: ProjectNewSessionWorkspace
 }
 
-export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'
+export const DEFAULT_BRANCH_TEMPLATE = 'retaincode/{slug}'
 
 export const DEFAULT_WORKTREE_SETTINGS: ProjectWorktreeSettings = {
   branchTemplate: DEFAULT_BRANCH_TEMPLATE,

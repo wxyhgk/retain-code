@@ -16,6 +16,7 @@ import type {
 import { addLogSecret, writeLog } from '@shared/log/process-log'
 import type { MemoryBackendId } from '@shared/memory'
 import { pluginText } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/product'
 import { piPermissionModesEnabled, type HostSettings, type SettingsPatch } from '@shared/settings'
 import { toolId, type CatalogPlugin, type SettingId } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
@@ -552,7 +553,7 @@ export class HostSettingsAccess {
     })
     this.pageCalls.delete(callId)
     if (answer?.error) throw new Error(answer.error)
-    if (patch && !answer) throw new Error('The Kettu page did not answer.')
+    if (patch && !answer) throw new Error(`The ${PRODUCT_NAME} page did not answer.`)
     return answer?.settings ?? null
   }
 

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/product'
 import { Alert02Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ContrastIssue, ThemeInstallResult } from '@shared/themes'
@@ -31,7 +32,7 @@ export function ThemeRow() {
   const { t } = useTranslation('settings')
   const { installed, chosen, failed } = useThemesStore((s) => s.state)
   const active = installed.find((item) => item.id === chosen)
-  const currentName = failed ? 'Kettu' : (active?.theme.name ?? 'Kettu')
+  const currentName = failed ? PRODUCT_NAME : (active?.theme.name ?? PRODUCT_NAME)
 
   return (
     <div className="ui-sg-row k-item">

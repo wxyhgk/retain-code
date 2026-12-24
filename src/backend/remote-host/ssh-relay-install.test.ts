@@ -208,19 +208,21 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
         run({ stdout: 'kettu install: The Kettu daemon does not support systems with musl' }),
       ),
     ).toBe(false)
-    expect(
-      isRemoteDownloadFailure(
-        run({
-          stdout:
-            'Installed the Kettu daemon 0.2.0\nkettu install: The daemon is installed, but its service is not set up',
-        }),
-      ),
-    ).toBe(false)
-    expect(
-      isRemoteDownloadFailure(
-        run({ stdout: "kettu install: /home/u/.local/bin/kettu is not the Kettu daemon's" }),
-      ),
-    ).toBe(false)
+    // The names the script gives the daemon now and gave it before.
+    for (const name of ['RetainCode', 'Kettu']) {
+      // Each with a network failure's words, which alone would trigger the fallback.
+      for (const line of [
+        `Installed the ${name} daemon 0.2.0`,
+        `kettu install: This computer cannot run the ${name} daemon`,
+        `kettu install: /home/u/.local/bin/kettu is not the ${name} daemon's`,
+        `kettu install: /home/u/.local/bin/kettu links to /opt/x, not to a ${name} daemon`,
+      ]) {
+        expect(
+          isRemoteDownloadFailure(run({ stdout: `kettu install: Could not download a\n${line}` })),
+          line,
+        ).toBe(false)
+      }
+    }
   })
 
   it('maps probed remote OS/arch (including macOS Rosetta) to package filenames', () => {
@@ -360,7 +362,7 @@ describe.skipIf(!currentSystem.supported)(
       )
       expect(ok.status).toBe(0)
       expect(ok.stdout).toContain(`Using verified local package ${currentSystem.file}`)
-      expect(ok.stdout).toContain('Installed the Kettu daemon 0.2.0')
+      expect(ok.stdout).toContain('Installed the RetainCode daemon 0.2.0')
       expect(existsSync(path.join(fixture.home, '.local', 'bin', 'kettu'))).toBe(true)
 
       // Missing KETTU_CHECKSUMS must fail cleanly.
@@ -468,7 +470,7 @@ describe.skipIf(!currentSystem.supported)(
 
       expect(result).not.toBeNull()
       expect(result!.code).toBe(0)
-      expect(result!.stdout).toContain('Installed the Kettu daemon 0.2.0')
+      expect(result!.stdout).toContain('Installed the RetainCode daemon 0.2.0')
       expect(existsSync(path.join(fixture.home, '.local', 'bin', 'kettu'))).toBe(true)
 
       // Both remote temp dir and local staging dir must be completely cleaned up.

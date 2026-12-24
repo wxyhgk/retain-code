@@ -15,7 +15,7 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import installScript from '../../../tools/daemon/install.sh?raw'
 import uninstallScript from '../../../tools/daemon/uninstall.sh?raw'
-import { PRODUCT_RELEASE } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
 import { RELEASES_URL } from '@shared/updates'
 import { releaseNamed } from '../../common/node/product-releases'
 import { quotePosix } from '../../common/node/quote'
@@ -476,16 +476,17 @@ const REMOTE_DOWNLOAD_FAILURE_PATTERNS = [
   /\b(?:SSL_ERROR_SYSCALL|Could not resolve host|Failed to connect to|Connection timed out|Operation timed out|Connection reset by peer|Network is unreachable|No route to host|Temporary failure in name resolution)\b/i,
 ]
 
+// Kettu is what the script of an earlier release calls the daemon.
 const NON_DOWNLOAD_INSTALL_PATTERNS = [
-  /Installed the Kettu daemon/i,
+  /Installed the (?:RetainCode|Kettu) daemon/i,
   /Could not set up the service/i,
   /service is not set up/i,
-  /cannot run the Kettu daemon/i,
+  /cannot run the (?:RetainCode|Kettu) daemon/i,
   /needs glibc/i,
   /systems with musl/i,
   /Apple silicon/i,
-  /is not the Kettu daemon's/i,
-  /links to .+, not to a Kettu daemon/i,
+  /is not the (?:RetainCode|Kettu) daemon's/i,
+  /links to .+, not to a (?:RetainCode|Kettu) daemon/i,
 ]
 
 /**
@@ -715,7 +716,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     return {
       code: 1,
       stdout: '',
-      stderr: `kettu install: The Kettu daemon has no package for remote system (${desc})\n`,
+      stderr: `kettu install: The ${PRODUCT_NAME} daemon has no package for remote system (${desc})\n`,
       problem: null,
     }
   }
@@ -804,7 +805,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     }
     remoteDir = path.posix.dirname(remoteArchive)
 
-    log?.('info', `Remote package verified over SSH; installing Kettu daemon v${version}`)
+    log?.('info', `Remote package verified over SSH; installing the daemon v${version}`)
     const script = localArchiveInstallRun(version, checksums, remoteArchive, remoteDir)
     const install = await runSsh(program, address, script, { timeoutMs, signal })
     if (install && install.problem === null && install.code !== null && install.code !== 255) {

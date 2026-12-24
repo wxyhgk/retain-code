@@ -33,6 +33,7 @@ import {
   applyListEdit,
   DEFAULT_SETTINGS,
   normalizeNewSessionWorkspace,
+  UNKNOWN_INBOX_DISPLAY,
   type NewSessionWorkspace,
   type SettingsFile,
   type SettingsPatch,
@@ -708,10 +709,10 @@ function createScope(hostId: string): OtherScope {
     inboxStatus: () =>
       admin('inbox.status').catch(() => {
         const inbox = settings.getState().settings.remote.inbox
-        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+        const resolvedDir = inbox.dir?.trim() || UNKNOWN_INBOX_DISPLAY
         return {
           resolvedDir,
-          defaultDir: '~/Downloads/Kettu Drop',
+          defaultDir: UNKNOWN_INBOX_DISPLAY,
           isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
           freeBytes: null,
           requireConfirm: inbox.requireConfirm,

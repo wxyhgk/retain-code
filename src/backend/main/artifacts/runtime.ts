@@ -11,6 +11,7 @@ import {
   RUNTIME_PATH,
   type RuntimeAnswer,
 } from '@shared/artifact-capabilities'
+import { PRODUCT_NAME } from '@shared/product'
 import { artifactHeaders } from './policy'
 
 /** How long one answer may take; a question to the user waits under this, and a stream has none. */
@@ -96,7 +97,7 @@ export function relayMessage(
     let cancel = (): void => {}
     const timer = setTimeout(() => {
       cancel()
-      resolve(json(errorAnswer(header, 'failed', 'Kettu took too long to answer.')))
+      resolve(json(errorAnswer(header, 'failed', `${PRODUCT_NAME} took too long to answer.`)))
     }, ANSWER_WAIT_MS)
     cancel = relay.send(artifactId, message, (answer) => {
       if (!isLastAnswer(answer)) return

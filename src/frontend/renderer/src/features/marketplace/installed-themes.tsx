@@ -1,6 +1,7 @@
 // Marketplace > Installed > Themes: clean list for built-in Kettu, Marketplace, plugin-provided,
 // and file-installed themes; protected recovery/failure alerts; file/folder install; and on-demand Mix.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Alert02Icon,
@@ -234,7 +235,7 @@ export function InstalledThemesSection({
     )
   }, [installed, query])
 
-  const showBuiltIn = !query.trim() || matchesText(['Kettu'], query)
+  const showBuiltIn = !query.trim() || matchesText([PRODUCT_NAME, 'Kettu'], query)
   const visiblePluginFailures = (failedPlugins ?? []).filter((item) => item.id !== failed?.id)
   const usingCustomTheme = chosen !== BUILTIN_THEME_ID
   const standings = communityInstalled?.standings
@@ -490,7 +491,7 @@ function BuiltInThemeRow({
       />
       <div className="mx-row__text">
         <b className="mx-theme-row__title">
-          <span>Kettu</span>
+          <span>{PRODUCT_NAME}</span>
           {tweaked && (
             <span className="mx-tweak-badge">{t('marketplace:themes.configuredBadge')}</span>
           )}
@@ -527,7 +528,7 @@ function BuiltInThemeRow({
               size="sm"
               variant="ghost"
               icon={<Icon icon={MoreHorizontalIcon} size={15} />}
-              aria-label={t('settings:appearance.theme.more', { name: 'Kettu' })}
+              aria-label={t('settings:appearance.theme.more', { name: PRODUCT_NAME })}
               aria-haspopup="menu"
               aria-expanded={open}
               onClick={toggle}
@@ -785,7 +786,7 @@ function ThemeMixSection({ installed }: { installed: InstalledTheme[] }) {
         {visibleParts.map(({ part, current, providers }) => {
           const options: { value: string; label: string }[] = [
             { value: 'theme', label: t('themes.mix.followTheme') },
-            { value: 'builtin', label: 'Kettu' },
+            { value: 'builtin', label: PRODUCT_NAME },
             ...providers.map((item) => ({ value: item.id, label: item.theme.name })),
           ]
           if (

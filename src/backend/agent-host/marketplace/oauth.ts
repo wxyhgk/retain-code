@@ -15,6 +15,7 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
+import { PRODUCT_NAME } from '@shared/product'
 import { t } from '../i18n'
 import { LocalizedError } from '../localized-error'
 import {
@@ -401,7 +402,7 @@ export function isCancelled(error: unknown): boolean {
 /** The page the browser lands on after the service, which says where to go next. */
 function landing(ok: boolean): string {
   const said = ok ? t('marketConnect.landing.done') : t('marketConnect.landing.failed')
-  return `<!doctype html><meta charset="utf-8"><title>Kettu</title><body style="font:16px system-ui;margin:4rem">${said}</body>`
+  return `<!doctype html><meta charset="utf-8"><title>${PRODUCT_NAME}</title><body style="font:16px system-ui;margin:4rem">${said}</body>`
 }
 
 /** Waits for the service to send the browser back to a loopback port, for one sign-in. */
@@ -517,7 +518,7 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
   const back = await callback()
   try {
     const clientMetadata: OAuthClientMetadata & { application_type: string } = {
-      client_name: 'Kettu',
+      client_name: PRODUCT_NAME,
       redirect_uris: [back.redirectUrl],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],

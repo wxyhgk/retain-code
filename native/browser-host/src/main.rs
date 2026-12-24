@@ -184,7 +184,7 @@ fn resolve_endpoint() -> Result<Endpoint, (String, String)> {
 
     Err((
         "local-ipc".to_string(),
-        "Kettu desktop is not running".to_string(),
+        "RetainCode desktop is not running".to_string(),
     ))
 }
 
@@ -303,8 +303,8 @@ where
             // Kettu 服务端先断开连接时，主线程可能仍阻塞在 stdin.read_exact() 上：
             // 立即写入 host_offline 并退出进程，让扩展触发 onDisconnect 并释放 Windows 文件锁。
             let reason = match sock_res {
-                Ok(()) => "Kettu desktop closed the IPC connection".to_string(),
-                Err(err) => format!("Kettu desktop IPC connection closed: {err}"),
+                Ok(()) => "RetainCode desktop closed the IPC connection".to_string(),
+                Err(err) => format!("RetainCode desktop IPC connection closed: {err}"),
             };
             emit_offline(&label, &reason);
             std::process::exit(0);
@@ -319,7 +319,7 @@ where
 
     if claimed {
         if let Err(err) = stdin_res {
-            return Err(format!("Kettu desktop IPC connection closed: {err}"));
+            return Err(format!("RetainCode desktop IPC connection closed: {err}"));
         }
     }
     Ok(())
@@ -333,7 +333,7 @@ fn run_tcp(
 ) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+        .map_err(|err| format!("cannot connect to RetainCode desktop: {err}"))?;
     let _ = writer_stream.set_nodelay(true);
 
     // 首帧携带 token 完成本地桥接进程向 Kettu 桌面端的鉴权握手。
@@ -370,7 +370,7 @@ fn run_unix(
     host_browser: HostBrowserDetection,
 ) -> Result<(), String> {
     let mut writer_stream = UnixStream::connect(path)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+        .map_err(|err| format!("cannot connect to RetainCode desktop: {err}"))?;
 
     // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
     let host_info = build_host_info_frame(host_browser);

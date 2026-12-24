@@ -2,6 +2,7 @@
 // and copy protected files.
 
 import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
+import { PRODUCT_NAME } from '@shared/product'
 import os from 'node:os'
 import { HostError } from '../errors'
 import { probeFullDiskAccess } from '../file-access/probe'
@@ -157,7 +158,7 @@ export class HostFileAccess {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (!this.fileAccessReopenCalls.delete(callId)) return
-        resolve({ ok: false, error: 'Timed out waiting to reopen Kettu' })
+        resolve({ ok: false, error: `Timed out waiting to reopen ${PRODUCT_NAME}` })
       }, 10_000)
       timer.unref?.()
       this.fileAccessReopenCalls.set(callId, (res) => {

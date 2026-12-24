@@ -249,6 +249,7 @@ import {
   type SkillToolsDeps,
 } from '../marketplace/skill-tools'
 import { isPluginToolName } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/product'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { artifactWrite, type ArtifactWrite } from './entries'
 import type { ArtifactData } from './runtime/data'
@@ -443,14 +444,14 @@ const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
 /** 外部 MCP 协议的简明能力与安全边界说明，写入 initialize instructions。 */
 function externalInstructions(flags: GuideFlags): string {
   const notes = [
-    'You are connected to Kettu over its local external MCP server.',
+    `You are connected to ${PRODUCT_NAME} over its local external MCP server.`,
     'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
     'Ownership boundary: send_message, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
     'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
     'Call read_kettu_guide with a topic name before using specialized tools.',
   ]
   if (!flags.memory) {
-    notes.push('Memory is currently turned off in Kettu settings.')
+    notes.push(`Memory is currently turned off in ${PRODUCT_NAME} settings.`)
   }
   return notes.join(' ')
 }
@@ -1978,12 +1979,12 @@ export class ArtifactService {
       if (name === EXTERNAL_MCP_SERVER_NAME) {
         if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
           if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, name)
-          return deny(403, 'Kettu is already provided inside Kettu sessions')
+          return deny(403, `${PRODUCT_NAME} is already provided inside ${PRODUCT_NAME} sessions`)
         }
         if (!this.externalConfig.enabled) {
           return deny(
             403,
-            'External Kettu MCP is disabled. Enable it in Kettu (Marketplace -> Installed -> Kettu) or run `kettu mcp on`.',
+            `External ${PRODUCT_NAME} MCP is disabled. Enable it in ${PRODUCT_NAME} (Marketplace -> Installed -> ${PRODUCT_NAME}) or run \`kettu mcp on\`.`,
           )
         }
         void this.upgradeExternalBridge(
@@ -2011,7 +2012,7 @@ export class ArtifactService {
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
-    if (!caller) return deny(401, 'Kettu does not know this token; reconnect the server')
+    if (!caller) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
     router.upgrade(socket, head, caller, name)
   }
 
@@ -2091,7 +2092,7 @@ export class ArtifactService {
     const path = (req.url ?? '').split('?')[0]!
     if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     if (!this.externalConfig.enabled || !this.externalConfig.httpEnabled) {
-      return refuse(res, 403, 'External Kettu MCP HTTP endpoint is disabled')
+      return refuse(res, 403, `External ${PRODUCT_NAME} MCP HTTP endpoint is disabled`)
     }
     if (!this.isExternalToken(req.headers.authorization)) {
       return refuse(res, 401, 'A valid external MCP bearer token is required', {
@@ -2342,7 +2343,7 @@ export class ArtifactService {
   private externalMcpServer(sdk: Sdk, caller: Caller): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const server = new sdk.Server(
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
       {
         capabilities: { tools: { listChanged: true } },
         instructions: externalInstructions(this.guideFlags),
@@ -2353,7 +2354,10 @@ export class ArtifactService {
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!this.externalConfig.enabled) {
-        throw new McpError(ErrorCode.InvalidRequest, 'External Kettu MCP has been turned off.')
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `External ${PRODUCT_NAME} MCP has been turned off.`,
+        )
       }
       const flags = this.guideFlags
       const { name, arguments: input } = request.params
@@ -2361,7 +2365,7 @@ export class ArtifactService {
       if (!allowed.has(name)) {
         throw new McpError(
           ErrorCode.MethodNotFound,
-          `Tool "${name}" is not available over external Kettu MCP.`,
+          `Tool "${name}" is not available over external ${PRODUCT_NAME} MCP.`,
         )
       }
       const signal = this.combineRequestSignal(extra.signal)
@@ -2403,7 +2407,7 @@ export class ArtifactService {
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
     const { key: grantKey, grant } = entry
-    if (!grant.own) return refuse(res, 403, "Kettu's own server is off for this agent")
+    if (!grant.own) return refuse(res, 403, `${PRODUCT_NAME}'s own server is off for this agent`)
     const sessionId = req.headers['mcp-session-id']
     if (typeof sessionId === 'string') {
       const held = this.mcpSessions.get(sessionId)
@@ -2566,7 +2570,7 @@ export class ArtifactService {
       sessionScopeNote,
     })
     const server = new sdk.Server(
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -2814,12 +2818,12 @@ export class ArtifactService {
         content: [
           {
             type: 'text',
-            text: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+            text: `Tool "${name}" is disabled in ${PRODUCT_NAME} built-in MCP settings.`,
           },
         ],
         structuredContent: {
           code: 'disabled',
-          message: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+          message: `Tool "${name}" is disabled in ${PRODUCT_NAME} built-in MCP settings.`,
         },
         isError: true,
       }
@@ -3087,8 +3091,7 @@ export class ArtifactService {
     const computer = this.deps.computer
     if (computer && isComputerToolName(name)) {
       if (!this.computerOn) {
-        const message =
-          'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.'
+        const message = `Computer use is disabled in ${PRODUCT_NAME} settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.`
         return {
           content: [{ type: 'text', text: message }],
           structuredContent: { code: 'unavailable', message },

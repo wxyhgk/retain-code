@@ -17,6 +17,7 @@ import {
   type MarketServer,
   type MarketSkill,
 } from '@shared/marketplace'
+import { PRODUCT_NAME, withProductName } from '@shared/product'
 import type { HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { keptTool, type SuggestedTool } from '@shared/workflow'
@@ -535,7 +536,13 @@ export class HostMarket {
         return result
       },
       'market.checkSkillUpdates': ({ ids }) => this._marketSkills.checkSkillUpdates(ids),
-      'market.builtinSkills': () => this._marketSkills.builtinSkills(),
+      // Shown to people; what agents get keeps its own words.
+      'market.builtinSkills': () => ({
+        skills: this._marketSkills.builtinSkills().skills.map((skill) => ({
+          ...skill,
+          description: withProductName(skill.description),
+        })),
+      }),
       'market.skillTerminal': () => this._skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
         const rows = await this._skillTerminal.setEnabled(agentId, on)
@@ -616,7 +623,11 @@ export class HostMarket {
   failCalls(): void {
     for (const resolve of this.marketCalls.values()) {
       resolve({
-        error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
+        error: {
+          code: 'network',
+          status: null,
+          message: `${PRODUCT_NAME} stopped before it answered.`,
+        },
       })
     }
     this.marketCalls.clear()

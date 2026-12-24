@@ -71,6 +71,7 @@ import { base64Size, fileBaseName } from '../../turns/replayed-content'
 import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
 import {
   agyModelOptionOf,
@@ -1238,7 +1239,7 @@ export class AcpV2Connection implements AgentConnection {
         methods.agent.initialize,
         {
           protocolVersion: PROTOCOL_VERSION,
-          info: { name: 'Kettu', title: 'Kettu', version: appVersion },
+          info: { name: 'Kettu', title: PRODUCT_NAME, version: appVersion },
           capabilities: v2ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,

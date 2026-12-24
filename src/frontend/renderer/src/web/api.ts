@@ -86,7 +86,7 @@ import {
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
-import type { SettingsFile } from '@shared/settings'
+import { UNKNOWN_INBOX_DISPLAY, type SettingsFile } from '@shared/settings'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import type { OtherHosts } from './hosted/other-hosts'
@@ -679,10 +679,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       inboxStatus: () =>
         admin('inbox.status').catch(() => {
           const inbox = settings.current().remote.inbox
-          const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+          const resolvedDir = inbox.dir?.trim() || UNKNOWN_INBOX_DISPLAY
           return {
             resolvedDir,
-            defaultDir: '~/Downloads/Kettu Drop',
+            defaultDir: UNKNOWN_INBOX_DISPLAY,
             isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
             freeBytes: null,
             requireConfirm: inbox.requireConfirm,

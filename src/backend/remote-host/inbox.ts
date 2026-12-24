@@ -20,7 +20,6 @@ import {
   statfs,
   type FileHandle,
 } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
@@ -43,11 +42,8 @@ import {
   type InboxRecentItem,
 } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
-import {
-  DEFAULT_INBOX_DIR_NAME,
-  DEFAULT_REMOTE_INBOX_SETTINGS,
-  type RemoteInboxSettings,
-} from '@shared/settings'
+import { DEFAULT_REMOTE_INBOX_SETTINGS, type RemoteInboxSettings } from '@shared/settings'
+import { defaultInboxDir } from '../../common/node/inbox-dir'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 
@@ -92,8 +88,8 @@ export interface InboxReceivedEvent {
 export interface HostInboxServiceOptions {
   /** 实时读取主机收件箱配置（目录、确认开关、最小磁盘预留字节）。 */
   getConfig: () => RemoteInboxSettings
-  /** 当 `config.dir === null` 时使用的默认收件箱根目录，缺省为 `~/Downloads/Kettu Drop`。 */
-  defaultInboxDir?: () => string
+  /** 当 `config.dir === null` 时使用的默认收件箱根目录，缺省见 `defaultInboxDir`（common/node/inbox-dir.ts）。 */
+  defaultInboxDir?: () => string | Promise<string>
   /** 可注入的磁盘可用空间检测函数（字节），缺省调用 `fs.promises.statfs`。 */
   checkDiskFreeBytes?: (dirPath: string) => Promise<number>
   /** 当 `config.requireConfirm === true` 时触发的本机显式确认钩子；未注入时默认拒绝。 */
@@ -116,8 +112,6 @@ interface PartSidecarMetadata {
   deviceId: string
   updatedAt: number
 }
-
-const defaultInboxDirFn = (): string => path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
 
 async function defaultCheckDiskFreeBytes(dirPath: string): Promise<number> {
   const stats = await statfs(dirPath)
@@ -312,13 +306,13 @@ export class HostInboxService {
   private readonly activeTransfers = new Set<string>()
   private readonly concurrentByDevice = new Map<string, number>()
   private readonly recentItems: InboxRecentItem[] = []
-  private readonly defaultInboxDir: () => string
+  private readonly defaultInboxDir: () => string | Promise<string>
   private readonly checkDiskFreeBytes: (dirPath: string) => Promise<number>
   private readonly confirmTimeoutMs: number
   private readonly maxConcurrentPerDevice: number
 
   constructor(private readonly options: HostInboxServiceOptions) {
-    this.defaultInboxDir = options.defaultInboxDir ?? defaultInboxDirFn
+    this.defaultInboxDir = options.defaultInboxDir ?? defaultInboxDir
     this.checkDiskFreeBytes = options.checkDiskFreeBytes ?? defaultCheckDiskFreeBytes
     this.confirmTimeoutMs = options.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS
     this.maxConcurrentPerDevice =
@@ -336,9 +330,9 @@ export class HostInboxService {
   }
 
   /** 返回当前已解析的收件箱落盘目录路径。 */
-  getResolvedDir(): string {
+  async getResolvedDir(): Promise<string> {
     const config = this.options.getConfig() ?? DEFAULT_REMOTE_INBOX_SETTINGS
-    return config.dir ?? this.defaultInboxDir()
+    return config.dir ?? (await this.defaultInboxDir())
   }
 
   /** 返回最近成功校验落盘的文件记录（最新在前）。 */
@@ -407,7 +401,7 @@ export class HostInboxService {
       }
 
       const config = this.options.getConfig() ?? DEFAULT_REMOTE_INBOX_SETTINGS
-      const configuredRoot = config.dir ?? this.defaultInboxDir()
+      const configuredRoot = config.dir ?? (await this.defaultInboxDir())
       let realRoot: string
       try {
         await mkdir(configuredRoot, { recursive: true })

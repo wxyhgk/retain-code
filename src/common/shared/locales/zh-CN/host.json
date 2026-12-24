@@ -1916,7 +1916,7 @@
     "schema": "它的 plugin.json 用的插件格式版本 Kettu 读不了（{{schema}}）。",
     "field": "它的 plugin.json 里 {{field}} 不合规。",
     "format": "它是按 Kettu 插件内容的第 {{version}} 版写的，这个 Kettu 只读第 {{reads}} 版。更新 Kettu 后再装。",
-    "kettuVersion": "它需要 Kettu {{range}}，现在是 Kettu {{version}}。",
+    "kettuVersion": "它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。",
     "api": "它的脚本要插件 API 的第 {{version}} 版，这个 Kettu 没有。",
     "permission": "它要一项 Kettu 不认识的权限：{{permission}}。",
     "noScript": "它的脚本 {{path}} 不在包里。",

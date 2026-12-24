@@ -2,6 +2,7 @@
 // Reports to a session are limited until its user writes there again, so sessions cannot wake each
 // other without end.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type {
   AgentId,
   FromSession,
@@ -431,11 +432,11 @@ export class SessionReports {
     const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
     const text =
       params.stopReason === 'cancelled'
-        ? `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        ? `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
           `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
           `Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ` +
           `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
-        : `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        : `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
           `on host "${params.targetHostName}" (${params.targetHostId}) for ${
             params.stopReason === 'end_turn'
               ? 'has ended'

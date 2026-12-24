@@ -15,6 +15,7 @@ import {
   type NativeImage,
   type ShortcutDetails,
 } from 'electron'
+import { PRODUCT_NAME } from '@shared/product'
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
 import { createLogger } from '../../common/node/log'
 
@@ -207,14 +208,17 @@ export interface WindowsShortcutSyncResult {
   updated: string[]
 }
 
-/** Collects existing Windows `.lnk` paths that may point to Kettu. */
+// The shortcuts an installer made before the app was renamed, which an update may leave.
+const EARLIER_APP_NAME = 'Kettu'
+
+/** Collects existing Windows `.lnk` paths that may point to this app. */
 export function windowsShortcutCandidates(
   dirs: WindowsShortcutDirs,
   appName: string,
   fileExists: (filePath: string) => boolean,
   listDir: (dirPath: string) => readonly string[],
 ): WindowsShortcutCandidate[] {
-  const linkName = `${appName}.lnk`
+  const names = [...new Set([appName, EARLIER_APP_NAME])]
   const seen = new Map<string, WindowsShortcutCandidate>()
   const add = (candidatePath: string, pinned: boolean): void => {
     const key = normalizeWindowsPath(candidatePath)
@@ -242,32 +246,36 @@ export function windowsShortcutCandidates(
     }
 
     const userStartMenu = join(dirs.appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-    for (const candidate of [
-      join(userStartMenu, linkName),
-      join(userStartMenu, appName, linkName),
-    ]) {
+    for (const candidate of names.flatMap((name) => [
+      join(userStartMenu, `${name}.lnk`),
+      join(userStartMenu, name, `${name}.lnk`),
+    ])) {
       if (fileExists(candidate)) add(candidate, false)
     }
   }
 
   if (dirs.desktop) {
-    const candidate = join(dirs.desktop, linkName)
-    if (fileExists(candidate)) add(candidate, false)
+    for (const name of names) {
+      const candidate = join(dirs.desktop, `${name}.lnk`)
+      if (fileExists(candidate)) add(candidate, false)
+    }
   }
 
   if (dirs.programData) {
     const commonStartMenu = join(dirs.programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-    for (const candidate of [
-      join(commonStartMenu, linkName),
-      join(commonStartMenu, appName, linkName),
-    ]) {
+    for (const candidate of names.flatMap((name) => [
+      join(commonStartMenu, `${name}.lnk`),
+      join(commonStartMenu, name, `${name}.lnk`),
+    ])) {
       if (fileExists(candidate)) add(candidate, false)
     }
   }
 
   if (dirs.publicDir) {
-    const candidate = join(dirs.publicDir, 'Desktop', linkName)
-    if (fileExists(candidate)) add(candidate, false)
+    for (const name of names) {
+      const candidate = join(dirs.publicDir, 'Desktop', `${name}.lnk`)
+      if (fileExists(candidate)) add(candidate, false)
+    }
   }
 
   return [...seen.values()]
@@ -723,14 +731,14 @@ export function initAppIcon<T extends WindowIconTarget>(
     appUserModelId: baseAppId,
     initialPinnedAppId: options?.initialPinnedAppId,
     onPinnedAppIdChanged: options?.onPinnedAppIdChanged,
-    appName: app.name,
+    appName: PRODUCT_NAME,
     execPath: process.execPath,
     syncMacDockPlugin: macDockSync ? (state) => macDockSync.sync(state) : undefined,
     flushMacDockPlugin: macDockSync ? () => macDockSync.flush() : undefined,
     syncWindowsShortcuts: (icon, icoPath) =>
       syncWindowsShortcuts(icon, icoPath, {
         execPath: process.execPath,
-        appName: app.name,
+        appName: PRODUCT_NAME,
         baseAppId,
         dirs: defaultWindowsShortcutDirs(),
         fileExists: (filePath) => existsSync(filePath),

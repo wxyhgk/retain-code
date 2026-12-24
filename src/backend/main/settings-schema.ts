@@ -622,7 +622,7 @@ function isWorktreeRoot(value: unknown, path: string): string | null {
   )
 }
 
-/** Null（使用默认 `~/Downloads/Kettu Drop`），或不含控制字符与 `..` 路径遍历段的绝对路径。 */
+/** Null（使用默认 `~/Downloads/RetainCode Drop`），或不含控制字符与 `..` 路径遍历段的绝对路径。 */
 function isInboxDir(value: unknown, path: string): string | null {
   if (value === null) return null
   const storedProblem = checkStoredPath(value, path)
@@ -2971,7 +2971,7 @@ export function withShellPath(current: SettingsFile, shellPath: string): Setting
   return next
 }
 
-/** 设置或清除主机流式文件收件箱自定义目录（null 表示回退默认 `~/Downloads/Kettu Drop`）。 */
+/** 设置或清除主机流式文件收件箱自定义目录（null 表示回退默认 `~/Downloads/RetainCode Drop`）。 */
 export function withInboxDir(current: SettingsFile, dir: string | null): SettingsFile {
   const problem = isInboxDir(dir, 'remote.inbox.dir')
   if (problem) throw new SettingsError(problem)

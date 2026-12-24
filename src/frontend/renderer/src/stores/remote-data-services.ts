@@ -9,7 +9,7 @@ import type {
   DiscoveredLoopbackPort,
   UserForwardsStatus,
 } from '@shared/remote/user-forwards'
-import type { RemoteInboxSettings } from '@shared/settings'
+import { UNKNOWN_INBOX_DISPLAY, type RemoteInboxSettings } from '@shared/settings'
 import type { HostScope } from './host-scope'
 
 const MIB = 1024 * 1024
@@ -115,7 +115,7 @@ export function formatStorageBytes(bytes: number | null | undefined): string {
 /** Compacts a home-directory prefix to `~` for compact display. */
 export function formatInboxDirDisplay(dir: string): string {
   const normalized = dir.trim()
-  if (!normalized) return '~/Downloads/Kettu Drop'
+  if (!normalized) return UNKNOWN_INBOX_DISPLAY
   const unixHome = normalized.match(/^\/(?:Users|home)\/[^/]+(\/.*)?$/)
   if (unixHome) return `~${unixHome[1] ?? ''}`
   return normalized
@@ -175,7 +175,7 @@ export function resolveRemoteDataSnapshot(params: {
     }
   }
   const customDir = params.inboxSetting.dir?.trim() || null
-  const defaultDir = '~/Downloads/Kettu Drop'
+  const defaultDir = UNKNOWN_INBOX_DISPLAY
   return {
     userForwards: {
       enabled: params.allowUserForwardsSetting,

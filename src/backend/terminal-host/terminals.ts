@@ -4,6 +4,7 @@ import type { BusyTerminal } from '@shared/host-control'
 import { t, tEnglish } from '@shared/hosts-text'
 import type { Platform } from '@shared/platform'
 import type { PortErrorCode } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { ProxySettings } from '@shared/settings'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import {
@@ -843,7 +844,7 @@ export class TerminalManager {
       if (liveAllAgents.length - evicted >= maxTotal) {
         return failure(
           'failed',
-          `Kettu already has ${maxTotal} active agent terminals across sessions. Close an unneeded terminal with terminal_stop (close: true) before opening another.`,
+          `${PRODUCT_NAME} already has ${maxTotal} active agent terminals across sessions. Close an unneeded terminal with terminal_stop (close: true) before opening another.`,
         )
       }
     }

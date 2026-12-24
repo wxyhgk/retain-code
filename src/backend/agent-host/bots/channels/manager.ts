@@ -35,6 +35,7 @@ import {
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/product'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
 import type { InstalledBotChannel } from '../../plugins/service'
@@ -1135,9 +1136,7 @@ export class BotChannelManager {
       },
       {
         title: `Waiting for approval · ${req.projectName}`,
-        body:
-          'An action requires your approval in Kettu (Desktop or Mobile). ' +
-          'Open Kettu to review and confirm.',
+        body: `An action requires your approval. Open ${PRODUCT_NAME}, or the Kettu phone app, to review and confirm.`,
         status: 'waiting_user',
       },
     )

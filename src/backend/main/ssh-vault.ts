@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, isAbsolute, join } from 'node:path'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   isValidSshAgentProvider,
   isValidSshAlias,
@@ -274,7 +275,7 @@ export class SshVault {
     if (read.kind === 'ok') {
       const version = (read.value as { version?: unknown } | null)?.version
       if (typeof version === 'number' && version > VERSION) {
-        throw new Error('ssh-servers.json is from a newer version of Kettu.')
+        throw new Error(`ssh-servers.json is from a newer version of ${PRODUCT_NAME}.`)
       }
       const parsed = parseVaultFile(read.value)
       if (parsed) {

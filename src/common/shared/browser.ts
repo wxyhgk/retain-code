@@ -1,4 +1,5 @@
 import type { ActiveControl, SurfaceControl } from './control'
+import { PRODUCT_NAME } from './product'
 
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
@@ -835,15 +836,15 @@ export type BrowserToolErrorCode =
 
 /** What an agent is told when the turn did not come from a desktop app, which has the browser. */
 export const BROWSER_UNAVAILABLE =
-  'The browser is unavailable: it opens in the Kettu desktop app of whoever sent this turn, and ' +
+  `The browser is unavailable: it opens in the ${PRODUCT_NAME} desktop app of whoever sent this turn, and ` +
   'this turn did not come from one. Ask the user to check the page themselves, or to send their ' +
   'next message from the desktop app.'
 
 /** What an agent is told when Kettu has no open desktop window to host the built-in browser. */
 export const BROWSER_NO_WINDOW =
-  'The built-in browser is unavailable because Kettu has no open desktop window right now ' +
+  `The built-in browser is unavailable because ${PRODUCT_NAME} has no open desktop window right now ` +
   '(for example, during a background Routine run or while all desktop windows are closed). ' +
-  'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
+  `Continue without the browser, or ask the user to open a ${PRODUCT_NAME} desktop window and check the page.`
 
 /** 单次 `browser_upload_file` 允许上传的最大本地文件数。 */
 export const MAX_UPLOAD_FILES = 20

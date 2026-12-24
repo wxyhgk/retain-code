@@ -6,17 +6,17 @@ import {
 } from './branch-name'
 
 describe('splitBranchTemplatePrefix', () => {
-  it('splits the default kettu/{slug} template', () => {
-    expect(splitBranchTemplatePrefix('kettu/{slug}')).toEqual({
+  it('splits the default retaincode/{slug} template', () => {
+    expect(splitBranchTemplatePrefix('retaincode/{slug}')).toEqual({
       editable: true,
-      prefix: 'kettu',
+      prefix: 'retaincode',
       dynamicPrefix: false,
       rest: '{slug}',
       literalBeforeSlug: '',
     })
     expect(splitBranchTemplatePrefix('')).toEqual({
       editable: true,
-      prefix: 'kettu',
+      prefix: 'retaincode',
       dynamicPrefix: false,
       rest: '{slug}',
       literalBeforeSlug: '',

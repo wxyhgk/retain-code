@@ -860,7 +860,7 @@ export function InstalledView({
   const themesCount = useMemo(() => {
     const q = query.trim()
     if (!q) return 1 + installedThemes.length
-    const builtInMatch = matchesText(['Kettu'], q) ? 1 : 0
+    const builtInMatch = matchesText([PRODUCT_NAME, 'Kettu'], q) ? 1 : 0
     return (
       builtInMatch +
       installedThemes.filter((item) =>

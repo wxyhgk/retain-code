@@ -510,7 +510,16 @@ export function isRemotePreventSleep(value: unknown): value is RemotePreventSlee
 }
 
 /** 主机收件箱默认子目录名（位于用户 Downloads 目录下）。 */
-export const DEFAULT_INBOX_DIR_NAME = 'Kettu Drop'
+export const DEFAULT_INBOX_DIR_NAME = 'RetainCode Drop'
+
+/** The folder's name before the app was renamed; a computer that has it goes on using it. */
+export const EARLIER_INBOX_DIR_NAME = 'Kettu Drop'
+
+/**
+ * What a client shows for the default folder of a computer that has not said which it uses: only
+ * the folder it is in, since the name depends on that computer.
+ */
+export const UNKNOWN_INBOX_DISPLAY = '~/Downloads'
 
 /** 主机收件箱默认磁盘最小可用空间预留（512 MiB）。 */
 export const DEFAULT_INBOX_MIN_FREE_BYTES = 512 * 1024 * 1024
@@ -521,7 +530,7 @@ export const INBOX_MIN_FREE_BYTES_MAX = 1024 * 1024 * 1024 * 1024
 
 /** 主机内置流式文件收件箱配置。 */
 export interface RemoteInboxSettings {
-  /** 自定义收件箱绝对路径；null 表示默认 `~/Downloads/Kettu Drop`。 */
+  /** 自定义收件箱绝对路径；null 表示默认 `~/Downloads/RetainCode Drop`。 */
   dir: string | null
   /** 接收远端投递前是否需要本机显式确认；默认关闭。 */
   requireConfirm: boolean
@@ -770,7 +779,7 @@ export const CLASSIC_APP_ICONS = [
   'paper-sheets',
 ] as const
 
-/** The nine origami selectable desktop app icons, in picker order. */
+/** The nine colored app icons, in picker order; the ids are from when they were origami foxes. */
 export const ORIGAMI_APP_ICONS = [
   'origami-kettu',
   'origami-warm',

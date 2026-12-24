@@ -744,7 +744,7 @@ describe('StreamMux 单流信用流控与多路复用', () => {
         name: 'PortRequestError',
         code: 'unsupported',
         message: expect.stringMatching(
-          /Unsupported data lane service "future-transfer".*update Kettu/i,
+          /Unsupported data lane service "future-transfer".*update the app/i,
         ),
       })
 
@@ -756,7 +756,7 @@ describe('StreamMux 单流信用流控与多路复用', () => {
           error: {
             code: 'unsupported',
             message:
-              'Unsupported data lane service "future-transfer". Please update Kettu on both client and host.',
+              'Unsupported data lane service "future-transfer". Please update the app on both client and host.',
           },
         },
       ])
@@ -803,7 +803,8 @@ describe('StreamMux 单流信用流控与多路复用', () => {
           ok: false,
           error: {
             code: 'unsupported',
-            message: 'Unsupported data lane service. Please update Kettu on both client and host.',
+            message:
+              'Unsupported data lane service. Please update the app on both client and host.',
           },
         },
       ])

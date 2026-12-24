@@ -7,6 +7,7 @@ import {
   methods,
   PROTOCOL_VERSION,
 } from '@agentclientprotocol/sdk/unstable'
+import { PRODUCT_NAME } from '@shared/product'
 import { type AgentId, harnessOf } from '@shared/thread'
 import { compareVersions, versionAtLeast } from '../../../../common/node/versions'
 import type { AgentInit, AuthMethodInfo } from '../../connection'
@@ -192,7 +193,7 @@ export class AcpInitialize {
         methods.agent.initialize,
         {
           protocolVersion: PROTOCOL_VERSION,
-          clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
+          clientInfo: { name: 'Kettu', title: PRODUCT_NAME, version: appVersion },
           clientCapabilities: v1ClientCapabilities(this.deps.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,

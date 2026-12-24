@@ -30,7 +30,7 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
   it('builds Info.plist with isolated bundle id and LSUIElement', () => {
     const plist = buildRemoteDesktopHelperInfoPlist({ version: '1.2.3' })
     expect(plist).toContain(`<string>${REMOTE_DESKTOP_HELPER_BUNDLE_ID}</string>`)
-    expect(plist).toContain('<string>Kettu Remote Desktop</string>')
+    expect(plist).toContain('<string>RetainCode Remote Desktop</string>')
     expect(plist).toContain(`<string>${REMOTE_DESKTOP_HELPER_EXECUTABLE}</string>`)
     expect(plist).toContain('<key>LSUIElement</key>\n  <true/>')
     expect(plist).toContain('<string>1.2.3</string>')

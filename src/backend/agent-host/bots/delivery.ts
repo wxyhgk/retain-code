@@ -18,6 +18,7 @@ import {
   type BotDeliveryCheck,
   type BotDeliveryStep,
 } from '@shared/bot-delivery'
+import { PRODUCT_NAME } from '@shared/product'
 
 export const REPORT_DELIVERY = 'report_delivery'
 
@@ -280,24 +281,24 @@ export function deliveryActionText(
   switch (action) {
     case 'push_pr':
       return (
-        `[Kettu] The user chose to push this change and open a pull request into ${base}. ` +
+        `[${PRODUCT_NAME}] The user chose to push this change and open a pull request into ${base}. ` +
         'Push the branch and open the pull request with git and gh, report each step with ' +
         'report_delivery (push, then pr with its number), and do not merge it.'
       )
     case 'merge':
       return (
-        `[Kettu] The user chose to merge this change into ${base}. Merge it the way this ` +
+        `[${PRODUCT_NAME}] The user chose to merge this change into ${base}. Merge it the way this ` +
         'project merges, with git and gh, and report each step with report_delivery (push, then ' +
-        'merge). Kettu removes the worktree afterwards.'
+        `merge). ${PRODUCT_NAME} removes the worktree afterwards.`
       )
     case 'hold':
       return (
-        '[Kettu] The user asked you to hold this change before merging. Do not merge it; ' +
+        `[${PRODUCT_NAME}] The user asked you to hold this change before merging. Do not merge it; ` +
         'finish any step before the merge, report it with report_delivery, and stop.'
       )
     case 'continue':
       return (
-        '[Kettu] The user lets the merge go ahead: carry on delivering as the rule says and ' +
+        `[${PRODUCT_NAME}] The user lets the merge go ahead: carry on delivering as the rule says and ` +
         'report each step with report_delivery.'
       )
     case 'discard':

@@ -2,6 +2,7 @@
 // compact live preview, declarative theme options, minimal personal overrides (background, reading
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
@@ -225,7 +226,7 @@ function ThemeHomeInner({
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
 
   const baseTheme: Theme | null = baseInstalled?.theme ?? null
-  const themeName = baseTheme?.name ?? 'Kettu'
+  const themeName = baseTheme?.name ?? PRODUCT_NAME
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)

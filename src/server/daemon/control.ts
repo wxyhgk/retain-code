@@ -620,7 +620,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   'hosts.pair': (raw) => {
     const { link } = record(raw)
     if (typeof link !== 'string' || link.length > 4096 || !parsePairingLink(link.trim())) {
-      throw new ControlError('invalid_params', 'That is not a valid Kettu pairing link')
+      throw new ControlError('invalid_params', 'That is not a valid pairing link')
     }
     return { link: link.trim() }
   },

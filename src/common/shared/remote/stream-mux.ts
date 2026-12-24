@@ -249,7 +249,7 @@ function portErrorOf(error: unknown, fallbackMessage: string): PortError {
 }
 
 function buildUnsupportedLaneOpenMessage(info: InvalidDataLaneMessageInfo): string {
-  const suffix = 'Please update Kettu on both client and host.'
+  const suffix = 'Please update the app on both client and host.'
   if (info.reason === 'unsupported_core_service') {
     if (info.service && info.service !== '<redacted>') {
       return `Unsupported data lane service "${info.service}". ${suffix}`

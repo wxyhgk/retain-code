@@ -15,10 +15,9 @@
 
 <p>
   <a href="#安装"><b>立即下载</b></a> &nbsp;·&nbsp;
-  <a href="https://app.kettu.sh">网页版</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh/zh-CN/">官网</a> &nbsp;·&nbsp;
-  <a href="https://www.kettu.sh/zh-CN/community/">交流群</a> &nbsp;·&nbsp;
+  <a href="https://github.com/wxyhgk/retain-code/releases">版本发布</a> &nbsp;·&nbsp;
+  <a href="https://github.com/wxyhgk/retain-code/issues">问题反馈</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/zh-CN/docs/">Kettu 文档</a> &nbsp;·&nbsp;
   <a href="./README.md">English</a>
 </p>
 
@@ -29,21 +28,14 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
 
-<p><sub>赞助商 · <a href="https://www.kettu.sh/zh-CN/partners/">成为合作伙伴</a></sub></p>
-
-<p>
-  <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-zh-dark.svg"><img src="./assets/sponsors/yuyu-api-card-zh-light.svg" alt="鱼鱼API — Claude / GPT / Gemini 全协议统一 API" width="270"></picture></a>
-  <a href="https://www.kettu.sh/go/infistar/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-zh-dark.svg"><img src="./assets/sponsors/infistar-card-zh-light.svg" alt="无限星河AI — Claude / GPT / Gemini 等 200+ 官方模型" width="270"></picture></a>
-</p>
-
 </div>
 
-> **RetainCode 是在 [Kettu](https://github.com/KettuAI/Kettu) 基础上修改的版本**，沿用同样的 [AGPL-3.0 许可](./LICENSE)。它增加了：用自己的服务器、一个账号管理所有电脑，网页版用密码登录，设置、SSH 主机和密钥自动同步，以及文件插件。桌面端下载和问题反馈在本仓库；本页其余内容来自 Kettu，其中的手机应用、网站和服务都属于原项目。
+> **RetainCode 是在 [Kettu](https://github.com/KettuAI/Kettu) 基础上修改的版本**，沿用同样的 [AGPL-3.0 许可](./LICENSE)。它增加了：用自己的服务器、一个账号管理所有电脑，网页版用密码登录，设置、SSH 主机和密钥自动同步，以及文件插件。桌面端、daemon 的下载和问题反馈都在本仓库；本页提到的手机应用、app.kettu.sh、官网、Marketplace 以及 Kettu 账号和中继都属于原项目。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.webp">
-    <img src="./assets/hero-light.webp" width="100%" alt="Kettu 并排运行 Claude Code 与 Codex：左侧展示语法高亮的文件修改 Diff 并等待一键审批，右侧展示结构化多步提问卡片">
+    <img src="./assets/hero-light.webp" width="100%" alt="RetainCode 并排运行 Claude Code 与 Codex：左侧展示语法高亮的文件修改 Diff 并等待一键审批，右侧展示结构化多步提问卡片">
   </picture>
 </p>
 
@@ -51,7 +43,7 @@
 
 ## 下载与安装
 
-Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**即可直接使用。
+RetainCode 开源免费。本机与局域网内的全部功能**无需注册账号**即可直接使用。
 
 | 平台           | 架构与环境要求                                                          | 获取方式                                                                                                                                        |
 | :------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,18 +60,20 @@ Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**�
 
 <br>
 
-**Linux / macOS 服务器或无头开发机**（[查看文档](https://www.kettu.sh/zh-CN/docs/devices/daemon/)）：
+**Linux / macOS 服务器或无头开发机**（[Kettu 的文档](https://www.kettu.sh/zh-CN/docs/devices/daemon/)）：
 
 ```sh
-curl -fsSL https://kettu.sh/install | sh
+curl -fsSL https://raw.githubusercontent.com/wxyhgk/retain-code/main/tools/daemon/install.sh | sh
 ```
 
-_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。Linux 上 `kettu.service` 保持 `KillMode=mixed` 以防孤儿进程泄漏，`kettu restart` / `kettu update` 与桌面端远端更新前会检测活跃内置终端及残留于服务 cgroup 内的 `nohup`/`setsid` 后台进程并提示确认；非交互 CLI 场景可使用 `--force` 或 `-y` 跳过确认。）_
+_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，RetainCode 会自动在远端完成部署并接入。Linux 上 `kettu.service` 保持 `KillMode=mixed` 以防孤儿进程泄漏，`kettu restart` / `kettu update` 与桌面端远端更新前会检测活跃内置终端及残留于服务 cgroup 内的 `nohup`/`setsid` 后台进程并提示确认；非交互 CLI 场景可使用 `--force` 或 `-y` 跳过确认。）_
 
-**Docker 部署**（支持 `amd64` 与 `arm64`，主机配对身份保存在 `kettu` 卷，代码挂载于 `/workspace`）：
+**Docker 部署**（支持 `amd64` 与 `arm64`，用最新版本构建，主机配对身份保存在 `kettu` 卷，代码挂载于 `/workspace`）：
 
 ```sh
-docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace ghcr.io/kettuai/kettu
+git clone --depth 1 https://github.com/wxyhgk/retain-code && cd retain-code
+docker build -t retain-code -f tools/daemon/Dockerfile tools/daemon
+docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace retain-code
 docker exec kettu kettu direct add <服务器地址>:4567
 docker exec -it kettu kettu pair
 ```
@@ -124,7 +118,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一侧边面板，实时预览 Q4 Retention Deck 幻灯片，并与文件树、Git 标签页共享顶栏">
+    <img src="./assets/workbench-light.webp" width="100%" alt="RetainCode 会话旁侧的统一侧边面板，实时预览 Q4 Retention Deck 幻灯片，并与文件树、Git 标签页共享顶栏">
   </picture>
 </p>
 
@@ -138,7 +132,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
-        <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉审查与发布自动推进任务">
+        <img src="./assets/workflows-light.webp" width="100%" alt="RetainCode 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉审查与发布自动推进任务">
       </picture>
       <br><br>
       <b>可视化工作流、定时任务与用量</b><br>
@@ -171,7 +165,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 - **放心改文件**：你编辑时智能体也改了同一个文件，会按行自动合并；保存过的文件能找回旧版本，差异里可以单独还原某一处改动，搜索可以在整个项目里替换。
 - **计算化学文件**：[化学插件](./packages/plugin-chemistry)用三维视图打开 Gaussian 和 ORCA 输出、分子结构和 cube 文件，用表单编辑 Gaussian 输入，并绘制反应能量图。
 - **换台设备接着做**：没发出去的消息会在你的设备之间同步，搜索里会列出其他设备正在查看的会话。
-- **本地优先与端到端加密**：代码、会话与凭据始终留在本地、零对话遥测；远程连接与可选工作区配置同步均采用端到端加密。_（下载服务仅记录版本、系统、地区和 IP 用于统计；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
+- **本地优先与端到端加密**：代码、会话与凭据始终留在本地、零对话遥测；远程连接与可选工作区配置同步均采用端到端加密。_（RetainCode 从本仓库更新。插件和 Agent 的下载可能经过 Kettu 的下载服务，它会记录版本、系统、地区和 IP 用于统计；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
 
 <a id="支持的-agent"></a>
 
@@ -500,25 +494,15 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 
 <!-- contributors:end -->
 
-[前往 kettu.sh 查看完整互动贡献墙 →](https://www.kettu.sh/zh-CN/contributors/)
+[前往 kettu.sh 查看 Kettu 的完整互动贡献墙 →](https://www.kettu.sh/zh-CN/contributors/)
 
 <a id="社区与支持"></a>
 
 ## 社区与支持
 
-- **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/wxyhgk/retain-code/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
+- **反馈**：欢迎用任意语言提交 [Issue](https://github.com/wxyhgk/retain-code/issues/new/choose)。
 - **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
-- **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；模型 API 与品牌合作见 [kettu.sh/zh-CN/partners](https://www.kettu.sh/zh-CN/partners/) 或联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=kettuai%2Fkettu&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
- </picture>
-</a>
+- **原项目**：RetainCode 建立在 [Kettu](https://github.com/KettuAI/Kettu) 及其贡献者的工作之上，手机应用、服务和[社区](https://www.kettu.sh/zh-CN/community/)都由 Kettu 自己维护。想支持 Kettu，请看 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)。
 
 ## 许可证
 

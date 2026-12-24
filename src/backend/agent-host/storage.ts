@@ -36,6 +36,7 @@ import type {
   AgentProvidersConfig,
   AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
+import { PRODUCT_NAME } from '@shared/product'
 import { isProviderProtocol } from '@shared/providers'
 import {
   parseProjectGroups,
@@ -325,7 +326,7 @@ export class JsonFile<T> {
     this.backupPath = backup
     log(
       'error',
-      `${path.basename(file)} could not be read (${reason}); it was moved to ${path.basename(backup)} and Kettu started from an empty state`,
+      `${path.basename(file)} could not be read (${reason}); it was moved to ${path.basename(backup)} and ${PRODUCT_NAME} started from an empty state`,
     )
     return this.options.empty()
   }

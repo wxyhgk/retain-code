@@ -1,6 +1,7 @@
 // The pairings under way, by id: from a link, over SSH, with a listed host or unattended, and
 // the reverse grant that lets a host just added use this computer in turn.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { normalizeDeviceName } from '@shared/remote/device'
 import {
   type PairGroup,
@@ -124,7 +125,7 @@ export class ClientPairings {
    */
   async addReverseHost(host: ReverseHost): Promise<ReverseGrant | null> {
     if (this.core.stopped) return null
-    const name = normalizeDeviceName(this.options.name()) ?? 'Kettu'
+    const name = normalizeDeviceName(this.options.name()) ?? PRODUCT_NAME
     const kept = await this.options.hosts.add({
       publicKey: host.publicKey,
       name: host.name,

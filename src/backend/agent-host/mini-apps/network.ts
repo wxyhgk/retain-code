@@ -15,6 +15,7 @@ import {
   type BinaryHttpTransport,
   type HttpTransport,
 } from '../plugin-runtime/network'
+import { PRODUCT_NAME } from '@shared/product'
 
 export const MAX_REDIRECTS = 5
 export const RESPONSE_BYTES = 4 * 1024 * 1024
@@ -89,7 +90,7 @@ function headersOf(value: unknown): Record<string, string> {
     ) {
       throw invalid(`The header ${name.slice(0, 100)} is not a name and a text.`)
     }
-    if (FORBIDDEN.has(key)) throw invalid(`The header ${name} is set by Kettu.`)
+    if (FORBIDDEN.has(key)) throw invalid(`The header ${name} is set by ${PRODUCT_NAME}.`)
     out[key] = text
   }
   return out

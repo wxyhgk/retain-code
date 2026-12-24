@@ -4,6 +4,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { LanguageSetting } from '@shared/locale'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemeTweak } from '@shared/theme-tweaks'
 import {
@@ -155,7 +156,7 @@ function resolveOverlayTheme(state: ThemesState): Theme | null {
   const pinned = themePinnedMode(base)
   const merged: Theme = {
     format: THEME_FORMAT,
-    name: base?.name ?? 'Kettu',
+    name: base?.name ?? PRODUCT_NAME,
   }
   if (base?.fonts || tweak.fonts) {
     merged.fonts = { ...(base?.fonts ?? {}), ...(tweak.fonts ?? {}) }

@@ -3,6 +3,7 @@
 
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
+import { PRODUCT_NAME } from '@shared/product'
 import os from 'node:os'
 import { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { HostCore } from './core'
@@ -157,7 +158,7 @@ export class HostRemote {
       resolve({
         ok: false,
         code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.botRemoteCalls.clear()
@@ -165,7 +166,7 @@ export class HostRemote {
       resolve({
         ok: false,
         code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.hostBridgeCalls.clear()

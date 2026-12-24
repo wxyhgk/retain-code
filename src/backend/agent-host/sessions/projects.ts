@@ -1,6 +1,7 @@
 // Which project a folder belongs to, and which existing worktree a session starts in.
 
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
+import { PRODUCT_NAME } from '@shared/product'
 import { isInside, pathKey, samePath } from '../../../common/node/paths'
 import type { AgentRuntime } from '../agents'
 import { invalidParams } from '../errors'
@@ -486,7 +487,7 @@ export class SessionProjects {
     const owner = await this.resolveOwnerProjectForRepo(resolution.mainRepoPath, caller)
     if (owner === null) {
       throw invalidParams(
-        `"${canonicalTarget}" is a linked Git worktree of "${resolution.mainRepoPath}", which is not a registered project in Kettu. Register "${resolution.mainRepoPath}" as a project first, pass a registered project path, or open "${canonicalTarget}" explicitly as its own project.`,
+        `"${canonicalTarget}" is a linked Git worktree of "${resolution.mainRepoPath}", which is not a registered project in ${PRODUCT_NAME}. Register "${resolution.mainRepoPath}" as a project first, pass a registered project path, or open "${canonicalTarget}" explicitly as its own project.`,
       )
     }
     if (requestedNewWorktree) {
@@ -508,7 +509,7 @@ export class SessionProjects {
     const branch = resolution.branch ?? (resolution.headOid ? resolution.headOid.slice(0, 8) : '')
     if (branch === '' || !WORKTREE_COMMIT_OID_RE.test(baseOid)) {
       throw invalidParams(
-        `Existing Git worktree "${canonicalTarget}" does not have a committed HEAD or branch that Kettu can bind safely. Commit or check out a branch there first, or pass project "${owner.projectPath}".`,
+        `Existing Git worktree "${canonicalTarget}" does not have a committed HEAD or branch that ${PRODUCT_NAME} can bind safely. Commit or check out a branch there first, or pass project "${owner.projectPath}".`,
       )
     }
 

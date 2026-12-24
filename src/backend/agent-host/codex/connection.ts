@@ -6,6 +6,7 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   requestRetry,
   type ConfigOption,
@@ -1041,7 +1042,7 @@ export class CodexConnection implements AgentConnection {
 
   async initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
     const answer = this.call<InitializeResponse>('initialize', {
-      clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
+      clientInfo: { name: 'Kettu', title: PRODUCT_NAME, version: appVersion },
       capabilities: {
         experimentalApi: true,
         requestAttestation: false,

@@ -7,6 +7,7 @@
 import net from 'node:net'
 import type { PluginRemoteForwardTunnel } from '@shared/plugin-remote'
 import { PortRequestError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { ClientForwardTunnel } from '@shared/remote/transfers'
@@ -265,7 +266,7 @@ export class PluginForwardsManager {
       if (this.options.isBlockedLocalPort?.(requestedLocalPort)) {
         throw new PortRequestError({
           code: 'forbidden',
-          message: `Local port ${requestedLocalPort} is reserved by Kettu`,
+          message: `Local port ${requestedLocalPort} is reserved by ${PRODUCT_NAME}`,
         })
       }
     }

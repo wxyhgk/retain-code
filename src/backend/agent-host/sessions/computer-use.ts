@@ -16,6 +16,7 @@ import {
   type FileAccessCopiedFile,
   type FileAccessReopenFile,
 } from '@shared/file-access'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   turnFailedNoticeState,
   type ComputerAppEntry,
@@ -763,7 +764,7 @@ export class SessionComputerUse {
     const promptText =
       options.mode === 'copied' && copied?.[0]
         ? `Allowed reading ${primaryName}. Read the read-only copy at "${copied[0].copiedPath}" (edits do not affect the original) and continue the previous task.`
-        : `Full Disk Access is now enabled for Kettu. Retry accessing ${entry.paths.join(', ')} and continue the previous task.`
+        : `Full Disk Access is now enabled for ${PRODUCT_NAME}. Retry accessing ${entry.paths.join(', ')} and continue the previous task.`
 
     const queued = await this.parts.queue.queue(
       sessionId,
@@ -808,7 +809,7 @@ export class SessionComputerUse {
         this.parts.recovery.clearInterrupted(item.sessionId, { save: false, touch: false })
         this.core.persist(live)
         const pathList = item.paths.join(', ')
-        const promptText = `Kettu reopened with Full Disk Access enabled. Retry accessing ${pathList} and continue the previous task.`
+        const promptText = `${PRODUCT_NAME} reopened with Full Disk Access enabled. Retry accessing ${pathList} and continue the previous task.`
         await this.parts.queue.queue(
           item.sessionId,
           [{ type: 'text', text: promptText }],

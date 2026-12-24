@@ -8,6 +8,7 @@ import {
   type RemoteAgentCatalog,
   type RemoteSessionInspect,
 } from '@shared/host-dispatch'
+import { PRODUCT_NAME } from '@shared/product'
 import type { BlockedReason } from '@shared/workflow'
 import { stepOf } from '../graph'
 import type { RoundRecord, TaskRecord } from '../model'
@@ -285,7 +286,7 @@ export class RemoteRounds {
       return
     }
     try {
-      const coordinatorName = remote.selfHostName() || remote.selfHostId() || 'Kettu'
+      const coordinatorName = remote.selfHostName() || remote.selfHostId() || PRODUCT_NAME
       const where = {
         hostName,
         coordinatorName,

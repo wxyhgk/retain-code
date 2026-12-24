@@ -484,7 +484,7 @@ export default function kettu(pi) {
         return undefined
       }
       if (!held.permissionNonce || !ctx?.hasUI || typeof ctx?.ui?.confirm !== 'function') {
-        return { block: true, reason: 'Tool call blocked: Kettu permission gate is unavailable' }
+        return { block: true, reason: 'Tool call blocked: RetainCode permission gate is unavailable' }
       }
       try {
         const payload = JSON.stringify({
@@ -500,10 +500,10 @@ export default function kettu(pi) {
           block: true,
           reason: held.planActive
             ? 'Blocked in Plan mode (read-only): do not modify files or run commands. Use read-only tools and call exit_plan_mode with your Markdown plan when ready for approval.'
-            : 'Tool call denied by Kettu permission policy',
+            : 'Tool call denied by RetainCode permission policy',
         }
       } catch {
-        return { block: true, reason: 'Tool call denied by Kettu permission policy' }
+        return { block: true, reason: 'Tool call denied by RetainCode permission policy' }
       }
     })
   }

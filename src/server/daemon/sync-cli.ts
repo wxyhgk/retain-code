@@ -6,6 +6,7 @@ import {
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
 } from '@shared/config-sync'
+import { PRODUCT_NAME } from '@shared/product'
 
 /** Formats a byte count into a short human-readable string for CLI output. */
 export function formatSyncBytes(bytes: number): string {
@@ -117,7 +118,7 @@ export function syncInitReport(
   const lines = [
     'Initialized E2EE cloud sync with a new 256-bit master key.',
     '',
-    'Save this recovery code in a password manager. Kettu cannot recover it for you:',
+    `Save this recovery code in a password manager. ${PRODUCT_NAME} cannot recover it for you:`,
     `  ${recovery.recoveryCode}`,
     `  Fingerprint: ${recovery.fingerprint}`,
     '',

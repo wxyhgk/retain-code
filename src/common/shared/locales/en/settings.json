@@ -443,27 +443,27 @@
       "description": "Shown in the Dock and inside Kettu.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
       "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
-      "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose",
+      "keywords": "app icon dock taskbar window logo retaincode ink paper orange terracotta apricot amber graphite white night sage indigo rose",
       "groups": {
         "classic": "Classic",
-        "origami": "Origami"
+        "origami": "Colors"
       },
       "options": {
         "kettu": "Kettu",
         "ink": "Ink",
         "paper": "Paper",
-        "orange-flat": "Orange Flat",
-        "ink-sheets": "Ink Sheets",
-        "paper-sheets": "Paper Sheets",
-        "origami-kettu": "Origami Kettu",
-        "origami-warm": "Origami Warm",
-        "origami-orange": "Origami Orange",
-        "origami-ink": "Origami Ink",
-        "origami-paper": "Origami Paper",
-        "origami-night": "Origami Night",
-        "origami-sage": "Origami Sage",
-        "origami-indigo": "Origami Indigo",
-        "origami-rose": "Origami Rose"
+        "orange-flat": "Orange",
+        "ink-sheets": "Ink and Orange",
+        "paper-sheets": "Paper and Ink",
+        "origami-kettu": "Terracotta",
+        "origami-warm": "Apricot",
+        "origami-orange": "Amber",
+        "origami-ink": "Graphite",
+        "origami-paper": "White",
+        "origami-night": "Night",
+        "origami-sage": "Sage",
+        "origami-indigo": "Indigo",
+        "origami-rose": "Rose"
       }
     },
     "trayIcon": {

@@ -15,7 +15,8 @@ import { PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
-import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
+import type { RemoteInboxSettings } from '@shared/settings'
+import { defaultInboxDir } from '../../common/node/inbox-dir'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
@@ -97,11 +98,9 @@ export interface TransferErrorFrame {
 
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
-  defaultInboxDir?: () => string
+  defaultInboxDir?: () => string | Promise<string>
   log?: LogFn
 }
-
-const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -141,11 +140,11 @@ export function defaultArchiveFilename(paths: readonly string[]): string {
     const safe = sanitizeInboxFilename(base || 'archive')
     if (safe) return `${safe}.zip`
   }
-  return 'kettu-archive.zip'
+  return 'retaincode-archive.zip'
 }
 
 export class HostFileTransferService {
-  private readonly getDefaultInboxDir: () => string
+  private readonly getDefaultInboxDir: () => string | Promise<string>
 
   constructor(private readonly options: HostFileTransferServiceOptions) {
     this.getDefaultInboxDir = options.defaultInboxDir ?? defaultInboxDir
@@ -390,7 +389,7 @@ export class HostFileTransferService {
       targetRoot = path.resolve(meta.projectPath.trim())
     } else {
       const configured = this.options.getInboxConfig().dir?.trim()
-      targetRoot = configured || this.getDefaultInboxDir()
+      targetRoot = configured || (await this.getDefaultInboxDir())
     }
 
     try {

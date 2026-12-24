@@ -3,6 +3,7 @@
 
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
+import { PRODUCT_NAME } from '@shared/product'
 import { deviceId, isDeviceModel, normalizeDeviceName } from '@shared/remote/device'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import { foldedHost } from '@shared/remote/hosts'
@@ -288,7 +289,7 @@ export class ClientAccount {
     const account = this.account()
     if (account !== null) hello.account = account
     if (model === undefined) return hello
-    const name = normalizeDeviceName(this.options.name()) ?? 'Kettu'
+    const name = normalizeDeviceName(this.options.name()) ?? PRODUCT_NAME
     return { ...hello, device: { name, model: isDeviceModel(model) ? model : '' } }
   }
 }

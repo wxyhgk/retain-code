@@ -3,6 +3,7 @@
 
 import type { AttachmentGrant } from '@shared/attachments'
 import { writeLog } from '@shared/log/process-log'
+import { PRODUCT_NAME } from '@shared/product'
 import os from 'node:os'
 import path from 'node:path'
 import { AgentFiles } from '../files/agent-files'
@@ -342,7 +343,8 @@ export class HostFiles {
 
   /** Main is gone: every call awaiting it fails, as its own limit would. */
   failCalls(): void {
-    for (const resolve of this.trashCalls.values()) resolve('Kettu stopped before it answered.')
+    for (const resolve of this.trashCalls.values())
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()

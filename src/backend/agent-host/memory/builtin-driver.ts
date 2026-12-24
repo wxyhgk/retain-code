@@ -17,6 +17,7 @@ import {
   BUILTIN_MEMORY_CAPABILITIES,
   type PluginMemoryStatusResult,
 } from '@shared/plugin-memory'
+import { PRODUCT_NAME } from '@shared/product'
 import { pathKey } from '../../../common/node/paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 import {
@@ -184,7 +185,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const lines = [
       `# ${layer.heading}`,
       '',
-      'Kettu writes this list from the entry files beside it; change those, not this file.',
+      `${PRODUCT_NAME} writes this list from the entry files beside it; change those, not this file.`,
       '',
       ...[...entries].sort(newestFirst).map((entry) => {
         const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`

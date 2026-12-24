@@ -236,7 +236,7 @@ describe('network.fetch', () => {
     ]) {
       await expect(
         run('https://api.example.com/dav/vault/', { method: 'PROPFIND', headers }),
-      ).rejects.toThrow(/is set by Kettu/)
+      ).rejects.toThrow(/is set by RetainCode/)
     }
 
     // 未授权域名与私网/回环/保留内部地址在 MKCOL 与 PROPFIND 下均应被拦截。

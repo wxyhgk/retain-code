@@ -205,7 +205,7 @@ export async function downloadHostArchive(
     archiveName ??
     (absolutePaths.length === 1
       ? `${nameOf(absolutePaths[0]!) || 'archive'}.zip`
-      : 'kettu-archive.zip')
+      : 'retaincode-archive.zip')
   try {
     await window.kettu.remote.downloadArchive({
       hostId,

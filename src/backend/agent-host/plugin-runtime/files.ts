@@ -3,6 +3,7 @@
 // Kettu, once, before the handle expires.
 
 import { randomBytes } from 'node:crypto'
+import { PRODUCT_NAME } from '@shared/product'
 
 /** The largest file one download keeps, as large as a file a Bot channel message may bring. */
 export const PLUGIN_FILE_MAX_BYTES = 10 * 1024 * 1024
@@ -48,7 +49,7 @@ export class PluginFiles {
   assertRoom(pluginId: string): void {
     if (this.heldBy(pluginId).count >= PLUGIN_FILES_HELD_MAX) {
       throw new Error(
-        `A plugin may hold at most ${PLUGIN_FILES_HELD_MAX} downloaded files; hand them to Kettu ` +
+        `A plugin may hold at most ${PLUGIN_FILES_HELD_MAX} downloaded files; hand them to ${PRODUCT_NAME} ` +
           'or let them expire first',
       )
     }
@@ -65,7 +66,7 @@ export class PluginFiles {
     if (this.heldBy(pluginId).bytes + bytes.byteLength > PLUGIN_FILES_HELD_BYTES) {
       throw new Error(
         `A plugin may hold at most ${PLUGIN_FILES_HELD_BYTES / 1024 / 1024} MB of downloaded ` +
-          'files; hand them to Kettu or let them expire first',
+          `files; hand them to ${PRODUCT_NAME} or let them expire first`,
       )
     }
     const handle = `pf_${randomBytes(24).toString('base64url')}`

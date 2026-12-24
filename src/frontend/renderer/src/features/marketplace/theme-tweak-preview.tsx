@@ -1,5 +1,6 @@
 // Sticky live preview beside the Tweak Editor plus amber contrast warning & "Darken overlay" action.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Alert02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -328,7 +329,7 @@ export function ThemeTweakPreview({
                       <div>
                         <span className="mx-tweak-mock__tok-kw">&quot;name&quot;</span>:{' '}
                         <span className="mx-tweak-mock__tok-str">
-                          &quot;{effectiveTheme?.name ?? 'Kettu'}&quot;
+                          &quot;{effectiveTheme?.name ?? PRODUCT_NAME}&quot;
                         </span>
                       </div>
                       <div className="mx-tweak-mock__tok-comment">{'// Live syntax tokens'}</div>

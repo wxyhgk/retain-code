@@ -4,6 +4,7 @@
 // the same terminal.
 
 import { platformName } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import { normalizeDeviceName } from '@shared/remote/device'
 import type { DiscoveryEnd, DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
@@ -267,13 +268,13 @@ export function pairDevice(
     ): void => {
       const payload = parsePairingLink(pairing.link)
       const shortCodeBlock = mintedShortCode
-        ? 'Short pairing code (enter in Kettu on iPhone, iPad, Android, HarmonyOS, or Desktop):\n\n' +
+        ? `Short pairing code (enter in ${PRODUCT_NAME} on another computer, or in Kettu on your phone):\n\n` +
           `  ${mintedShortCode}\n\n`
         : ''
       const appBlock = noQr
         ? mintedShortCode
-          ? `Or paste this pairing link in Kettu:\n\n  ${pairing.link}\n\n`
-          : `Paste this pairing link in Kettu on your phone or another computer (Settings › Computers › Add computer…):\n\n  ${pairing.link}\n\n`
+          ? `Or paste this pairing link there:\n\n  ${pairing.link}\n\n`
+          : `Paste this pairing link in Kettu on your phone, or in ${PRODUCT_NAME} on another computer (Settings › Computers › Add computer…):\n\n  ${pairing.link}\n\n`
         : `${terminalQr(pairing.link)}\n\n` +
           shortCodeBlock +
           (mintedShortCode
