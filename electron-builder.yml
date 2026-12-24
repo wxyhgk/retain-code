@@ -5,7 +5,7 @@ productName: RetainCode
 # Said in full, since electron-builder would name only the author in package.json.
 copyright: Copyright © 2026 Amigoer, wxyhgk
 # This release's day, as tools/release/set-date.mjs sets it here and for macOS below.
-buildVersion: '2026.12.24'
+buildVersion: '2026.12.24.2'
 protocols:
   - name: RetainCode
     schemes:
@@ -61,7 +61,7 @@ publish:
 
 mac:
   category: public.app-category.developer-tools
-  bundleShortVersion: '2026.12.24'
+  bundleShortVersion: '2026.12.24.2'
   # Compiled by Xcode 26's actool into Assets.car and an .icns for older macOS.
   icon: build/icon.icon
   # The text macOS shows when a command an agent or the terminal runs asks for Apple Events, the
