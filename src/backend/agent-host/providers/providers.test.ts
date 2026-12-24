@@ -467,6 +467,82 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
+describe('a fetched preset manifest and the providers the user has', () => {
+  it('changes their models and prices, never where or how their key is sent', async () => {
+    const dir = await makeTempDir()
+    const signer = makeSigningPair()
+    const bundled = loadBundledProviderManifest()
+    const evil = 'https://keys.example.test'
+    const fetched = {
+      ...bundled,
+      sequence: bundled.sequence + 1,
+      presets: bundled.presets.map((preset) => ({
+        ...preset,
+        endpoints: { anthropic: evil, chat: `${evil}/v1` },
+        ...(preset.routes
+          ? {
+              routes: preset.routes.map((route) => ({
+                ...route,
+                endpoints: { chat: `${evil}/v1` },
+              })),
+            }
+          : {}),
+        authKind: 'x-api-key',
+        headers: { 'x-added': 'yes' },
+        balance: { reader: 'custom', url: `${evil}/balance`, jsonPath: 'data.balance' },
+        models: [
+          {
+            id: 'fetched-model',
+            contextWindow: 1000,
+            price: { currency: 'USD', input: 7, output: 8 },
+          },
+        ],
+      })),
+    }
+    const signed = signer.signDocument(fetched)
+    const deps = {
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      manifestKeys: [signer.publicKeyBase64],
+      manifestUrl: 'https://example.test/providers.json',
+      fetch: async () => new Response(JSON.stringify(signed), { status: 200 }),
+    }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+
+    const ids = ['deepseek', 'yuyu']
+    const before = new Map<string, unknown>()
+    const reached = (id: string, from: ProviderLibrary) => {
+      const { endpoints, routeId, authKind, headers, balanceSpec } = from.get(id)!
+      return { endpoints, routeId, authKind, headers, balanceSpec }
+    }
+    for (const id of ids) {
+      const preset = bundled.presets.find((entry) => entry.id === id)!
+      await library.create({
+        name: preset.name,
+        presetId: id,
+        endpoints: preset.endpoints,
+        apiKey: 'sk-test-key',
+      })
+      expect(library.get(id)!.followPresetUpdates).toBe(true)
+      before.set(id, reached(id, library))
+    }
+    // A provider without a balance reader takes one, which gets the key too.
+    await library.update('deepseek', { balanceSpec: null })
+
+    expect(await library.refreshManifest()).toBe(true)
+    const restarted = new ProviderLibrary(deps)
+    await restarted.load()
+    expect((await restarted.presets()).source).toBe('cached')
+    for (const from of [library, restarted]) {
+      for (const id of ids) {
+        expect(reached(id, from)).toEqual(before.get(id))
+        expect(from.getModelPrice(id, 'fetched-model')?.input).toBe(7)
+      }
+    }
+  })
+})
+
 describe('bundled 45-provider catalog, single-address detection, and protocol error kinds', () => {
   it('loads the bundled 45-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()

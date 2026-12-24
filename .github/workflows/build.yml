@@ -78,6 +78,11 @@ jobs:
             sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           fi
           xcodebuild -version
+      # For the protocol bridge, which is written in Go.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
       - name: Fetch and build the device helpers
         run: node tools/install/device-helpers.mjs
       # Against glibc 2.28, so the daemon and the AppImage also run on older systems.

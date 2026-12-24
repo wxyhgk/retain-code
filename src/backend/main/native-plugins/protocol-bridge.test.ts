@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -187,6 +187,27 @@ describe('protocol bridge install', () => {
     expect(await ensureProtocolBridge(host)).toBe(binary)
     expect(requested).toHaveLength(before)
     expect(spawnProcess).not.toHaveBeenCalled()
+    await host.dispose()
+  })
+
+  it('uses the build shipped with the app, and downloads one only when that is missing', async () => {
+    const baseDir = await makeTempDir()
+    const keys = makeKeys()
+    const manifest = signedRelease(keys, [
+      bridgeEntry('linux', 'x64', X64, { signer: keys.privateKey }),
+    ])
+    const { fetcher, requested } = release(manifest, { [X64_ASSET]: X64 })
+    const host = makeHost(baseDir, keys, fetcher)
+    await host.init()
+
+    const bundled = join(await makeTempDir(), 'kettu-protocol-bridge')
+    await writeFile(bundled, 'ours')
+    await chmod(bundled, 0o755)
+    expect(await ensureProtocolBridge(host, undefined, bundled)).toBe(bundled)
+    expect(requested).toEqual([])
+
+    const missing = join(await makeTempDir(), 'kettu-protocol-bridge')
+    expect(await readFile(await ensureProtocolBridge(host, undefined, missing))).toEqual(X64)
     await host.dispose()
   })
 

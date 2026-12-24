@@ -627,6 +627,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     return this.activeManifest().manifest.presets.find((preset) => preset.id === presetId) ?? null
   }
 
+  private bundledPreset(presetId: string): ProviderPreset | null {
+    return this.bundledManifest.presets.find((preset) => preset.id === presetId) ?? null
+  }
+
   private toPublicView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.secretKeys.get(stored.id) ?? null
@@ -753,7 +757,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private async reconcileLoadedProviders(): Promise<void> {
     const manifest = this.activeManifest().manifest
-    const yuyuPreset = manifest.presets.find((p) => p.id === 'yuyu') ?? null
+    const yuyuPreset = this.bundledPreset('yuyu')
     let healed = false
     if (yuyuPreset) {
       for (const [id, stored] of this.entries) {
@@ -786,11 +790,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
   }
 
+  /**
+   * A fetched manifest gives a provider the user has only models and prices. The addresses its key
+   * is sent to, the balance's too, come from the presets the app ships.
+   */
   private async applyPresetUpdates(
     manifest: ProviderPresetManifest,
     options?: { notify?: boolean },
   ): Promise<boolean> {
     const byId = new Map(manifest.presets.map((preset) => [preset.id, preset]))
+    const modelsOnly = manifest !== this.bundledManifest
     let anyChanged = false
     for (const [id, stored] of this.entries) {
       if (!stored.followPresetUpdates || !stored.presetId) continue
@@ -799,18 +808,20 @@ export class ProviderLibrary implements ProviderLibraryService {
       const view = this.toPublicView(stored)
       const merged = mergePresetIntoProvider(view, preset, {
         endpointsModified: stored.endpointsModified === true,
+        modelsOnly,
       })
+      const balance = this.bundledPreset(preset.id)?.balance
       const adoptBalance =
-        stored.balanceSpec === null &&
-        Boolean(preset.balance) &&
-        !isLocalEndpoints(merged.endpoints)
+        stored.balanceSpec === null && Boolean(balance) && !isLocalEndpoints(merged.endpoints)
       if (!merged.changed && !adoptBalance) continue
       this.entries.set(id, {
         ...stored,
         endpoints: merged.endpoints,
         routeId: merged.routeId,
-        ...(hasLegacyYuyuEndpoints(stored.endpoints) ? { endpointsModified: false } : {}),
-        ...(adoptBalance ? { balanceSpec: cloneBalanceSpec(preset.balance) } : {}),
+        ...(!modelsOnly && hasLegacyYuyuEndpoints(stored.endpoints)
+          ? { endpointsModified: false }
+          : {}),
+        ...(adoptBalance ? { balanceSpec: cloneBalanceSpec(balance) } : {}),
         models: merged.models,
         updatedAt: this.now(),
       })

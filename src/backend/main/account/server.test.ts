@@ -2,7 +2,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { accountEnv, hasOwnAccountServer, parseAccountServer, writeAccountServer } from './server'
+import {
+  accountEnv,
+  hasOwnAccountServer,
+  parseAccountServer,
+  pushGateway,
+  writeAccountServer,
+} from './server'
 import { ACCOUNT_URL } from './service'
 
 describe('the address a sign-in is sent to', () => {
@@ -59,5 +65,24 @@ describe('the server kept for this computer', () => {
   it('keeps its sign-in from the Marketplace of the official service', () => {
     expect(hasOwnAccountServer({}, 'https://kettu.example.com')).toBe(true)
     expect(hasOwnAccountServer({}, ACCOUNT_URL)).toBe(false)
+  })
+})
+
+describe('the push gateway, which gets the access token', () => {
+  const OWN = 'https://kettu.example.com'
+
+  it("is the project's for its own account alone", () => {
+    expect(pushGateway({}, ACCOUNT_URL)).toBe('https://push.kettu.sh')
+    expect(pushGateway({}, OWN)).toBeNull()
+    expect(pushGateway({ KETTU_ACCOUNT_URL: OWN }, OWN)).toBeNull()
+    expect(pushGateway({}, null)).toBeNull()
+  })
+
+  it('is the one the environment names, and one that is no address counts for nothing', () => {
+    const named = { KETTU_PUSH_URL: 'https://push.example.com' }
+    expect(pushGateway(named, OWN)).toBe('https://push.example.com')
+    expect(pushGateway(named, ACCOUNT_URL)).toBe('https://push.example.com')
+    expect(pushGateway({ KETTU_PUSH_URL: 'ftp://push' }, OWN)).toBeNull()
+    expect(pushGateway({ KETTU_PUSH_URL: 'ftp://push' }, ACCOUNT_URL)).toBe('https://push.kettu.sh')
   })
 })

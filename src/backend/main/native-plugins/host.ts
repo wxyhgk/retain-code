@@ -721,7 +721,7 @@ export function createRemoteDesktopManifestEntry(
       en: {
         title: 'Remote Desktop',
         summary:
-          'Stream this computer’s screen and control mouse and keyboard from your paired Kettu desktop, web, or mobile devices over end-to-end encryption.',
+          'Stream this computer’s screen and control mouse and keyboard from your paired desktop, web, or mobile devices over end-to-end encryption.',
         description:
           'Hardware-accelerated native screen capture and input helper for macOS and Windows. Runs on demand only while you explicitly enable local remote desktop access, shows a non-dismissible top-of-screen indicator during every session, and disconnects instantly with a global emergency shortcut.',
       },
@@ -1157,6 +1157,13 @@ export class ClientNativePluginHost {
     }
     if (untrustedError) throw untrustedError
     return this.list()
+  }
+
+  /** The check a timer runs: it asks only for the plugins that are installed, so for none, nothing. */
+  async checkInstalledForUpdates(): Promise<void> {
+    for (const id of this.channelPluginIds) {
+      if (this.isInstalled(id)) await this.checkForUpdates(id).catch(() => undefined)
+    }
   }
 
   /**

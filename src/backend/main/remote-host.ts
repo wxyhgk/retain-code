@@ -120,8 +120,8 @@ export interface RemoteHostDeps {
   newRelayKey(): Promise<unknown>
   /** The main relay's origin. */
   relayUrl: string
-  /** The push gateway's origin. */
-  pushUrl: string
+  /** The push gateway's origin, or null for none. */
+  pushUrl: string | null
   /**
    * The relays to sign in to, as the settings and per-ID access keys are now.
    */

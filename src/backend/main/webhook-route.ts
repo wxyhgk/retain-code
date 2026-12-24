@@ -4,6 +4,7 @@
 // Kettu OAuth tokens only ever go to official connectors, and own-relay access keys only
 // ever go to the configured own-relay origin.
 
+import { ACCOUNT_URL } from '@shared/account-api'
 import type { BotWebhookRoute } from '@shared/bots'
 import { parseRelayInfo, relayInfoPath, WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import type { HostWebhookRouteInfo } from '@shared/settings'
@@ -24,6 +25,17 @@ export function sameRelayFeatureList(
 
 export function officialConnectorsUrl(env: NodeJS.ProcessEnv = process.env): string {
   return env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || DEFAULT_CONNECTORS_URL
+}
+
+/**
+ * Whether the connectors may get the account's access token: the project's own take the project's
+ * account alone, never one at a server of the user's, while others are the owner's choice.
+ */
+export function connectorsTakeAccount(
+  accountBase: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return accountBase === ACCOUNT_URL || officialConnectorsUrl(env) !== DEFAULT_CONNECTORS_URL
 }
 
 interface CachedCapabilities {

@@ -46,7 +46,6 @@ import {
   normalizeHostDisplayName,
   type HostsStatus,
 } from '@shared/remote/hosts'
-import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
@@ -69,7 +68,6 @@ import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
-  DEFAULT_INBOX_DIR_NAME,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
@@ -89,7 +87,7 @@ import {
   clientInfo,
   DEVICE_LIMIT,
 } from './account/service'
-import { accountEnv, hasOwnAccountServer } from './account/server'
+import { accountEnv, hasOwnAccountServer, pushGateway } from './account/server'
 import { AccountServers } from './account/servers'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -228,6 +226,7 @@ import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-
 import {
   OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
   OwnRelayCapabilities,
+  connectorsTakeAccount,
   resolveBotWebhookRoute,
   sameRelayFeatureList,
 } from './webhook-route'
@@ -239,6 +238,7 @@ import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from '../../common/node/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../../common/node/ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { defaultInboxDir } from '../../common/node/inbox-dir'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
@@ -1131,7 +1131,7 @@ async function start(): Promise<void> {
       downloadSource: settings.get().updates.source,
       cloudEnabled: settings.get().cloud.enabled,
     }),
-    // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
+    // A development run installs a bridge built by `pnpm build:bridge`; releases ship theirs.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
         ? bundledIslandHelperFile()
@@ -1328,7 +1328,7 @@ async function start(): Promise<void> {
   // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
   const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
   const checkNativePluginUpdates = (): void => {
-    void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
+    void nativePluginsReady.then(() => nativePlugins.checkInstalledForUpdates())
   }
   const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
   nativePluginsUpdateTimer.unref?.()
@@ -1373,7 +1373,7 @@ async function start(): Promise<void> {
     const orderedOwns = orderedEnabledOwnRelays(file.remote)
     const resolved = resolveBotWebhookRoute({
       cloudEnabled: file.cloud.enabled,
-      signedIn: accountSignedInRef(),
+      signedIn: accountSignedInRef() && connectorsTakeAccount(accountBase),
       officialRelayEnabled: file.remote.relay,
       officialAccessToken: null,
       ownRelayEnabled: file.remote.ownRelayEnabled,
@@ -1660,7 +1660,13 @@ async function start(): Promise<void> {
     },
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
-      return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
+      return ensureProtocolBridge(
+        nativePlugins,
+        (progress) => onProgress(progress.percent),
+        app.isPackaged
+          ? join(process.resourcesPath, 'helpers', protocolBridgeFile(process.platform))
+          : null,
+      )
     },
     renderDecisionPreview: async (target) => {
       if (target.kind === 'html') {
@@ -1692,7 +1698,6 @@ async function start(): Promise<void> {
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
   let recentInboxItems: InboxRecentItem[] = []
-  const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
   /** 读取目标目录所在卷的可用字节数；目录尚未创建时向上逐级回溯已存在的父目录。 */
   const readDirFreeBytes = async (targetDir: string): Promise<number | null> => {
     let probe = targetDir
@@ -1715,12 +1720,7 @@ async function start(): Promise<void> {
   } catch (error) {
     log.error(`Using the relay at ${RELAY_URL} instead`, error)
   }
-  let pushUrl = PUSH_URL
-  try {
-    pushUrl = pushUrlFrom(process.env[PUSH_URL_ENV])
-  } catch (error) {
-    log.error(`Using the push gateway at ${PUSH_URL} instead`, error)
-  }
+  const pushUrl = pushGateway(process.env, accountBase, (message) => log.error(message))
   const accountLog = createLogger('account')
   const accountDeviceId = (): Promise<string | undefined> =>
     loadAccountDeviceId(userDataPath, (message) => accountLog.warn(message)).catch(
@@ -2089,7 +2089,9 @@ async function start(): Promise<void> {
       hosts: remoteHost.hosts ?? [],
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
-        const current = accountInUse() ? await account.currentToken().catch(() => null) : null
+        const forConnectors = connectorsTakeAccount(accountBase)
+        const current =
+          accountInUse() && forConnectors ? await account.currentToken().catch(() => null) : null
         const file = settings.get()
         const own = file.remote.ownRelay
         const orderedOwns = orderedEnabledOwnRelays(file.remote)
@@ -2104,7 +2106,7 @@ async function start(): Promise<void> {
               : null
         const resolved = resolveBotWebhookRoute({
           cloudEnabled: file.cloud.enabled,
-          signedIn: signedIn(),
+          signedIn: signedIn() && forConnectors,
           officialRelayEnabled: file.remote.relay,
           officialAccessToken: current?.token ?? null,
           ownRelayEnabled: file.remote.ownRelayEnabled,
@@ -2440,11 +2442,12 @@ async function start(): Promise<void> {
   const inboxStatus = async (): Promise<HostInboxStatus> => {
     const inbox = settings.get().remote.inbox
     const customDir = inbox.dir?.trim() || null
-    const resolvedDir = customDir ?? defaultInboxDir
+    const defaultDir = await defaultInboxDir()
+    const resolvedDir = customDir ?? defaultDir
     const freeBytes = await readDirFreeBytes(resolvedDir)
     return {
       resolvedDir,
-      defaultDir: defaultInboxDir,
+      defaultDir,
       isCustomDir: customDir !== null,
       freeBytes,
       requireConfirm: inbox.requireConfirm,
@@ -2460,7 +2463,7 @@ async function start(): Promise<void> {
     hostAdmin?.inboxChanged(status)
   }
   const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
-    const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    const current = settings.get().remote.inbox.dir?.trim() || (await defaultInboxDir())
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseInboxDir'),
       defaultPath: current,
@@ -2476,7 +2479,7 @@ async function start(): Promise<void> {
     return nextStatus
   }
   const openInboxDir = async (): Promise<void> => {
-    const targetDir = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    const targetDir = settings.get().remote.inbox.dir?.trim() || (await defaultInboxDir())
     await mkdir(targetDir, { recursive: true })
     const failed = await shell.openPath(targetDir)
     if (failed) log.warn(`无法打开文件收件箱目录 ${targetDir}: ${failed}`)

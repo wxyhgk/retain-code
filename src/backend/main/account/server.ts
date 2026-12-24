@@ -4,6 +4,7 @@
 
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_URL_ENV } from '@shared/remote/relay'
 import { parseAccountServer } from '../../../common/node/account-address'
 import { readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
@@ -56,4 +57,23 @@ export async function accountEnv(
  */
 export function hasOwnAccountServer(env: NodeJS.ProcessEnv, accountBase: string): boolean {
   return !env[ACCOUNT_URL_ENV]?.trim() && accountBase !== ACCOUNT_URL
+}
+
+/**
+ * The push gateway for the account, or null for none. Each push carries the account's access token,
+ * so the project's gateway serves the project's account alone, never one at a server of the user's;
+ * another gateway the environment names is the owner's choice.
+ */
+export function pushGateway(
+  env: NodeJS.ProcessEnv,
+  accountBase: string | null,
+  warn: (message: string) => void = () => {},
+): string | null {
+  let url = PUSH_URL
+  try {
+    url = pushUrlFrom(env[PUSH_URL_ENV])
+  } catch (error) {
+    warn(`Ignoring the push gateway: ${(error as Error).message}`)
+  }
+  return url === PUSH_URL && accountBase !== ACCOUNT_URL ? null : url
 }

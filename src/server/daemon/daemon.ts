@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
 import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
+import { protocolBridgeFile } from '@shared/protocol-bridge'
 import {
   DebugPortsFile,
   INSPECT_ENV,
@@ -36,7 +37,6 @@ import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { deviceId } from '@shared/remote/device'
 import { normalizeHostDisplayName } from '@shared/remote/hosts'
-import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import {
   isRelayRoutingMode,
   RELAY_TOKENS_FEATURE,
@@ -81,7 +81,8 @@ import {
   type ClientInfo,
   DAEMON_CLIENT,
 } from '../../backend/main/account/service'
-import { accountEnv, hasOwnAccountServer } from '../../backend/main/account/server'
+import { accountEnv, hasOwnAccountServer, pushGateway } from '../../backend/main/account/server'
+import { connectorsTakeAccount } from '../../backend/main/webhook-route'
 import { accountFile, loadAccountDeviceId } from '../../backend/main/account/store'
 import { MarketUnauthorized, runMarketCall } from '../../backend/main/market-api'
 import { locale as currentLocale, setLocale, t } from '../../backend/main/i18n'
@@ -894,18 +895,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   } catch (error) {
     log.error(`Using the relay at ${RELAY_URL} instead: ${(error as Error).message}`)
   }
-  let pushUrl = PUSH_URL
-  try {
-    pushUrl = pushUrlFrom(options.env[PUSH_URL_ENV])
-  } catch (error) {
-    log.error(`Using the push gateway at ${PUSH_URL} instead: ${(error as Error).message}`)
-  }
   let accountBase: string | null = null
   try {
     accountBase = accountBaseUrl(serviceEnv)
   } catch (error) {
     log.error(`The account cannot be used: ${(error as Error).message}`)
   }
+  const pushUrl = pushGateway(options.env, accountBase, (message) => log.error(message))
   // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
   const hostName = (): string => settings.get().remote.name?.trim() || os.hostname()
   let account: Account | null = null
@@ -1132,7 +1128,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     ensureProtocolBridge: (onProgress) =>
-      ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
+      ensureProtocolBridge(
+        nativePlugins,
+        (progress) => onProgress(progress.percent),
+        path.join(options.bundleDir, '..', 'helpers', protocolBridgeFile(process.platform)),
+      ),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -1176,6 +1176,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
     relayUrl,
     pushUrl,
+    connectorsTakeAccount: connectorsTakeAccount(accountBase, options.env),
     signedIn,
     accountId: () => {
       const status = account?.status()

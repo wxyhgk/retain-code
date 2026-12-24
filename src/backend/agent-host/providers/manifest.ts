@@ -596,11 +596,12 @@ export function inferPresetRoute(
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
  * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
+ * `modelsOnly` leaves the endpoints and the route alone, as for a preset that was fetched.
  */
 export function mergePresetIntoProvider(
   provider: ModelProvider,
   preset: ProviderPreset,
-  options?: { endpointsModified?: boolean },
+  options?: { endpointsModified?: boolean; modelsOnly?: boolean },
 ): {
   changed: boolean
   endpoints: ProviderEndpoints
@@ -609,20 +610,24 @@ export function mergePresetIntoProvider(
 } {
   const matchedRoute = inferPresetRoute(preset, provider.endpoints, provider.routeId)
   const targetBaseEndpoints = matchedRoute ? matchedRoute.endpoints : preset.endpoints
-  const nextRouteId = matchedRoute
-    ? matchedRoute.id
-    : preset.routes && preset.routes.length > 0 && !options?.endpointsModified
-      ? (preset.routes.find((r) => endpointsMatchRoute(preset.endpoints, r.endpoints))?.id ??
-        preset.routes[0]!.id)
-      : null
+  const nextRouteId = options?.modelsOnly
+    ? (provider.routeId ?? null)
+    : matchedRoute
+      ? matchedRoute.id
+      : preset.routes && preset.routes.length > 0 && !options?.endpointsModified
+        ? (preset.routes.find((r) => endpointsMatchRoute(preset.endpoints, r.endpoints))?.id ??
+          preset.routes[0]!.id)
+        : null
 
   const preserveExistingEndpoints =
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
-  const endpoints: ProviderEndpoints = preserveExistingEndpoints
-    ? { ...targetBaseEndpoints, ...provider.endpoints }
-    : { ...targetBaseEndpoints }
+  const endpoints: ProviderEndpoints = options?.modelsOnly
+    ? { ...provider.endpoints }
+    : preserveExistingEndpoints
+      ? { ...targetBaseEndpoints, ...provider.endpoints }
+      : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))
   const merged: ProviderModel[] = []

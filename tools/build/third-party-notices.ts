@@ -197,7 +197,7 @@ export function agentMarkNotice(root: string): Notice {
   }
 }
 
-/** The license of the CLIProxyAPI translator SDK bundled into the protocol bridge helper. */
+/** The licenses of the CLIProxyAPI translator SDK and the other Go modules in the protocol bridge. */
 export function protocolBridgeNotice(root: string): Notice {
   const file = 'native/bridge/LICENSES.txt'
   const goMod = readFileSync(path.join(root, 'native', 'bridge', 'go.mod'), 'utf8')
@@ -230,7 +230,7 @@ export function collectNotices(root: string, bundled: Iterable<string>): Notice[
   if (!electron) throw new Error('electron is not installed')
   const notice = readNotice(electron)
   notice.lines.push(
-    'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with Kettu.',
+    'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with RetainCode.',
   )
   notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root))
   return notices
@@ -262,8 +262,8 @@ export function renderNotices(notices: Notice[]): string {
     (a, b) => compare(a.name, b.name) || compare(a.version, b.version),
   )
   const parts = [
-    'Third-party notices for Kettu\n\n' +
-      'Kettu ships the packages below. Each is listed with its version, its license and the ' +
+    'Third-party notices for RetainCode\n\n' +
+      'RetainCode ships the packages below. Each is listed with its version, its license and the ' +
       'license and notice files it ships.\n',
   ]
   for (const notice of sorted) {

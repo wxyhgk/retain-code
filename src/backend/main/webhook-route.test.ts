@@ -1,5 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
-import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
+import {
+  connectorsTakeAccount,
+  OwnRelayCapabilities,
+  resolveBotWebhookRoute,
+} from './webhook-route'
+
+describe('whether the connectors get the access token', () => {
+  const OWN = 'https://kettu.example.com'
+
+  it("keeps the token of an own server's account from the project's connectors", () => {
+    expect(connectorsTakeAccount('https://www.kettu.sh', {})).toBe(true)
+    expect(connectorsTakeAccount(OWN, {})).toBe(false)
+    expect(connectorsTakeAccount(OWN, { KETTU_ACCOUNT_URL: OWN })).toBe(false)
+    expect(connectorsTakeAccount(OWN, { KETTU_CONNECTORS_URL: ' / ' })).toBe(false)
+    expect(connectorsTakeAccount(null, {})).toBe(false)
+  })
+
+  it('gives it to connectors the owner names', () => {
+    const env = { KETTU_CONNECTORS_URL: 'https://connectors.example.com/' }
+    expect(connectorsTakeAccount(OWN, env)).toBe(true)
+  })
+})
 
 describe('resolveBotWebhookRoute', () => {
   it('routes to official connectors when signed in with cloud enabled and no own relay', () => {

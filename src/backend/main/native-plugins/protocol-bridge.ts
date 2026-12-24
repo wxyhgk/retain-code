@@ -1,7 +1,9 @@
-// The protocol conversion sidecar as an official native component, shared by the desktop app and
-// the daemon: installed the first time a provider needs conversion and started by the agent host's
-// supervisor, never by the component host, which only keeps its files.
+// The protocol conversion sidecar, shared by the desktop app and the daemon: they ship a build of it
+// in their helpers. Where that is missing it is an official native component, installed the first
+// time a provider needs conversion. The agent host's supervisor starts it, never the component host,
+// which only keeps its files.
 
+import { access, constants } from 'node:fs/promises'
 import {
   PROTOCOL_BRIDGE_PLUGIN_ID,
   type NativePluginInstallProgress,
@@ -117,14 +119,17 @@ export function registerProtocolBridge(
 }
 
 /**
- * The installed bridge's binary, downloaded first when it is missing or not the pinned version.
- * An installed bridge of the pinned version is used as it is, so a Kettu update that keeps the
- * bridge's version downloads nothing.
+ * The bridge's binary: `bundled`, the one shipped with the app, when it is there, or else the
+ * installed one, downloaded first when it is missing or not the pinned version. An installed
+ * bridge of the pinned version is used as it is, so an update that keeps the bridge's version
+ * downloads nothing.
  */
 export async function ensureProtocolBridge(
   host: Pick<ClientNativePluginHost, 'get' | 'getInstalledBinaryPath' | 'install'>,
   onProgress?: (progress: NativePluginInstallProgress) => void,
+  bundled: string | null = null,
 ): Promise<string> {
+  if (bundled && (await runnable(bundled))) return bundled
   const record = host.get(PROTOCOL_BRIDGE_PLUGIN_ID)
   if (!record) {
     throw new NativePluginError('invalid', 'The protocol converter does not run on this system')
@@ -137,6 +142,12 @@ export async function ensureProtocolBridge(
   }
   return next.installedPath
 }
+
+const runnable = (file: string): Promise<boolean> =>
+  access(file, constants.X_OK).then(
+    () => true,
+    () => false,
+  )
 
 export function protocolBridgeFailure(error: unknown): {
   code: ProtocolBridgeFailureCode

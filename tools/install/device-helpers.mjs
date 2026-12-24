@@ -1,10 +1,9 @@
 // Puts the app's helpers in a folder, `out/helpers` by default: scrcpy's server for Android,
-// downloaded at a pinned version and checked by its SHA-256, the MCP bridge on every system, and
-// on macOS the two iOS helpers, all built from `native/`. Dynamic Island (`sh.kettu.dynamic-island`)
+// downloaded at a pinned version and checked by its SHA-256, the MCP bridge and the protocol bridge
+// on every system, and on macOS the two iOS helpers, all built from `native/`. Dynamic Island (`sh.kettu.dynamic-island`)
 // lives and releases independently in `KettuAI/plugins`. The release run calls this before
 // packaging, which ships the folder as the app's `helpers` resource; `pnpm fetch:device-helpers`
-// does the same for development. The protocol bridge is no helper: it is downloaded when a provider
-// needs it, and `pnpm build:bridge` builds one for development.
+// does the same for development.
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -45,9 +44,9 @@ async function scrcpyServer() {
   console.log(`scrcpy-server: v${SCRCPY_VERSION} checked and saved`)
 }
 
-function build(helper, destination = out) {
+function build(helper, destination = out, args = []) {
   const script = path.join(root, 'native', helper, 'build.mjs')
-  const result = spawnSync(process.execPath, [script, destination], { stdio: 'inherit' })
+  const result = spawnSync(process.execPath, [script, destination, ...args], { stdio: 'inherit' })
   if (result.status !== 0) throw new Error(`${helper}: build failed`)
 }
 
@@ -64,6 +63,14 @@ try {
   build('browser-host')
 } catch (error) {
   console.log(`::warning::${error.message}; the app ships without the browser extension host`)
+}
+// An app without it downloads Kettu's build instead of running ours, so no release may lack it.
+// Its own default on macOS is both architectures in one file, twice the size.
+try {
+  build('bridge', out, ['--arch', process.arch])
+} catch (error) {
+  if (process.env.CI) throw error
+  console.log(`::warning::${error.message}; the app downloads the protocol bridge instead`)
 }
 if (process.platform === 'darwin') {
   build('ios-usb-capture')

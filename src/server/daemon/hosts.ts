@@ -23,7 +23,6 @@ import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { TerminalCall } from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import type {
   AdminAnswer,
@@ -100,7 +99,6 @@ import type {
   UserForwardsStatus,
 } from '@shared/remote/user-forwards'
 import {
-  DEFAULT_INBOX_DIR_NAME,
   orderedEnabledOwnRelays,
   type DirectSettings,
   type RemoteInboxSettings,
@@ -125,6 +123,7 @@ import {
 import { handleHostBridgeCall } from '../../backend/main/host-bridge'
 import { t } from '../../backend/main/i18n'
 import { createLogger } from '../../common/node/log'
+import { defaultInboxDir } from '../../common/node/inbox-dir'
 import { protocolBridgeFailure } from '../../backend/main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../../backend/main/market-api'
 import type { MarketKeysPush } from '../../backend/main/market-keys'
@@ -290,8 +289,10 @@ export interface HostsOptions {
   newRelayKey(): Promise<string>
   /** The main relay's origin. */
   relayUrl: string
-  /** The push gateway's origin. */
-  pushUrl: string
+  /** The push gateway's origin, or null for none. */
+  pushUrl: string | null
+  /** Whether the webhook connectors may get the account's access token. */
+  connectorsTakeAccount: boolean
   /** Whether the daemon is signed in to a Kettu account now. */
   signedIn(): boolean
   /** The id of the Kettu account the daemon is signed in to now, null for none. */
@@ -1140,7 +1141,7 @@ export class Hosts {
     const own = file.remote.ownRelay
     const resolved = resolveBotWebhookRoute({
       cloudEnabled: true,
-      signedIn: this.options.signedIn(),
+      signedIn: this.options.signedIn() && this.options.connectorsTakeAccount,
       officialRelayEnabled: file.remote.relay,
       officialAccessToken: null,
       ownRelayEnabled: file.remote.ownRelayEnabled,
@@ -1331,7 +1332,7 @@ export class Hosts {
 
   async inboxStatus(): Promise<HostInboxStatus> {
     const inbox = this.settings().remote.inbox
-    const defaultDir = path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+    const defaultDir = await defaultInboxDir()
     const customDir = inbox.dir?.trim() || null
     const resolvedDir = customDir ?? defaultDir
     let freeBytes: number | null = null
@@ -2172,9 +2173,10 @@ export class Hosts {
       hosts: this.remoteHosts,
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
-        const accessToken = this.options.accessToken
-          ? await this.options.accessToken().catch(() => null)
-          : null
+        const accessToken =
+          this.options.accessToken && this.options.connectorsTakeAccount
+            ? await this.options.accessToken().catch(() => null)
+            : null
         const file = this.settings()
         const keys = this.ownRelayKeys()
         const activeOwn = orderedEnabledOwnRelays(file.remote).filter((entry) =>
@@ -2194,7 +2196,7 @@ export class Hosts {
           const first = ownRelays[0]!
           const resolved = resolveBotWebhookRoute({
             cloudEnabled: true,
-            signedIn: this.options.signedIn(),
+            signedIn: this.options.signedIn() && this.options.connectorsTakeAccount,
             officialRelayEnabled: file.remote.relay,
             officialAccessToken: accessToken,
             ownRelayEnabled: true,

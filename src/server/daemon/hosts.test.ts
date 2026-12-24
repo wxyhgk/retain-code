@@ -67,7 +67,10 @@ function makeRemoteHost(
   }
 }
 
-function makeDaemonHosts(accessToken?: () => Promise<string | null>): Hosts {
+function makeDaemonHosts(
+  accessToken?: () => Promise<string | null>,
+  connectorsTakeAccount = true,
+): Hosts {
   return new Hosts({
     bundleDir: '/nonexistent/bundle',
     dataPath: '/nonexistent/data',
@@ -83,6 +86,7 @@ function makeDaemonHosts(accessToken?: () => Promise<string | null>): Hosts {
     newRelayKey: async () => 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
     relayUrl: 'https://relay.kettu.sh',
     pushUrl: 'https://push.kettu.sh',
+    connectorsTakeAccount,
     signedIn: () => true,
     hostName: 'wsl-daemon',
     env: {},
@@ -446,6 +450,16 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     })
   })
 
+  it("keeps an own server's access token from the project's connectors", async () => {
+    const accessToken = vi.fn(async () => 'own-server-token')
+    const hosts = makeDaemonHosts(accessToken, false)
+    expect(await hosts.runBotRemoteCall({ kind: 'account_context' })).toEqual({
+      ok: true,
+      data: { hostId: 'wsl-daemon', accessToken: null },
+    })
+    expect(accessToken).not.toHaveBeenCalled()
+  })
+
   it('在线主机 RPC 报错时返回 code: failed 与真实错误消息，同时支持 host:bot-remote-call 与 deliveryAt 事件转发', async () => {
     const hosts = makeDaemonHosts()
     const internal = hosts as unknown as HostsTestView
@@ -597,6 +611,7 @@ describe('Daemon Hosts own-relay startup & on-demand capability probing (#4949)'
       newRelayKey: async () => 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       relayUrl: 'https://relay.kettu.sh',
       pushUrl: 'https://push.kettu.sh',
+      connectorsTakeAccount: true,
       signedIn: () => false,
       hostName: 'linux-daemon',
       env: {},

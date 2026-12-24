@@ -29,6 +29,7 @@ import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, type PairedDevice, type PortDevice } from '@shared/remote/device'
 import type { InboxOffer } from '@shared/remote/inbox'
@@ -567,7 +568,7 @@ export function startRemoteHost(
   }
   // The push gateway, what waits for the user now and whether they are at the desktop app, which
   // a server starting later begins with.
-  let pushUrl = PUSH_URL
+  let pushUrl: string | null = PUSH_URL
   let waiting: Record<string, string[]> = {}
   let liveActivity: HostActivitySnapshot | null = null
   let present: boolean | null = null
@@ -742,7 +743,7 @@ export function startRemoteHost(
   const clientForwards = new PluginForwardsManager({
     openDataStream,
     isBlockedLocalPort: isBlockedForwardPort,
-    pluginNameOf: () => 'Kettu',
+    pluginNameOf: () => PRODUCT_NAME,
     viaOfHost: (hostId) => {
       const entry = client?.list().find((host) => host.id === hostId)
       return entry?.connection.state === 'online' && 'address' in entry.connection
@@ -835,8 +836,8 @@ export function startRemoteHost(
   const remoteBridge = new PluginRemoteBridge({
     openDataStream,
     ...(deps.pluginPermissions ? { externalPermissions: deps.pluginPermissions } : {}),
-    getInboxSnapshot: () => ({
-      resolvedDir: inbox.getResolvedDir(),
+    getInboxSnapshot: async () => ({
+      resolvedDir: await inbox.getResolvedDir(),
       config: deps.inboxConfig?.() ?? inboxConfig,
       recent: inbox.listRecent(),
     }),
@@ -1138,7 +1139,7 @@ export function startRemoteHost(
               ownRelayOnly: ownRelays.length > 0 && !anyCloudEnabled(),
               clientInfo: {
                 kind: 'daemon' as const,
-                name: (hostName || systemName || 'Kettu Daemon').slice(0, 100),
+                name: (hostName || systemName || `${PRODUCT_NAME} Daemon`).slice(0, 100),
                 os: daemonInfo!.os,
                 arch: daemonInfo!.arch,
                 version: appVersion,
@@ -1209,7 +1210,7 @@ export function startRemoteHost(
       notifications: () => notifications,
     })
     const notifications =
-      relayKey && relayId
+      relayKey && relayId && pushUrl
         ? new DeviceNotifications({
             devices,
             key: relayKey,
@@ -1763,7 +1764,7 @@ export function startRemoteHost(
         if (isValidForwardPort(port)) blockedForwardPorts.add(port)
       }
     }
-    if (typeof message.push === 'string') pushUrl = message.push
+    if (typeof message.push === 'string' || message.push === null) pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
     liveActivity = parseHostActivity(message.liveActivity)
     if (typeof message.present === 'boolean') present = message.present

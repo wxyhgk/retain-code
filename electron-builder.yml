@@ -2,6 +2,8 @@ appId: sh.kettu.app
 # The name people see. package.json keeps `productName: Kettu`, which Electron names the data folder
 # and the keychain entry after, so the app still finds what Kettu stored.
 productName: RetainCode
+# Said in full, since electron-builder would name only the author in package.json.
+copyright: Copyright © 2026 Amigoer, wxyhgk
 # This release's day, as tools/release/set-date.mjs sets it here and for macOS below.
 buildVersion: '2026.12.24'
 protocols:
@@ -21,13 +23,10 @@ extraResources:
   # Selectable app icons, read from the file system by src/backend/main/app-icon.ts.
   - from: resources/app-icons
     to: app-icons
-  # The device host's helpers and the notch island's, which tools/install/device-helpers.mjs puts
-  # in out/helpers. The protocol bridge is downloaded when a provider needs it, never shipped.
+  # The device host's helpers, the notch island's and the protocol and MCP bridges, which
+  # tools/install/device-helpers.mjs puts in out/helpers.
   - from: out/helpers
     to: helpers
-    filter:
-      - '**/*'
-      - '!kettu-protocol-bridge*'
   # Cua Driver's program, which computer use runs, as tools/install/cua-driver.mjs fetched it for
   # the target; a build without it has no computer use.
   - from: resources/cua-driver
@@ -56,8 +55,8 @@ electronFuses:
   enableNodeCliInspectArguments: false
 publish:
   provider: github
-  owner: KettuAI
-  repo: Kettu
+  owner: wxyhgk
+  repo: retain-code
   releaseType: draft
 
 mac:
