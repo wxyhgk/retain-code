@@ -717,6 +717,9 @@ const BotRow = memo(function BotRow({
       onOpenNeedsYou={!away ? openNeedsYou : undefined}
     />
   )
+  // The row's end holds one thing: how the Bot stands, or when it was last active.
+  const waits = !away && status.waiting > 0
+  const marked = waits || hasSessionIndicator(headerIndicatorStatus, null)
   const rowButton = (
     <button
       ref={handleRef}
@@ -724,7 +727,7 @@ const BotRow = memo(function BotRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
-      title={bot.name}
+      title={modelShort ? `${bot.name} \u00b7 ${modelShort}` : bot.name}
       aria-current={current && !childSelected ? 'page' : undefined}
       onClick={(event) => {
         // 拖拽结束在行上时会触发一次带 defaultPrevented 的点击，交由 SortableList 判定。
@@ -751,9 +754,6 @@ const BotRow = memo(function BotRow({
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
           <RowHostName hostId={home} />
-          <span className="kettu-bot-row__agent" title={modelShort}>
-            <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
-          </span>
           {isBotPrivate(bot) && (
             <span className="kettu-bot-row__lock" title={t('bots:collab.privateMark')}>
               <Glyph icon={SquareLock01Icon} size={12} />
@@ -765,10 +765,10 @@ const BotRow = memo(function BotRow({
           <span className="kettu-bot-row__top-end">
             {hasDraft && <DraftTag selected={current && !childSelected} />}
             {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
-            {!headerRunning.hideTimeText && (
+            {!headerRunning.hideTimeText && !marked && (
               <BotRowTime away={away} lastActivityAt={lastActivityAt} />
             )}
-            {!away && status.waiting > 0 ? (
+            {waits ? (
               <RowEnd empty={false}>
                 <span
                   role="button"

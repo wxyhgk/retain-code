@@ -2,14 +2,7 @@
 // 支持桌面本机一键在内置浏览器打开预览、配对远端主机/Web 复制地址与一键断开，兼容多条隧道展开。
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Copy01Icon,
-  Globe02Icon,
-  Link01Icon,
-} from '@hugeicons/core-free-icons'
+import { Cancel01Icon, Copy01Icon, Globe02Icon, Link01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SshPortForward } from '@shared/ssh-vault'
@@ -27,6 +20,7 @@ import {
   forwardsForSession,
 } from './ssh-forwards-model'
 import { glideTrayRows } from './tray-glide'
+import { TrayMore } from './tray-more'
 
 export interface SshForwardsBarProps {
   sessionId: string
@@ -151,13 +145,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
                 </span>
               </>
             ) : (
-              <>
-                <b>{t('ssh.forwards.countLabel', { count: forwards.length })}</b>
-                <i aria-hidden>·</i>
-                <span className="ks-row__sub ks-ssh-fwd__map">
-                  {primary.serverAlias} {formatForwardRemoteTarget(primary)} → :{primary.localPort}
-                </span>
-              </>
+              <b>{t('ssh.forwards.countLabel', { count: forwards.length })}</b>
             )}
             {error && (
               <>
@@ -194,20 +182,11 @@ export const SshForwardsBar = memo(function SshForwardsBar({
                 {t('ssh.forwards.disconnect')}
               </button>
             ) : (
-              <button
-                type="button"
-                className="ks-more"
-                aria-expanded={false}
+              <TrayMore
+                open={false}
+                label={t('ssh.forwards.showAll')}
                 onClick={() => onOpenChange(true)}
-              >
-                {t('ssh.forwards.showAll')}
-                <HugeiconsIcon
-                  icon={ArrowUp01Icon}
-                  strokeWidth={2}
-                  className="size-3"
-                  aria-hidden
-                />
-              </button>
+              />
             )}
           </div>
         </div>
@@ -251,16 +230,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
           >
             {t('ssh.forwards.disconnectAll')}
           </button>
-          <button
-            type="button"
-            className="ks-more"
-            aria-expanded
-            data-tray-collapse=""
-            onClick={() => onOpenChange(false)}
-          >
-            {t('ssh.forwards.hide')}
-            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
-          </button>
+          <TrayMore open label={t('ssh.forwards.hide')} onClick={() => onOpenChange(false)} />
         </div>
       </div>
 

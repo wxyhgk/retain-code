@@ -20,6 +20,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
+import { TrayMore } from './tray-more'
 
 const glideTasks = rowGlide('.ks-isq__item')
 
@@ -127,14 +128,9 @@ export function InterSessionQueueStack({
           </span>
           <span className="ks-row__text" title={collapsedTitle}>
             <b>{t('interSessionQueue.header', { count: n })}</b>
-            <i aria-hidden>{'\u00b7'}</i>
-            <span className="ks-row__sub ks-isq__preview">
-              <span className="ks-isq__order">#{first.order}</span> {firstSummary}
-            </span>
           </span>
           <span className="ks-row__end">
             <span className="ks-more ks-isq__toggle" aria-hidden>
-              {t(n > 1 ? 'interSessionQueue.showAll' : 'interSessionQueue.details')}
               <Glyph icon={ArrowUp01Icon} size={12} />
             </span>
           </span>
@@ -165,16 +161,7 @@ export function InterSessionQueueStack({
           </span>
         </span>
         <div className="ks-row__end">
-          <button
-            type="button"
-            className="ks-more"
-            aria-expanded
-            data-tray-collapse=""
-            onClick={() => onOpenChange(false)}
-          >
-            {t('interSessionQueue.hide')}
-            <Glyph icon={ArrowDown01Icon} size={12} />
-          </button>
+          <TrayMore open label={t('interSessionQueue.hide')} onClick={() => onOpenChange(false)} />
         </div>
       </div>
       <div className="ks-qlist ks-isq__card">

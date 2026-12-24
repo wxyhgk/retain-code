@@ -2,18 +2,14 @@
 // that cancels it. Takes no room while there are none.
 
 import { memo, useEffect, useState } from 'react'
-import {
-  AlarmClockIcon,
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-} from '@hugeicons/core-free-icons'
+import { AlarmClockIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentTimer } from '@shared/agent-timers'
 import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { loadAgentTimers, useAgentTimers } from '@renderer/stores/agent-timers'
+import { TrayMore } from './tray-more'
 
 const timeOf = (at: number): string => (daysBefore(at) === 0 ? clockTime(at) : monthDayTime(at))
 
@@ -106,20 +102,12 @@ export const AgentTimersBar = memo(function AgentTimersBar({
           </span>
           <div className="ks-row__end">
             {canExpand ? (
-              <button
-                type="button"
-                className="ks-more"
-                aria-expanded={false}
+              <TrayMore
+                open={false}
+                label={t('agentTimers.showAll', { count: timers.length })}
+                more={timers.length - 1}
                 onClick={() => onOpenChange(true)}
-              >
-                {t('agentTimers.showAll', { count: timers.length })}
-                <HugeiconsIcon
-                  icon={ArrowUp01Icon}
-                  strokeWidth={2}
-                  className="size-3"
-                  aria-hidden
-                />
-              </button>
+              />
             ) : (
               cancelButton(next)
             )}
@@ -143,16 +131,7 @@ export const AgentTimersBar = memo(function AgentTimersBar({
           {failure}
         </span>
         <div className="ks-row__end">
-          <button
-            type="button"
-            className="ks-more"
-            aria-expanded
-            data-tray-collapse=""
-            onClick={() => onOpenChange(false)}
-          >
-            {t('agentTimers.hide')}
-            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
-          </button>
+          <TrayMore open label={t('agentTimers.hide')} onClick={() => onOpenChange(false)} />
         </div>
       </div>
       <div className="ks-agent-timers-list" role="list">

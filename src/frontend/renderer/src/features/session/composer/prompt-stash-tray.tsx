@@ -17,9 +17,7 @@ import {
 } from 'react'
 import {
   Archive02Icon,
-  ArrowDown01Icon,
   ArrowTurnBackwardIcon,
-  ArrowUp01Icon,
   AtIcon,
   Attachment01Icon,
   Cancel01Icon,
@@ -53,6 +51,7 @@ import {
 import { browserAnnotationLabel } from './browser-annotations'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { glideTrayRows } from '../tray-glide'
+import { TrayMore } from '../tray-more'
 
 const glideStash = rowGlide('.ks-stash-item')
 
@@ -286,8 +285,6 @@ export function StashTraySection({
           <span className="ks-row__text" title={rowTitle}>
             <b>{t('stash.rowLabel')}</b>
             <span className="ks-row__count">{n}</span>
-            <i aria-hidden>·</i>
-            <span className="ks-row__sub">{preview || fallback}</span>
           </span>
           <div className="ks-row__end">
             <button
@@ -302,18 +299,7 @@ export function StashTraySection({
               <Glyph icon={ArrowTurnBackwardIcon} size={12} />
               <span>{t('stash.restoreLatest')}</span>
             </button>
-            <button
-              type="button"
-              className="ks-more"
-              aria-expanded={false}
-              onClick={(event) => {
-                event.stopPropagation()
-                onOpenChange(true)
-              }}
-            >
-              <span>{t('stash.expand')}</span>
-              <Glyph icon={ArrowUp01Icon} size={12} />
-            </button>
+            <TrayMore open={false} label={t('stash.expand')} onClick={() => onOpenChange(true)} />
           </div>
         </div>
       </div>
@@ -377,16 +363,7 @@ export function StashTraySection({
                   {t('stash.clearAll')}
                 </button>
               )}
-              <button
-                type="button"
-                className="ks-more"
-                aria-expanded
-                data-tray-collapse=""
-                onClick={() => onOpenChange(false)}
-              >
-                <span>{t('stash.hide')}</span>
-                <Glyph icon={ArrowDown01Icon} size={12} />
-              </button>
+              <TrayMore open label={t('stash.hide')} onClick={() => onOpenChange(false)} />
             </div>
           </>
         )}

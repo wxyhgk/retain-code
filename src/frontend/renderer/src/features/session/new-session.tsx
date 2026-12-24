@@ -74,7 +74,6 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
 import { showToast, toast } from '@renderer/components/ui/toast'
@@ -158,7 +157,7 @@ import {
   isFolderMissing,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
@@ -2827,12 +2826,6 @@ function PickUp({ hidden }: { hidden: boolean }) {
             onClick={() => openSession(session.id, session.projectPath)}
             className="kettu-pickup__row"
           >
-            <AgentMark
-              agent={session.agentId}
-              size={16}
-              className="shrink-0"
-              hostId={hostOfSession(session)}
-            />
             <span className="kettu-pickup__title">{sessionTitle(session)}</span>
             <PickupStatus session={session} now={now} />
             <span className="kettu-pickup__project">
@@ -2854,17 +2847,11 @@ function PickupStatus({ session, now }: { session: SessionSummary; now: number }
     case 'waiting':
       return (
         <span className="kettu-pickup__status" data-status="waiting">
-          <span aria-hidden className="kettu-pickup__dot" />
           {t('newSession.pickup.waiting')}
         </span>
       )
     case 'working':
-      return (
-        <span className="kettu-pickup__status">
-          <TurnDots phase="working" className="size-2.75" />
-          {t('newSession.pickup.working')}
-        </span>
-      )
+      return <span className="kettu-pickup__status">{t('newSession.pickup.working')}</span>
     case 'failed':
       return (
         <span className="kettu-pickup__status" data-status="failed">

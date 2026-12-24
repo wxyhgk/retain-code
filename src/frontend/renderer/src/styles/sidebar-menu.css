@@ -205,3 +205,12 @@
     pointer-events: none;
   }
 }
+
+/* New session's shortcut shows while its row is pointed at. */
+.kettu-nav-shortcut {
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+:is(:hover, :focus-visible) > .kettu-nav-shortcut {
+  opacity: 1;
+}

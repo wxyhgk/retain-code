@@ -380,7 +380,7 @@ button.ks-row:focus-visible {
   align-items: center;
   gap: calc(3px * var(--spacing-scale));
   height: calc(24px * var(--ui-scale));
-  padding: 0 6px 0 8px;
+  padding: 0 6px;
   border: 0;
   border-radius: calc(var(--radius) * 7 / 6);
   background: transparent;
@@ -658,11 +658,6 @@ button.ks-row:focus-visible {
 /* ---------- Read-only inter-session waiting queue: restrained strip separate from user queue ---------- */
 .ks-isq__mark {
   color: var(--ui-ccc-icon);
-}
-.ks-isq__order {
-  font-weight: var(--weight-medium);
-  color: var(--ui-ccc-text);
-  font-variant-numeric: tabular-nums;
 }
 .ks-isq__toggle {
   pointer-events: none;

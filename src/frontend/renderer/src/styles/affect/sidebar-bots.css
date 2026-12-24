@@ -257,10 +257,8 @@
   display: none;
 }
 /* Too narrow for all of a row's marks (in em, so the interface text size counts): with a badge the
-   draft tag is its pencil and the badge its count, and the Bot's agent makes room for its name. */
+   draft tag is its pencil and the badge its count. */
 @container kettu-bots (max-width: 17.5em) {
-  .kettu-bot-row[data-has-badges] .kettu-bot-row__agent,
-  .kettu-bot-row[data-draft] .kettu-bot-row__agent,
   [data-has-badges] .kettu-subagent-badge__icon,
   [data-has-badges] .kettu-draft-tag__text,
   .kettu-bot-subchat__from {
@@ -307,7 +305,6 @@
   letter-spacing: calc(var(--letter-spacing-heading) * 1em);
   color: var(--ink);
 }
-.kettu-bot-row__agent,
 .kettu-bot-row__lock {
   display: inline-flex;
   flex: none;

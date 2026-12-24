@@ -11,7 +11,6 @@ import {
 import {
   ArrowDown01Icon,
   ArrowTurnBackwardIcon,
-  ArrowUp01Icon,
   ComputerIcon,
   Cursor02Icon,
   DashboardSquare01Icon,
@@ -80,6 +79,7 @@ import {
 import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
 import { useBackgroundItems } from './use-background-items'
+import { TrayMore } from './tray-more'
 
 const glideMembers = rowGlide('.ks-subitem')
 
@@ -1085,15 +1085,14 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   if (!shownOpen) {
     const canOpen = rest.length > 0 || dockGroupKind(primary) !== null
     const more = canOpen ? (
-      <button
-        type="button"
-        className="ks-more"
-        aria-expanded={false}
+      <TrayMore
+        open={false}
+        label={
+          rest.length > 0 ? tControl('dock.more', { count: rest.length }) : tControl('dock.showAll')
+        }
+        more={rest.length}
         onClick={() => onOpenChange(true)}
-      >
-        {rest.length > 0 ? tControl('dock.more', { count: rest.length }) : tControl('dock.showAll')}
-        <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={2} className="size-3" aria-hidden />
-      </button>
+      />
     ) : undefined
     return (
       <div className="ks-tray__section" data-section="live">
@@ -1102,18 +1101,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     )
   }
 
-  const hide = (
-    <button
-      type="button"
-      className="ks-more"
-      aria-expanded
-      data-tray-collapse=""
-      onClick={() => onOpenChange(false)}
-    >
-      {tControl('dock.hide')}
-      <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
-    </button>
-  )
+  const hide = <TrayMore open label={tControl('dock.hide')} onClick={() => onOpenChange(false)} />
 
   // Background work alone opens under its own row, which already says what it holds.
   if (mode === 'primary-group' && primary.kind === 'background') {

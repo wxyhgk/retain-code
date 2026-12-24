@@ -9,8 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
-import { ArrowRight01Icon, Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import { PRODUCT_NAME } from '@shared/product'
+import { Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { AgentId } from '@shared/thread'
 import { skippableVersion } from '@shared/updates'
 import { useTranslation } from 'react-i18next'
@@ -49,7 +48,6 @@ import {
   harnessOfferText,
   severalNote,
   updateCardLabel,
-  versionsText,
   type BatchItem,
   type BatchState,
   type BrowserExtensionItem,
@@ -122,35 +120,6 @@ interface StackEntry {
   name: string
   versions: string
   updated?: boolean
-}
-
-function itemEntry(item: UpdateItem, current: string | undefined): StackEntry {
-  if (item.kind === 'harness') {
-    const { offer } = item
-    return {
-      key: offer.agentId,
-      agentId: offer.agentId,
-      name: offer.name,
-      versions: versionsText(offer),
-    }
-  }
-  if (item.kind === 'browser-extension') {
-    return {
-      key: 'browser-extension',
-      kind: 'browser-extension',
-      agentId: null,
-      name: i18n.t('updates:browserExtension.name'),
-      versions: item.offer.versionsText,
-    }
-  }
-  const { notice } = item
-  const from = notice.kind === 'updated' ? notice.from : current
-  return {
-    key: 'kettu',
-    agentId: null,
-    name: PRODUCT_NAME,
-    versions: from ? `${from} → ${notice.version}` : notice.version,
-  }
 }
 
 function batchVersions(item: BatchItem): string {
@@ -270,9 +239,9 @@ function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () =
 interface FrameProps {
   ref?: Ref<HTMLDivElement>
   label: string
-  icon: ReactNode
+  icon?: ReactNode
   title: ReactNode
-  note: ReactNode
+  note?: ReactNode
   /** Quiet words at the row's end, such as how far a batch has come. */
   aside?: ReactNode
   action?: ReactNode
@@ -350,7 +319,7 @@ function CardFrame({
         center={
           <>
             <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
-            <span className="truncate text-small text-(--shell-muted)">{note}</span>
+            {note && <span className="truncate text-small text-(--shell-muted)">{note}</span>}
           </>
         }
         end={
@@ -610,22 +579,24 @@ function BrowserExtensionCard({ item, label }: { item: BrowserExtensionItem; lab
 }
 
 /** The button under the card's content that opens the list beside it. */
-function listHit(label: string): ReactNode {
+function listHit(label: string, names?: string): ReactNode {
   return (
     <PopoverTrigger
       render={
         <button
           type="button"
-          tabIndex={-1}
+          // The only way to the list where its names are given.
+          tabIndex={names ? 0 : -1}
           aria-label={label}
-          className="absolute inset-0 rounded-xl outline-none"
+          title={names}
+          className="absolute inset-0 rounded-xl outline-none focus-visible:focus-ring"
         />
       }
     />
   )
 }
 
-/** Two tiers: what the updates are over a full-width Update all; the rest of the card lists them. */
+/** One line: how many updates there are and Update all; the rest of the card lists them. */
 function SeveralCard({
   shown,
   items,
@@ -638,7 +609,6 @@ function SeveralCard({
   label: string
 }) {
   const { t } = useTranslation('updates')
-  const current = useUpdatesStore((s) => s.status?.current)
   const [open, setOpen] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => registerUpdateListSurface(() => setOpen(true)), [])
@@ -651,36 +621,14 @@ function SeveralCard({
         ref={card}
         label={label}
         open={open}
-        icon={
-          <UpdateStack
-            entries={shown.map((item) => itemEntry(item, current))}
-            onOpen={() => setOpen(true)}
-          />
-        }
-        fades={shown.length > STACK}
         title={t('several.title', { count: shown.length })}
-        note={severalNote(shown)}
-        hit={listHit(t('several.details'))}
+        hit={listHit(t('several.details'), severalNote(shown))}
         action={
-          <PopoverTrigger
-            render={
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={t('several.details')}
-                className="text-(--shell-faint) hover:text-(--shell-ink)"
-              />
-            }
-          >
-            <Glyph icon={ArrowRight01Icon} size={14} />
-          </PopoverTrigger>
-        }
-        below={
           harnesses.length > 0 && (
             <Button
-              size="sm"
+              size="xs"
+              title={t('several.updateAll')}
               onClick={() => void requestHarnessUpdates(harnesses)}
-              className="w-full rounded-lg"
             >
               {t('several.updateAll')}
             </Button>

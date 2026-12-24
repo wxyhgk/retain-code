@@ -1,7 +1,5 @@
-import { FlowIcon, Message01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/segmented-control'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { chooseNewSessionMode, type NewSessionMode } from './workflow-choice'
 
 /**
@@ -18,12 +16,6 @@ export function ModeSwitch({
   blocked: string | null
 }) {
   const { t } = useTranslation('session')
-  const label = (icon: typeof FlowIcon, text: string) => (
-    <span className="flex items-center gap-1.25">
-      <Glyph icon={icon} size={14} />
-      <span className="kettu-mode-switch__label">{text}</span>
-    </span>
-  )
   return (
     <SegmentedControl<NewSessionMode>
       aria-label={t('newSession.workflow.modeSwitch')}
@@ -34,12 +26,12 @@ export function ModeSwitch({
       segments={[
         {
           value: 'chat',
-          label: label(Message01Icon, t('newSession.workflow.chat')),
+          label: t('newSession.workflow.chat'),
           tooltip: t('newSession.workflow.chatHint'),
         },
         {
           value: 'workflow',
-          label: label(FlowIcon, t('newSession.workflow.label')),
+          label: t('newSession.workflow.label'),
           disabled: !taskPath,
           tooltip: taskPath ? t('newSession.workflow.workflowHint') : blocked,
         },

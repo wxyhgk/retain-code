@@ -6,13 +6,14 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { ArrowDown01Icon, ArrowUp01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { Notice, type NoticeButton } from './composer/notice'
 import { TrayStateContext } from './tray-state-context'
+import { TrayMore } from './tray-more'
 
 export type StateTone = 'danger' | 'amber' | 'neutral'
 
@@ -148,17 +149,7 @@ export function StateRow({
             </button>
           )}
           {details && tray && (
-            <button
-              type="button"
-              className="ks-more"
-              aria-expanded={open}
-              aria-controls={open ? panel : undefined}
-              data-tray-collapse={open ? '' : undefined}
-              onClick={toggle}
-            >
-              {moreLabel}
-              <Glyph icon={open ? ArrowDown01Icon : ArrowUp01Icon} size={12} />
-            </button>
+            <TrayMore open={open} label={moreLabel} controls={panel} onClick={toggle} />
           )}
         </div>
       </div>

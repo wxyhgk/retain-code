@@ -247,13 +247,6 @@
 .kettu-pickup__status[data-status='failed'] {
   color: var(--danger);
 }
-.kettu-pickup__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--composer-waiting-dot);
-  box-shadow: 0 0 0 3px var(--composer-waiting-halo);
-}
 .kettu-pickup__project {
   flex: none;
   width: calc(96px * var(--ui-scale));
