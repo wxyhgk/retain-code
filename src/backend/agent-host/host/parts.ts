@@ -12,6 +12,7 @@ import { HostClients } from './clients'
 import { HostComputer } from './computer'
 import { HostControl } from './control'
 import { HostCore } from './core'
+import { HostDiscussion } from './discussion'
 import { HostExternalMcp } from './external-mcp'
 import { HostFileAccess } from './file-access'
 import { HostFiles } from './files'
@@ -51,6 +52,7 @@ export interface HostParts {
   readonly clients: HostClients
   readonly computer: HostComputer
   readonly control: HostControl
+  readonly discussion: HostDiscussion
   readonly externalMcp: HostExternalMcp
   readonly fileAccess: HostFileAccess
   readonly files: HostFiles
@@ -104,6 +106,7 @@ export function createHostParts(
     clients: new HostClients(options, core, parts),
     computer: new HostComputer(options, core, parts),
     control: new HostControl(options, core, parts),
+    discussion: new HostDiscussion(options, core, parts),
     externalMcp: new HostExternalMcp(options, core, parts),
     fileAccess: new HostFileAccess(options, core, parts),
     files: new HostFiles(options, core, parts),

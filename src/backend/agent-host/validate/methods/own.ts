@@ -11,6 +11,7 @@ import {
   type ControlJson,
   type ControlRoot,
 } from '@shared/control-tree'
+import { NOTE_CHARS, NOTE_QUOTE_CHARS, type NoteAnchor } from '@shared/discussion'
 import { FILE_EDITOR_ID, FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import type { Platform } from '@shared/platform'
 import { browserSettings } from '@shared/remote/host-admin'
@@ -25,6 +26,7 @@ import {
   absolutePath,
   count,
   fields,
+  flag,
   none,
   nonNegInt,
   optionalFlag,
@@ -48,9 +50,30 @@ export type OwnMethod =
   | 'sessions.setDraft'
   | 'settings.pageAnswer'
 
+function noteAnchor(o: Record<string, unknown>, platform: Platform): NoteAnchor {
+  const quote = string(o, 'quote', NOTE_QUOTE_CHARS)
+  if (o.kind === 'reply') {
+    const entryId = string(o, 'entryId', ID_CHARS)
+    return { kind: o.kind, entryId, start: nonNegInt(o, 'start'), end: nonNegInt(o, 'end'), quote }
+  }
+  if (o.kind !== 'file') throw invalidParams('anchor.kind must be file or reply')
+  if (o.lines !== null && !(Array.isArray(o.lines) && o.lines.length === 2)) {
+    throw invalidParams('anchor.lines must be the first and the last line, or null')
+  }
+  const [first, last] = (o.lines ?? []) as unknown[]
+  const lines = { first, last }
+  return {
+    kind: o.kind,
+    projectPath: absolutePath(o, 'projectPath', platform),
+    path: relativePath(o, 'path', platform),
+    lines: o.lines === null ? null : [nonNegInt(lines, 'first'), nonNegInt(lines, 'last')],
+    quote,
+  }
+}
+
 export function ownValidators(
   platform: Platform,
-): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'guests' | 'timers'> {
+): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'timers'> {
   return {
     'settings.pageAnswer': (params) => {
       const o = fields(params)
@@ -181,6 +204,26 @@ export function ownValidators(
       return { sessionId: sessionId(o), text, ageMs: nonNegInt(o, 'ageMs') }
     },
     'sessions.elsewhere': none,
+    'discussion.list': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'discussion.post': (params) => {
+      const o = fields(params)
+      const text = string(o, 'text', NOTE_CHARS)
+      if (text.trim() === '') throw invalidParams('text must say something')
+      return {
+        sessionId: sessionId(o),
+        id: string(o, 'id', ID_CHARS),
+        text,
+        anchor: o.anchor === null ? null : noteAnchor(fields(o.anchor), platform),
+      }
+    },
+    'discussion.settle': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), id: string(o, 'id', ID_CHARS), settled: flag(o, 'settled') }
+    },
+    'discussion.remove': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), id: string(o, 'id', ID_CHARS) }
+    },
     'guests.held': none,
     'guests.release': (params) => {
       const o = fields(params)

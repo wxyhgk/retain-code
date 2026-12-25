@@ -202,6 +202,7 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
+import type { DiscussionNote, NoteAnchor } from './discussion'
 import type { SessionDraft } from './session-drafts'
 import type {
   AgentInboxAnswer,
@@ -3895,6 +3896,18 @@ export interface HostContract
   // shows reminders itself, so opening a session does not handle its due one.
   // What the host's own windows and the other paired devices have in front, never the asker's own.
   'sessions.elsewhere': { params: void; result: ShownElsewhere[] }
+  // What the owner and the guests of a session say to each other, which the agent never sees, oldest
+  // first. `id` is the writer's own, so a note sent twice is one; a guest changes only their own.
+  'discussion.list': { params: { sessionId: string }; result: DiscussionNote[] }
+  'discussion.post': {
+    params: { sessionId: string; id: string; text: string; anchor: NoteAnchor | null }
+    result: DiscussionNote
+  }
+  'discussion.settle': {
+    params: { sessionId: string; id: string; settled: boolean }
+    result: void
+  }
+  'discussion.remove': { params: { sessionId: string; id: string }; result: void }
   // Messages of guests that wait for the owner, oldest first, and the owner's word on one.
   'guests.held': { params: void; result: HeldGuestMessage[] }
   'guests.release': { params: { id: string; send: boolean }; result: void }
@@ -5665,6 +5678,10 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.elsewhere',
+  'discussion.list',
+  'discussion.post',
+  'discussion.settle',
+  'discussion.remove',
   'guests.held',
   'guests.release',
   'sessions.drafts',
@@ -6249,6 +6266,9 @@ export type HostEvent =
   | { type: 'session.viewers'; sessionId: string; viewers: SessionViewer[] }
   // To each port, when it changes: what `sessions.elsewhere` answers it.
   | { type: 'sessions.elsewhere'; elsewhere: ShownElsewhere[] }
+  // A note was written or changed, or is gone.
+  | { type: 'discussion.note'; note: DiscussionNote }
+  | { type: 'discussion.removed'; sessionId: string; id: string }
   // Every message of a guest that waits for the owner.
   | { type: 'guests.held'; held: HeldGuestMessage[] }
   // To every port but the one that wrote it: a session's unsent text, empty once sent or cleared.

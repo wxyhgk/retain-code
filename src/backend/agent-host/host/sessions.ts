@@ -950,6 +950,7 @@ export class HostSessions {
           void this.parts.bots.bots.onLocalSessionRemoved(sessionId)
           this.core.hub.broadcast(event)
           this.parts.guests.sessionRemoved(sessionId)
+          void this.parts.stores.discussions.sessionRemoved(sessionId)
           if (!this.core.sessions.has(sessionId))
             this.parts.cards.reminders.store.sessionRemoved(sessionId)
           this.parts.externalMcp.emitCliSessionEvent({ hostId: null, sessionId, kind: 'removed' })

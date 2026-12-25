@@ -13,6 +13,7 @@ import { HostCards } from '../host/cards'
 import { HostClients } from '../host/clients'
 import { HostComputer } from '../host/computer'
 import { HostControl } from '../host/control'
+import { HostDiscussion } from '../host/discussion'
 import { HostExternalMcp } from '../host/external-mcp'
 import { HostFileAccess } from '../host/file-access'
 import { HostFiles } from '../host/files'
@@ -51,6 +52,7 @@ const PARTS: Record<keyof HostParts, object> = {
   clients: HostClients.prototype,
   computer: HostComputer.prototype,
   control: HostControl.prototype,
+  discussion: HostDiscussion.prototype,
   externalMcp: HostExternalMcp.prototype,
   fileAccess: HostFileAccess.prototype,
   files: HostFiles.prototype,

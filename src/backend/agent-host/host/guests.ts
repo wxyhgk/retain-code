@@ -111,6 +111,12 @@ export class HostGuests {
     if (!guest.rights.send) this.dropHeld(guest.id)
   }
 
+  /** The guest a port serves; null for the owner's windows and devices. */
+  at(portId: string): PortGuest | null {
+    for (const seat of this.seats) if (seat.portId === portId) return seat.guest
+    return null
+  }
+
   private receive(seat: Seat, message: unknown): void {
     const { type, id, method, params } = (message ?? {}) as Params
     // The remote host alone sends this one: the guest was put out, or the share ended.
@@ -261,6 +267,9 @@ export class HostGuests {
         return { type: 'projects.changed', projects: this.projectsFor(guest, event.projects) }
       case 'agent.status':
         return { type: 'agent.status', status: agentForGuest(event.status) }
+      case 'discussion.note':
+        return this.reaches(guest, event.note.sessionId) ? event : null
+      case 'discussion.removed':
       case 'timers.changed':
         return this.reaches(guest, event.sessionId) ? event : null
       case 'guests.held':

@@ -27,6 +27,7 @@ export class HostClients {
       | 'cards'
       | 'computer'
       | 'control'
+      | 'discussion'
       | 'externalMcp'
       | 'fileAccess'
       | 'files'
@@ -179,6 +180,7 @@ export class HostClients {
       ...this.parts.machine.handlers(),
       ...this.parts.git.handlers(),
       ...this.parts.guests.handlers(),
+      ...this.parts.discussion.handlers(),
       ...this.parts.routines.handlers(),
       ...this.parts.bots.handlers(),
       ...this.parts.plugins.handlers(),

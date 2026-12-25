@@ -281,6 +281,65 @@ it('takes from a guest only files they send, and lets each reach only their own'
     .toEqual([])
 })
 
+it('lets the people of a session talk beside it, out of sight of the agent', async () => {
+  const { host, window, session } = await start()
+  const [shared, other] = [await session(), await session()]
+  const target: ShareTarget = { kind: 'session', sessionId: shared }
+  const guest = new TestGuest(host, 'Ming', target, {})
+  const second = new TestGuest(host, 'Kai', target, {})
+  const anchor = {
+    kind: 'file' as const,
+    projectPath: host.project,
+    path: 'a.ts',
+    lines: [3, 5] as [number, number],
+    quote: 'const a = 1',
+  }
+  const post = (from: TestPort, id: string, sessionId = shared) =>
+    from.request('discussion.post', { sessionId, id, text: `Note ${id}`, anchor })
+  await post(window, 'one')
+  await post(guest, 'two')
+  await post(guest, 'two')
+  const notes = await second.request('discussion.list', { sessionId: shared })
+  expect(notes).toMatchObject([
+    { id: 'one', guest: null, anchor, settled: false },
+    { id: 'two', guest: { id: 'Ming-id', name: 'Ming' } },
+  ])
+  await expect
+    .poll(() => second.events.filter(({ type }) => type === 'discussion.note'))
+    .toHaveLength(2)
+
+  // Nobody speaks for another, and no guest changes what another said.
+  await expect(post(guest, 'one')).rejects.toMatchObject({ code: 'invalid_params' })
+  for (const [from, id] of [
+    [guest, 'one'],
+    [second, 'two'],
+  ] as const) {
+    await expect(
+      from.request('discussion.remove', { sessionId: shared, id }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(
+      from.request('discussion.settle', { sessionId: shared, id, settled: true }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+  }
+  await window.request('discussion.settle', { sessionId: shared, id: 'two', settled: true })
+  await window.request('discussion.remove', { sessionId: shared, id: 'one' })
+  expect(await guest.request('discussion.list', { sessionId: shared })).toMatchObject([
+    { id: 'two', settled: true },
+  ])
+
+  // Another session's discussion is as far away as the session.
+  await post(window, 'three', other)
+  await expect(guest.request('discussion.list', { sessionId: other })).rejects.toMatchObject({
+    code: 'not_found',
+  })
+  expect(JSON.stringify(guest.events)).not.toContain('Note three')
+  expect(window.entries(shared)).toEqual([])
+
+  const flood = Array.from({ length: 40 }, (_, i) => post(second, `f${i}`))
+  const kept = (await Promise.allSettled(flood)).filter(({ status }) => status === 'fulfilled')
+  expect(kept).toHaveLength(30)
+})
+
 it('makes a guest no more sessions than messages may wait, and none twice', async () => {
   const { host, window, session } = await start()
   await session()

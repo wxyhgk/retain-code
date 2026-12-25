@@ -128,6 +128,7 @@ export class HostActivity {
       ['writing agent options', () => this.parts.agents.agentOptions.flush()],
       ['writing prepared sessions', () => this.parts.agents.preparedRecords.flush()],
       ['writing unsent drafts', () => this.parts.stores.sessionDrafts.flush()],
+      ['writing discussions', () => this.parts.stores.discussions.flush()],
       ['writing timers', () => this.parts.routines.agentTimers.flush()],
       ['writing the control tree', () => this.parts.control.controlTree.stop()],
       ['writing attachments', () => this.parts.files.attachments.flush()],

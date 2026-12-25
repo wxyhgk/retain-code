@@ -54,6 +54,11 @@ const HOST_RULES = {
   'sessions.taskLog': READ,
   'timers.list': READ,
   'guests.held': READ,
+  // Talking reaches only people, so whoever may watch may do it.
+  'discussion.list': READ,
+  'discussion.post': READ,
+  'discussion.settle': READ,
+  'discussion.remove': READ,
   'files.list': READ,
   'files.watch': READ,
   'files.unwatch': READ,
@@ -138,6 +143,8 @@ export const GUEST_EVENTS = [
   'git.pr',
   'git.tools',
   'guests.held',
+  'discussion.note',
+  'discussion.removed',
 ] as const satisfies readonly HostEvent['type'][]
 
 /** The agent host's word to the remote host that what was shared is gone, which ends the share. */
