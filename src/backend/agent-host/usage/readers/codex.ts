@@ -200,6 +200,7 @@ export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
       for (const d of directDirs) list.push(d)
       return [...new Set(list)]
     },
+    remembers: () => deferred.size > 0,
     forAgent: (id) => createCodexReader(id),
     async scan(ctx) {
       const { homes, directDirs } = resolveHomes(

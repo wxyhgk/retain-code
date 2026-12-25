@@ -234,6 +234,8 @@ export function startUsageService(
       changed.flush()
       progressed.call()
       progressed.flush()
+      const remembers = [...readerCache.values()].some((reader) => reader.remembers?.() ?? false)
+      reply({ type: 'remembers', value: remembers })
       if (!closed) scheduleReclaim(reclaimSliceRestMs)
     }
     return { results, cancelled }
