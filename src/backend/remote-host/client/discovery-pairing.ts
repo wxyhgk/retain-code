@@ -13,6 +13,7 @@ import type { HostPairingFailure, HostPairingState } from '@shared/remote/hosts'
 import type { ClosingReason, Welcome } from '@shared/remote/protocol'
 import { type HostRelay, trustedRelay } from '@shared/remote/relay'
 import type { HostClient } from '../client'
+import type { SyncRelayClient } from './options'
 import { dial } from '../dial'
 import { keepHost } from './pairing'
 import { HostSession } from './session'
@@ -46,6 +47,8 @@ function discoveryFailure(reason: ClosingReason | null): HostPairingFailure {
  * owner and this computer's user have to say yes.
  */
 export class DiscoveryPairing {
+  /** The account and key the host is met by when only sync's relay listed it. */
+  private sync: SyncRelayClient | null = null
   private readonly aborting = new AbortController()
   private session: HostSession | null = null
   private code: string | null = null
@@ -88,6 +91,8 @@ export class DiscoveryPairing {
     const { relayId } = found
     const relayClient = options.relay
     if (!relayClient) return this.fail('unreachable')
+    this.sync = found.sync ? this.client.syncRelay() : null
+    if (found.sync && !this.sync) return this.fail('signed_out')
     const token = relayClient.token()
     const hasOwn = found.relays.some((entry) => entry.own === true)
     if (!token && !hasOwn) return this.fail('signed_out')
@@ -144,10 +149,10 @@ export class DiscoveryPairing {
       },
       null,
     )
-    const accountKey = options.accountKey?.() ?? null
+    const accountKey = this.accountKey()
     const proof = accountKey && accountProof(accountKey, 'device', exchange.transcript)
     session.send({
-      ...this.client.hello(model),
+      ...this.client.hello(model, this.sync),
       ...(proof ? { accountProof: proof } : {}),
       ...(this.unattended ? { unattended: true as const } : {}),
     })
@@ -181,6 +186,10 @@ export class DiscoveryPairing {
     if (!this.session?.welcome) this.session?.close()
   }
 
+  private accountKey(): Uint8Array | null {
+    return (this.sync ? this.sync.key : this.client.options.accountKey?.()) ?? null
+  }
+
   private finish(failure: HostPairingFailure | null): void {
     this.done = true
     if (this.timer) clearTimeout(this.timer)
@@ -192,14 +201,14 @@ export class DiscoveryPairing {
     if (this.done) return
     // A host is kept only once this computer knows who welcomed it: by its user, who saw the same
     // code there, or by the host's proof. The relay alone could have listed a key of its own.
-    const accountKey = this.client.options.accountKey?.() ?? null
+    const accountKey = this.accountKey()
     const vouched =
       accountKey !== null &&
       this.transcript !== null &&
       provesAccount(welcome.accountProof, accountKey, 'host', this.transcript)
     if (!this.matched && !vouched) return this.fail('void')
     const main = this.client.options.relay?.main
-    const ownEntry = found.relays.find((entry) => entry.own === true)
+    const ownEntry = found.relays.find((entry) => entry.own === true && !entry.sync)
     const officialRelays = found.relays.filter((entry) => !entry.own)
     const domainUrls = officialRelays
       .filter((entry) => !entry.pin && (!main || trustedRelay(entry.url, main)))
@@ -223,6 +232,8 @@ export class DiscoveryPairing {
       relay: fallbackRelay,
     })
     if (!kept) return this.fail('void')
+    const sync = found.relays.find((entry) => entry.sync)
+    if (sync) this.client.options.hosts.update(kept.status.id, { syncRelay: sync.url })
     if (this.done) return
     this.finish(null)
     const { status, updated } = kept

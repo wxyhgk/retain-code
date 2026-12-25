@@ -46,6 +46,7 @@ import type { DiscoveredRelay } from './client/shared'
 import type { ClientDataLane, OpenDataStreamOptions, OpenedDataStream } from './data-lane'
 import type { Connect, RelayRoute } from './dial'
 import type { SshDevice, SshProgram, SshRun, SshSetupReport } from './ssh'
+import type { SyncRelayClient } from './client/options'
 import { createClientParts, type ClientParts } from './client/parts'
 import type { WslProgram, WslKeepalive, WslRun, WslSetupReport } from './wsl'
 import type { ClientCore } from './client/core'
@@ -252,6 +253,19 @@ export class HostClient {
     return this.parts.account.account()
   }
 
+  /** The account `host` is told of, and whether it is folded away as neither's. */
+  accountFor(host: KnownHost): string | null {
+    return this.parts.syncRelay.accountFor(host)
+  }
+
+  folded(host: KnownHost): boolean {
+    return this.parts.syncRelay.folded(host)
+  }
+
+  syncRelay(): SyncRelayClient | null {
+    return this.parts.syncRelay.relay()
+  }
+
   accountChanged(): void {
     this.parts.account.accountChanged()
   }
@@ -292,8 +306,8 @@ export class HostClient {
     this.parts.hosts.setPace(ms)
   }
 
-  hello(model?: string): Hello {
-    return this.parts.account.hello(model)
+  hello(model?: string, host?: Pick<KnownHost, 'account'> | null): Hello {
+    return this.parts.account.hello(model, host)
   }
 
   pair(pairId: number, payload: PairingPayload, model: string, expectedHostId?: string): void {

@@ -13,6 +13,7 @@ import { ClientOwnRelays } from './own-relays'
 import { ClientPairings } from './pairings'
 import { ClientRelayView } from './relay-nodes'
 import { ClientRelayRoutes } from './relay-routes'
+import { ClientSyncRelay } from './sync-relay'
 
 export interface ClientParts {
   readonly account: ClientAccount
@@ -24,6 +25,7 @@ export interface ClientParts {
   readonly ownRelays: ClientOwnRelays
   readonly pairings: ClientPairings
   readonly routes: ClientRelayRoutes
+  readonly syncRelay: ClientSyncRelay
 }
 
 /** Builds the parts. They hold each other through `parts`, so none may use another while it is built. */
@@ -43,6 +45,7 @@ export function createClientParts(
     ownRelays: new ClientOwnRelays(options, parts),
     pairings: new ClientPairings(options, core, parts),
     routes: new ClientRelayRoutes(options, core, parts),
+    syncRelay: new ClientSyncRelay(options, parts),
   }
   Object.assign(parts, built)
   return { core, parts }

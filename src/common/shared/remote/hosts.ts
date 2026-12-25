@@ -231,6 +231,8 @@ export interface KnownHost {
    * automatic relay-family selection for this host while preserving backward compatibility.
    */
   relayRoute?: HostRelayRoute
+  /** The origin of the relay beside sync's own account service, once that relay listed the host. */
+  syncRelay?: string
   /**
    * The Kettu account its last welcome named, null for none; absent from a host not welcomed
    * since accounts were kept.
@@ -921,6 +923,9 @@ function parseWslRoute(value: unknown): WslRoute | null {
   }
 }
 
+const isRelayOrigin = (value: unknown): value is string =>
+  typeof value === 'string' && relayOrigin(value) === value
+
 const isDeviceId = (value: unknown): value is string =>
   typeof value === 'string' && DEVICE_ID.test(value)
 
@@ -946,6 +951,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   const relay = v.relay === undefined ? undefined : parseHostRelay(v.relay)
   if (relay === null) return null
   if (v.relayRoute !== undefined && !isHostRelayRoute(v.relayRoute)) return null
+  if (v.syncRelay !== undefined && !isRelayOrigin(v.syncRelay)) return null
   if (!(v.account === undefined || v.account === null || isAccountId(v.account))) return null
   if (!(v.otherAccount === undefined || isAccountId(v.otherAccount))) return null
   if (!(v.clientId === undefined || isClientId(v.clientId))) return null
@@ -973,6 +979,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     ...(wsl ? { wsl } : {}),
     ...(relay ? { relay } : {}),
     ...(v.relayRoute !== undefined ? { relayRoute: v.relayRoute } : {}),
+    ...(v.syncRelay !== undefined ? { syncRelay: v.syncRelay } : {}),
     ...(v.account !== undefined ? { account: v.account as string | null } : {}),
     ...(v.otherAccount !== undefined ? { otherAccount: v.otherAccount as string } : {}),
     ...(v.clientId !== undefined ? { clientId: v.clientId } : {}),

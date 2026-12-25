@@ -5,7 +5,6 @@ import { PortRequestError } from '@shared/port-rpc'
 import { isLocalHost } from '@shared/remote/address'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import { type DeviceChannel, startDeviceChannel } from '@shared/remote/device-channel'
-import { foldedHost } from '@shared/remote/hosts'
 import { type P2pFailureReason, P2pPunchError } from '@shared/remote/p2p'
 import {
   type ClosingReason,
@@ -239,7 +238,7 @@ export class ClientDataLanes {
       | 'relay'
     >,
     private readonly core: ClientCore,
-    private readonly parts: Pick<ClientParts, 'account' | 'routes'>,
+    private readonly parts: Pick<ClientParts, 'account' | 'routes' | 'syncRelay'>,
   ) {
     this.dataLanes = new ClientDataLanePool({
       dial: (hostId, signal, dialOptions) => this.dialDataLane(hostId, signal, dialOptions),
@@ -337,7 +336,7 @@ export class ClientDataLanes {
     if (!host || host.removed) {
       throw new PortRequestError({ code: 'not_found', message: `Host ${hostId} is not known` })
     }
-    if (foldedHost(host, this.parts.account.account())) {
+    if (this.parts.syncRelay.folded(host)) {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Host ${hostId} belongs to another account`,
@@ -363,7 +362,7 @@ export class ClientDataLanes {
     }
 
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
-    const hello: Hello = { ...this.parts.account.hello(), role: 'data' }
+    const hello: Hello = { ...this.parts.account.hello(undefined, host), role: 'data' }
     const route = host.ssh ?? null
     const wslRoute = !route ? (host.wsl ?? null) : null
     const forward = route ? new SshForward(this.core.ssh, route) : null

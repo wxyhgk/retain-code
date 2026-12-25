@@ -483,7 +483,8 @@ export function startRemoteHost(
   const anyCloudActive = (): boolean => officialPoolActive() || communityPoolActive()
   /** Tells the parent when a cloud relay refuses the current credential (4401). */
   const reportRelayUnauthorized = (token: string): void => {
-    if (token.length === 0 || token !== relayCredential()) return
+    if (token.length === 0) return
+    if (token !== relayCredential() && token !== syncAccountRelay?.token) return
     send({ type: 'remote-host:relay-unauthorized', token })
   }
   /** This host's signed-in client id (`token_family.id`), from its current relay token. */
@@ -1811,6 +1812,12 @@ export function startRemoteHost(
               token: relayCredential,
               ownRelay: () => orderedOwnRelays()[0] ?? null,
               ownRelays: () => orderedOwnRelays(),
+              syncRelay: () => {
+                const sync = syncRelayInUse()
+                if (!sync) return null
+                const key = sync.accountKey === null ? null : decodeRelayBytes(sync.accountKey)
+                return { ...sync, key: key?.length === 32 ? key : null }
+              },
               openSocket: network.openSocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
@@ -2308,8 +2315,17 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:sync-relay':
-        syncAccountRelay = readSyncRelay(message.relay)
-        withServing(applyDiscovery)
+        {
+          const before = syncAccountRelay
+          syncAccountRelay = readSyncRelay(message.relay)
+          withServing(applyDiscovery)
+          const moved =
+            before?.account !== syncAccountRelay?.account || before?.url !== syncAccountRelay?.url
+          withRunning(() => {
+            if (moved) client?.accountChanged()
+            else void client?.pairAccount()
+          })
+        }
         break
       case 'remote-host:relay-retry':
         retryRelays(true)

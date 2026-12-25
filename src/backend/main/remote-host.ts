@@ -1059,8 +1059,10 @@ export class RemoteHost {
   /** The relay of the account sync goes by, with a fresh token, or null for none. */
   setSyncRelay(relay: SyncRelayInit | null): void {
     if (JSON.stringify(relay) === JSON.stringify(this.syncRelay)) return
+    const needed = this.connecting
     this.syncRelay = relay
     this.host?.post({ type: 'remote-host:sync-relay', relay })
+    if (this.connecting !== needed) this.scheduleReconcile()
   }
 
   /** Checks the owner's own relay and its key, and switches to it once both pass. */
@@ -1678,7 +1680,12 @@ export class RemoteHost {
 
   /** Whether this computer has hosts to connect to, or looks for those of its account. */
   private get connecting(): boolean {
-    return this.known || this.pairingHosts || (this.deps.accountKey?.() ?? null) !== null
+    return (
+      this.known ||
+      this.pairingHosts ||
+      (this.deps.accountKey?.() ?? null) !== null ||
+      (this.syncRelay?.accountKey ?? null) !== null
+    )
   }
 
   /** Runs the process while anything needs it, serving devices while the setting is on. */

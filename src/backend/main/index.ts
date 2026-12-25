@@ -2064,7 +2064,11 @@ async function start(): Promise<void> {
   })
   const syncRelay = new SyncRelay({
     sync: () => syncAccountRef,
-    needed: () => settings.get().remote.enabled,
+    // Its computers are found and reached through it too, while devices may not reach this one.
+    needed: () =>
+      settings.get().remote.enabled ||
+      !!syncAccountRef?.account?.accountKeys() ||
+      (remoteHost.hosts?.length ?? 0) > 0,
     send: (relay) => remoteHost.setSyncRelay(relay),
   })
   // Asks once per other client of the account whether to let it use this computer.
