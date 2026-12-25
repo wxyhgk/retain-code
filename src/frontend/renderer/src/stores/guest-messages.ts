@@ -15,6 +15,13 @@ export function useGuestMessages(hostId: string | null, sessionId: string): Held
   )
 }
 
+/** Whether a guest's message waits in the session, on whichever host it is. */
+export function useHasGuestMessage(sessionId: string): boolean {
+  return useStore((s) =>
+    Object.values(s.byHost).some((held) => held.some((item) => item.sessionId === sessionId)),
+  )
+}
+
 /** Keeps what the host holds now; answers the messages that were not there before. */
 export function receiveGuestMessages(
   hostId: string | null,

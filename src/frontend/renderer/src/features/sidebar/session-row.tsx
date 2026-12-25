@@ -1,4 +1,5 @@
 import { RowClock } from '@renderer/features/reminders'
+import { useHasGuestMessage } from '@renderer/stores/guest-messages'
 import { usePendingReminder } from '@renderer/stores/reminders'
 import {
   memo,
@@ -633,6 +634,7 @@ export const SessionRow = memo(function SessionRow({
     false,
   )
   const hasDraft = hasSessionDraft || hasSubDraft
+  const guestWaits = useHasGuestMessage(summary.id)
   const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
   const archivePending = useArchivePending(summary.id)
   // The Archive tool shows where the menu's Archive acts: not on a Bot's running work, which it greys.
@@ -653,6 +655,7 @@ export const SessionRow = memo(function SessionRow({
     updatedAt: summary.updatedAt,
   })
   const hasEndContent =
+    guestWaits ||
     hasDraft ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
@@ -852,6 +855,16 @@ export const SessionRow = memo(function SessionRow({
             )}
           >
             <span className="truncate">{dirTag.label}</span>
+          </span>
+        )}
+        {guestWaits && (
+          <span
+            data-kettu-slot="row-badge"
+            data-surface={current ? '' : undefined}
+            title={t('row.guestWaitsTooltip')}
+            className="kettu-draft-tag"
+          >
+            {t('row.guestWaits')}
           </span>
         )}
         {hasDraft &&

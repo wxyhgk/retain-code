@@ -687,6 +687,8 @@
     "botWorkTooltip": "Run by {{bot}}",
     "draft": "Draft",
     "draftTooltip": "Unsent draft",
+    "guestWaits": "Waiting",
+    "guestWaitsTooltip": "A guest's message waits for the owner",
     "archiveRunningTitleNamed": "Stop work and archive “{{title}}”?",
     "archiveRunningTitleCount_one": "Stop work and archive {{count}} session?",
     "archiveRunningTitleCount_other": "Stop work and archive {{count}} sessions?",

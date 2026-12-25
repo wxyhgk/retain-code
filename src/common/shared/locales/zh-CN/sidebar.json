@@ -629,6 +629,8 @@
     "botWorkTooltip": "由 {{bot}} 执行",
     "draft": "草稿",
     "draftTooltip": "有未发送的草稿",
+    "guestWaits": "待放行",
+    "guestWaitsTooltip": "客人写了一条消息，等主人放行",
     "archiveRunningTitleNamed": "停止工作并归档「{{title}}」？",
     "archiveRunningTitleCount_other": "停止工作并归档 {{count}} 个会话？",
     "archiveUnknownTitleNamed": "归档「{{title}}」？",
