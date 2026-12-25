@@ -108,7 +108,11 @@ async function setUp(
       return error instanceof GuestRefused ? error.reason : String(error)
     }
   }
-  const join = async (name = 'Ada', key?: Awaited<ReturnType<typeof generateKeyPair>>) => {
+  const join = async (
+    name = 'Ada',
+    key?: Awaited<ReturnType<typeof generateKeyPair>>,
+    openWithinMs?: number,
+  ) => {
     const states: GuestLinkState[] = []
     const link = new GuestLink({
       dial,
@@ -119,6 +123,7 @@ async function setUp(
       changed: (state) => states.push(state),
       event: () => {},
       delays: [5],
+      ...(openWithinMs === undefined ? {} : { openWithinMs }),
     })
     links.push(link)
     const last = (): GuestLinkState => states.at(-1)!
@@ -197,6 +202,13 @@ describe('a guest', () => {
       agent: true,
       rights: { ...waits, direct: true },
     })
+  })
+
+  it('stays on the connection it was welcomed on', async () => {
+    const { join } = await setUp()
+    const { states } = await join('Ada', undefined, 400)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(states.map(({ state }) => state)).toEqual(['connecting', 'open'])
   })
 
   it('gets a name of its own when another has it', async () => {
