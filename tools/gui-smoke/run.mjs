@@ -31,7 +31,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
-import { checkBeat } from './beat.mjs'
+import { checkBeat, checkRest } from './beat.mjs'
 import { servePage } from './page-server.mjs'
 import { findSpills, restoreText, stretchText } from './spill.mjs'
 import { checkTitleBars } from './title-bar.mjs'
@@ -480,6 +480,7 @@ async function useSeed(name, ...args) {
 
 async function walkFrames() {
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+  await step('frames of a Bot at rest', () => checkRest(browser, page))
 }
 
 /** Every title bar keeps room to drag the window by, and no control in it drags the window. */
