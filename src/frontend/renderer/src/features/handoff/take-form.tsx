@@ -151,8 +151,8 @@ function Password({ wrong, open }: { wrong: boolean; open: (password: string) =>
   )
 }
 
-/** The value of a new folder in the select of places; a project's is its path. */
-const NEW_FOLDER = ''
+/** The value of a new folder in the select of places; a project's is its absolute path. */
+const NEW_FOLDER = 'new'
 
 function Offer({ id, offer }: { id: string; offer: HandoffOffer }) {
   const { t } = useTranslation('share')
