@@ -12,9 +12,11 @@ import { AttemptLimit } from './limits'
 import type { PushGateway } from './push-gateway'
 import { proxyToRelay, tunnelToRelay, type RelaySigner } from './relay'
 import type { RelayHub } from './relay-hub'
-import type { SnapshotStore } from './snapshots'
+import { SnapshotStore } from './snapshots'
 import type { SyncStore } from './sync-store'
 import type { WebClient } from './web'
+
+export { SnapshotStore }
 
 const SYNC_PATH = '/api/v1/sync/'
 const RELAY_SYNC_PATH = '/v1/sync/'
