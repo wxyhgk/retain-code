@@ -158,7 +158,7 @@ describe('a guest', () => {
   })
 
   it('may do what the invitation says, until the owner changes it for them alone', async () => {
-    const given = { send: true, direct: true, approve: false }
+    const given = { send: true, direct: true, approve: false, take: true }
     const { desk, load, shares, opened, join, invited } = await setUp(given)
     const key = await generateKeyPair()
     const { link, last } = await join('Ada', key)
@@ -179,6 +179,24 @@ describe('a guest', () => {
     const other = await generateKeyPair()
     expect(again.mayTry(attempt, other.publicKey)).toBeNull()
     expect(again.admit(attempt, other.publicKey, 'Lin')).toMatchObject({ rights: given })
+  })
+
+  it('is given less as an agent, whatever the invitation or the owner says', async () => {
+    const all = { send: true, direct: true, approve: true, take: true }
+    const { load, shares, invited } = await setUp(all)
+    const attempt = shares.find(invited.inviteId)!
+    const { publicKey } = await generateKeyPair()
+    expect(shares.mayTry(attempt, publicKey)).toBeNull()
+    const waits = { send: true, direct: false, approve: false, take: false }
+    const admitted = shares.admit(attempt, publicKey, 'Codex', true)!
+    expect(admitted).toMatchObject({ agent: true, rights: waits })
+    shares.setRights(invited.shareId, admitted.id, all)
+    await shares.flush()
+    // It stays an agent, also when it comes back without saying so.
+    expect((await load()).admit(attempt, publicKey, 'Codex')).toMatchObject({
+      agent: true,
+      rights: { ...waits, direct: true },
+    })
   })
 
   it('gets a name of its own when another has it', async () => {

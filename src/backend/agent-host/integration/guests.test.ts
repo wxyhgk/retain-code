@@ -21,6 +21,7 @@ class TestGuest extends TestPort {
       shareId: 'share',
       target,
       rights: { ...LEAST_RIGHTS, ...rights },
+      agent: false,
     })
   }
 

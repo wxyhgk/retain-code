@@ -19,13 +19,25 @@ export interface GuestRights {
   direct: boolean
   /** Answer the agent's requests for permission. */
   approve: boolean
+  /** Take the session and its files along, to go on with them on their own computer. */
+  take: boolean
 }
 
 /** A new guest only watches. */
-export const LEAST_RIGHTS: GuestRights = { send: false, direct: false, approve: false }
+export const LEAST_RIGHTS: GuestRights = {
+  send: false,
+  direct: false,
+  approve: false,
+  take: false,
+}
+
+/** An agent proves nothing by approving another, and takes nothing along: a person does both. */
+export function rightsOf(rights: GuestRights, agent: boolean): GuestRights {
+  return agent ? { ...rights, approve: false, take: false } : { ...rights }
+}
 
 export function sameRights(a: GuestRights, b: GuestRights): boolean {
-  return a.send === b.send && a.direct === b.direct && a.approve === b.approve
+  return a.send === b.send && a.direct === b.direct && a.approve === b.approve && a.take === b.take
 }
 
 export type ShareTarget =
@@ -36,6 +48,8 @@ export interface ShareGuest {
   id: string
   name: string
   rights: GuestRights
+  /** A coding agent of someone's, which joined with its own key. */
+  agent: boolean
   online: boolean
   joinedAt: number
 }
@@ -75,6 +89,7 @@ export interface PortGuest {
   shareId: string
   target: ShareTarget
   rights: GuestRights
+  agent: boolean
 }
 
 export const INVITE_ID_BYTES = 16
@@ -129,14 +144,16 @@ export function normalizeGuestName(value: unknown): string | null {
   return name === '' ? null : cutText(name, MAX_GUEST_NAME)
 }
 
-/** Reads rights; those kept before `direct` was one have it off, and it means nothing alone. */
+/**
+ * Reads rights; those kept before `direct` or `take` was one have it off, and `direct` means
+ * nothing alone.
+ */
 export function parseGuestRights(value: unknown): GuestRights | null {
   if (typeof value !== 'object' || value === null) return null
-  const { send, direct = false, approve } = value as Record<string, unknown>
-  if (typeof send !== 'boolean' || typeof direct !== 'boolean' || typeof approve !== 'boolean') {
-    return null
-  }
-  return { send, direct: send && direct, approve }
+  const { send, direct = false, approve, take = false } = value as Record<string, unknown>
+  if (typeof send !== 'boolean' || typeof direct !== 'boolean') return null
+  if (typeof approve !== 'boolean' || typeof take !== 'boolean') return null
+  return { send, direct: send && direct, approve, take }
 }
 
 export function parseShareTarget(value: unknown): ShareTarget | null {
@@ -158,12 +175,13 @@ export function sameTarget(a: ShareTarget, b: ShareTarget): boolean {
 /** Reads the identity of a guest's port, checked where it crosses a process. */
 export function parsePortGuest(value: unknown): PortGuest | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, shareId, target, rights } = value as Record<string, unknown>
+  const { id, name, shareId, target, rights, agent } = value as Record<string, unknown>
   const shared = parseShareTarget(target)
   const given = parseGuestRights(rights)
   if (!isShareId(id) || !isShareId(shareId) || !shared || !given) return null
+  if (typeof agent !== 'boolean') return null
   return normalizeGuestName(name) === name && typeof name === 'string'
-    ? { id, name, shareId, target: shared, rights: given }
+    ? { id, name, shareId, target: shared, rights: given, agent }
     : null
 }
 

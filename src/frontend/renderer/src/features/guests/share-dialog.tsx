@@ -48,7 +48,7 @@ import {
 } from '@renderer/stores/guest-shares'
 import { useSettingsStore } from '@renderer/stores/settings'
 
-const RIGHTS = ['send', 'direct', 'approve'] as const
+const RIGHTS = ['send', 'direct', 'approve', 'take'] as const
 
 /** Sending directly is a way of sending, so it comes and goes with that right. */
 function withRight(rights: GuestRights, right: (typeof RIGHTS)[number], on: boolean): GuestRights {
@@ -305,7 +305,11 @@ function GuestRow({
   call: (what: ShareCall) => Promise<void>
 }) {
   const { t } = useTranslation('share')
-  const { send, direct, approve } = guest.rights
+  const { send, direct, approve, take } = guest.rights
+  // The host gives an agent neither of the two.
+  const rights = guest.agent
+    ? RIGHTS.filter((right) => right === 'send' || right === 'direct')
+    : RIGHTS
   const sends = direct ? 'direct' : send ? 'send' : null
   const may = sends
     ? approve
@@ -313,7 +317,10 @@ function GuestRow({
       : sends
     : approve
       ? 'approve'
-      : 'watch'
+      : take
+        ? null
+        : 'watch'
+  const all = [may && t(`may.${may}`), take && t('may.take')].filter(Boolean).join(' · ')
   return (
     <li className="border-t first:border-t-0">
       <Cells
@@ -332,6 +339,7 @@ function GuestRow({
               {guest.name}
             </b>
             <span className={guest.online ? 'text-small text-success' : 'text-small text-tertiary'}>
+              {guest.agent && `${t('agentGuest')} · `}
               {t(guest.online ? 'online' : 'offline')}
             </span>
           </span>
@@ -348,11 +356,11 @@ function GuestRow({
                 />
               }
             >
-              {t(`may.${may}`)}
+              {all}
               <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.9} aria-hidden />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
-              {RIGHTS.map((right) => (
+              {rights.map((right) => (
                 <DropdownMenuCheckboxItem
                   key={right}
                   checked={guest.rights[right]}

@@ -57,8 +57,9 @@ export async function openGuestChannel(options: {
   psk: Uint8Array
   key: KeyPair
   name: string
+  agent?: boolean
 }): Promise<DeviceChannel> {
-  const { transport, payload, psk, key, name } = options
+  const { transport, payload, psk, key, name, agent } = options
   let reason: GuestRefusal | null = null
   const { opened } = await startDeviceChannel({
     transport: markedTransport(transport, payload.inviteId, (why) => (reason = why)),
@@ -66,7 +67,7 @@ export async function openGuestChannel(options: {
     key,
     psk,
     prologue: sharePrologue(payload.inviteId),
-    hello: { type: 'join', protocol: GUEST_PROTOCOL, name },
+    hello: { type: 'join', protocol: GUEST_PROTOCOL, name, ...(agent ? { agent: true } : {}) },
   })
   try {
     return await opened
@@ -89,6 +90,8 @@ export interface GuestLinkOptions {
   psk: Uint8Array
   key: KeyPair
   name: string
+  /** Joins as a coding agent, which the owner sees and which gets fewer rights. */
+  agent?: boolean
   changed(state: GuestLinkState): void
   event(event: unknown): void
   /** Milliseconds before each try after a drop, the last one repeated. */

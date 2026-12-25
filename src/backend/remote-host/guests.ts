@@ -271,13 +271,13 @@ class GuestConnection {
   }
 
   private async join(value: unknown): Promise<void> {
-    const { type, protocol, name } = (value ?? {}) as Record<string, unknown>
+    const { type, protocol, name, agent } = (value ?? {}) as Record<string, unknown>
     const named = normalizeGuestName(name)
     if (type !== 'join' || protocol !== GUEST_PROTOCOL || !named) return this.end()
     this.state = 'opening'
     clearTimeout(this.timer)
     const { shares, openAgentPort } = this.desk.options
-    const guest = shares.admit(this.attempt!, this.publicKey!, named)
+    const guest = shares.admit(this.attempt!, this.publicKey!, named, agent === true)
     if (!guest) return void this.close('ended')
     this.guest = guest
     if (!this.desk.join(this)) return void this.close('restart')

@@ -19,6 +19,7 @@ import {
   normalizeGuestName,
   parseGuestRights,
   parseShareTarget,
+  rightsOf,
   sameTarget,
   type GuestRefusal,
   type GuestRights,
@@ -52,6 +53,8 @@ interface StoredGuest {
   joinedAt: number
   /** The invitation they came by, whose password they come back with. */
   inviteId: string
+  /** A coding agent rather than a person. */
+  agent?: true
 }
 
 interface StoredInvite {
@@ -93,7 +96,7 @@ const isCount = (value: unknown): value is number =>
 
 function parseGuest(value: unknown): StoredGuest | null {
   if (typeof value !== 'object' || value === null) return null
-  const { publicKey, name, rights, joinedAt, inviteId } = value as Record<string, unknown>
+  const { publicKey, name, rights, joinedAt, inviteId, agent } = value as Record<string, unknown>
   const key = publicKeyBytes(publicKey)
   const given = parseGuestRights(rights)
   const named = normalizeGuestName(name)
@@ -103,9 +106,10 @@ function parseGuest(value: unknown): StoredGuest | null {
     id: guestIdOf(key),
     publicKey: publicKey as string,
     name: named,
-    rights: given,
+    rights: rightsOf(given, agent === true),
     joinedAt,
     inviteId,
+    ...(agent === true ? { agent } : {}),
   }
 }
 
@@ -149,6 +153,11 @@ function parseSharesFile(data: Record<string, unknown>): SharesFile | string {
   return { version: SHARES_VERSION, shares: data.shares.flatMap((item) => parseShare(item) ?? []) }
 }
 
+function admitted({ id: shareId, target }: StoredShare, guest: StoredGuest): AdmittedGuest {
+  const { id, name, rights, agent = false } = guest
+  return { id, name, shareId, target, rights, agent }
+}
+
 /** An invitation as a guest's first frame is tried against it. */
 export interface InviteTry {
   shareId: string
@@ -163,6 +172,7 @@ export interface AdmittedGuest {
   shareId: string
   target: ShareTarget
   rights: GuestRights
+  agent: boolean
 }
 
 export interface ShareStoreOptions {
@@ -210,10 +220,11 @@ export class ShareStore {
       id: share.id,
       target: share.target,
       createdAt: share.createdAt,
-      guests: share.guests.map(({ id, name, rights, joinedAt }) => ({
+      guests: share.guests.map(({ id, name, rights, joinedAt, agent }) => ({
         id,
         name,
         rights,
+        agent: agent === true,
         joinedAt,
         online: online(id, share.id),
       })),
@@ -331,9 +342,15 @@ export class ShareStore {
 
   /**
    * The guest with this key, taken in now if they are new, once their password was right; null
-   * when the share or its invitation ended meanwhile. A new guest may do what the invitation says.
+   * when the share or its invitation ended meanwhile. A new guest may do what the invitation says,
+   * but an agent's messages wait for the owner until they say otherwise for that one.
    */
-  admit(attempt: InviteTry, publicKey: Uint8Array, name: string): AdmittedGuest | null {
+  admit(
+    attempt: InviteTry,
+    publicKey: Uint8Array,
+    name: string,
+    agent = false,
+  ): AdmittedGuest | null {
     const { share, invite } = this.parts(attempt)
     if (!share || !invite) return null
     const key = Buffer.from(publicKey).toString('base64')
@@ -345,15 +362,15 @@ export class ShareStore {
         id: guestIdOf(publicKey),
         publicKey: key,
         name: freeName(name, share.guests),
-        rights: { ...invite.rights },
+        rights: rightsOf({ ...invite.rights, direct: invite.rights.direct && !agent }, agent),
         joinedAt: this.now(),
         inviteId: invite.id,
+        ...(agent ? { agent } : {}),
       }
       share.guests.push(guest)
       this.save()
     }
-    const { id, rights } = guest
-    return { id, name: guest.name, shareId: share.id, target: share.target, rights }
+    return admitted(share, guest)
   }
 
   /** What the guest may do now, as when a connection opens its port; null once they are out. */
@@ -361,14 +378,13 @@ export class ShareStore {
     const share = this.shares.get(shareId)
     const guest = share?.guests.find((item) => item.id === guestId)
     if (!share || !guest) return null
-    const { id, name, rights } = guest
-    return { id, name, shareId, target: share.target, rights }
+    return admitted(share, guest)
   }
 
   setRights(shareId: string, guestId: string, rights: GuestRights): boolean {
     const guest = this.shares.get(shareId)?.guests.find((item) => item.id === guestId)
     if (!guest) return false
-    guest.rights = { ...rights }
+    guest.rights = rightsOf(rights, guest.agent === true)
     this.save()
     return true
   }

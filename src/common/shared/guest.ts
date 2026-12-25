@@ -9,7 +9,7 @@ import type { GuestRefusal, GuestRights } from './remote/share'
 import type { SettingsFile } from './settings'
 
 /** The version of the messages between the two; both sides are of one app, which serves the page. */
-export const GUEST_PROTOCOL = 3
+export const GUEST_PROTOCOL = 4
 
 /** The most characters of a message a guest writes. */
 export const MAX_GUEST_TEXT = 20_000
@@ -157,6 +157,8 @@ export interface GuestJoin {
   type: 'join'
   protocol: number
   name: string
+  /** A coding agent rather than a person's page. */
+  agent?: true
 }
 
 export interface GuestWelcome {
