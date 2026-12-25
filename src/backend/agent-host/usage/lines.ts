@@ -5,7 +5,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
-import { pipeline } from 'node:stream'
 import { createZstdDecompress } from 'node:zlib'
 import type { FileCursor } from './model'
 
@@ -59,6 +58,57 @@ export function bufferSource(buffer: Buffer): ByteSource {
 
 async function* emptyChunks(): AsyncIterable<Buffer> {}
 
+/** Whether the bytes begin a zstd frame or a skippable one, as far as they go. */
+function startsFrame(bytes: Buffer): boolean {
+  const skippable = (bytes[0]! & 0xf0) === 0x50
+  const magic = skippable ? [bytes[0]!, 0x2a, 0x4d, 0x18] : [0x28, 0xb5, 0x2f, 0xfd]
+  return magic.slice(0, bytes.length).every((byte, i) => bytes[i] === byte)
+}
+
+/**
+ * Inflates every frame of a zstd stream. Node.js 26 ends its stream after the frame a chunk
+ * holds more behind and drops the rest without an error, so the rest goes to a new one. Older
+ * versions go on by themselves. What follows the last frame and is none is ignored, as there.
+ */
+async function* inflateFrames(input: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  const chunks = input[Symbol.asyncIterator]()
+  let rest: Buffer | null = null
+  do {
+    const output = createZstdDecompress({ chunkSize: ZSTD_CHUNK })
+    const feed = async (first: Buffer | null): Promise<Buffer | null> => {
+      let chunk = first
+      for (;;) {
+        if (!chunk) {
+          const next = await chunks.next()
+          if (next.done) break
+          chunk = next.value
+        }
+        const bytes = chunk
+        const before = output.bytesWritten
+        await new Promise<void>((resolve, reject) => {
+          output.write(bytes, (error) => (error ? reject(error) : resolve()))
+        })
+        const used = output.bytesWritten - before
+        if (used < bytes.length) {
+          const left = bytes.subarray(used)
+          output.end()
+          return startsFrame(left) ? left : null
+        }
+        chunk = null
+      }
+      output.end()
+      return null
+    }
+    const fed: Promise<Buffer | null> = feed(rest).catch((error: unknown) => {
+      // Reaches the reader through the output, which it waits on.
+      output.destroy(error as Error)
+      return null
+    })
+    yield* output as AsyncIterable<Buffer>
+    rest = await fed
+  } while (rest)
+}
+
 /**
  * A zstd log, inflated from its start at each pass and never held whole. The last two chunks of
  * the latest pass are kept, so the tail hash and a last line after a read need no other pass.
@@ -69,12 +119,10 @@ export function zstdSource(path: string, limit = MAX_INFLATED): ByteSource {
 
   async function* inflate(signal?: AbortSignal): AsyncGenerator<{ at: number; chunk: Buffer }> {
     const input = createReadStream(path, signal ? { signal } : {})
-    // Errors reach the loop below through the output stream.
-    const output = pipeline(input, createZstdDecompress({ chunkSize: ZSTD_CHUNK }), () => {})
     let at = 0
     kept = []
     try {
-      for await (const chunk of output as AsyncIterable<Buffer>) {
+      for await (const chunk of inflateFrames(input)) {
         if (at + chunk.length > limit) throw new Error(`it inflates to more than ${limit} bytes`)
         kept = [...kept.slice(-1), { at, chunk }]
         yield { at, chunk }
@@ -82,7 +130,7 @@ export function zstdSource(path: string, limit = MAX_INFLATED): ByteSource {
       }
       length = at
     } finally {
-      output.destroy()
+      input.destroy()
     }
   }
 
