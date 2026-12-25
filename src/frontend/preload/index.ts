@@ -263,6 +263,11 @@ const api: KettuApi = {
     openPluginFrame: (html) => invoke('genui:open-plugin-frame', html),
     closeFrame: (url) => invoke('genui:close-frame', url),
   },
+  snapshots: {
+    links: () => invoke('snapshots:links'),
+    publish: (upload) => invoke('snapshots:publish', upload),
+    remove: (id) => invoke('snapshots:remove', id),
+  },
   remote: {
     status: () => invoke('remote:status'),
     share: (call) => invoke('remote:share', call),

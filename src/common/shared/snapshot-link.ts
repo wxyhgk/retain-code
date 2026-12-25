@@ -185,7 +185,7 @@ export interface SnapshotLink {
 }
 
 /** Why a link cannot be made here and now. */
-export type SnapshotLinksOff = 'signed-out' | 'unsupported' | 'offline'
+export type SnapshotLinksOff = 'signed-out' | 'unsupported' | 'offline' | 'web'
 
 export type SnapshotLinks = { state: 'ready'; links: SnapshotLink[] } | { state: SnapshotLinksOff }
 

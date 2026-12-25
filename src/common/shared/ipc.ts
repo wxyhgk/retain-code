@@ -93,6 +93,7 @@ import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-
 import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import type { ShareAnswer, ShareCall, ShareState } from './remote/share-control'
+import type { SnapshotLinks, SnapshotPublished, SnapshotUpload } from './snapshot-link'
 import type { RemoteStatus } from './remote/status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus, InboxAsk } from './remote/inbox'
@@ -856,6 +857,10 @@ export interface IpcInvokeContract
   'remote:status': { args: []; result: RemoteStatus }
   // The owner's call about what is shared with guests, which changes come of as `remote:shares`.
   'remote:share': { args: [call: ShareCall]; result: ShareAnswer }
+  // The links to snapshots on the user's account service; a window encrypts one before it is sent.
+  'snapshots:links': { args: []; result: SnapshotLinks }
+  'snapshots:publish': { args: [upload: SnapshotUpload]; result: SnapshotPublished }
+  'snapshots:remove': { args: [id: string]; result: boolean }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
@@ -1754,6 +1759,13 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
     chooseKeyFile(defaultPath?: string): Promise<string | null>
     inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
     onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
+  }
+  /** The links to snapshots of sessions, which the user's own account service keeps encrypted. */
+  snapshots: {
+    links(): Promise<SnapshotLinks>
+    publish(upload: SnapshotUpload): Promise<SnapshotPublished>
+    /** Whether the link is gone. */
+    remove(id: string): Promise<boolean>
   }
   /** Remote access: devices paired with this computer, and pairing more. */
   remote: {

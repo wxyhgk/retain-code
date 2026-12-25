@@ -256,6 +256,7 @@ import {
   syncWindowColorMode,
 } from './window'
 import { userAtWindow } from './presence'
+import type { SnapshotAccess } from './snapshots'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -266,6 +267,7 @@ export interface IpcDeps {
   accountServers: AccountServers
   accountBase: string
   accountFetch: ShortPairingFetch
+  snapshots: SnapshotAccess
   agentFolders: AgentFolders
   themes: ThemeStore
   allowedThemeIds(): ReadonlySet<string>
@@ -1052,6 +1054,7 @@ export function registerIpcHandlers({
   accountServers,
   accountBase,
   accountFetch,
+  snapshots,
   agentFolders,
   themes,
   allowedThemeIds,
@@ -1840,6 +1843,9 @@ export function registerIpcHandlers({
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
+  handle('snapshots:links', 0, () => snapshots.links())
+  handle('snapshots:publish', 1, (_, upload) => snapshots.publish(upload))
+  handle('snapshots:remove', 1, (_, id) => snapshots.remove(id))
   handle('remote:share', 1, (_, value) => {
     const call = parseShareCall(value)
     if (!call) throw new Error('"remote:share" takes a call about what is shared')

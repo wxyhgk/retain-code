@@ -289,6 +289,7 @@ import { computerAppIcon, computerUseStatus, serveComputerCapture } from './comp
 import { devicePlatformForRun, systemReleaseForRun } from '../../common/node/system-name'
 import { rendererPage, isBuiltRenderer, rendererRoot, switchToAppScheme } from './renderer'
 import { SettingsStore } from './settings'
+import { SnapshotAccess } from './snapshots'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
 import {
@@ -3757,6 +3758,15 @@ async function start(): Promise<void> {
     accountServers,
     accountBase,
     accountFetch,
+    snapshots: new SnapshotAccess(() => {
+      const { server, account: own } = syncAccount
+      return [
+        ...(accountInUse() ? [{ base: accountBase, account, fetch: accountFetch }] : []),
+        ...(server && own?.signedIn()
+          ? [{ base: server, account: own, fetch: accountFetchFor([]) }]
+          : []),
+      ]
+    }),
     agentFolders,
     themes,
     allowedThemeIds,
