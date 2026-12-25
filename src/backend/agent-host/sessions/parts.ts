@@ -22,6 +22,7 @@ import { PluginSessions } from './plugin-sessions'
 import { ThreadPages } from './thread-pages'
 import { DecisionCards } from './decision-cards'
 import { SessionImports } from './imports'
+import { SessionHandoffs } from './handoffs'
 import { KeptSessions } from './kept'
 import { RunningTurns } from './running-turns'
 import { OutsideTurns } from './outside-turns'
@@ -127,6 +128,7 @@ export interface SessionParts {
   readonly titlesUnit: TitlesUnit
   readonly decisionsUnit: DecisionCards
   readonly importsUnit: SessionImports
+  readonly handoffs: SessionHandoffs
   readonly runningTurns: RunningTurns
   readonly kept: KeptSessions
   readonly outsideTurns: OutsideTurns
@@ -272,6 +274,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     effects: new SessionEffects(deps, core, parts),
     failures: new SessionFailures(deps, core, parts),
     fork: new SessionFork(deps, core, parts),
+    handoffs: new SessionHandoffs(deps, core, parts),
     imports: new SessionImport(parts),
     interSession: new InterSessionMessages(deps, core, parts),
     lightTasks: new SessionLightTasks(deps, core, parts),

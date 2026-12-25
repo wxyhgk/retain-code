@@ -2075,7 +2075,7 @@ export function ModelPicker({
       data-side={placedSide}
       onKeyDown={onRootKey}
       onBlur={(e) => {
-        if (!isOpen || !e.relatedTarget) return;
+        if (!isOpen || !e.relatedTarget || e.relatedTarget.contains(rootRef.current)) return; // Kettu: a press in a dialog focuses the dialog
         if (e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-kettu-keep-picker-open]")) return;
         if (!rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
       }}

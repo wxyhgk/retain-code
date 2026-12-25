@@ -238,6 +238,7 @@ import type {
 } from '@shared/session-import'
 import type { ImportedLookupMatch } from './session-import/discovery-service'
 import type { ToolSwitchAgentParams } from './session-tools/types'
+import type { SessionHandoffs } from './sessions/handoffs'
 import type { IdleArchiveHold } from './sessions/idle-archive'
 import type { TurnOrigin } from './turn-origin'
 import type { BotWorkActivitySnapshot } from './sessions/thread-activity'
@@ -2806,6 +2807,11 @@ export class SessionManager {
     allFolders?: boolean,
   ): Promise<{ sessions: ImportableSession[]; nextCursor: string | null }> {
     return this.parts.imports.listImportable(agentId, projectPath, cursor, allFolders)
+  }
+
+  /** Sessions handed to another computer, and taken over from one. */
+  get handoffs(): SessionHandoffs {
+    return this.parts.handoffs
   }
 
   importSession(params: SessionImportParams): Promise<SessionSummary> {

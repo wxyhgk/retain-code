@@ -192,6 +192,7 @@ import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
+import { OpenHandoffMenuItem } from '@renderer/features/handoff'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { switchHost } from '@renderer/stores/host-switch'
 import { RemoteOfferCard } from './remote-offer-card'
@@ -1499,6 +1500,7 @@ export const HostSection = memo(function HostSection({
         <MenuGlyph icon={InboxDownloadIcon} />
         {t('rowMenu.importSessions')}
       </DropdownMenuItem>
+      {!isWeb && hostId === null && <OpenHandoffMenuItem />}
     </DropdownMenuGroup>
   )
 

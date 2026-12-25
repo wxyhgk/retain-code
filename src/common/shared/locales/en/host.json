@@ -3137,5 +3137,32 @@
     "past": "That time has passed",
     "tooFar": "That time is too far away",
     "archived": "Restore the session to set a reminder"
+  },
+  "handoff": {
+    "fault": {
+      "not_handoff": "This is not a handoff file",
+      "newer": "A newer version of Kettu made this file. Update the app first",
+      "truncated": "The file is incomplete. Download it again or ask for it once more",
+      "damaged": "The file is damaged. Download it again or ask for it once more",
+      "password": "Wrong password",
+      "too_big": "This is too large for a handoff file",
+      "unsafe": "The file holds something unsafe and was not opened"
+    },
+    "cancelled": "Cancelled",
+    "noSpace": "Not enough disk space",
+    "gone": "The handoff file is no longer there. Start again",
+    "busy": "Another handoff file is being worked on",
+    "folderNotEmpty": "The folder {{path}} is not empty. Choose an empty or a new one",
+    "folderInside": "The new folder cannot be inside the app's own data",
+    "otherProject": "This project is not the repository the file's code is from",
+    "emptySession": "The session has nothing to hand over yet",
+    "noGit": "Git was not found, so the code cannot go along",
+    "codeUnread": "The code cannot be read: {{reason}}",
+    "from": "Handed over by {{name}}",
+    "fromDescription": "The conversation above is theirs. Send a message to go on with your own agent and account.",
+    "placeNeeded": "Choose where the code goes",
+    "someone": "someone",
+    "noFolder": "The session's folder is gone, so the code cannot go along",
+    "codeTooBig": "The project is too large, so the code cannot go along"
   }
 }

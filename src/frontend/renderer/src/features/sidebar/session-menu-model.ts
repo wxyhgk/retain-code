@@ -42,6 +42,7 @@ export type SessionMenuItem =
   | 'worktreeMenu'
   | 'copyMenu'
   | 'share'
+  | 'handOver'
   | 'referenceInConversation'
   | 'openInSplit'
   | 'pullRequest'
@@ -284,7 +285,7 @@ export function sessionMenuGroups(
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
   const shareItem: SessionMenuItem[] =
-    share && topLevel && summary.origin === 'user' ? ['share'] : []
+    share && topLevel && summary.origin === 'user' ? ['share', 'handOver'] : []
   const pinItems = sessionPinItems(summary)
   const canArchive = canArchiveSession(summary)
   const { status } = summary

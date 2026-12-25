@@ -53,6 +53,7 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { ShareMark } from '@renderer/features/guests'
 import { PeopleHere } from '@renderer/features/presence'
+import { FetchButton } from '@renderer/features/handoff'
 import { RemoteHostPill } from '@renderer/features/sidebar'
 import { type RemoteHostPillData } from '@renderer/features/sidebar'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
@@ -598,6 +599,7 @@ export const SessionHeader = memo(function SessionHeader({
       )}
       {!isWeb && <ShareMark session={summary} title={title} />}
       <PeopleHere session={summary} />
+      {isGuest() && <FetchButton sessionId={summary.id} title={title} />}
       <HeaderTools
         projectPath={summary.projectPath}
         panel={summary.id}

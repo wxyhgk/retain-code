@@ -38,6 +38,7 @@ import {
   string,
 } from '../fields'
 import { installedPlugin } from '../marketplace'
+import { handoffValidators } from './handoff'
 import type { Validators, ValidatorsOf } from './types'
 
 export type OwnMethod =
@@ -75,7 +76,7 @@ function noteAnchor(o: Record<string, unknown>, platform: Platform): NoteAnchor 
 export function ownValidators(
   platform: Platform,
 ): Pick<Validators, OwnMethod> &
-  ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'snapshots' | 'timers'> {
+  ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'handoff' | 'snapshots' | 'timers'> {
   return {
     'settings.pageAnswer': (params) => {
       const o = fields(params)
@@ -241,6 +242,7 @@ export function ownValidators(
         changes: flag(o, 'changes'),
       }
     },
+    ...handoffValidators(platform),
     'guests.held': none,
     'guests.release': (params) => {
       const o = fields(params)

@@ -7,7 +7,7 @@ import { matchLocale } from '@shared/locale'
 import { PRODUCT_NAME } from '@shared/product'
 import { webApi } from '../api'
 import { bootStep } from '../boot'
-import { startMediaWorker } from '../media'
+import { downloadFile, startMediaWorker } from '../media'
 import mediaWorker from '../media-worker.ts?worker&url'
 import { WebSettings } from '../settings'
 import type { GuestClient } from './client'
@@ -48,7 +48,7 @@ export async function launchGuest(
       forget: () => client.leave(),
       storage,
     }),
-    { guest: { id, name, rights, kind, leave: () => void client.leave() } },
+    { guest: { id, name, rights, kind, leave: () => void client.leave(), save: downloadFile } },
   )
   startMediaWorker(mediaWorker)
   document.addEventListener('visibilitychange', () => {

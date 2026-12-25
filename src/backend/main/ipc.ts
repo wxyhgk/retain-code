@@ -238,6 +238,7 @@ import {
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { chooseHandoffFile, chooseHandoffTarget } from './handoff-dialogs'
 import { PageOwners } from './page-cleanup'
 import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
@@ -1445,6 +1446,10 @@ export function registerIpcHandlers({
     if (path) settings.setShellPath(path)
     return path
   })
+
+  handle('dialog:save-handoff', 1, ({ window }, title) => chooseHandoffTarget(window, title))
+
+  handle('dialog:open-handoff', 0, ({ window }) => chooseHandoffFile(window))
 
   handle('dialog:export-conversation', 2, ({ window }, title, markdown) =>
     exportConversationFile(window, title, markdown),

@@ -24,8 +24,9 @@ import { HostFolderDialog } from '@renderer/features/session/new-session/host-fo
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
-import { hostPlatform } from '@renderer/lib/platform'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
+import { OpenHandoffMenuItem } from '@renderer/features/handoff'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { clearSessionStatusFilters, useViewStore } from '@renderer/stores/view'
 import { HostStateText } from './host-groups'
@@ -121,6 +122,7 @@ export function ProjectsHeadingMenuItems({
             <MenuGlyph icon={InboxDownloadIcon} />
             {t('rowMenu.importSessions')}
           </DropdownMenuItem>
+          {!isWeb && importHostId === null && <OpenHandoffMenuItem />}
         </>
       )}
     </>

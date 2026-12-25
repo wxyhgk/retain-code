@@ -205,6 +205,7 @@ import type { DecisionAnswerKind } from './decision'
 import type { DiscussionNote, NoteAnchor } from './discussion'
 import type { SnapshotPage, SnapshotTurn } from './snapshot'
 import type { PresencePerson, PresenceReport } from './presence'
+import { HANDOFF_METHODS, type HandoffContract, type HandoffProgress } from './handoff'
 import type { SessionDraft } from './session-drafts'
 import type {
   AgentInboxAnswer,
@@ -2433,7 +2434,7 @@ export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
 export interface HostContract
-  extends PluginContract, ArtifactEditsContract, AppRequests, AppPageRequests {
+  extends PluginContract, ArtifactEditsContract, AppRequests, AppPageRequests, HandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -5701,6 +5702,7 @@ export const HOST_METHODS = [
   'snapshots.read',
   'presence.list',
   'presence.report',
+  ...HANDOFF_METHODS,
   'guests.held',
   'guests.release',
   'sessions.drafts',
@@ -6290,6 +6292,8 @@ export type HostEvent =
   | { type: 'discussion.removed'; sessionId: string; id: string }
   // Sent to each client by itself, as each may know different people.
   | { type: 'presence.changed'; people: PresencePerson[] }
+  // Only to who asked for the work.
+  | ({ type: 'handoff.progress' } & HandoffProgress)
   // Every message of a guest that waits for the owner.
   | { type: 'guests.held'; held: HeldGuestMessage[] }
   // To every port but the one that wrote it: a session's unsent text, empty once sent or cleared.

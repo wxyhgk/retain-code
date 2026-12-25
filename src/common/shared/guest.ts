@@ -26,6 +26,7 @@ const READ: Rule = { right: null }
 const SEND: Rule = { right: 'send' }
 const APPROVE: Rule = { right: 'approve', person: true }
 const PERSON_SENDS: Rule = { right: 'send', person: true }
+const TAKE: Rule = { right: 'take' }
 
 /**
  * Everything a guest may ask of the agent host. A method added for windows or devices is refused
@@ -107,6 +108,10 @@ const HOST_RULES = {
   'decisions.undo': APPROVE,
   'devices.answerAccess': APPROVE,
   'surfaces.answerAccess': APPROVE,
+  // Kept by the host for them, never written to a place they name.
+  'handoff.make': TAKE,
+  'handoff.read': TAKE,
+  'handoff.drop': TAKE,
 } as const satisfies Partial<Record<HostMethod, Rule>>
 
 export type GuestMethod = keyof typeof HOST_RULES
@@ -163,6 +168,7 @@ export const GUEST_EVENTS = [
   'discussion.note',
   'discussion.removed',
   'presence.changed',
+  'handoff.progress',
 ] as const satisfies readonly HostEvent['type'][]
 
 /** The agent host's word to the remote host that what was shared is gone, which ends the share. */

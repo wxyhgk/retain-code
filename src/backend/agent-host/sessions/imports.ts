@@ -1088,7 +1088,7 @@ export class SessionImports {
    * Lists an imported session, only once its thread and project are saved: a session listed before
    * a failed write would stay without a thread and count as already imported.
    */
-  private async addImported(
+  async addImported(
     record: SessionRecord,
     autoAddProject: boolean,
     noProject: boolean,

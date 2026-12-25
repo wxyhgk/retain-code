@@ -1,5 +1,6 @@
 import { useRef, useState, type DragEvent } from 'react'
 import { emitAppEvent } from '@renderer/app/events'
+import { takeDroppedHandoff } from '@renderer/stores/handoff'
 import { addPictureTo, draggedPicture } from '../media/picture-source'
 
 /** Whether the pointer is over a composer: its box, or the cards and notices on top of it. */
@@ -73,6 +74,7 @@ export function useFileDrop(
           if (!carriesFiles(event)) return
           event.preventDefault()
           leave()
+          if (takeDroppedHandoff([...event.dataTransfer.files])) return
           options.onRejected?.()
         },
       },
@@ -109,8 +111,8 @@ export function useFileDrop(
         if (!carriesFiles(event)) return
         event.preventDefault()
         leave()
-        if (starting) return
         const files = [...event.dataTransfer.files]
+        if (takeDroppedHandoff(files) || starting) return
         if (options?.take) options.take(files)
         else emitAppEvent({ kind: 'drop-attachments', draft, files })
       },
