@@ -21,6 +21,12 @@ const HOME_SHAPES = [
   /\b[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)(?!Public\b)[^\s/\\"'`<>|:*?()[\]{},;]+/gi,
 ]
 
+/**
+ * The Linux home a project lies in, as one on another computer does. Its shape alone is no sign: a
+ * site's `/home/page` has it too.
+ */
+const LINUX_HOME = /^(?:\/home\/[^/]+|\/root)(?=\/|$)/
+
 /** How a folder is written: as it is, in a string of code or JSON, in a URL. */
 function spellings(folder: string): string[] {
   const forward = folder.replaceAll('\\', '/')
@@ -55,7 +61,8 @@ export class SnapshotScrub {
         [new RegExp(any + NAME_ENDS, 'gi'), '.'],
       )
     }
-    for (const home of [...new Set(homes)].filter(usable)) {
+    const theirs = folders.flatMap((folder) => LINUX_HOME.exec(folder)?.[0] ?? [])
+    for (const home of [...new Set([...homes, ...theirs])].filter(usable)) {
       const any = `${FILE_URI}(?:${spellings(home).map(literal).join('|')})`
       this.rules.push([new RegExp(any + NAME_ENDS, 'gi'), '~'])
       // Agents name their folder for a project after its path, with a dash for all but letters.

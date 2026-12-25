@@ -45,6 +45,17 @@ describe('what leaves with a snapshot', () => {
     expect(windows.text(before)).toBe(after)
   })
 
+  it('finds the home of a project on another computer', () => {
+    const linux = new SnapshotScrub({
+      folders: ['/home/grace/app'],
+      homes: ['/Users/ada'],
+      secrets: [],
+    })
+    expect(linux.text('/home/grace/app/a.ts /home/grace/.ssh /home/page')).toBe(
+      'a.ts ~/.ssh /home/page',
+    )
+  })
+
   it('hides what the host knows and what looks like a key', () => {
     const text = mac.text('the-host-knows-this and ghp_abcdefghijklmnopqrstuvwxyz0123456789')
     expect(text).toBe('[secret hidden] and [secret hidden]')
