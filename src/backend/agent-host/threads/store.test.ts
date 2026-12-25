@@ -133,6 +133,36 @@ it('starts a reader on demand only once a read would wait for the writer', async
   expect((await page)?.entries).toHaveLength(1)
 })
 
+it('stops an idle reader and still reads what is written after it', async () => {
+  const started: string[] = []
+  let stopped = 0
+  const store = new ThreadStore({
+    file: tempFile(),
+    readerOnDemand: true,
+    readerRestMs: 20,
+    createWorker: (data) => {
+      started.push(data.reader ? 'reader' : 'writer')
+      const worker = inThreadWorker(data)
+      const terminate = (): Promise<unknown> => {
+        stopped += 1
+        return worker.terminate()
+      }
+      return { ...worker, terminate }
+    },
+    log: () => {},
+  })
+  stores.push(store)
+  await store.ready
+  await store.write('s1', change('u0'))
+  expect((await store.load('s1'))?.entries).toHaveLength(1)
+  await vi.waitFor(() => expect(stopped).toBe(1))
+  await store.write('s1', change('u0', 'u1'))
+  expect((await store.page('s1'))?.entries.map((e) => e.id)).toEqual(['u0', 'u1'])
+  expect(started).toEqual(['writer', 'reader'])
+  expect((await store.load('s1'))?.entries).toHaveLength(2)
+  await vi.waitFor(() => expect(started).toEqual(['writer', 'reader', 'reader']))
+})
+
 it('answers a page read while a full load is still running', async () => {
   let release = (): void => {}
   const held = new Promise<void>((resolve) => {
