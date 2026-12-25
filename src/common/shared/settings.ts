@@ -1388,7 +1388,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
-    sidebarActivityTime: false,
+    sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',

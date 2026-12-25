@@ -3,11 +3,15 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotChat, BotView } from '@shared/bots'
+import type { AgentId } from '@shared/thread'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotProfileColumn } from '@renderer/features/bots/bot-panel'
+import { BotList } from '@renderer/features/sidebar/bot-group'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const BOT_ID = 'release-bot'
@@ -55,6 +59,40 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   useBotsStore.setState({ pendingMain: {}, pendingChat: {} })
+})
+
+describe('Bot sub-chat icon', () => {
+  it("shows the chat's own agent, and the Bot's before the chat has a session (#8630)", async () => {
+    patchBot({
+      chats: [
+        chat('main', 'bot-main', 'main'),
+        chat('other', 'other-session', 'user'),
+        chat('unsent', null, 'user'),
+      ],
+    })
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        'other-session': {
+          ...s.byId['bot-main']!,
+          id: 'other-session',
+          agentId: 'claude-code' as AgentId,
+        },
+      },
+    }))
+    useViewStore.setState({ expandedBots: { [BOT_ID]: true } })
+    // Each render of a mark names its gradients anew.
+    const drawing = (node: Element | null) => node?.innerHTML.replace(/_r_\w+?_/g, '')
+    const mark = (agent: string) =>
+      drawing(render(<AgentMark agent={agent as AgentId} size={13} />).container)
+    const list = await mount(<BotList hostId={null} away={false} />)
+    const icon = (title: string) =>
+      drawing(list.querySelector(`.kettu-bot-subchat[title="${title}"] .kettu-bot-subchat__icon`))
+
+    expect(mark('codex')).not.toBe(mark('claude-code'))
+    expect(icon('other')).toBe(mark('claude-code'))
+    expect(icon('unsent')).toBe(mark('codex'))
+  })
 })
 
 describe('Bot profile avatar', () => {

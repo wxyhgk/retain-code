@@ -115,11 +115,8 @@ export default function RoutinesPage() {
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
 
-  // Only another computer's routine says where it is.
-  const rowHost = (routine: RoutineView): string | null => {
-    const id = routineHost(routine.id)
-    return namesHosts && hostId === undefined && id !== null ? hostName(id) : null
-  }
+  const rowHost = (routine: RoutineView): string | null =>
+    namesHosts && hostId === undefined ? hostName(routineHost(routine.id)) : null
 
   const ownerCounts = useMemo(() => countRoutinesByOwnership(routines), [routines])
   const filteredRoutines = useMemo(
@@ -254,7 +251,7 @@ export default function RoutinesPage() {
 
   return (
     <div data-kettu-region="routines" className="flex h-full flex-col">
-      <PageHead title={t('page.title')} />
+      <PageHead page="routines" title={t('page.title')} />
       <div
         ref={scroller}
         className="k-scroll"

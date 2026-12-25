@@ -1,12 +1,13 @@
 /**
  * Shared layout math for sidebar nested session/task/Swarm tree rows and connectors.
  *
- * A top-level row starts where its project's name does, at `ROW_PAD` (6 px), with its mark centered
- * at `6 + 7 = 13 px`. Each nested level shifts content right by `NESTED_STEP` (22 px) and draws
- * its vertical tree connector under its parent's icon center (`13 px` for level 1, `35 px` for
+ * A top-level row in a project folder starts at `INDENT_PAD` (30 px), with its 14 px icon centered
+ * at `30 + 7 = 37 px`. Each nested level shifts content right by `NESTED_STEP` (22 px) and draws
+ * its vertical tree connector under its parent's icon center (`37 px` for level 1, `59 px` for
  * level 2, etc.).
  */
 export const ROW_PAD = 6
+export const INDENT_PAD = 30
 export const NESTED_STEP = 22
 export const TREE_LINE_OFFSET = 7
 /** Where TreeLine's 9 px tick ends past the parent's base padding: `TREE_LINE_OFFSET + 9`. */
@@ -111,13 +112,15 @@ export function resolveTreeLevel(branch: SidebarTreeBranch | undefined, depth = 
 
 /** Computes content padding and parent tree-line coordinates for a sidebar row at any depth. */
 export function sidebarRowLayout({
+  indent,
   branch,
   depth = 0,
 }: {
+  indent: boolean
   branch?: SidebarTreeBranch
   depth?: number
 }): SidebarRowLayout {
-  const base = ROW_PAD
+  const base = indent ? INDENT_PAD : ROW_PAD
   const level = resolveTreeLevel(branch, depth)
   const pad = base + level * NESTED_STEP
   if (level === 0) {
@@ -136,6 +139,23 @@ export function sidebarRowLayout({
 /** Horizontal `left` coordinate for tree lines of direct children under a row padded at `parentPad`. */
 export function nestedChildTreeLeft(parentPad: number): number {
   return parentPad + TREE_LINE_OFFSET
+}
+
+/**
+ * Whether a row with children uses the inline `N ⌄` count toggle after the title instead of the
+ * left chevron. Non-indented top-level rows would clip a left chevron, and branched rows would
+ * overlap it with their parent's tree connector.
+ */
+export function usesInlineChildToggle({
+  indent,
+  branch,
+  hasChildren,
+}: {
+  indent: boolean
+  branch?: SidebarTreeBranch
+  hasChildren: boolean
+}): boolean {
+  return hasChildren && (!indent || Boolean(branch))
 }
 
 /**

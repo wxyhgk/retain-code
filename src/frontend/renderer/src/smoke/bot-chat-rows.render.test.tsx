@@ -137,7 +137,7 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
 
     act(() => setWork('Fix the build', { status: 'running' }))
-    expect(toggle()).not.toBeNull()
+    expect(toggle()?.textContent).toContain('1 task')
     expect(row('Fix the build')).not.toBeNull()
     fireEvent.click(row('Fix the build')!)
     await settle()

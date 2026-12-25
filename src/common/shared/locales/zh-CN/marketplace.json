@@ -4228,6 +4228,7 @@
     },
     "showMore": "展开其余 {{count}} 项",
     "showFewer": "收起",
+    "groupOffSaves": "已关闭 · 每次会话约省 {{tokens}} tokens",
     "groupPartial": "已开 {{on}} / {{total}}",
     "whoCanUse": "谁可以使用",
     "whoCanUseHelp": "为某个智能体关闭后，它的会话将拿不到这些工具。",
@@ -5331,6 +5332,7 @@
       },
       "columns": {
         "name": "名称",
+        "does": "做什么",
         "whoCanUse": "谁能用",
         "flow": "流程",
         "status": "状态"

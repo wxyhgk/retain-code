@@ -220,6 +220,7 @@
       },
       "bots": {
         "title": "Bot 状态",
+        "enabledCount": "{{count}} 个已启用",
         "busy": "忙碌",
         "idle": "空闲",
         "needsYou": "待处理",
@@ -230,6 +231,7 @@
       },
       "routines": {
         "title": "即将触发的定时任务",
+        "upcomingCount": "最近 {{count}} 条",
         "manage": "管理排程",
         "runNow": "立即运行",
         "startedToast": "已立即运行「{{name}}」",

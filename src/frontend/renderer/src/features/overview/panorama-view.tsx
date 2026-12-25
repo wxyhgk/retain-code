@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
+  ArrowRight01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
   GitMergeIcon,
@@ -647,9 +648,11 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{t('workbench.panorama.pulse.review')}</span>
-                {reviewCounts.blocking > 0 && (
-                  <span className="k-ov-dot" data-tone="waiting" aria-hidden="true" />
-                )}
+                <span
+                  className="k-ov-dot"
+                  data-tone={reviewCounts.blocking > 0 ? 'waiting' : 'ok'}
+                  aria-hidden="true"
+                />
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 <span>{reviewCounts.total}</span>
@@ -657,6 +660,7 @@ export function PanoramaView({
                   {t('workbench.panorama.pulse.reviewUnit')}
                 </span>
               </div>
+              <div className="k-ov-pulse-card__sub">{reviewText}</div>
             </button>
           </OverviewCard>
 
@@ -679,6 +683,9 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{t('workbench.panorama.pulse.live')}</span>
+                {liveJobs.length > 0 && (
+                  <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
+                )}
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 <span>{liveJobs.length}</span>
@@ -686,6 +693,7 @@ export function PanoramaView({
                   {t('workbench.panorama.pulse.liveUnit')}
                 </span>
               </div>
+              <div className="k-ov-pulse-card__sub">{liveBreakdownText}</div>
             </button>
           </OverviewCard>
 
@@ -738,15 +746,11 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{hostsTitle}</span>
-                {hostMetrics.offlineCount > 0 && (
-                  <span
-                    className="k-ov-dot"
-                    data-tone="waiting"
-                    role="img"
-                    aria-label={hostsText}
-                    title={hostsText}
-                  />
-                )}
+                <span
+                  className="k-ov-dot"
+                  data-tone={hostMetrics.offlineCount > 0 ? 'waiting' : 'ok'}
+                  aria-hidden="true"
+                />
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 {hostMetrics.multiHost ? (
@@ -779,7 +783,9 @@ export function PanoramaView({
                     </span>
                   </div>
                 </div>
-              ) : null}
+              ) : (
+                <div className="k-ov-pulse-card__sub">{hostsText}</div>
+              )}
             </div>
           </OverviewCard>
 
@@ -834,6 +840,7 @@ export function PanoramaView({
                   <span className="k-ov-pulse-card__unit">—</span>
                 )}
               </div>
+              <div className="k-ov-pulse-card__sub">{quotaText}</div>
             </button>
           </OverviewCard>
         </div>
@@ -886,8 +893,7 @@ export function PanoramaView({
                 const task = job.taskId ? tasksById[job.taskId] : undefined
                 const bot = job.botId ? botsById[job.botId] : undefined
                 const elapsedMs = Math.max(0, tickNow - job.startedAt)
-                const remoteLabel =
-                  hostFilter === null && job.hostId !== null ? hostName(job.hostId) : null
+                const remoteLabel = namesHosts && hostFilter === null ? hostName(job.hostId) : null
                 const rowBusy = busyJobIds.has(job.id)
                 const canCancelWorkflow =
                   job.kind === 'workflow' &&
@@ -985,6 +991,9 @@ export function PanoramaView({
                           <span className="k-ov-live-row__name" title={job.title} dir="auto">
                             {job.title}
                           </span>
+                          {job.stepBadge && (
+                            <span className="k-ov-live-row__tag">{job.stepBadge}</span>
+                          )}
                         </div>
                         <div className="k-ov-live-row__sub">
                           <span
@@ -1069,6 +1078,7 @@ export function PanoramaView({
             {recentArtifacts.length > 0 && (
               <Button variant="ghost" size="xs" onClick={() => openArtifacts()}>
                 <span>{t('workbench.panorama.delivery.viewAllArtifacts')}</span>
+                <Icon icon={ArrowRight01Icon} size={13} />
               </Button>
             )}
           </div>
@@ -1274,6 +1284,9 @@ export function PanoramaView({
                                 <span className="k-ov-kind-tag" data-kind={kind}>
                                   {t(`workbench.panorama.delivery.kind.${kind}`)}
                                 </span>
+                                <span className="k-ov-mono k-ov-art-thumb__ver">
+                                  v{art.version}
+                                </span>
                               </div>
                               <div className="k-ov-art-thumb__lines" aria-hidden="true">
                                 <span className="k-ov-art-thumb__line k-ov-art-thumb__line--lg" />
@@ -1317,6 +1330,9 @@ export function PanoramaView({
                 <div className="k-ov-sec-head">
                   <div className="k-ov-sec-head__left">
                     <h2 className="k-ov-sec-title">{t('workbench.panorama.bots.title')}</h2>
+                    <span className="k-ov-sec-meta">
+                      {t('workbench.panorama.bots.enabledCount', { count: enabledBots.length })}
+                    </span>
                   </div>
                 </div>
                 <div ref={glideBots} data-kettu-slot="overview-card" className="k-ov-surface-card">
@@ -1367,6 +1383,7 @@ export function PanoramaView({
                               <div className="k-ov-bot-row__name truncate" dir="auto">
                                 {bot.name}
                               </div>
+                              <div className="k-ov-bot-row__sub truncate">{detailLine}</div>
                             </div>
                           </div>
                           <span className="k-ov-bot-row__status">
@@ -1386,9 +1403,15 @@ export function PanoramaView({
                 <div className="k-ov-sec-head">
                   <div className="k-ov-sec-head__left">
                     <h2 className="k-ov-sec-title">{t('workbench.panorama.routines.title')}</h2>
+                    <span className="k-ov-sec-meta">
+                      {t('workbench.panorama.routines.upcomingCount', {
+                        count: upcomingRoutines.length,
+                      })}
+                    </span>
                   </div>
                   <Button variant="ghost" size="xs" onClick={() => openRoutines()}>
                     <span>{t('workbench.panorama.routines.manage')}</span>
+                    <Icon icon={ArrowRight01Icon} size={13} />
                   </Button>
                 </div>
                 <div
@@ -1403,9 +1426,7 @@ export function PanoramaView({
                       ? basename(hostPath(rt.projectPath))
                       : ts('project.noProject')
                     const remoteLabel =
-                      hostFilter === null && routineHost(rt.id) !== null
-                        ? hostName(routineHost(rt.id))
-                        : null
+                      namesHosts && hostFilter === null ? hostName(routineHost(rt.id)) : null
                     const runningNow =
                       runningRoutineIds.has(rt.id) ||
                       Boolean(rt.activeRun && isActiveRun(rt.activeRun.status))

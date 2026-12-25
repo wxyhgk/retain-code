@@ -1198,7 +1198,7 @@ function HostInstalledView({
                 />
               </div>
             ) : (
-              <InstalledTable>
+              <InstalledTable middle={t('marketplace:v5.installed.columns.does')}>
                 {nativeList.map((native) => (
                   <InstalledNativePluginRow
                     key={native.id}

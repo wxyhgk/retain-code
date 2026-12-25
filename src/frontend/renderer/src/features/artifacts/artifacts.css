@@ -99,6 +99,13 @@
 .k-arts__make {
   margin-top: 22px;
 }
+.k-arts__make-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+}
 .k-arts__make-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -109,7 +116,7 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
   min-width: 0;
-  height: calc(44px * var(--ui-scale));
+  height: calc(52px * var(--ui-scale));
   padding: 0 12px 0 10px;
   border-radius: var(--radius-card);
   background: var(--card);
@@ -123,16 +130,6 @@
 .k-arts__make-tile:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-.k-arts__make-tile > b {
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--ui-size);
-  line-height: calc(18px * var(--ui-scale));
-  font-weight: var(--weight-medium);
-  color: var(--strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .k-arts__make-mark {
   display: grid;
@@ -167,6 +164,27 @@
 [data-kind='diagram'] > .k-arts__make-mark,
 .k-arts__make-mark[data-kind='diagram'] {
   --k-mark: var(--kind-diagram);
+}
+.k-arts__make-text {
+  display: grid;
+  min-width: 0;
+}
+.k-arts__make-text b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-arts__make-text small {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .k-arts .ui-as-section-head {
   margin-top: 28px;

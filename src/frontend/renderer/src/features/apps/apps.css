@@ -135,6 +135,13 @@
   gap: var(--space-2);
   padding: 8px;
 }
+.k-app-maker__hint {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
 .k-app-maker__ideas {
   display: flex;
   flex-wrap: wrap;
@@ -557,5 +564,8 @@
   }
   .k-app-maker[data-first] {
     margin-top: 32px;
+  }
+  .k-app-maker__hint {
+    flex-basis: 100%;
   }
 }

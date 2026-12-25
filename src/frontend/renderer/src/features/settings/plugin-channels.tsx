@@ -26,6 +26,7 @@ export function usePluginChannelRows(): RowDef[] {
   const group: GroupDef = {
     id: 'also-sent',
     label: t('notifications.groups.alsoSent'),
+    description: t('notifications.alsoSent.description'),
   }
   return (plugins ?? []).flatMap((plugin) =>
     (plugin.contents.channels ?? []).map((channel): RowDef => {

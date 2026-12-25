@@ -406,7 +406,13 @@ export function QuotaSummaryTile({
       ) : (
         <span className="k-u-tile__txt">
           <span className="k-u-tile__head">
+            <Icon icon={DashboardSpeed02Icon} size={15} />
             <b>{t('quota.title')}</b>
+            {!selected && (
+              <span className="k-u-tile__go">
+                <Icon icon={ArrowRight01Icon} size={14} />
+              </span>
+            )}
           </span>
           <span className="k-u-tile__num k-num">{num}</span>
           <span className="k-u-tile__foot">{foot}</span>

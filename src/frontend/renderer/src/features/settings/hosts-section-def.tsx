@@ -296,6 +296,7 @@ function useDesktopHostsSection(): SectionDef {
     const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
       count: workspaceCount > 0 ? workspaceCount : undefined,
       actions: <AddWorkspaceButton />,
+      note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
     })
     rows.push({
       id: 'workspaces',

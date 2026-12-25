@@ -29,6 +29,7 @@ import { sessionPinScope } from '@shared/session-pin'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import {
+  INDENT_PAD,
   NESTED_STEP,
   nestedChildTreeLeft,
   ROW_PAD,
@@ -36,6 +37,7 @@ import {
   sidebarRowLayout,
   sidebarRowToolCount,
   TREE_TICK_END,
+  usesInlineChildToggle,
   type SidebarTreeBranch,
 } from '@shared/sidebar-tree'
 import { modelWaitKind } from '@shared/turn-phase'
@@ -111,7 +113,7 @@ import { SidebarFold } from './sidebar-fold'
 import { statusFields } from './themed-rows'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
-import { RowBody, RowEnd, RowLead, SessionIndicator } from './session-indicator'
+import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import {
   DeleteSessionDialog,
   MultiSessionMenuItems,
@@ -132,7 +134,7 @@ import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
 
-export { NESTED_STEP, ROW_PAD, TreeLine }
+export { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine }
 
 // Window to swallow the synthesized click WebKit/mobile browsers emit after touch long-press opens
 // the row context menu.
@@ -531,7 +533,7 @@ export const SessionRow = memo(function SessionRow({
 
   const menuFinalFocus = () => (rename.menu.finalFocus() ? (buttonRef.current ?? true) : false)
   const ownHints = useRenameHints(rename.renaming)
-  const { level, pad, treeBase, treeLeft } = sidebarRowLayout({ branch, depth })
+  const { level, pad, treeBase, treeLeft } = sidebarRowLayout({ indent, branch, depth })
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
@@ -650,7 +652,13 @@ export const SessionRow = memo(function SessionRow({
     updatedAt: summary.updatedAt,
   })
   const hasEndContent =
-    hasDraft || Boolean(dirTag) || Boolean(remoteHostPill) || showProjectPinMark || showActivityTime
+    hasDraft ||
+    Boolean(dirTag) ||
+    Boolean(remoteHostPill) ||
+    showProjectPinMark ||
+    archivePending ||
+    hasIndicator ||
+    showActivityTime
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -674,6 +682,25 @@ export const SessionRow = memo(function SessionRow({
     return false
   }
 
+  // 无项目文件夹缩进的顶层行（paddingLeft 仅 6px）左伸的折角箭头会被侧栏裁切，带树线的子会话行左伸的折角箭头会与
+  // 父级树线重叠；两者均改为标题右侧的「N ⌄」计数展开/收起开关，避免裁切与重叠。
+  const inlineChildToggle = usesInlineChildToggle({ indent, branch, hasChildren })
+  const caret = hasChildren && !inlineChildToggle && (
+    <span
+      role="button"
+      tabIndex={-1}
+      aria-label={expanded ? t('row.collapse') : t('row.expand')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation()
+        setExpanded(!expanded)
+      }}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="kettu-row-fold-toggle -mr-1.5 -ml-4 grid size-3.5 shrink-0 place-items-center rounded-sm text-(--faint) outline-none hover:text-(--ink)"
+    >
+      <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+    </span>
+  )
   const mark = owner ? (
     <span className="ui-as-chat-row__logo ui-as-chat-row__logo--bot relative">
       <BotAvatar
@@ -773,27 +800,14 @@ export const SessionRow = memo(function SessionRow({
     <SessionIndicator status={status} expiring={expiring} label={indicatorLabel} collapseEmpty />
   )
 
-  // The row leads with how the session stands; which agent runs it is in its card.
-  const lead = (
-    <RowLead>
-      {archivePending ? (
-        <span data-archive-pending="" className="grid" title={t('row.archive')}>
-          <RingSpinner />
-        </span>
-      ) : (
-        hasIndicator && indicator
-      )}
-    </RowLead>
-  )
-
   const rowBody = (
     <RowBody>
-      {lead}
+      {mark}
       {titleText}
       <RowHostName hostId={hostId} />
       {worktreeMark}
       {pullsMark}
-      {hasChildren && (
+      {inlineChildToggle ? (
         <span
           role="button"
           tabIndex={-1}
@@ -811,6 +825,16 @@ export const SessionRow = memo(function SessionRow({
           <span>{nestedCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
+      ) : (
+        hasChildren &&
+        !expanded && (
+          <span
+            aria-label={t('row.subSessions', { count: nestedCount })}
+            className="shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
+          >
+            {nestedCount}
+          </span>
+        )
       )}
       {gone && <span className="sr-only">{gone}</span>}
       {subagentsMark}
@@ -877,7 +901,19 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {showActivityTime && <SessionRowTime updatedAt={summary.updatedAt} />}
+        {archivePending ? (
+          <span
+            data-archive-pending=""
+            className="ml-auto grid size-4 shrink-0 place-items-center"
+            title={t('row.archive')}
+          >
+            <RingSpinner />
+          </span>
+        ) : hasIndicator ? (
+          indicator
+        ) : showActivityTime ? (
+          <SessionRowTime updatedAt={summary.updatedAt} />
+        ) : null}
       </RowEnd>
     </RowBody>
   )
@@ -923,7 +959,8 @@ export const SessionRow = memo(function SessionRow({
 
   const renameLine = rename.renaming ? (
     <>
-      {lead}
+      {caret}
+      {mark}
       <SessionTitleField
         summary={summary}
         caretAt={rename.caretAt}
@@ -1089,11 +1126,17 @@ export const SessionRow = memo(function SessionRow({
     >
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2">{rowBody}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            {caret}
+            {rowBody}
+          </span>
           {contextLine}
         </span>
       ) : (
-        rowBody
+        <>
+          {caret}
+          {rowBody}
+        </>
       )}
       {completedPicked && <CompletedPickMark />}
     </button>
@@ -1179,7 +1222,7 @@ export const SessionRow = memo(function SessionRow({
         depth,
         children: nestedCount,
         expanded,
-        gutter: false,
+        gutter: !usesInlineChildToggle({ indent, branch, hasChildren: true }),
         worktree: hasWorktreeBadge,
         context,
         folder: dirTag?.label,
@@ -1330,7 +1373,7 @@ export const SessionRow = memo(function SessionRow({
             hasWorktreeBadge,
             hasPrBadge,
             hasSubagentBadge,
-            inlineChildToggle: hasChildren,
+            inlineChildToggle,
           }) || reminder
             ? ''
             : undefined

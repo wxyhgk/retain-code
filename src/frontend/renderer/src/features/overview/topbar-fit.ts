@@ -3,10 +3,12 @@ import { isWeb } from '@renderer/lib/platform'
 
 /**
  * What the title row gives up until its tabs and buttons fit side by side, in this order: the
- * page's name as in a narrow window, then, on the desktop, where the row keeps room to drag the
- * window by, the full names of the tabs.
+ * words of Archive notices, those of Context, then the page's name as in a narrow window. On the
+ * desktop, where the row keeps room to drag the window by, the tabs' names are cut short last.
  */
-const FOLD_STEPS = isWeb ? (['name'] as const) : (['name', 'tabs'] as const)
+const FOLD_STEPS = isWeb
+  ? (['archive', 'context', 'name'] as const)
+  : (['archive', 'context', 'name', 'tabs'] as const)
 
 /** Whether a row's parts, which never shrink, are wider together than the row. */
 function overflows(row: HTMLElement): boolean {

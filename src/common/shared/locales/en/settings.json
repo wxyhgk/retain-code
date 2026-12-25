@@ -2548,6 +2548,7 @@
     },
     "bots": {
       "group": "Bots",
+      "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
       "unlimited": "No limit",
       "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
@@ -3359,6 +3360,7 @@
       "group": "Workspaces",
       "description": "Save named groups of paired computers (such as Company or Home) for one-click switching in the sidebar.",
       "keywords": "workspaces host groups switch company home multi-host computers",
+      "note": "Workspaces group paired computers for quick switching on this computer. Deleting a workspace only removes the group and keeps all computers, projects, and sessions.",
       "newButton": "New workspace",
       "emptyTitle": "No workspaces yet",
       "emptyHint": "Group paired computers such as Company or Home to switch between them in one click.",
@@ -3427,6 +3429,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
+    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -4769,6 +4772,7 @@
       "description": "Who connects to this computer, which computers it connects to, and the path each connection takes.",
       "description_web": "Who connects to {{host}}, which computers it connects to, and the path each connection takes.",
       "keywords": "topology, network, graph, path, relay, latency, connections, map",
+      "hint": "Click any one to see how it connects. A line that goes up through a relay is relayed; one that stays below is direct.",
       "expand": "Expand",
       "live": "Live",
       "title": "Network topology",
@@ -5394,6 +5398,7 @@
     },
     "upkeep": {
       "group": "Worth tidying",
+      "note": "Found by comparing titles, text and dates. Nothing changes until you edit or delete an entry.",
       "pair": "{{first}} and {{second}}",
       "conflict": "Two entries share this title but say different things",
       "duplicate": "These two entries say almost the same",
@@ -6719,6 +6724,7 @@
       "inApp": "In app"
     },
     "global": {
+      "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
       "notSet": "Not set",
       "clear": "Clear",
       "clearTitle": "Disable global shortcut",

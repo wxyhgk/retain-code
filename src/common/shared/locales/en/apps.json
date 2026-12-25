@@ -17,6 +17,7 @@
     "label": "What should it do?",
     "placeholder": "A tool that resizes a folder of photos…",
     "go": "Let AI make it",
+    "hint": "You see the message before it is sent.",
     "empty": "Start empty",
     "on": "Computer to make it on",
     "failed": "Couldn’t make the app: {{error}}",

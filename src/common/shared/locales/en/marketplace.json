@@ -4371,6 +4371,7 @@
     },
     "showMore": "Show {{count}} more",
     "showFewer": "Show fewer",
+    "groupOffSaves": "Off · saves about {{tokens}} tokens a session",
     "groupPartial": "{{on}} of {{total}} on",
     "whoCanUse": "Who can use it",
     "whoCanUseHelp": "Turned off for an agent, its sessions get none of these tools.",
@@ -5526,6 +5527,7 @@
       },
       "columns": {
         "name": "Name",
+        "does": "What it does",
         "whoCanUse": "Who can use it",
         "flow": "Flow",
         "status": "Status"

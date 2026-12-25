@@ -311,31 +311,35 @@ export function RowShell({
 const EXPLAINED =
   /^(general\.(agent-passwords|strict-permissions)|(remote|sync|computer-use|browser|advanced|system-permissions)\.)/
 
-/**
- * What a row says on its page: its name, and only what the state or the risk makes worth reading.
- * What a setting is for in general is under the pointer, and search finds it.
- */
+/** What a row says: a long explanation is cut to two lines, except where it is about a risk. */
 function shownText(row: RowDef): ComponentProps<typeof RowText> {
   const { name, description } = rowText(row)
-  if (EXPLAINED.test(row.setting)) return { name, description: row.rich ?? description }
-  if (row.description || row.item) return { name, description }
-  return { name, title: description }
+  if (row.rich || EXPLAINED.test(row.setting)) return { name, description: row.rich ?? description }
+  return { name, description, short: true }
 }
 
 export function RowText({
   name,
   description,
-  title,
+  short = false,
 }: {
   name: ReactNode
   description?: ReactNode
-  /** What the row is for, under the pointer. */
-  title?: string
+  /** Cuts the description to two lines, with all of it under the pointer. A phone has none. */
+  short?: boolean
 }) {
+  const cut = short && typeof description === 'string'
   return (
-    <span className="ui-sg-label" title={title}>
+    <span className="ui-sg-label">
       <b>{name}</b>
-      {description && <small>{description}</small>}
+      {description && (
+        <small
+          className={cut ? 'line-clamp-2 phone:line-clamp-none' : undefined}
+          title={cut ? description : undefined}
+        >
+          {description}
+        </small>
+      )}
     </span>
   )
 }

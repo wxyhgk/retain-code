@@ -457,7 +457,7 @@ function MarketplaceShell({
   return (
     <MarketRailContext.Provider value={railContextValue}>
       <div data-kettu-region="marketplace" className="flex h-full flex-col">
-        <PageHead title={t('page.title')}>
+        <PageHead page="marketplace" title={t('page.title')}>
           <RailAddButton disabled={chosenOffline} onAdd={addController.openAdd} />
         </PageHead>
         <div className={cn('k-mkt-shell', SHEET_BODY)} data-rail-mode={railMode}>
