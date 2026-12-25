@@ -183,6 +183,7 @@ export class HostSessions {
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.core.agents,
+      keeper: options.keeper ?? null,
       sessionStart: (sessionId) => this.parts.secrets.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.core.settings.computerUse.enabled,

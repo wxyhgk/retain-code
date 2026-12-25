@@ -55,6 +55,7 @@ import type { Attachments } from './files/attachments'
 import type { AutoFixService } from './autofix/service'
 import type { BotManager } from './bots/manager'
 import type { ProtocolBridgeAnswer, ProtocolBridgeSupervisor } from './bridge'
+import { findKept } from './host/kept'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import type { ControlTreeService } from './control-tree/service'
 import type { Diagnostics } from './agent-config/diagnostics'
@@ -261,14 +262,19 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(given: HostOptions): Promise<AgentHost> {
-    const { options, moves, last } = await beginFolderChange(given)
+    const { options: changed, moves, last } = await beginFolderChange(given)
+    const { keeper, left } = await findKept(changed)
+    const options = { ...changed, keeper }
     await moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
       (message) => writeLog('warn', 'host', message),
     )
     // Before any agent starts: what a run before this one left is no process's any more.
-    await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
+    await clearFlagSettings(
+      flagSettingsFolder(options.userDataPath),
+      new Set(left.flatMap((agent) => agent.files)),
+    ).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
     // Likewise the files of a session on a model provider, which hold its endpoint and headers.
@@ -483,6 +489,7 @@ export class AgentHost {
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.parts.mcpLibrary.mcpTerminal.sync()
     void host.parts.market.skillTerminal.sync()
+    host.parts.agents.trees.spareLeftovers(new Set(left.map((agent) => agent.pid)))
     void host.parts.agents.trees.stopLeftovers()
     host.parts.files.attachments.sent.start()
     host.core.agents.startLimitReads()
@@ -503,6 +510,9 @@ export class AgentHost {
       host.parts.routines.agentTimers.start()
       startedUp.resolve()
     })
+    void Promise.allSettled([worktreesChecked, agentsDetected])
+      .then(() => host.core.sessions.attachKept())
+      .catch((error: unknown) => writeLog('warn', 'host', `Kept sessions: ${String(error)}`))
     if (interruptedIds.length > 0) {
       host.parts.lifecycle.scheduleUpdateAutoResume(
         interruptedIds,
@@ -885,8 +895,8 @@ export class AgentHost {
     this.parts.activity.setLiveActivityEnabled(enabled)
   }
 
-  shutdown(): Promise<void> {
-    return this.parts.lifecycle.shutdown()
+  shutdown(keep = false): Promise<void> {
+    return this.parts.lifecycle.shutdown(keep)
   }
 
   collectDiagnostics(): Promise<DiagnosticsBundle> {

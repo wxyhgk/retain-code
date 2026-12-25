@@ -708,6 +708,8 @@ export interface SessionOptions {
   localPlugins?: readonly string[]
   /** Set for a session Kettu opens for itself, which no thread shows and nobody sees. */
   hidden?: HiddenPurpose
+  /** The user's own session, whose agent may go on working while Kettu is closed. */
+  keep?: true
   /**
    * The user let the folder's own settings for this agent's harness apply, which the harness then
    * loads; without it, a harness Kettu can hold them for starts the session without them.

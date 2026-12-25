@@ -1132,7 +1132,10 @@ export function registerIpcHandlers({
   handle('app:respond-quit', 2, (_, id, answer) => {
     if (
       !Number.isSafeInteger(id) ||
-      (typeof answer !== 'boolean' && answer !== 'background' && answer !== 'when-idle')
+      (typeof answer !== 'boolean' &&
+        answer !== 'background' &&
+        answer !== 'keep-agents' &&
+        answer !== 'when-idle')
     ) {
       throw new Error(
         '"app:respond-quit" takes a request id and a boolean, "background" or "when-idle"',

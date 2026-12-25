@@ -112,6 +112,9 @@
     "losesOnRestart": "重启会丢失这些更改。",
     "losesOnClose": "关闭窗口会丢失这些更改。",
     "stopAndQuit": "停止并退出",
+    "agentsGoOn": "退出后它们可以继续跑，再打开时接着看。",
+    "keepAgents": "继续在后台跑",
+    "stopAll": "全部停止",
     "keepRunning": "继续运行",
     "keepsRunning": "Kettu 可以在后台让它们继续运行，再次打开 Kettu 时就能看到。"
   },

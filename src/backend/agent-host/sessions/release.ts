@@ -78,6 +78,7 @@ export class SessionRelease {
       | 'context'
       | 'decisions'
       | 'idleCompacts'
+      | 'kept'
       | 'outsideTurns'
       | 'providerEfforts'
       | 'refresh'
@@ -902,7 +903,8 @@ export class SessionRelease {
       this.parts.replays.refuseStopped(live)
       return live
     }
-    const outside = await this.outsideState(record)
+    // What an agent that worked on without the app wrote comes from the agent itself.
+    const outside = this.parts.kept.waits(record) ? 'current' : await this.outsideState(record)
     tree.forEach((item, i) => {
       const stored = threads[i]
       if (stored && !this.core.live.has(item.id) && this.core.records.has(item.id)) {

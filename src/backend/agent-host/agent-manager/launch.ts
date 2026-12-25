@@ -1047,6 +1047,7 @@ export class AgentLaunch {
         kettuDir: path.join(this.deps.adaptersDir, EXTENSIONS_FOLDER, slot.def.id),
         nodeRuntime: this.deps.nodeRuntime,
         clineHostPath: this.deps.clineHostPath ?? null,
+        keeper: this.deps.keeper ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
         ...(this.deps.providerRunsDir ? { providerRuns: this.deps.providerRunsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),

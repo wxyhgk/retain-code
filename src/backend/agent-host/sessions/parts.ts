@@ -22,6 +22,7 @@ import { PluginSessions } from './plugin-sessions'
 import { ThreadPages } from './thread-pages'
 import { DecisionCards } from './decision-cards'
 import { SessionImports } from './imports'
+import { KeptSessions } from './kept'
 import { RunningTurns } from './running-turns'
 import { OutsideTurns } from './outside-turns'
 import { BotLevels } from './bot-levels'
@@ -127,6 +128,7 @@ export interface SessionParts {
   readonly decisionsUnit: DecisionCards
   readonly importsUnit: SessionImports
   readonly runningTurns: RunningTurns
+  readonly kept: KeptSessions
   readonly outsideTurns: OutsideTurns
   readonly botLevels: BotLevels
   readonly runRetention: RunRetention
@@ -233,6 +235,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     | 'titlesUnit'
     | 'decisionsUnit'
     | 'importsUnit'
+    | 'kept'
     | 'runningTurns'
     | 'outsideTurns'
     | 'botLevels'
@@ -550,6 +553,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
   })
   parts.threadPages = new ThreadPages({
     folderQuestions: parts.folderQuestions,
+    goesOn: (record) => parts.kept.waits(record),
     dropSettledDecisions: (sessionId) => parts.decisionsUnit.dropSettled(sessionId),
     deps: deps,
     records: core.records,
@@ -665,6 +669,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     refuseHeld: (agentId, acpSessionId, configDir) =>
       parts.removal.refuseHeld(agentId, acpSessionId, configDir),
   })
+  parts.kept = new KeptSessions(deps, core, parts)
   parts.runningTurns = new RunningTurns({
     live: core.live,
     records: core.records,

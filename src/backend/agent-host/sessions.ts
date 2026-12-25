@@ -2830,6 +2830,17 @@ export class SessionManager {
     return this.parts.recovery.reconcileInterruptedOnStartup(pendingUpdate)
   }
 
+  /** The agents' own ids of the sessions at work that can go on without the app. */
+  keptAtWork(): ReadonlySet<string> {
+    const working = this.busy().filter((session) => session.keeps)
+    return new Set(working.flatMap((s) => this.core.records.get(s.sessionId)?.acpSessionId ?? []))
+  }
+
+  /** Attaches the sessions whose agents worked on while no host was there. */
+  attachKept(): Promise<void> {
+    return this.parts.kept.attachAll()
+  }
+
   dismissInterrupted(sessionId: string): void {
     this.parts.recovery.dismissInterrupted(sessionId)
   }

@@ -47,8 +47,8 @@ export interface QuitDeps {
   queryBusySessions?(timeoutMs: number): Promise<BusyQueryResult<BusySession>>
   /** Tri-state busy terminal query distinguishing confirmed idle from timeouts. */
   queryBusyTerminals?(timeoutMs: number): Promise<BusyQueryResult<BusyTerminal>>
-  /** Stops both hosts and flushes every pending write. */
-  shutDown(): Promise<void>
+  /** Stops both hosts and flushes every pending write; `keep` leaves agents that can go on. */
+  shutDown(keep: boolean): Promise<void>
   /** Captures running user sessions right before stopping hosts for an immediate update restart. */
   captureUpdateResume?(timeoutMs: number): Promise<void>
   /** Clears any staged update-resume file when an update restart fails, cancels, or is skipped. */
@@ -93,10 +93,15 @@ type Phase = 'idle' | 'asking' | 'stopping' | 'done'
 type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 
 /**
- * Stop and go on, stay, close the windows and keep the work running in the background, or restart
- * to update once the working sessions finish.
+ * Stop and go on, stay, close the windows and keep the work running in the background, quit and
+ * leave the agents at work, or restart to update once the working sessions finish.
  */
-export type QuitAnswer = boolean | 'background' | 'when-idle'
+export type QuitAnswer = boolean | 'background' | 'keep-agents' | 'when-idle'
+
+/** The sessions a restart stops: the others' agents go on and are taken up again after it. */
+function stopped(sessions: readonly BusySession[]): BusySession[] {
+  return sessions.filter((session) => session.keeps !== true)
+}
 
 interface AskResolution {
   answer: QuitAnswer
@@ -171,7 +176,7 @@ export class QuitFlow {
       this.deps.busySessions(BUSY_TIMEOUT_MS),
       this.deps.busyTerminals(BUSY_TIMEOUT_MS),
     ])
-    return { sessions, terminals }
+    return { sessions: stopped(sessions), terminals }
   }
 
   /**
@@ -196,6 +201,7 @@ export class QuitFlow {
           this.deps.busyTerminals(timeoutMs),
         ])
       }
+      sessions = stopped(sessions)
       const waitableSessions = sessions.filter(restartWaitsFor).length
       const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
       const terminalDetails = summarizeBusyTerminalDetails(terminals)
@@ -265,6 +271,7 @@ export class QuitFlow {
   respond(id: number, answer: QuitAnswer): void {
     if (this.pending?.request.id !== id) return
     if (answer === 'background' && !this.pending.request.keepRunning) return
+    if (answer === 'keep-agents' && !this.pending.request.keepAgents) return
     if (answer === 'when-idle' && !this.pending.request.whenIdle) return
     this.pending.resolve({ answer, by: 'local' })
   }
@@ -514,15 +521,18 @@ export class QuitFlow {
     const isUpdate = reason === 'update' || reason === 'move'
     const initiator = options?.initiator ?? LOCAL_UPDATE_INITIATOR
     const requestId = options?.requestId ?? (isUpdate ? randomUUID() : null)
+    // A restart is back in a moment; quitting for good leaves agents only when the user says so.
+    let keep = reason !== 'quit'
     if (!this.systemShuttingDown) {
       // Unsaved edits are lost on quitting, so they ask whatever the setting says.
-      const [sessions, terminals] =
+      const [working, terminals] =
         this.deps.settings().general.confirmQuitWhileRunning && !confirmed
           ? await Promise.all([
               this.deps.busySessions(BUSY_TIMEOUT_MS),
               this.deps.busyTerminals(BUSY_TIMEOUT_MS),
             ])
           : [[], []]
+      const sessions = keep ? stopped(working) : working
       const unsaved = this.unsavedFiles()
       const guardCount = this.unsavedGuardCount()
       if (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0 || guardCount > 0) {
@@ -593,6 +603,10 @@ export class QuitFlow {
                 activeChoices = emitConfirmation(activeBusy)
               }
               const whenIdle = reason === 'update' && activeChoices.includes('whenIdle')
+              // Closing the windows would lose unsaved edits.
+              const staying =
+                reason === 'quit' && remainingUnsaved.length === 0 && remainingGuardCount === 0
+              const keepAgents = staying && terminals.length === 0 && stopped(sessions).length === 0
               resolution = await this.ask(
                 {
                   id: this.nextId++,
@@ -601,9 +615,8 @@ export class QuitFlow {
                   sessions,
                   terminals,
                   unsaved: remainingUnsaved,
-                  // Closing the windows would lose unsaved edits.
-                  keepRunning:
-                    reason === 'quit' && remainingUnsaved.length === 0 && remainingGuardCount === 0,
+                  keepRunning: staying && !keepAgents,
+                  ...(keepAgents ? { keepAgents } : {}),
                   whenIdle,
                 },
                 undefined,
@@ -632,6 +645,10 @@ export class QuitFlow {
           if (runId === this.runSeq) this.phase = 'idle'
           this.keepRunning()
           return
+        }
+        if (answer === 'keep-agents') {
+          log.info('Quitting with the agents left at work')
+          keep = true
         }
         if (!answer) {
           if (runId === this.runSeq) this.phase = 'idle'
@@ -701,7 +718,7 @@ export class QuitFlow {
     commitExit()
     const started = performance.now()
     const [shutDownResult] = await Promise.allSettled([
-      this.deps.shutDown(),
+      this.deps.shutDown(keep && !this.systemShuttingDown),
       pendingClearUpdateResume,
     ])
     if (shutDownResult.status === 'rejected') throw shutDownResult.reason
@@ -843,12 +860,17 @@ export class QuitFlow {
       unsaved,
       unsavedGuards = [],
       keepRunning,
+      keepAgents = false,
       whenIdle,
     } = pending.request
     const hasUnsaved = unsaved.length > 0 || unsavedGuards.length > 0
     const window = shownWindow()
-    const buttons = [t('quit.cancel'), confirmLabel(reason, hasUnsaved, keepRunning, whenIdle)]
-    if (keepRunning) buttons.push(t('quit.keepRunning'))
+    const buttons = [
+      t('quit.cancel'),
+      keepAgents ? t('quit.stopAll') : confirmLabel(reason, hasUnsaved, keepRunning, whenIdle),
+    ]
+    if (keepAgents) buttons.push(t('quit.keepAgents'))
+    else if (keepRunning) buttons.push(t('quit.keepRunning'))
     else if (whenIdle) buttons.push(t('quit.restartWhenIdle'))
     const restarts = reason === 'update' || reason === 'restart'
     const options: Electron.MessageBoxOptions = {
@@ -870,18 +892,20 @@ export class QuitFlow {
         keepRunning,
         whenIdle,
         unsavedGuards,
+        keepAgents,
       ),
       buttons,
       cancelId: 0,
       // Stopping can lose work, so keeping it running, or waiting for it, is the default.
-      defaultId: keepRunning || whenIdle ? 2 : 1,
+      defaultId: keepRunning || keepAgents || whenIdle ? 2 : 1,
       noLink: true,
     }
     const { response } = window
       ? await dialog.showMessageBox(window, options)
       : await dialog.showMessageBox(options)
+    const third = keepAgents ? 'keep-agents' : keepRunning ? 'background' : 'when-idle'
     pending.resolve({
-      answer: response === 2 ? (keepRunning ? 'background' : 'when-idle') : response === 1,
+      answer: response === 2 ? third : response === 1,
       by: 'local',
     })
   }
@@ -917,6 +941,7 @@ export function describeWork(
   keepRunning = false,
   whenIdle = false,
   unsavedGuards: string[] = [],
+  keepAgents = false,
 ): string {
   const lines: string[] = []
   const separator = t('quit.listSeparator')
@@ -936,9 +961,11 @@ export function describeWork(
         ? t('quit.waitsForUpdate')
         : update
           ? t('quit.stopsForUpdate')
-          : keepRunning
-            ? t('quit.keepsRunning')
-            : t('quit.stops'),
+          : keepAgents
+            ? t('quit.agentsGoOn')
+            : keepRunning
+              ? t('quit.keepsRunning')
+              : t('quit.stops'),
     )
   }
   const totalUnsaved = unsaved.length + unsavedGuards.length

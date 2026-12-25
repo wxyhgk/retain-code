@@ -695,6 +695,10 @@ export class SessionAttach {
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
+      // Kettu itself checks what the others do, or stands between the agent and its provider.
+      ...(record.origin === 'user' && !enforcePermissions && !providerLaunch?.bridgeLease
+        ? { keep: true }
+        : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
       ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),

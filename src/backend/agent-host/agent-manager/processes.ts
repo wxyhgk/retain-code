@@ -51,6 +51,12 @@ export class AgentProcesses {
         this.givenUp.delete(child)
         this.emitProcesses()
       },
+      left: (child) => {
+        if (child.pid !== null) {
+          this.deps.trees?.release({ pid: child.pid, startedAt: child.startedAt })
+        }
+        this.emitProcesses()
+      },
       stop: (child, tools) => this.stopChild(slot, child, tools),
     }
   }

@@ -98,6 +98,7 @@ export class SessionConnection {
       | 'failures'
       | 'folderQuestions'
       | 'importTimes'
+      | 'kept'
       | 'modelFallback'
       | 'models'
       | 'projectGate'
@@ -921,8 +922,11 @@ export class SessionConnection {
     }
     const now = this.core.now()
     let settledBotTarget = false
+    const waits = this.parts.folderQuestions.entryOf(live.id)
+    // Its agent worked on without the app, and tells what became of each call.
+    const goesOn = this.parts.kept.waits(live.record)
     for (const { pos, entry } of entries) {
-      const shown = settled(entry, now, this.parts.folderQuestions.entryOf(live.id))
+      const shown = goesOn && entry.kind === 'tool' ? entry : settled(entry, now, waits)
       if (shown !== entry) {
         live.dirty.add(entry.id)
         if (entry.kind === 'bot_target_access') settledBotTarget = true
