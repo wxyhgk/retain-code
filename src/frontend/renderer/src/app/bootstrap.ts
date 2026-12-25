@@ -18,7 +18,7 @@ import {
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent, emitAppEvent } from '@renderer/app/events'
 import { answerPageSettings } from '@renderer/app/page-settings'
-import { launchTarget } from '@renderer/app/restore'
+import { launchTarget, type LaunchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
@@ -37,6 +37,7 @@ import {
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
+import { guestSeat, mayStart } from '@renderer/lib/guest'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
@@ -822,6 +823,19 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
 }
 
 /**
+ * What a guest's page opens at: the session shared with them, or the latest one of the project
+ * unless they left another open.
+ */
+function guestTarget(byId: Record<string, SessionSummary>): LaunchTarget {
+  const seat = guestSeat()
+  if (!seat || (seat.kind === 'project' && (savedLayout || mayStart()))) return null
+  const [latest] = Object.values(byId)
+    .filter((summary) => summary.parentId === null)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+  return latest ? { kind: 'session', summary: latest } : null
+}
+
+/**
  * Leaves the launch view for the session shown when the app last closed, as Settings › General
  * allows, else for New session.
  */
@@ -833,24 +847,26 @@ function finishLaunch(): void {
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
   const over = main.kind === 'artifact' && main.back.kind === 'launch' ? main : null
   const { byId } = useSessionsStore.getState()
-  const target = launchTarget({
-    enabled:
-      !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
-    layout: savedLayout,
-    lastSessionId,
-    main: over ? over.back : main,
-    byId,
-    // A pane of another host not read since launch waits for it, until its lists say otherwise.
-    waiting: ({ projectPath }) => {
-      const hostId = hostOfPath(projectPath)
-      return (
-        (!isWeb || isHosted) &&
-        hostId !== null &&
-        !hostListed(hostId) &&
-        goneHosts([hostId], useHostsStore.getState().status?.hosts ?? null).length === 0
-      )
-    },
-  })
+  const target =
+    guestTarget(byId) ??
+    launchTarget({
+      enabled:
+        !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
+      layout: savedLayout,
+      lastSessionId,
+      main: over ? over.back : main,
+      byId,
+      // A pane of another host not read since launch waits for it, until its lists say otherwise.
+      waiting: ({ projectPath }) => {
+        const hostId = hostOfPath(projectPath)
+        return (
+          (!isWeb || isHosted) &&
+          hostId !== null &&
+          !hostListed(hostId) &&
+          goneHosts([hostId], useHostsStore.getState().status?.hosts ?? null).length === 0
+        )
+      },
+    })
   withAutomaticNavigation(() => {
     if (target?.kind === 'layout') {
       for (const pane of allPanes(target.layout)) {
@@ -1188,7 +1204,7 @@ export function bootstrap(): Promise<unknown> {
   const settingsReady = initSettings()
   const themesReady = initThemes()
   followUninstalledPluginThemes()
-  void initRemote()
+  if (!guestSeat()) void initRemote()
   // A host without them, as the daemon, is never asked.
   whenHostHas('sharing', () => void initSharing())
   whenHostHas('updates', () => {

@@ -1105,6 +1105,8 @@ export class HostAdmin {
       }
       case 'host.info':
         return this.deps.info()
+      case 'guests.look':
+        return { appearance: settings.get().appearance }
       case 'host.restart': {
         const target = fields(params).process
         if (target !== 'agent' && target !== 'terminal') {

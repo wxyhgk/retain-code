@@ -17,6 +17,7 @@ import { ForkIcon } from '@renderer/components/fork-icon'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime, longAgo, mediumAgo } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -426,7 +427,7 @@ export const ReplyFooter = memo(
                       },
                     ]
                   : []),
-                ...(session?.origin === 'user'
+                ...(session?.origin === 'user' && !isGuest()
                   ? [
                       {
                         key: 'second-opinion',

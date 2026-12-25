@@ -43,6 +43,7 @@ const kettu = new Proxy(
     relayPage: undefined,
     clientVersion: undefined,
     webLock: undefined,
+    guest: undefined,
   } as Record<PropertyKey, unknown>,
   {
     get(known, key) {

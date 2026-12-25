@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { PluginBadge } from '@shared/plugin-slots'
 import type { SidebarPage } from '@shared/settings'
 import type { PluginSidebarPage } from '@shared/sidebar-pages'
+import { isGuest } from '@renderer/lib/guest'
 import { joinBadges, usePluginBadgesStore } from '@renderer/stores/plugin-badges'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import type { MainView } from '@renderer/stores/view'
@@ -42,6 +43,8 @@ function pluginPage(
   }
 }
 
+const NO_PAGES: SidebarPageEntry[] = []
+
 /** Every page there is now, Kettu's first and each plugin's after, whatever order the user gave. */
 export function useSidebarPages(): SidebarPageEntry[] {
   const { i18n } = useTranslation(['sidebar', 'usage', 'remoteDesktop'])
@@ -61,6 +64,8 @@ export function useSidebarPages(): SidebarPageEntry[] {
     })
   }, [sources, badges, locale])
 
+  // The pages are the owner's own, which nothing shares.
+  if (isGuest()) return NO_PAGES
   return [
     ...own.map((page): SidebarPageEntry => ({
       key: page.key,

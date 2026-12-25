@@ -91,6 +91,7 @@ import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { isGuest, mayStart } from '@renderer/lib/guest'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
@@ -1236,9 +1237,11 @@ const SingleHostProjects = memo(function SingleHostProjects({
           <HostStateText host={remoteHost} />
         </span>
       ) : (
-        <span className="kettu-projects-tools">
-          <ProjectsHeadingTools hosts={openHosts} menu={headingMenu} onOpenChange={setViewOpen} />
-        </span>
+        !isGuest() && (
+          <span className="kettu-projects-tools">
+            <ProjectsHeadingTools hosts={openHosts} menu={headingMenu} onOpenChange={setViewOpen} />
+          </span>
+        )
       )}
     </div>
   )
@@ -1254,7 +1257,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
         }}
       >
         <ContextMenuTrigger render={headerBar} />
-        {labelMenuMounted && <ContextMenuContent>{headingMenu()}</ContextMenuContent>}
+        {labelMenuMounted && !isGuest() && <ContextMenuContent>{headingMenu()}</ContextMenuContent>}
       </ContextMenu>
       <PinnedGroup
         projects={own}
@@ -2188,7 +2191,8 @@ const ProjectGroup = memo(function ProjectGroup({
   }
   const toggle = () => toggleGroup(key)
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
-  const canStart = !project?.missing && !away
+  const canStart = !project?.missing && !away && mayStart()
+  const guest = isGuest()
   const hasEndContent = showDraftPill || Boolean(remoteHostPill) || Boolean(folderSummary)
 
   const icon = !project ? (
@@ -2421,9 +2425,9 @@ const ProjectGroup = memo(function ProjectGroup({
           }}
         >
           <ContextMenuTrigger render={drawn ?? row} />
-          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+          {menuMounted && !guest && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
-        {drawn ? (
+        {guest && !canStart ? null : drawn ? (
           <ThemedRowMenu
             open={moreOpen}
             onOpenChange={setMoreOpen}
@@ -2435,28 +2439,32 @@ const ProjectGroup = memo(function ProjectGroup({
           </ThemedRowMenu>
         ) : (
           <span className="ui-as-chat-row__tools">
-            <DropdownMenu
-              open={moreOpen}
-              onOpenChange={setMoreOpen}
-              onOpenChangeComplete={(next) => {
-                if (!next) setMoreMounted(false)
-              }}
-            >
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={t('row.moreFor', { title: name })}
-                    title={t('row.more')}
-                    className="ui-as-chat-row__tool"
-                  />
-                }
+            {!guest && (
+              <DropdownMenu
+                open={moreOpen}
+                onOpenChange={setMoreOpen}
+                onOpenChangeComplete={(next) => {
+                  if (!next) setMoreMounted(false)
+                }}
               >
-                <Glyph icon={MoreHorizontalIcon} size={15} />
-              </DropdownMenuTrigger>
-              {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-            </DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t('row.moreFor', { title: name })}
+                      title={t('row.more')}
+                      className="ui-as-chat-row__tool"
+                    />
+                  }
+                >
+                  <Glyph icon={MoreHorizontalIcon} size={15} />
+                </DropdownMenuTrigger>
+                {moreMounted && (
+                  <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>
+                )}
+              </DropdownMenu>
+            )}
             {canStart && (
               <button
                 type="button"

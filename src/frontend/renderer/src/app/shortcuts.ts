@@ -20,6 +20,7 @@ import {
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
@@ -69,6 +70,18 @@ import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from '@renderer/stores/history'
 import { usedPane, sidePanelUsed } from './used-pane'
 import { attachWheelZoom } from './wheel-zoom'
+
+/** The keys a guest has: the rest open what only the owner reaches. */
+const GUEST_SHORTCUTS = new Set<CustomizableShortcutId>([
+  'newSession',
+  'searchSessions',
+  'toggleSidebar',
+  'toggleSidePanel',
+  'previousSession',
+  'nextSession',
+  'jumpToMessage',
+  'focusComposer',
+])
 
 /**
  * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
@@ -312,6 +325,7 @@ export function useKeyboardShortcuts(): void {
 
       const matchCustom = (id: CustomizableShortcutId): boolean => {
         const entry = compiled[id]
+        if (isGuest() && !GUEST_SHORTCUTS.has(id)) return false
         if (!entry || !entry.pageHandles) return false
         if (
           event.metaKey !== entry.wantMeta ||

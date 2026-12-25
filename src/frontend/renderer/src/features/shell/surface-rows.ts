@@ -28,6 +28,7 @@ import { countSwarmActivity } from '@shared/swarm'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
+import { isGuest } from '@renderer/lib/guest'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
@@ -105,6 +106,9 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
 ]
+
+/** What a guest reaches: the shared session's own work, and nothing of the owner's computer. */
+const GUEST_ROWS = new Set<SurfaceRowId>(['files', 'git', 'board'])
 
 /** How many of the session's artifacts the list offers; the board lists them all. */
 const LISTED_ARTIFACTS = 6
@@ -227,6 +231,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
+      (!isGuest() || GUEST_ROWS.has(row.id)) &&
       (row.id !== 'swarm' || swarm.hasSwarm) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       (!botWork ||

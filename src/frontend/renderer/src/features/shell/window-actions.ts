@@ -15,6 +15,7 @@ import { useToolbarEntries } from '@renderer/features/slots'
 import type { ThemedPart } from '@renderer/components/theme-components/active'
 import { useThemeComponent, useThemeLayout } from '@renderer/components/theme-components/hooks'
 import { ThemedControl } from '@renderer/components/theme-components/themed-control'
+import { isGuest } from '@renderer/lib/guest'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { visibleToolbarItems } from './toolbar-model'
 
@@ -56,6 +57,13 @@ const same = (now: readonly ToolbarHideableItem[], b: readonly ToolbarHideableIt
   return a.length === b.length && a.every((item, i) => item === b[i])
 }
 
+/** The rest shows the owner's other work, or sets up their window. */
+const GUEST_TOOLBAR: ReturnType<typeof visibleToolbarItems> = {
+  left: [],
+  right: ['search'],
+  showHistory: true,
+}
+
 /**
  * The toolbar's buttons on each side. While the user has not touched them, the theme's order holds,
  * and what it names shows even where Kettu hides it at first.
@@ -71,6 +79,7 @@ export function useToolbarItems(): ReturnType<typeof visibleToolbarItems> {
     same(toolbarLeft, DEFAULT_TOOLBAR_LEFT) &&
     same(toolbarRight, DEFAULT_TOOLBAR_RIGHT) &&
     same(toolbarHidden, DEFAULT_TOOLBAR_HIDDEN)
+  if (isGuest()) return GUEST_TOOLBAR
   if (!layout || !untouched) {
     return visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden }, plugins, pinned)
   }

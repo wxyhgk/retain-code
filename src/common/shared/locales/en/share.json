@@ -8,8 +8,8 @@
     "turnOn": "Turn on"
   },
   "intro": {
-    "session": "People with the link and its password see this session in their browser, without an account. They only watch unless you allow more.",
-    "project": "People with the link and its password see every session and file of this project in their browser, without an account. They only watch unless you allow more."
+    "session": "Anyone with the link and the password can open it in a browser, without an account, and sees what you see: the whole session and the project's files, .env and the like included. They can only watch unless you allow more.",
+    "project": "Anyone with the link and the password can open it in a browser, without an account, and sees what you see: all of this project's sessions and files, .env and the like included. They can only watch unless you allow more."
   },
   "invite": "Create invitation",
   "inviteAgain": "New invitation",
@@ -28,19 +28,19 @@
   "noGuests": "Nobody has joined yet",
   "online": "Here now",
   "offline": "Away",
-  "send": "Write",
+  "send": "Send messages",
   "approve": "Approve",
   "remove": "Remove",
-  "removeName": "Remove {{name}}",
-  "allow": "Allow",
-  "cancel": "Cancel",
   "joiners": "People who join may",
-  "joinSendMeans": "Everyone who joins will be able to give the agent work, which is close to letting them use this computer. Each message waits until you send it on.",
-  "joinApproveMeans": "Everyone who joins will be able to allow commands and changes on this computer in your place. Give this only to people you trust fully.",
-  "sendName": "Let {{name}} write",
-  "approveName": "Let {{name}} approve",
-  "sendMeans": "{{name}} will be able to give the agent work, which is close to letting them use this computer. Each message waits until you send it on.",
-  "approveMeans": "{{name}} will be able to allow commands and changes on this computer in your place. Give this only to someone you trust fully.",
+  "sendMeans": "Can put the agent to work on your computer. Each message waits for you to send it on.",
+  "approveMeans": "Can approve commands and file changes in your place. Only for people you fully trust.",
+  "may": {
+    "watch": "Can watch",
+    "send": "Can send",
+    "approve": "Can approve",
+    "all": "Can send and approve"
+  },
+  "rightsName": "What {{name}} can do",
   "stop": "Stop sharing",
   "stopped": "No longer shared",
   "problem": {
@@ -76,53 +76,10 @@
       "invalid": "This page could not join. Reload it and try again.",
       "unreachable": "The computer cannot be reached. It may be asleep, on another network, or no longer sharing this."
     },
-    "reconnecting": "Reconnecting…",
     "watching": "You can only watch",
-    "sessions": "Sessions",
-    "files": "Files",
-    "newSession": "New session",
-    "noSessions": "No sessions yet",
-    "noEntries": "Nothing here yet",
-    "older": "Show earlier",
-    "loading": "Loading…",
-    "retry": "Try again",
-    "failed": "This could not be loaded.",
-    "status": {
-      "idle": "Idle",
-      "working": "Working",
-      "asking": "Waits for an answer",
-      "failed": "Stopped"
-    },
-    "owner": "Owner",
-    "you": "You",
-    "other": "Kettu",
-    "named": "{{name}} (guest)",
-    "placeholder": "Write a message",
-    "send": "Send",
-    "sendFailed": "It was not sent. {{why}}",
     "held": "Waits for the owner",
-    "queued": "In line",
-    "attachments_one": "1 attachment",
-    "attachments_other": "{{count}} attachments",
-    "ownerAnswers": "Waits for the owner",
-    "allowed": "Allowed",
-    "refused": "Refused",
-    "cancelled": "Cancelled",
-    "allowedBy": "Allowed by {{name}}",
-    "refusedBy": "Refused by {{name}}",
-    "answerFailed": "It was not answered. {{why}}",
-    "input": "Input",
-    "output": "Output",
-    "noText": "This file cannot be shown.",
-    "emptyFolder": "Empty folder",
-    "back": "Back",
-    "latest": "To the latest",
-    "leave": "Leave",
-    "why": {
-      "busy": "Too many messages wait already.",
-      "conflict": "It no longer waits for an answer.",
-      "unavailable": "The connection dropped.",
-      "other": "Try again."
-    }
+    "ownerOnly": "Only the owner of this share can do that.",
+    "leave": "Leave this share",
+    "awaiting": "Waiting for the owner to approve"
   }
 }

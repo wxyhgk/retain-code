@@ -873,7 +873,6 @@ export class HostSessions {
       events: {
         patches: (counted, portIds, legacy) => {
           const batch = { ...counted, epoch: this.core.epoch }
-          this.parts.guests.patched(counted, portIds)
           if (!legacy) {
             this.core.hub.send(portIds, { type: 'session.patches', batch })
             return
@@ -903,7 +902,6 @@ export class HostSessions {
             return
           }
           this.core.hub.broadcast(event)
-          this.parts.guests.sessionChanged(summary.id)
           this.parts.cards.reminders.store.sessionsChanged()
           this.parts.externalMcp.emitCliSessionEvent({
             hostId: null,

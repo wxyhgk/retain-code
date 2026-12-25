@@ -80,6 +80,7 @@
     "view": "文件显示方式",
     "preview": "预览",
     "edit": "编辑",
+    "source": "源码",
     "copyPath": "复制路径",
     "showChanges": "看改动",
     "reference": "@ 到当前对话",

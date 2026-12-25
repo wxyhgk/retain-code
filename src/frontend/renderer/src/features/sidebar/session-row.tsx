@@ -53,6 +53,7 @@ import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sideb
 import { i18n } from '@renderer/lib/i18n'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { compactAgo } from '@renderer/lib/format'
+import { isGuest, mayWrite } from '@renderer/lib/guest'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -884,6 +885,7 @@ export const SessionRow = memo(function SessionRow({
 
   const takesFiles =
     !away &&
+    mayWrite() &&
     summary.archivedAt === null &&
     summary.origin !== 'subagent' &&
     summary.origin !== 'bot_work' &&
@@ -1051,7 +1053,7 @@ export const SessionRow = memo(function SessionRow({
         onOpen?.(summary, hasChildren && !expanded)
       }}
       onDoubleClick={
-        selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main'
+        selecting || isGuest() || summary.origin === 'bot_work' || summary.origin === 'bot_main'
           ? undefined
           : rename.start
       }
@@ -1071,7 +1073,8 @@ export const SessionRow = memo(function SessionRow({
           return
         }
         if (event.key === 'F2') {
-          if (selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main') return
+          if (selecting || isGuest()) return
+          if (summary.origin === 'bot_work' || summary.origin === 'bot_main') return
           event.preventDefault()
           rename.start()
           return
@@ -1120,7 +1123,7 @@ export const SessionRow = memo(function SessionRow({
     ) : null
 
   // A row on a computer that is away keeps only More.
-  const archiveTool = canQuickArchive && !away && !selecting
+  const archiveTool = canQuickArchive && !away && !selecting && !isGuest()
   const moreMenu = moreMounted && (
     <DropdownMenu
       open={moreOpen}

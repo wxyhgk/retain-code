@@ -3,18 +3,24 @@
 // handshake proves the password, and then its requests go to a port of the agent host made for
 // that guest alone, after a check here of what they may ask.
 
+import type { AdminAnswer } from '@shared/host-control'
 import {
   GUEST_PROTOCOL,
   guestMayAsk,
+  isGuestLookMethod,
   type GuestClosing,
   type GuestEnd,
   type GuestWelcome,
 } from '@shared/guest'
+import type { MediaAuthorization } from '@shared/media'
+import type { Platform } from '@shared/platform'
 import type { PortChannel } from '@shared/port-channel'
-import type { PortError } from '@shared/port-rpc'
+import { isPortError, type PortError } from '@shared/port-rpc'
 import { Channel, type ChannelMessage } from '@shared/remote/channel'
 import { HOST_KEEPALIVE, Keepalive, keepaliveMessage } from '@shared/remote/keepalive'
+import type { HostAdminMethod } from '@shared/remote/host-admin'
 import { Handshake, type TransportCiphers } from '@shared/remote/noise'
+import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import type { KeyPair } from '@shared/remote/primitives'
 import {
   normalizeGuestName,
@@ -25,8 +31,11 @@ import {
   type GuestRights,
   type PortGuest,
 } from '@shared/remote/share'
+import type { MediaReadResult } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
+import { bytesSource, Downloads, fileSource } from './downloads'
+import { mediaRange, openMedia } from './media-files'
 import type { InviteTry, ShareStore } from './shares'
 
 const HELLO_TIMEOUT_MS = 10_000
@@ -38,13 +47,18 @@ const CLOSING_MS = 1000
 const MAX_WAITING = 16
 /** What may wait to leave for a guest before the connection is given up as too slow. */
 const MAX_BUFFERED = 32 * 1024 * 1024
-/** Requests a guest may have unanswered. */
-const MAX_RUNNING = 16
+/** Requests a guest may have unanswered, of which their page keeps below. */
+const MAX_RUNNING = 64
+
+const CLOSED: PortError = { code: 'unavailable', message: 'The connection ended' }
 
 export interface GuestDeskOptions {
   staticKey: KeyPair
   shares: ShareStore
   openAgentPort(guest: PortGuest): Promise<PortChannel | null>
+  /** Answers what a guest may ask of the owner's app: how it looks. */
+  look(guestId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer>
+  host: { platform: Platform; version: string }
   /** Who is connected changed. */
   changed(): void
   log: LogFn
@@ -139,6 +153,10 @@ class GuestConnection {
   private publicKey: Uint8Array | null = null
   private keepalive: Keepalive | null = null
   private readonly running = new Set<number>()
+  private downloads: Downloads | null = null
+  /** This host's own requests on the port, with negative ids, which no guest's may have. */
+  private readonly asked = new Map<number, (answer: Record<string, unknown>) => void>()
+  private lastAsked = 0
   private readonly timer: ReturnType<typeof setTimeout>
 
   constructor(
@@ -223,6 +241,12 @@ class GuestConnection {
       message: (message) => this.receive(message),
       end: () => this.end(),
     })
+    this.downloads = new Downloads({
+      channel: this.channel,
+      transport: this.transport,
+      send: (message) => this.send(message),
+      failed: (reason) => log('warn', `A download of a guest ended: ${reason}`),
+    })
     this.state = 'join'
     this.transport.send(reply)
   }
@@ -268,38 +292,126 @@ class GuestConnection {
     })
     const welcome: GuestWelcome = {
       type: 'welcome',
+      id: guest.id,
       name: guest.name,
       rights: guest.rights,
       kind: guest.target.kind,
+      host: this.desk.options.host,
     }
     this.send(welcome)
   }
 
   /** Passes a request on when it is one this guest may make; anything else is answered here. */
   private ask(value: unknown): void {
-    const { type, id, method, params } = (value ?? {}) as Record<string, unknown>
-    if (type !== 'request' || !Number.isSafeInteger(id)) return this.end()
+    const { type, id, method, params, stream } = (value ?? {}) as Record<string, unknown>
+    if (type === 'stream.cancel') return this.downloads!.cancel(stream as number)
+    if (type !== 'request' || !Number.isSafeInteger(id) || (id as number) < 0) return this.end()
     const refuse = (error: PortError): void => this.send({ type: 'error', id, error })
-    if (!guestMayAsk(method, this.guest!)) {
+    const own = method === 'media.read' || isGuestLookMethod(method)
+    if (!own && !guestMayAsk(method, this.guest!)) {
       return refuse({ code: 'forbidden', message: 'Not something this guest may ask' })
     }
     if (this.running.size >= MAX_RUNNING || this.running.has(id as number)) {
       return refuse({ code: 'busy', message: 'Too many requests at once' })
     }
     this.running.add(id as number)
-    this.port!.send({ type: 'request', id, method, params })
+    if (!own) return void this.port!.send({ type: 'request', id, method, params })
+    const answer = method === 'media.read' ? this.readMedia(params) : this.look(method, params)
+    void answer
+      .catch((error: unknown) => ({
+        error: isPortError(error) ? error : { code: 'internal', message: 'The request failed' },
+      }))
+      .then((said) => {
+        this.running.delete(id as number)
+        const { start, ...answered } = said as { start?: number; error?: unknown }
+        this.send({ type: answered.error ? 'error' : 'response', id, ...answered })
+        if (start !== undefined) this.downloads?.start(start)
+      })
+  }
+
+  private async look(method: HostAdminMethod, params: unknown): Promise<object> {
+    const answer = await this.desk.options.look(this.guest!.id, method, params)
+    if (!('error' in answer)) return answer
+    const { code, message } = answer.error
+    return { error: { code, message } }
+  }
+
+  /**
+   * A part of a file the messages show or the guest opened, which the agent host checks as it
+   * checks a device's; the guest never hears where it is.
+   */
+  private async readMedia(params: unknown): Promise<object> {
+    const range = mediaRange(params)
+    if (typeof range === 'string') return { error: { code: 'invalid_params', message: range } }
+    const { projectPath, path, sessionId, grantSessionId } = (params ?? {}) as Record<
+      string,
+      unknown
+    >
+    const allowed = (await this.askPort('media.authorize', {
+      projectPath,
+      path,
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(grantSessionId === undefined ? {} : { grantSessionId }),
+    })) as MediaAuthorization
+    if (allowed.kind !== 'granted') return { result: { kind: allowed.kind } }
+    const { path: real, ...media } = allowed.file
+    const opened = await openMedia(real)
+    if (!opened) return { result: { kind: 'not_found' } }
+    const { handle, size, mtimeMs } = opened
+    if (this.isClosed() || range.offset > size) {
+      await handle.close()
+      return { error: { code: 'invalid_params', message: 'offset is past the end of the file' } }
+    }
+    const length = Math.min(range.length ?? size, size - range.offset)
+    const { stream } = this.downloads!.open(fileSource(handle, range.offset, length))
+    const result: MediaReadResult = {
+      kind: 'granted',
+      media: { ...media, size, mtimeMs },
+      offset: range.offset,
+      length,
+      bytes: { $stream: stream, size: length },
+    }
+    return { result, start: stream }
+  }
+
+  private askPort(method: string, params: object): Promise<unknown> {
+    const { port } = this
+    if (!port) return Promise.reject(new Error('The connection ended'))
+    const id = --this.lastAsked
+    return new Promise((resolve, reject) => {
+      this.asked.set(id, ({ type, result, error }) =>
+        type === 'response' ? resolve(result) : reject(error as Error),
+      )
+      port.send({ type: 'request', id, method, params })
+    })
   }
 
   /** What the agent host answers, or tells of what it shares. */
   private answered(value: unknown): void {
     if (this.state !== 'open') return
-    const { type, id, event } = (value ?? {}) as Record<string, unknown>
+    const message = (value ?? {}) as Record<string, unknown>
+    const { type, id, event } = message
+    if (typeof id === 'number' && id < 0) {
+      this.asked.get(id)?.(message)
+      this.asked.delete(id)
+      return
+    }
     if (typeof id === 'number') this.running.delete(id)
     if (type === 'event' && (event as { type?: unknown } | null)?.type === 'guest.gone') {
       this.desk.stopShare(this.guest!.shareId)
       return
     }
-    this.send(value)
+    const streams: number[] = []
+    if (type === 'response') {
+      for (const { holder, key } of findPlaces(message, 'result', isBinary)) {
+        const bytes = bytesOf(holder[key] as ArrayBuffer)
+        const { stream } = this.downloads!.open(bytesSource(bytes))
+        holder[key] = { $stream: stream, size: bytes.length }
+        streams.push(stream)
+      }
+    }
+    this.send(message)
+    for (const stream of streams) this.downloads!.start(stream)
   }
 
   private send(value: unknown): void {
@@ -323,6 +435,9 @@ class GuestConnection {
     this.state = 'closed'
     clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.downloads?.closeAll()
+    for (const answer of this.asked.values()) answer({ type: 'error', error: CLOSED })
+    this.asked.clear()
     const { port } = this
     this.port = null
     port?.close()

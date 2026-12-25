@@ -1,19 +1,11 @@
 // A guest's side of a share: the handshake with an invitation's link and password, the requests
 // the host answers, and coming back after the connection drops for as long as the share lasts.
 
-import {
-  GUEST_PROTOCOL,
-  parseGuestClosing,
-  type GuestEvent,
-  type GuestMethod,
-  type GuestParams,
-  type GuestProblem,
-  type GuestResult,
-  type GuestWelcome,
-} from '../guest'
+import { GUEST_PROTOCOL, parseGuestClosing, type GuestProblem, type GuestWelcome } from '../guest'
 import { PortRequestError, isPortError } from '../port-rpc'
 import { startDeviceChannel, type DeviceChannel } from './device-channel'
 import { DEVICE_KEEPALIVE, Keepalive, keepaliveMessage } from './keepalive'
+import { findPlaces } from './places'
 import type { KeyPair } from './primitives'
 import {
   guestFrame,
@@ -97,7 +89,7 @@ export interface GuestLinkOptions {
   key: KeyPair
   name: string
   changed(state: GuestLinkState): void
-  event(event: GuestEvent): void
+  event(event: unknown): void
   /** Milliseconds before each try after a drop, the last one repeated. */
   delays?: readonly number[]
 }
@@ -108,15 +100,27 @@ const FIRST_TRIES = 2
 /** How long the host has to answer the handshake and to welcome the guest. */
 const OPEN_TIMEOUT_MS = 20_000
 
+/** Requests on their way at once, below what the host takes; the rest wait their turn. */
+const MAX_RUNNING = 48
+
 interface Waiting {
   resolve(value: unknown): void
   reject(error: unknown): void
+}
+
+/** The bytes a result names by their stream, as they come. */
+interface Download extends Waiting {
+  chunks: Uint8Array[]
+  size: number
 }
 
 export class GuestLink {
   private channel: DeviceChannel | null = null
   private keepalive: Keepalive | null = null
   private readonly waiting = new Map<number, Waiting>()
+  private readonly downloads = new Map<number, Download>()
+  /** Requests that wait until fewer are on their way. */
+  private readonly queued: (() => void)[] = []
   private nextId = 1
   private wasOpen = false
   private failures = 0
@@ -128,16 +132,32 @@ export class GuestLink {
     void this.connect()
   }
 
-  request<M extends GuestMethod>(method: M, params: GuestParams<M>): Promise<GuestResult<M>> {
+  async request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (this.waiting.size >= MAX_RUNNING) {
+      await new Promise<void>((resolve) => this.queued.push(resolve))
+    }
     const { channel } = this
     if (!channel || !this.keepalive) {
-      return Promise.reject(new PortRequestError({ code: 'unavailable', message: 'Not connected' }))
+      throw new PortRequestError({ code: 'unavailable', message: 'Not connected' })
     }
+    signal?.throwIfAborted()
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
       this.waiting.set(id, { resolve, reject })
+      signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
       channel.send({ type: 'request', id, method, params }).catch(reject)
-    }) as Promise<GuestResult<M>>
+    })
+  }
+
+  /** Reads now whether the connection still answers, as when the page comes to the front. */
+  wake(): void {
+    if (this.closed) return
+    if (this.channel) this.keepalive?.pingNow()
+    else if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+      void this.connect()
+    }
   }
 
   close(): void {
@@ -155,6 +175,7 @@ export class GuestLink {
       const channel = await openGuestChannel({ ...this.options, transport })
       if (this.closed) return channel.close()
       this.channel = channel
+      channel.onBytes((stream, data) => this.receiveBytes(channel, stream, data))
       channel.onMessage((value) => this.receive(channel, value))
       void channel.closed.then(() => {
         clearTimeout(timeout)
@@ -184,7 +205,8 @@ export class GuestLink {
     switch (message.type) {
       case 'welcome': {
         const rights = parseGuestRights(message.rights)
-        if (!rights || typeof message.name !== 'string') return this.end('invalid')
+        const { id, name, host } = message as Partial<GuestWelcome>
+        if (!rights || typeof name !== 'string' || !id || !host) return this.end('invalid')
         this.wasOpen = true
         this.failures = 0
         this.keepalive = new Keepalive({
@@ -195,19 +217,21 @@ export class GuestLink {
         const kind = message.kind === 'project' ? 'project' : 'session'
         this.options.changed({
           state: 'open',
-          welcome: { type: 'welcome', name: message.name, rights, kind },
+          welcome: { type: 'welcome', id, name, rights, kind, host },
         })
         return
       }
       case 'event':
-        return this.options.event(message.event as GuestEvent)
+        return this.options.event(message.event)
       case 'response':
       case 'error': {
         const asked = this.waiting.get(message.id as number)
         if (!asked) return
         this.waiting.delete(message.id as number)
-        if (message.type === 'response') asked.resolve(message.result)
-        else {
+        this.queued.shift()?.()
+        if (message.type === 'response') {
+          this.withBytes(message.result).then(asked.resolve, asked.reject)
+        } else {
           const { error } = message
           asked.reject(
             new PortRequestError(
@@ -215,8 +239,50 @@ export class GuestLink {
             ),
           )
         }
+        return
       }
+      case 'stream.end':
+        return this.takeDownload(message.stream)?.resolve(null)
+      case 'stream.cancel':
+        this.takeDownload(message.stream)?.reject(
+          new PortRequestError({ code: 'internal', message: 'The host gave up a download' }),
+        )
     }
+  }
+
+  private receiveBytes(channel: DeviceChannel, stream: number, data: Uint8Array): void {
+    if (this.channel !== channel) return
+    this.keepalive?.heard()
+    const download = this.downloads.get(stream)
+    if (!download) return
+    download.chunks.push(data.slice())
+    download.size += data.length
+  }
+
+  private takeDownload(stream: unknown): Download | undefined {
+    const download = this.downloads.get(stream as number)
+    this.downloads.delete(stream as number)
+    return download
+  }
+
+  /** The result with each stream it names replaced by that stream's bytes, once they all came. */
+  private async withBytes(result: unknown): Promise<unknown> {
+    const holder = { result }
+    await Promise.all(
+      findPlaces(holder, 'result', isStreamRef).map(async ({ holder: at, key }) => {
+        const { $stream } = at[key] as { $stream: number }
+        at[key] = await new Promise((resolve, reject) => {
+          const download: Download = {
+            chunks: [],
+            size: 0,
+            resolve: () => resolve(joined(download)),
+            reject,
+          }
+          this.downloads.set($stream, download)
+        })
+      }),
+    )
+    return holder.result
   }
 
   private retry(): void {
@@ -246,7 +312,23 @@ export class GuestLink {
     this.keepalive = null
     channel?.close()
     const lost = new PortRequestError({ code: 'unavailable', message: 'The connection dropped' })
-    for (const asked of this.waiting.values()) asked.reject(lost)
+    for (const asked of [...this.waiting.values(), ...this.downloads.values()]) asked.reject(lost)
     this.waiting.clear()
+    this.downloads.clear()
+    for (const go of this.queued.splice(0)) go()
   }
+}
+
+function isStreamRef(value: unknown): boolean {
+  return typeof (value as { $stream?: unknown } | null)?.$stream === 'number'
+}
+
+function joined({ chunks, size }: Download): ArrayBuffer {
+  const out = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out.buffer
 }

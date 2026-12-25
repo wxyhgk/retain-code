@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -40,8 +40,11 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-async function setUp(rights: GuestRights = LEAST_RIGHTS) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-shares-'))
+async function setUp(
+  rights: GuestRights = LEAST_RIGHTS,
+  result: (method: string, params: { path?: string }) => unknown = () => 'done',
+) {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-shares-')))
   dirs.push(dir)
   let now = 1_000_000
   const load = (): Promise<ShareStore> =>
@@ -57,11 +60,14 @@ async function setUp(rights: GuestRights = LEAST_RIGHTS) {
       const asked: unknown[] = []
       agent.onMessage((message) => {
         asked.push(message)
-        agent.send({ type: 'response', id: (message as { id: number }).id, result: 'done' })
+        const { id, method, params } = message as { id: number; method: string; params: never }
+        agent.send({ type: 'response', id, result: result(method, params) })
       })
       opened.push({ guest, port: agent, asked })
       return Promise.resolve(port)
     },
+    look: (_guest, method) => Promise.resolve({ result: method }),
+    host: { platform: 'darwin', version: '1.0.0' },
     changed: () => {},
     log: () => {},
   })
@@ -137,13 +143,10 @@ describe('a guest', () => {
       welcome: { name: 'Ada', rights: { send: false, approve: false }, kind: 'session' },
     })
     expect(opened[0]!.guest).toMatchObject({ shareId: invited.shareId, target })
-    await expect(link.request('guest.sessions', {})).resolves.toBe('done')
-    const send = { sessionId: 's1', text: 'hi', requestId: 'r1' }
-    await expect(link.request('guest.send', send)).rejects.toMatchObject({ code: 'forbidden' })
-    for (const method of ['sessions.prompt', 'sessions.list', 'settings.get', 'file.read']) {
-      await expect(link.request(method as 'guest.sessions', {})).rejects.toMatchObject({
-        code: 'forbidden',
-      })
+    await expect(link.request('sessions.list', {})).resolves.toBe('done')
+    await expect(link.request('guests.look', undefined)).resolves.toBe('guests.look')
+    for (const method of ['sessions.prompt', 'sessions.delete', 'settings.get', 'host.info']) {
+      await expect(link.request(method, {})).rejects.toMatchObject({ code: 'forbidden' })
     }
     expect(opened[0]!.asked).toHaveLength(1)
     const [share] = shares.list((id, shareId) => desk.online(id, shareId))
@@ -157,7 +160,9 @@ describe('a guest', () => {
     const { link, last } = await join('Ada', key)
     expect(last()).toMatchObject({ welcome: { rights: given } })
     const answer = { sessionId: 's1', requestId: 'r', optionId: 'o' }
-    await expect(link.request('guest.answer', answer)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(link.request('permissions.respond', answer)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
     const none = { send: false, approve: false }
     desk.setRights(invited.shareId, opened[0]!.guest.id, none)
     await vi.waitFor(() => expect(last()).toMatchObject({ welcome: { rights: none } }))
@@ -190,8 +195,30 @@ describe('a guest', () => {
     await vi.waitFor(() => expect(last()).toMatchObject({ state: 'open', welcome: { rights } }))
     expect(opened).toHaveLength(2)
     expect(opened[1]!.guest).toMatchObject({ id: opened[0]!.guest.id, rights })
-    const send = { sessionId: 's1', text: 'hi', requestId: 'r1' }
-    await expect(link.request('guest.send', send)).resolves.toBe('done')
+    const send = { sessionId: 's1', content: [{ type: 'text', text: 'hi' }] }
+    await expect(link.request('sessions.prompt', send)).resolves.toBe('done')
+  })
+
+  it('reads bytes whole, and of files only those the agent host grants', async () => {
+    const bytes = Uint8Array.from({ length: 300_000 }, (_, i) => i % 251)
+    const { join, dir } = await setUp(LEAST_RIGHTS, (method, params) => {
+      if (method === 'sessions.blob') return { mimeType: 'image/png', bytes: bytes.buffer }
+      if (params.path !== 'a.png') return { kind: 'not_granted' }
+      const file = { path: path.join(dir, 'a.png'), name: 'a.png', mimeType: 'image/png' }
+      return { kind: 'granted', file }
+    })
+    await writeFile(path.join(dir, 'a.png'), bytes)
+    const { link } = await join()
+    const whole = (await link.request('sessions.blob', { sessionId: 's1', hash: 'h' })) as {
+      bytes: ArrayBuffer
+    }
+    expect(Buffer.from(whole.bytes).equals(Buffer.from(bytes))).toBe(true)
+    const read = (name: string) =>
+      link.request('media.read', { projectPath: '/p', path: name, offset: 5, length: 200_000 })
+    const part = (await read('a.png')) as { media: object; bytes: ArrayBuffer }
+    expect(Buffer.from(part.bytes).equals(Buffer.from(bytes.slice(5, 200_005)))).toBe(true)
+    expect(JSON.stringify(part.media)).not.toContain(dir)
+    expect(await read('b.png')).toEqual({ kind: 'not_granted' })
   })
 
   it('is out for good once removed, with a new key too', async () => {
@@ -286,5 +313,16 @@ describe('an invitation', () => {
     again.stop(invited.shareId)
     await again.flush()
     expect((await load()).find(invited.inviteId)).toBeNull()
+  })
+
+  it('opens nothing when it was made while a guest saw less', async () => {
+    const { dir, load, shares, invited } = await setUp()
+    await shares.flush()
+    const file = path.join(dir, 'remote', 'shares.json')
+    const kept = JSON.parse(await readFile(file, 'utf8')) as { version: number }
+    await writeFile(file, JSON.stringify({ ...kept, version: 1 }))
+    const again = await load()
+    expect(again.find(invited.inviteId)).toBeNull()
+    expect(again.empty).toBe(true)
   })
 })

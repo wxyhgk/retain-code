@@ -73,6 +73,7 @@ import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { backToSession } from '@renderer/features/bots/open-bot-chat'
+import { isGuest } from '@renderer/lib/guest'
 import { isWeb, platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
@@ -487,7 +488,7 @@ export const SessionHeader = memo(function SessionHeader({
             description={titleDescription}
             focused={pane?.focused ?? true}
             onRename={
-              botWork
+              botWork || isGuest()
                 ? undefined
                 : (press) => {
                     measureTitle()

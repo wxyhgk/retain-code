@@ -2,7 +2,9 @@
 // may do. Giving a right says first what it means, since a guest who may write or approve comes
 // close to using this computer.
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { ArrowDown01Icon, Copy01Icon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   LEAST_RIGHTS,
@@ -12,7 +14,9 @@ import {
   type ShareGuest,
 } from '@shared/remote/share'
 import type { ShareCall } from '@shared/remote/share-control'
+import { Avatar, AvatarFallback } from '@renderer/components/ui/avatar'
 import { Button } from '@renderer/components/ui/button'
+import { Cells } from '@renderer/components/ui/cells'
 import {
   Dialog,
   DialogContent,
@@ -21,6 +25,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { InputGroup, InputGroupInput } from '@renderer/components/ui/input-group'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
@@ -161,18 +174,19 @@ function Joiners({
 }) {
   const { t } = useTranslation('share')
   return (
-    <div
-      role="group"
-      aria-label={t('joiners')}
-      className="flex min-w-0 flex-col gap-2 rounded-lg bg-subtle p-3"
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-small">
-        <span className="min-w-24 flex-1 font-medium">{t('joiners')}</span>
+    <Section title={t('joiners')}>
+      <div className="flex min-w-0 flex-col rounded-lg bg-subtle px-3">
         {RIGHTS.map((right) => (
-          <label key={right} className="flex shrink-0 items-center gap-2">
-            {t(right)}
+          <label
+            key={right}
+            className="flex min-w-0 items-center gap-4 border-t py-2.5 first:border-t-0"
+          >
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-ui font-medium">{t(right)}</span>
+              <span className="text-small text-pretty text-secondary">{t(`${right}Means`)}</span>
+            </span>
             <Switch
-              size="sm"
+              className="shrink-0"
               checked={rights[right]}
               disabled={busy}
               onCheckedChange={(next) => change({ ...rights, [right]: next })}
@@ -180,9 +194,7 @@ function Joiners({
           </label>
         ))}
       </div>
-      {rights.send && <p className="text-small text-secondary">{t('joinSendMeans')}</p>}
-      {rights.approve && <p className="text-small text-secondary">{t('joinApproveMeans')}</p>}
-    </div>
+    </Section>
   )
 }
 
@@ -196,43 +208,58 @@ function Invitation({ made }: { made: MadeInvite }) {
       {made.anywhere && (
         <Secret label={t('made.anywhere')} copy={t('copyLink')} text={made.anywhere} />
       )}
-      {local.map((link, index) => (
-        <Secret
-          key={link}
-          label={index === 0 ? t('made.network') : null}
-          copy={t('copyLink')}
-          text={link}
-        />
-      ))}
+      {local.length > 0 && (
+        <Section title={t('made.network')}>
+          {local.map((link) => (
+            <Secret key={link} label={null} copy={t('copyLink')} text={link} />
+          ))}
+        </Section>
+      )}
       <Secret label={t('made.password')} copy={t('copyPassword')} text={made.password} />
       <p className="text-small text-tertiary">{t('made.apart')}</p>
     </div>
   )
 }
 
-function Secret({ label, copy, text }: { label: string | null; copy: string; text: string }) {
-  const { t } = useTranslation('share')
-  const [copied, setCopied] = useState(false)
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {label && <span className="text-hint font-medium text-secondary">{label}</span>}
-      <div className="flex min-w-0 items-center gap-2 rounded-lg bg-subtle py-1 pr-1 pl-3">
-        <span className="min-w-0 flex-1 truncate font-mono text-small select-text">{text}</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={copy}
-          onClick={() => void copyOrTell(text, () => setCopied(true))}
-          onBlur={() => setCopied(false)}
-        >
-          {t(copied ? 'copied' : 'copy')}
-        </Button>
-      </div>
-    </div>
+    <section aria-label={title} className="flex min-w-0 flex-col gap-1.5">
+      <h3 className="text-small font-medium text-secondary">{title}</h3>
+      {children}
+    </section>
   )
 }
 
-type Asked = { guestId: string; right: keyof GuestRights }
+function Secret({ label, copy, text }: { label: string | null; copy: string; text: string }) {
+  const { t } = useTranslation('share')
+  const [copied, setCopied] = useState(false)
+  const row = (
+    <div className="flex min-w-0 items-center gap-2">
+      <InputGroup className="min-w-0 flex-1">
+        <InputGroupInput
+          readOnly
+          dir="ltr"
+          className="font-mono text-small text-ellipsis"
+          aria-label={label ?? t('made.network')}
+          value={text}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      </InputGroup>
+      <Button
+        variant="outline"
+        size="md"
+        className="shrink-0"
+        aria-label={copy}
+        onClick={() => void copyOrTell(text, () => setCopied(true))}
+        onBlur={() => setCopied(false)}
+      >
+        <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} strokeWidth={1.9} aria-hidden />
+        {t(copied ? 'copied' : 'copy')}
+      </Button>
+    </div>
+  )
+  return label ? <Section title={label}>{row}</Section> : row
+}
 
 function Guests({
   share,
@@ -244,69 +271,107 @@ function Guests({
   call: (what: ShareCall) => Promise<void>
 }) {
   const { t } = useTranslation('share')
-  const [asked, setAsked] = useState<Asked | null>(null)
-  const set = (guest: ShareGuest, right: keyof GuestRights, value: boolean) => {
-    setAsked(null)
-    const rights = { ...guest.rights, [right]: value }
-    void call({ do: 'rights', shareId: share.id, guestId: guest.id, rights })
-  }
-  if (share.guests.length === 0) {
-    return <p className="text-small text-tertiary">{t('noGuests')}</p>
-  }
   return (
-    <ul className="flex max-h-72 min-w-0 flex-col overflow-y-auto" aria-label={t('guests')}>
-      {share.guests.map((guest) => (
-        <li key={guest.id} className="flex min-w-0 flex-col gap-2 border-t py-2.5 first:border-t-0">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="flex min-w-24 flex-1 items-baseline gap-2">
-              <b className="min-w-0 truncate font-medium" dir="auto" title={guest.name}>
-                {guest.name}
-              </b>
-              <span className="shrink-0 text-small text-tertiary">
-                {t(guest.online ? 'online' : 'offline')}
-              </span>
+    <Section title={t('guests')}>
+      {share.guests.length === 0 ? (
+        <p className="rounded-lg bg-subtle px-3 py-2.5 text-small text-tertiary">{t('noGuests')}</p>
+      ) : (
+        <ul className="flex max-h-72 min-w-0 flex-col overflow-y-auto rounded-lg bg-subtle px-3">
+          {share.guests.map((guest) => (
+            <GuestRow key={guest.id} guest={guest} shareId={share.id} busy={busy} call={call} />
+          ))}
+        </ul>
+      )}
+    </Section>
+  )
+}
+
+/** Someone who joined: who they are, whether they look now, and a menu of what they may do. */
+function GuestRow({
+  guest,
+  shareId,
+  busy,
+  call,
+}: {
+  guest: ShareGuest
+  shareId: string
+  busy: boolean
+  call: (what: ShareCall) => Promise<void>
+}) {
+  const { t } = useTranslation('share')
+  const { send, approve } = guest.rights
+  const may = send && approve ? 'all' : send ? 'send' : approve ? 'approve' : 'watch'
+  return (
+    <li className="border-t first:border-t-0">
+      <Cells
+        className="min-h-12 gap-x-3 py-2"
+        keep={['start', 'end']}
+        start={
+          <Avatar className="size-7">
+            <AvatarFallback className="bg-selected text-small text-secondary">
+              <HugeiconsIcon icon={UserIcon} strokeWidth={1.9} className="size-3.5" aria-hidden />
+            </AvatarFallback>
+          </Avatar>
+        }
+        center={
+          <span className="flex min-w-0 flex-col">
+            <b className="min-w-0 truncate text-ui font-medium" dir="auto" title={guest.name}>
+              {guest.name}
+            </b>
+            <span className={guest.online ? 'text-small text-success' : 'text-small text-tertiary'}>
+              {t(guest.online ? 'online' : 'offline')}
             </span>
-            {RIGHTS.map((right) => (
-              <label key={right} className="flex shrink-0 items-center gap-2 text-small">
-                {t(right)}
-                <Switch
+          </span>
+        }
+        end={
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
                   size="sm"
-                  checked={guest.rights[right]}
                   disabled={busy}
-                  aria-label={t(`${right}Name`, { name: guest.name })}
-                  onCheckedChange={(next) =>
-                    next ? setAsked({ guestId: guest.id, right }) : set(guest, right, false)
-                  }
+                  aria-label={t('rightsName', { name: guest.name })}
                 />
-              </label>
-            ))}
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              aria-label={t('removeName', { name: guest.name })}
-              onClick={() => void call({ do: 'remove', shareId: share.id, guestId: guest.id })}
+              }
             >
-              {t('remove')}
-            </Button>
-          </div>
-          {asked?.guestId === guest.id && (
-            <div role="alert" className="flex min-w-0 flex-col gap-2 rounded-lg bg-subtle p-3">
-              <p className="text-small wrap-anywhere text-secondary">
-                {t(`${asked.right}Means`, { name: guest.name })}
-              </p>
-              <span className="flex justify-end gap-2">
-                <Button variant="ghost" size="sm" onClick={() => setAsked(null)}>
-                  {t('cancel')}
-                </Button>
-                <Button size="sm" disabled={busy} onClick={() => set(guest, asked.right, true)}>
-                  {t('allow')}
-                </Button>
-              </span>
-            </div>
-          )}
-        </li>
-      ))}
-    </ul>
+              {t(`may.${may}`)}
+              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.9} aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-72">
+              {RIGHTS.map((right) => (
+                <DropdownMenuCheckboxItem
+                  key={right}
+                  checked={guest.rights[right]}
+                  closeOnClick={false}
+                  onCheckedChange={(next) =>
+                    void call({
+                      do: 'rights',
+                      shareId,
+                      guestId: guest.id,
+                      rights: { ...guest.rights, [right]: next },
+                    })
+                  }
+                >
+                  <span className="flex min-w-0 flex-col gap-0.5 py-1">
+                    <span>{t(right)}</span>
+                    <span className="text-small text-pretty text-secondary">
+                      {t(`${right}Means`)}
+                    </span>
+                  </span>
+                </DropdownMenuCheckboxItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => void call({ do: 'remove', shareId, guestId: guest.id })}
+              >
+                {t('remove')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+    </li>
   )
 }

@@ -1,6 +1,7 @@
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { mayAnswer } from '@renderer/lib/guest'
 import { useShallow } from 'zustand/react/shallow'
 import type { StopReason, ThreadState } from '@shared/thread'
 import { modelWaitKind } from '@shared/turn-phase'
@@ -117,7 +118,7 @@ export const JumpToLatest = memo(function JumpToLatest({
   working: boolean
   onJump?: () => void
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'share'])
   const themed = useThemeComponent('thread.latest')
   const { end: below } = useMessageScrollerScrollable()
   const paneFocused = usePaneFocused()
@@ -149,7 +150,9 @@ export const JumpToLatest = memo(function JumpToLatest({
     state =
       phase === 'waiting_model' && preparing
         ? t('thread.modelWait.preparing')
-        : t(`thread.phase.${phase}`, { count })
+        : phase === 'approval' && !mayAnswer()
+          ? t('share:guest.awaiting')
+          : t(`thread.phase.${phase}`, { count })
   else if (mark === 'ended' && ending.stopReason)
     state = stopReasonText(ending.stopReason, ending.durationMs)
   else if (mark === 'failed') state = t('thread.jump.failed')

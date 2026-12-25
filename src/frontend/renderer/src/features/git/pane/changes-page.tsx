@@ -58,6 +58,7 @@ import {
   type TickState,
 } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
+import { isGuest } from '@renderer/lib/guest'
 import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 
 const FILE_ROW = '[data-file-entry]'
@@ -263,6 +264,7 @@ export function ChangesPage({
     )
   }
 
+  const guest = isGuest()
   const discardBlocked = blocked || display.listActionsPaused
   const discardTooltip = blocked
     ? t('pane.changes.discardBlocked')
@@ -314,14 +316,16 @@ export function ChangesPage({
       {clean.length > 0 && (
         <>
           <div className="mt-1 mb-0.5 flex h-7 shrink-0 items-center gap-2 px-2 text-small text-tertiary">
-            <Checkbox
-              checked={state === 'all'}
-              indeterminate={state === 'some'}
-              aria-label={t('pane.changes.tickAll')}
-              onCheckedChange={() =>
-                setLeftOut(projectPath, leftOutExcept(files, state === 'all' ? [] : null))
-              }
-            />
+            {!guest && (
+              <Checkbox
+                checked={state === 'all'}
+                indeterminate={state === 'some'}
+                aria-label={t('pane.changes.tickAll')}
+                onCheckedChange={() =>
+                  setLeftOut(projectPath, leftOutExcept(files, state === 'all' ? [] : null))
+                }
+              />
+            )}
             <span className="min-w-0 truncate font-medium text-primary">
               {t('timeline.files', { count: clean.length })}
             </span>
@@ -351,28 +355,30 @@ export function ChangesPage({
                 </TooltipContent>
               </Tooltip>
             )}
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" />}>
-                <Button
-                  variant="quiet"
-                  size="xs"
-                  disabled={ticked.length === 0 || discardBlocked}
-                  onClick={() => {
-                    const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
-                    const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
-                    openGitDialog(projectPath, {
-                      kind: 'discard',
-                      entries,
-                      ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
-                    })
-                  }}
-                  className="text-danger hover:text-danger"
-                >
-                  {t('pane.changes.discard')}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{discardTooltip}</TooltipContent>
-            </Tooltip>
+            {!guest && (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex" />}>
+                  <Button
+                    variant="quiet"
+                    size="xs"
+                    disabled={ticked.length === 0 || discardBlocked}
+                    onClick={() => {
+                      const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
+                      const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
+                      openGitDialog(projectPath, {
+                        kind: 'discard',
+                        entries,
+                        ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
+                      })
+                    }}
+                    className="text-danger hover:text-danger"
+                  >
+                    {t('pane.changes.discard')}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{discardTooltip}</TooltipContent>
+              </Tooltip>
+            )}
           </div>
           {useVirtual ? (
             <VirtualRows
@@ -575,12 +581,14 @@ const FileEntry = memo(function FileEntry({
           shown && !expanded && 'bg-selected',
         )}
       >
-        <Checkbox
-          checked={ticked}
-          disabled={conflicted}
-          aria-label={t('pane.changes.tick', { name })}
-          onCheckedChange={(on) => onTick(file, on)}
-        />
+        {!isGuest() && (
+          <Checkbox
+            checked={ticked}
+            disabled={conflicted}
+            aria-label={t('pane.changes.tick', { name })}
+            onCheckedChange={(on) => onTick(file, on)}
+          />
+        )}
         <button
           type="button"
           aria-expanded={expanded}
@@ -623,7 +631,7 @@ const FileEntry = memo(function FileEntry({
                 onClick={openProjectFile}
               />
             )}
-            {!conflicted && (
+            {!conflicted && !isGuest() && (
               <RowAction
                 label={t('pane.changes.discardFile')}
                 icon={Delete02Icon}
@@ -684,7 +692,7 @@ const FileEntry = memo(function FileEntry({
                 shown={encoding}
               />
             )}
-            {!conflicted && (
+            {!conflicted && !isGuest() && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" disabled={blocked} onClick={discardFile}>

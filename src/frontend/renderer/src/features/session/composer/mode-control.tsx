@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ChatComposerProps, ComposerMode } from '@renderer/components/affect/chat-composer'
+import { isGuest } from '@renderer/lib/guest'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
@@ -71,7 +72,8 @@ export function useModeControl(
         ? t('controls.modePendingBackgroundShort')
         : t('controls.modePendingTurnShort')
     : null
-  const isDisabled = options?.isDisabled
+  // How far the agent may go is the owner's to say.
+  const isDisabled = isGuest() ? (choice: string) => choice !== value : options?.isDisabled
   const enabledChoices = option.choices.filter((choice) => !isDisabled?.(choice.value))
   const approvalModes: ComposerMode[] = option.choices.map((choice, index) => {
     const look = modeLook(choice.value)

@@ -6,6 +6,7 @@ import { modelWaitKind } from '@shared/turn-phase'
 import { Trans } from '@renderer/components/trans'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
+import { mayAnswer } from '@renderer/lib/guest'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -137,7 +138,7 @@ export const TurnStatus = memo(function TurnStatus({
   sessionId: string
   afterSent: boolean
 }) {
-  const { t } = useTranslation(['session', 'control'])
+  const { t } = useTranslation(['session', 'control', 'share'])
   const themed = useThemeComponent('thread.working')
   const tokenUnit = useTokenUnit()
   const startedAt = useThreadsStore(
@@ -231,7 +232,10 @@ export const TurnStatus = memo(function TurnStatus({
               ? t('control:status.using.app', { target: app })
               : device.state === 'using'
                 ? t('control:status.using.app', { target: device.name })
-                : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
+                : (modelWaitLabel ??
+                  (phase === 'approval' && !mayAnswer()
+                    ? t('share:guest.awaiting')
+                    : t(`thread.phase.${phase}`, { count })))
   // The thought's estimate follows its own label only, never one of an app or a step to do.
   const thought =
     phase === 'thinking' &&

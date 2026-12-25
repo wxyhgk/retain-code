@@ -1,3 +1,4 @@
+import type { GuestSeat } from './guest'
 import type { ThemeComponentSource } from './theme-components/files'
 import type { AccountStatus } from './account'
 import type { SignInFailure } from './account'
@@ -1503,6 +1504,11 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   hosted?: true
   /** The web client a relay the owner runs serves, with no account: it reaches hosts through it. */
   relayPage?: true
+  /** Set in the page of a guest, whom the owner of the host invited to a session or a project. */
+  guest?: GuestSeat & {
+    /** Forgets the guest in this browser and shows the invitation again. */
+    leave(): void
+  }
   /** The web client's own build version, set only by the web build. */
   clientVersion?: string
   /** Browser-local lock screen controls, defined only in the web client. */

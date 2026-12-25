@@ -101,6 +101,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
@@ -200,6 +201,24 @@ import { terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 function shortcutLabel(shortcut: string): string {
   if (shortcut === 'Backspace') return isMac ? '⌫' : 'Backspace'
   return formatShortcut(shortcut)
+}
+
+/** What a guest finds in the menu: what only reads the session, or arranges their own window. */
+const GUEST_ITEMS = new Set<SessionMenuItem>([
+  'open',
+  'openInSplit',
+  'subagents',
+  'showInParent',
+  'copyMenu',
+  'exportConversation',
+  'leave',
+])
+
+function shownMenuGroups(groups: SessionMenuItem[][]): SessionMenuItem[][] {
+  if (!isGuest()) return groups
+  return groups
+    .map((group) => group.filter((name) => GUEST_ITEMS.has(name)))
+    .filter((group) => group.length > 0)
 }
 
 /** Whether a session in a pane in view shows the given session. */
@@ -336,7 +355,7 @@ export function SessionMenuItems({
       ? mapWslPathToWindows(hostPath(sessionDir), wslDistro)
       : null
   const local = localSessionDir !== null
-  const resume = resumeCommand(summary, hostPath(sessionDir))
+  const resume = isGuest() ? null : resumeCommand(summary, hostPath(sessionDir))
   const { id } = summary
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const archiveChecking = useArchiveChecking(id)
@@ -1084,7 +1103,7 @@ export function SessionMenuItems({
     removeWorktree: context.removeWorktree,
   })
   const copyItems = rowCopyItems({ resume: context.resume })
-  const groups = sessionMenuGroups(summary, context)
+  const groups = shownMenuGroups(sessionMenuGroups(summary, context))
   return (
     <>
       {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}

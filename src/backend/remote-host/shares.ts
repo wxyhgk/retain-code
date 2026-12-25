@@ -30,7 +30,11 @@ import { cutText } from '@shared/whole-text'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 
-const SHARES_MIGRATIONS: Readonly<Record<number, Migration>> = {}
+const SHARES_VERSION = 2
+const SHARES_MIGRATIONS: Readonly<Record<number, Migration>> = {
+  // A guest saw less when these were made, so none of them opens what a guest sees now.
+  1: () => ({ shares: [] }),
+}
 /** The most things shared at once. */
 export const MAX_SHARES = 50
 const MAX_REMOVED = 200
@@ -78,7 +82,7 @@ interface StoredShare {
 }
 
 interface SharesFile {
-  version: 1
+  version: typeof SHARES_VERSION
   shares: StoredShare[]
 }
 
@@ -142,7 +146,7 @@ function parseShare(value: unknown): StoredShare | null {
 
 function parseSharesFile(data: Record<string, unknown>): SharesFile | string {
   if (!Array.isArray(data.shares)) return 'shares is not a list'
-  return { version: 1, shares: data.shares.flatMap((item) => parseShare(item) ?? []) }
+  return { version: SHARES_VERSION, shares: data.shares.flatMap((item) => parseShare(item) ?? []) }
 }
 
 /** An invitation as a guest's first frame is tried against it. */
@@ -186,10 +190,10 @@ export class ShareStore {
   static async load(userDataPath: string, options: ShareStoreOptions): Promise<ShareStore> {
     const file = new JsonFile<SharesFile>({
       file: path.join(userDataPath, 'remote', 'shares.json'),
-      version: 1,
+      version: SHARES_VERSION,
       migrations: SHARES_MIGRATIONS,
       parse: parseSharesFile,
-      empty: () => ({ version: 1, shares: [] }),
+      empty: () => ({ version: SHARES_VERSION, shares: [] }),
       log: options.log,
     })
     const { shares } = await file.load()
@@ -447,7 +451,7 @@ export class ShareStore {
   }
 
   private save(): void {
-    this.file.save({ version: 1, shares: [...this.shares.values()] })
+    this.file.save({ version: SHARES_VERSION, shares: [...this.shares.values()] })
     this.options.changed?.()
   }
 }

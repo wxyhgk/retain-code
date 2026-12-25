@@ -77,6 +77,7 @@ import {
   PaneSpinner,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -740,6 +741,7 @@ function FilesRail({
     onSearchingChange(false)
   }
 
+  const guest = isGuest()
   const startNew = (type: 'file' | 'folder') => {
     stopSearching()
     onScopeChange('all')
@@ -766,7 +768,7 @@ function FilesRail({
           <>
             {listed && (
               <>
-                {!multiRoot && (
+                {!multiRoot && !guest && (
                   <>
                     <PanelButton label={t('tree.newFile')} onClick={() => startNew('file')}>
                       <PaneIcon icon={FileAddIcon} />
@@ -804,7 +806,7 @@ function FilesRail({
                   <TooltipContent>{t('panel.more')}</TooltipContent>
                 </Tooltip>
                 <DropdownMenuContent align="end" className="w-56">
-                  {isWeb && listed && (
+                  {isWeb && listed && !guest && (
                     <DropdownMenuItem
                       onClick={() =>
                         void chooseFiles().then((files) =>
@@ -816,7 +818,7 @@ function FilesRail({
                       {t('upload.choose')}
                     </DropdownMenuItem>
                   )}
-                  {isWeb && listed && canChooseFolder() && (
+                  {isWeb && listed && !guest && canChooseFolder() && (
                     <DropdownMenuItem onClick={() => void chooseFolder().then(uploadChosen)}>
                       <PaneIcon icon={FolderUploadIcon} size={16} />
                       {t('upload.chooseFolder')}

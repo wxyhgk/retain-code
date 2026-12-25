@@ -32,6 +32,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { isGuest } from '@renderer/lib/guest'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
@@ -89,6 +90,7 @@ export function PaneTop({
           <button
             ref={anchor}
             type="button"
+            disabled={isGuest()}
             onClick={() => setSwitching(true)}
             className={
               repo
@@ -103,7 +105,9 @@ export function PaneTop({
           className="size-3.5 shrink-0 text-tertiary"
         />
         <span className="min-w-0 truncate">{name}</span>
-        <Glyph icon={ArrowDown01Icon} className="size-3 shrink-0 text-placeholder" />
+        {!isGuest() && (
+          <Glyph icon={ArrowDown01Icon} className="size-3 shrink-0 text-placeholder" />
+        )}
       </TooltipTrigger>
       <TooltipContent>{t('popover.switchBranch')}</TooltipContent>
     </Tooltip>
@@ -170,7 +174,7 @@ export function PaneTools({ status }: { status: GitStatus }) {
   const remoteHost = remoteHostOf(status.remote)
   return (
     <>
-      <FetchButton status={status} />
+      {!isGuest() && <FetchButton status={status} />}
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger

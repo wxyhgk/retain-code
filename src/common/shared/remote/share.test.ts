@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { guestMayAsk, parseGuestParams } from '../guest'
+import { guestMayAsk } from '../guest'
 import { HOST_METHODS } from '../agent-host'
 import { DIRECT_PAIRING_VERSION, type PairingPayload } from './pairing'
 import {
@@ -97,37 +97,77 @@ describe('what a guest may ask', () => {
   const project = { kind: 'project' as const }
   const none = { send: false, approve: false }
 
-  it('is none of the requests windows and devices make', () => {
+  it('is a short list, which a method added for windows does not join by itself', () => {
     const all = { rights: { send: true, approve: true }, target: project }
-    expect(HOST_METHODS.filter((method) => guestMayAsk(method, all))).toEqual([])
-    for (const method of ['toString', '__proto__', '', null, 'guest.nothing']) {
+    expect(HOST_METHODS.filter((method) => guestMayAsk(method, all)).sort()).toMatchInlineSnapshot(`
+      [
+        "agents.list",
+        "agents.options",
+        "files.list",
+        "files.listFolder",
+        "files.read",
+        "files.readBytes",
+        "files.search",
+        "files.stat",
+        "files.unwatch",
+        "files.watch",
+        "git.branches",
+        "git.changes",
+        "git.commit",
+        "git.currentPullRequest",
+        "git.fileDiff",
+        "git.graph",
+        "git.incoming",
+        "git.repositories",
+        "git.status",
+        "git.tools",
+        "git.unwatch",
+        "guests.held",
+        "media.authorize",
+        "permissions.respond",
+        "projects.list",
+        "sessions.blob",
+        "sessions.cancel",
+        "sessions.context",
+        "sessions.contextEstimates",
+        "sessions.create",
+        "sessions.entry",
+        "sessions.find",
+        "sessions.list",
+        "sessions.open",
+        "sessions.outline",
+        "sessions.outlineTitles",
+        "sessions.outputs",
+        "sessions.page",
+        "sessions.pageWindow",
+        "sessions.prompt",
+        "sessions.queue",
+        "sessions.requests",
+        "sessions.snapshot",
+        "sessions.summary",
+        "sessions.taskLog",
+        "sessions.taskOutput",
+        "sessions.unwatch",
+        "sessions.usages",
+        "sessions.watch",
+        "timers.list",
+      ]
+    `)
+    for (const method of ['toString', '__proto__', '', null, 'guests.release', 'media.read']) {
       expect(guestMayAsk(method, all)).toBe(false)
     }
   })
 
   it('follows each right and what was shared', () => {
-    expect(guestMayAsk('guest.watch', { rights: none, target: session })).toBe(true)
-    expect(guestMayAsk('guest.send', { rights: none, target: session })).toBe(false)
-    expect(guestMayAsk('guest.answer', { rights: none, target: session })).toBe(false)
+    expect(guestMayAsk('sessions.watch', { rights: none, target: session })).toBe(true)
+    expect(guestMayAsk('sessions.prompt', { rights: none, target: session })).toBe(false)
+    expect(guestMayAsk('sessions.cancel', { rights: none, target: session })).toBe(false)
+    expect(guestMayAsk('permissions.respond', { rights: none, target: session })).toBe(false)
     const sends = { send: true, approve: false }
-    expect(guestMayAsk('guest.send', { rights: sends, target: session })).toBe(true)
-    expect(guestMayAsk('guest.answer', { rights: sends, target: session })).toBe(false)
-    expect(guestMayAsk('guest.start', { rights: sends, target: session })).toBe(false)
-    expect(guestMayAsk('guest.start', { rights: sends, target: project })).toBe(true)
-    expect(guestMayAsk('guest.file', { rights: none, target: session })).toBe(false)
-  })
-
-  it('keeps only the params it knows', () => {
-    const params = { sessionId: 's1', requestId: 'r1', text: 'hi', kettu: true, from: {} }
-    expect(parseGuestParams('guest.send', params)).toEqual({
-      sessionId: 's1',
-      requestId: 'r1',
-      text: 'hi',
-    })
-    expect(parseGuestParams('guest.send', { ...params, text: ' ' })).toBeNull()
-    expect(parseGuestParams('guest.send', { ...params, text: 'x'.repeat(20_001) })).toBeNull()
-    expect(parseGuestParams('guest.older', { sessionId: 's1', before: -1 })).toBeNull()
-    expect(parseGuestParams('guest.watch', null)).toBeNull()
+    expect(guestMayAsk('sessions.prompt', { rights: sends, target: session })).toBe(true)
+    expect(guestMayAsk('permissions.respond', { rights: sends, target: session })).toBe(false)
+    expect(guestMayAsk('sessions.create', { rights: sends, target: session })).toBe(false)
+    expect(guestMayAsk('sessions.create', { rights: sends, target: project })).toBe(true)
   })
 })
 

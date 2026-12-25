@@ -101,6 +101,7 @@ import {
 import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -1103,7 +1104,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
       </Bar>
     )
   }
-  if (file.content?.kind === 'text' && !file.content.editable) {
+  if (file.content?.kind === 'text' && !file.content.editable && !isGuest()) {
     const used = file.content.encoding?.used
     return (
       <Bar tone="muted">

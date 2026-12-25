@@ -9,7 +9,7 @@
 import { accountProof, provesAccount } from '@shared/account-key'
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -168,6 +168,7 @@ import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { mediaRange, openMedia } from './media-files'
 import {
   defaultArchiveFilename,
   resolveHostPath,
@@ -3343,42 +3344,5 @@ function onWire(error: PortError): PortError {
     code: error.code,
     message: error.message,
     ...(error.data === undefined ? {} : { data: error.data }),
-  }
-}
-
-/** The part of a file a `media.read` asks for, or why its numbers are not one. */
-function mediaRange(params: unknown): { offset: number; length: number | null } | string {
-  const { offset, length } = (typeof params === 'object' && params !== null ? params : {}) as {
-    offset?: unknown
-    length?: unknown
-  }
-  const count = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-  if (offset !== undefined && !count(offset)) return 'offset must be a whole number of bytes'
-  if (length !== undefined && !count(length)) return 'length must be a whole number of bytes'
-  return {
-    offset: (offset as number | undefined) ?? 0,
-    length: (length as number | undefined) ?? null,
-  }
-}
-
-/**
- * The file the agent host authorized, open, when it is still a regular file at the same real
- * path; null otherwise, as when it was swapped for a link since.
- */
-async function openMedia(
-  real: string,
-): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
-  try {
-    if ((await realpath(real)) !== real) return null
-    const handle = await open(real, 'r')
-    const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) {
-      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
-    }
-    await handle.close()
-    return null
-  } catch {
-    return null
   }
 }

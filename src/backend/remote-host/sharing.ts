@@ -19,7 +19,7 @@ import {
 import type { ShareAnswer, ShareCall, ShareState } from '@shared/remote/share-control'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
-import { GuestDesk } from './guests'
+import { GuestDesk, type GuestDeskOptions } from './guests'
 import { ShareStore } from './shares'
 
 const SECRET_BYTES = 32
@@ -34,6 +34,8 @@ export interface SharingOptions {
   /** A relay that takes guests and serves the web client, with this computer's id on it. */
   relay(): { id: string; origin: string } | null
   openAgentPort(guest: PortGuest): Promise<PortChannel | null>
+  look: GuestDeskOptions['look']
+  host: GuestDeskOptions['host']
   changed(): void
   log: LogFn
 }
@@ -46,12 +48,12 @@ export class Sharing {
   ) {}
 
   static async load(options: SharingOptions): Promise<Sharing> {
-    const { userDataPath, staticKey, privateKey, openAgentPort, changed, log } = options
+    const { userDataPath, staticKey, privateKey, openAgentPort, look, host, changed, log } = options
     const storeKey = new Uint8Array(
       hkdfSync('sha256', privateKey, new Uint8Array(0), 'kettu-share/store/1', 32),
     )
     const shares = await ShareStore.load(userDataPath, { storeKey, log, changed })
-    const desk = new GuestDesk({ staticKey, shares, openAgentPort, changed, log })
+    const desk = new GuestDesk({ staticKey, shares, openAgentPort, look, host, changed, log })
     return new Sharing(options, shares, desk)
   }
 

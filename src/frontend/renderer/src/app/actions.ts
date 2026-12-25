@@ -119,6 +119,7 @@ import {
   hostAt,
   sessionHost,
 } from '@renderer/lib/host'
+import { mayStart } from '@renderer/lib/guest'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
@@ -281,6 +282,7 @@ export function newSession(
   noProject = false,
   hostId?: string | null,
 ): void {
+  if (!mayStart()) return
   const start = newSessionStart(projectPath, noProject, hostId)
   if (!start[2]) {
     const targetProject =

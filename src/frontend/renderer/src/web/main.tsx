@@ -56,11 +56,14 @@ const browser = browserDevice(navigator.userAgent)
 const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.platform }
 const root = document.getElementById('root')!
 
+// Someone else's session: nothing this browser keeps of its own hosts, nor their lock, matters.
+const invited = location.pathname === SHARE_PATH
+
 window.kettu = {
   platform: devicePlatform(navigator),
   client: 'web',
-  ...(__KETTU_HOSTED__ ? { hosted: true } : {}),
-  ...(__KETTU_RELAY_BUILD__ ? { relayPage: true } : {}),
+  ...(__KETTU_HOSTED__ && !invited ? { hosted: true } : {}),
+  ...(__KETTU_RELAY_BUILD__ && !invited ? { relayPage: true } : {}),
   clientVersion: __KETTU_VERSION__,
   systemLocale: matchLocale(navigator.languages),
   webLock: {
@@ -266,8 +269,7 @@ async function start(): Promise<void> {
   })
   // Nothing is rendered before the strings and the styles are there.
   await Promise.all([loadStart(locale), startStyles(), loadPlatformPrimitives()])
-  // Someone else's session: nothing this browser keeps of its own hosts, nor their lock, matters.
-  if (location.pathname === SHARE_PATH) {
+  if (invited) {
     const { startGuestPage } = await import('./guest/start')
     return startGuestPage(root, locale)
   }

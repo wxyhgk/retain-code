@@ -1510,6 +1510,8 @@ export function startRemoteHost(
         return origin && relayId ? { id: relayId, origin } : null
       },
       openAgentPort: (guest) => deps.openGuestPort(guest),
+      look: admin,
+      host: { platform, version: appVersion },
       changed: () => sharingChanged(),
       log,
     })

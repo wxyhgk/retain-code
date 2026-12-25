@@ -17,6 +17,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { isGuest } from '@renderer/lib/guest'
 import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
@@ -57,7 +58,7 @@ export function FailedTurnActions({
   })
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  if (!content) return null
+  if (!content || isGuest()) return null
   const retry = () => {
     setRetrying(true)
     setFailed(null)
@@ -109,7 +110,7 @@ export function ProtocolConversionFailedActions({
   const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  if (!content) return null
+  if (!content || isGuest()) return null
   const retry = (): void => {
     setRetrying(true)
     setFailed(null)
@@ -259,7 +260,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
           {statusText}
         </span>
       </span>
-      {planned && (
+      {planned && !isGuest() && (
         <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
           {t('continueLimit.cancel')}
         </Button>

@@ -34,6 +34,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo, shortDuration } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { useNow } from '@renderer/lib/use-now'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -323,7 +324,7 @@ function PullRequestView({
       </header>
       {!done && <ChecksCard pr={pr} onFix={fix} />}
       {!done && <ReviewCard pr={pr} />}
-      {showMergeCard && <MergeCard status={status} pr={pr} />}
+      {showMergeCard && !isGuest() && <MergeCard status={status} pr={pr} />}
       <div className="flex flex-wrap gap-1.5">
         <a
           {...sessionLinkProps(pr.url, sessionId)}

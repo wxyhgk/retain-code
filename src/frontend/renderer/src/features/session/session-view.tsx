@@ -8,6 +8,8 @@ import {
   type RefObject,
 } from 'react'
 import { AnimatePresence } from 'motion/react'
+import { ViewIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
@@ -38,6 +40,7 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
+import { isGuest, mayWrite } from '@renderer/lib/guest'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb } from '@renderer/lib/platform'
@@ -227,7 +230,7 @@ function SessionBody({
   header,
   archivedBar,
   awayBar,
-  lockedBar,
+  lockedBar = mayWrite() ? undefined : <WatchingBar />,
   embedded,
 }: {
   summary: SessionSummary
@@ -331,6 +334,7 @@ function SessionBody({
   }
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = useBotWorkReadOnly(summary)
+  const mayRetry = !isSubagent && !isBotWork && !isGuest()
   const swarmMember = session?.subagent?.swarmMember ?? null
   const swarmWorkerMode =
     isSubagent && swarmMember
@@ -444,7 +448,7 @@ function SessionBody({
         to={movedToName ?? movedTo}
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         error={actionError}
-        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
+        onRetry={!mayRetry || agentRemoved ? undefined : retry}
         onOpen={() => {
           openHostSettings(hostId)
           openHarnessSettings(movedTo)
@@ -456,7 +460,7 @@ function SessionBody({
         hostId={hostId}
         missing={programGone}
         error={actionError}
-        onRetry={isSubagent || isBotWork ? undefined : retry}
+        onRetry={!mayRetry ? undefined : retry}
       />
     ) : session && status === 'failed' ? (
       <FailedRow
@@ -464,11 +468,9 @@ function SessionBody({
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         detail={session.error?.detail}
         error={actionError}
-        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
+        onRetry={!mayRetry || agentRemoved ? undefined : retry}
         onStartOver={
-          session.error?.canStartOver && !isSubagent && !isBotWork && !agentRemoved
-            ? startOver
-            : undefined
+          session.error?.canStartOver && mayRetry && !agentRemoved ? startOver : undefined
         }
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
@@ -480,7 +482,7 @@ function SessionBody({
         providerManaged={usesModelProviders(agentStatus)}
         credentialExpired={agentStatus?.credentialExpired === true}
         error={actionError}
-        onRetry={isSubagent || isBotWork ? undefined : retry}
+        onRetry={!mayRetry ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}
       />
     ) : agentRemoved || agentOff ? (
@@ -495,6 +497,7 @@ function SessionBody({
       !isSubagent &&
       !isBotWork &&
       !running &&
+      !isGuest() &&
       status !== 'starting' ? (
       // The rows above win over this one, so only a gone worktree keeps it from continuing.
       <InterruptedRow
@@ -507,6 +510,7 @@ function SessionBody({
       !isSubagent &&
       !isBotWork &&
       !unreadableWorktree &&
+      !isGuest() &&
       summary.worktree.state !== 'ready' ? (
       <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
     ) : actionError ? (
@@ -751,6 +755,22 @@ function SessionBody({
         </AnimatePresence>
       </div>
     </LinkSessionContext>
+  )
+}
+
+/** In place of the composer for a guest who may only watch. */
+function WatchingBar() {
+  const { t } = useTranslation('share')
+  return (
+    <div className="ks-bar">
+      <HugeiconsIcon
+        icon={ViewIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="ks-bar__icon size-4 shrink-0"
+      />
+      <p>{t('guest.watching')}</p>
+    </div>
   )
 }
 

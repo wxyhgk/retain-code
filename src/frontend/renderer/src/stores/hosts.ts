@@ -28,6 +28,7 @@ import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb } from '@renderer/lib/platform'
@@ -543,7 +544,7 @@ export function noteTerminalHosts(hosts: readonly HostStatus[] | null): string[]
 
 /** Whether a host's terminal opens: this computer's (null) always, another's while it allows it. */
 export function allowsTerminal(hostId: string | null): boolean {
-  return hostId === null || terminalHosts.has(hostId)
+  return !isGuest() && (hostId === null || terminalHosts.has(hostId))
 }
 
 /** Whether a project's terminal opens, as `allowsTerminal` says of its host. */

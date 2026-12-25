@@ -71,6 +71,7 @@ import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-setti
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
+import { isGuest } from '@renderer/lib/guest'
 import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
@@ -816,7 +817,7 @@ function WorkbenchFrame({
           userAction={account?.userAction}
           userTools={account?.userTools}
           list={SIDEBAR_LIST}
-          footCards={SIDEBAR_NOTICES}
+          footCards={isGuest() ? undefined : SIDEBAR_NOTICES}
           sidebarActions={SIDEBAR_HEAD_ACTIONS}
           switcher={HOST_SWITCHER}
           onSearch={() => showSearch(true)}

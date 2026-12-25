@@ -5,6 +5,7 @@ import { memo, useEffect, useState } from 'react'
 import { UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useGuestMessages } from '@renderer/stores/guest-messages'
 import { TrayMore } from './tray-more'
@@ -25,6 +26,7 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const next = messages[0]
+  const guest = isGuest()
 
   useEffect(() => {
     if (open && !next) onOpenChange(false)
@@ -80,24 +82,30 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
             more={open ? 0 : messages.length - 1}
             onClick={() => onOpenChange(!open)}
           />
-          <button
-            type="button"
-            className="ks-tray-btn ks-tray-btn--danger"
-            aria-label={t('held.dropName', { name })}
-            disabled={busy}
-            onClick={() => void answer(false)}
-          >
-            {t('held.drop')}
-          </button>
-          <button
-            type="button"
-            className="ks-tray-btn"
-            aria-label={t('held.sendName', { name })}
-            disabled={busy}
-            onClick={() => void answer(true)}
-          >
-            {t('held.send')}
-          </button>
+          {guest ? (
+            <span className="ks-row__sub">{t('guest.held')}</span>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ks-tray-btn ks-tray-btn--danger"
+                aria-label={t('held.dropName', { name })}
+                disabled={busy}
+                onClick={() => void answer(false)}
+              >
+                {t('held.drop')}
+              </button>
+              <button
+                type="button"
+                className="ks-tray-btn"
+                aria-label={t('held.sendName', { name })}
+                disabled={busy}
+                onClick={() => void answer(true)}
+              >
+                {t('held.send')}
+              </button>
+            </>
+          )}
         </div>
       </div>
       {open && (

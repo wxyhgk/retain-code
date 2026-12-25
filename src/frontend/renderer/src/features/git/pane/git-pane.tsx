@@ -20,6 +20,7 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -270,6 +271,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const guest = isGuest()
   const [rescanning, setRescanning] = useState(false)
   const [deepScanPending, setDeepScanPending] = useState(false)
   const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
@@ -505,15 +507,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 <TabsTrigger value="commits" className={TAB}>
                   <span className="truncate">{t('pane.tab.commits')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="pr" className={TAB}>
-                  <span className="truncate">{t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}</span>
-                  {pr && (
-                    <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
-                      {pullRequestNumberPrefix(pr)}
-                      {pr.number}
-                    </span>
-                  )}
-                </TabsTrigger>
+                {(!guest || pr) && (
+                  <TabsTrigger value="pr" className={TAB}>
+                    <span className="truncate">{t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}</span>
+                    {pr && (
+                      <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
+                        {pullRequestNumberPrefix(pr)}
+                        {pr.number}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                )}
               </TabsList>
             </PaneContext>
             <div className="flex min-h-0 flex-1 flex-col px-2.5 pt-2 pb-2.5">
@@ -525,7 +529,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   </Note>
                 </div>
               )}
-              <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
+              {!guest && (
+                <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
+              )}
               <TabsContent value="changes" className={PAGE}>
                 <ChangesPage
                   key={status.projectPath}
@@ -534,7 +540,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   status={status}
                   changes={changes}
                   textarea={textarea}
-                  onRequestStash={() => setStashTrigger((n) => n + 1)}
+                  onRequestStash={guest ? undefined : () => setStashTrigger((n) => n + 1)}
                 />
               </TabsContent>
               <TabsContent value="commits" className={PAGE}>
@@ -553,7 +559,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 />
               </TabsContent>
               {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
-              {tab === 'changes' && (
+              {tab === 'changes' && !guest && (
                 <StashSection
                   key={`stash:${status.projectPath}`}
                   status={status}
@@ -562,7 +568,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   saveTrigger={stashTrigger}
                 />
               )}
-              {tab === 'changes' && tickable > 0 && (
+              {tab === 'changes' && !guest && tickable > 0 && (
                 <CommitBox
                   key={`commit:${status.projectPath}`}
                   status={status}

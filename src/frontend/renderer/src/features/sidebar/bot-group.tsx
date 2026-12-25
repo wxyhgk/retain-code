@@ -64,6 +64,7 @@ import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -268,7 +269,7 @@ export const BotsGroup = memo(function BotsGroup({
   const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
   const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
-  if (!loaded) return null
+  if (!loaded || isGuest()) return null
   const label = t('sidebar.section')
 
   return (

@@ -1,223 +1,142 @@
-// What a guest of a shared session or project may ask of the agent host, and what it is told: a
-// contract of its own, apart from the one windows and paired devices use, so nothing of theirs is
-// ever a guest's by omission. The host makes each value here field by field from its own.
+// What a guest of a shared session or project may ask of the host, and which of its events they
+// hear. A guest's page is the app itself, so these are the requests the app makes of its own
+// host: the ones listed here and no other, each only about what is shared with them.
 
-import type { GuestRights, GuestRefusal } from './remote/share'
-import type { PermissionKind, ToolKind } from './thread'
+import type { HostEvent, HostMethod } from './agent-host'
+import type { Platform } from './platform'
+import type { HostAdminMethod } from './remote/host-admin'
+import type { GuestRefusal, GuestRights } from './remote/share'
+import type { SettingsFile } from './settings'
 
-/** The version of the messages below; both sides are of one app, which serves the page itself. */
-export const GUEST_PROTOCOL = 1
+/** The version of the messages between the two; both sides are of one app, which serves the page. */
+export const GUEST_PROTOCOL = 2
 
 /** The most characters of a message a guest writes. */
 export const MAX_GUEST_TEXT = 20_000
 
-export interface GuestSession {
-  id: string
-  title: string
-  status: GuestStatus
-  updatedAt: number
-}
-
-/** What the session is doing, as far as a guest needs to know. */
-export type GuestStatus = 'idle' | 'working' | 'asking' | 'failed'
-
-/** Who wrote a message: the owner, a guest by name, or something that is no person. */
-export type GuestAuthor = { kind: 'owner' } | { kind: 'guest'; name: string } | { kind: 'other' }
-
-export interface GuestOption {
-  id: string
-  name: string
-  allows: boolean
-}
-
-export interface GuestDiff {
-  path: string
-  added: number
-  removed: number
-  /** The changed lines, each with its sign; absent when they are too many. */
-  lines?: string
-}
-
-/** A request the agent waits on. */
-export interface GuestRequest {
-  requestId: string
-  /** The answers a guest with the right may give; empty for one only the owner answers. */
-  options: GuestOption[]
-}
-
-export type GuestEntry =
-  | {
-      kind: 'user'
-      id: string
-      by: GuestAuthor
-      text: string
-      /** How many files or images went with it, which guests do not get. */
-      attachments: number
-      at?: number
-    }
-  | { kind: 'agent'; id: string; markdown: string; streaming: boolean }
-  | {
-      kind: 'tool'
-      id: string
-      title: string
-      toolKind: ToolKind
-      status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
-      input?: string
-      output?: string
-      diffs?: GuestDiff[]
-      request?: GuestRequest
-      /** How its request was answered, and by whom when it was another person. */
-      answer?: { kind: PermissionKind | 'cancelled'; by?: string }
-    }
-  | { kind: 'plan'; id: string; items: { text: string; done: boolean }[] }
-  | {
-      kind: 'notice'
-      id: string
-      severity: 'info' | 'warning' | 'error'
-      title: string
-      description?: string
-    }
-
-/** A guest's own message that waits for the owner to let it go to the agent. */
-export interface GuestHeld {
-  id: string
-  text: string
-}
-
-export interface GuestState {
-  title: string
-  status: GuestStatus
-  /** Messages in line behind the running turn. */
-  queued: { by: GuestAuthor; text: string }[]
-  held: GuestHeld[]
-}
-
-export type GuestChange =
-  /** The entry as it is now: in its place, or at the end when it is new. */
-  | { op: 'put'; entry: GuestEntry }
-  /** More of an agent's reply. */
-  | { op: 'text'; id: string; text: string }
-  /** The entry and all after it are gone. */
-  | { op: 'cut'; id: string }
-  | { op: 'reset' }
-  | { op: 'state'; state: GuestState }
-
-export interface GuestSnapshot {
-  state: GuestState
-  entries: GuestEntry[]
-  /** The cursor of the page before, or null at the start. */
-  older: number | null
-}
-
-export interface GuestFile {
-  name: string
-  folder: boolean
-}
-
-export interface GuestContract {
-  'guest.sessions': { params: Record<string, never>; result: GuestSession[] }
-  'guest.watch': { params: { sessionId: string }; result: GuestSnapshot }
-  'guest.unwatch': { params: { sessionId: string }; result: null }
-  'guest.older': {
-    params: { sessionId: string; before: number }
-    result: { entries: GuestEntry[]; older: number | null }
-  }
-  /** The message waits for the owner, who sends it on or drops it. */
-  'guest.send': {
-    params: { sessionId: string; text: string; requestId: string }
-    result: null
-  }
-  'guest.answer': {
-    params: { sessionId: string; requestId: string; optionId: string }
-    result: null
-  }
-  'guest.start': { params: { text: string; requestId: string }; result: { sessionId: string } }
-  'guest.files': { params: { path: string }; result: GuestFile[] }
-  /** Null for a file that is not text, or too long to show. */
-  'guest.file': { params: { path: string }; result: { text: string | null } }
-}
-
-export type GuestMethod = keyof GuestContract
-export type GuestParams<M extends GuestMethod> = GuestContract[M]['params']
-export type GuestResult<M extends GuestMethod> = GuestContract[M]['result']
-
-export type GuestEvent =
-  | { type: 'guest.sessions'; sessions: GuestSession[] }
-  | { type: 'guest.changes'; sessionId: string; changes: GuestChange[] }
-  /** What was shared is gone, as its session was deleted: the share ends. */
-  | { type: 'guest.gone' }
-
 /** What each request takes: a right of the guest, and whether only a shared project has it. */
-const METHODS: Readonly<Record<GuestMethod, { right: keyof GuestRights | null; project?: true }>> =
-  {
-    'guest.sessions': { right: null },
-    'guest.watch': { right: null },
-    'guest.unwatch': { right: null },
-    'guest.older': { right: null },
-    'guest.send': { right: 'send' },
-    'guest.answer': { right: 'approve' },
-    'guest.start': { right: 'send', project: true },
-    'guest.files': { right: null, project: true },
-    'guest.file': { right: null, project: true },
-  }
+interface Rule {
+  right: keyof GuestRights | null
+  project?: true
+}
+
+const READ: Rule = { right: null }
+const SEND: Rule = { right: 'send' }
 
 /**
- * Whether a guest may make this request at all. Everything a guest may ask is listed above, so a
- * method added for windows or devices is refused here until someone decides otherwise. Both the
- * remote host and the agent host ask this for every request.
+ * Everything a guest may ask of the agent host. A method added for windows or devices is refused
+ * until someone decides otherwise here. Left out on purpose: what reaches past the session with
+ * the owner's own accounts, as reading a link or a pull request by its address does.
+ */
+const HOST_RULES = {
+  'agents.list': READ,
+  'agents.options': READ,
+  'projects.list': READ,
+  'sessions.list': READ,
+  'sessions.summary': READ,
+  'sessions.open': READ,
+  'sessions.snapshot': READ,
+  'sessions.page': READ,
+  'sessions.pageWindow': READ,
+  'sessions.entry': READ,
+  'sessions.requests': READ,
+  'sessions.outline': READ,
+  'sessions.outlineTitles': READ,
+  'sessions.find': READ,
+  'sessions.outputs': READ,
+  'sessions.watch': READ,
+  'sessions.unwatch': READ,
+  'sessions.blob': READ,
+  'sessions.usages': READ,
+  'sessions.context': READ,
+  'sessions.contextEstimates': READ,
+  'sessions.taskOutput': READ,
+  'sessions.taskLog': READ,
+  'timers.list': READ,
+  'guests.held': READ,
+  'files.list': READ,
+  'files.watch': READ,
+  'files.unwatch': READ,
+  'files.listFolder': READ,
+  'files.stat': READ,
+  'files.read': READ,
+  'files.readBytes': READ,
+  'files.search': READ,
+  'media.authorize': READ,
+  'git.status': READ,
+  'git.repositories': READ,
+  'git.unwatch': READ,
+  'git.changes': READ,
+  'git.fileDiff': READ,
+  'git.branches': READ,
+  'git.graph': READ,
+  'git.commit': READ,
+  'git.incoming': READ,
+  'git.currentPullRequest': READ,
+  'git.tools': READ,
+  // Both wait for the owner, who sends the message on or drops it.
+  'sessions.queue': SEND,
+  'sessions.prompt': SEND,
+  'sessions.create': { right: 'send', project: true },
+  'sessions.cancel': SEND,
+  'permissions.respond': { right: 'approve' },
+} as const satisfies Partial<Record<HostMethod, Rule>>
+
+export type GuestMethod = keyof typeof HOST_RULES
+
+/**
+ * Whether a guest may make this request at all. Both the remote host and the agent host ask this
+ * for every request; what it is about, the agent host checks besides.
  */
 export function guestMayAsk(
   method: unknown,
   guest: { rights: GuestRights; target: { kind: 'session' | 'project' } },
 ): method is GuestMethod {
-  if (typeof method !== 'string' || !Object.hasOwn(METHODS, method)) return false
-  const { right, project } = METHODS[method as GuestMethod]
+  if (typeof method !== 'string' || !Object.hasOwn(HOST_RULES, method)) return false
+  const { right, project }: Rule = HOST_RULES[method as GuestMethod]
   if (project && guest.target.kind !== 'project') return false
   return right === null || guest.rights[right] === true
 }
 
-const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= max
+/** What a guest may ask of the owner's app besides: how it looks, so their page looks the same. */
+const LOOK_METHODS = [
+  'guests.look',
+  'themes.get',
+  'themes.css',
+  'themes.components',
+  'themes.readTweakCss',
+  'themes.asset',
+] as const satisfies readonly HostAdminMethod[]
 
-/** The params as the contract has them and nothing more, or null when they are not that. */
-export function parseGuestParams(method: GuestMethod, value: unknown): unknown {
-  const params = (typeof value === 'object' && value !== null ? value : {}) as Record<
-    string,
-    unknown
-  >
-  const { sessionId, before, requestId, optionId, path } = params
-  switch (method) {
-    case 'guest.sessions':
-      return {}
-    case 'guest.watch':
-    case 'guest.unwatch':
-      return text(sessionId, 200) ? { sessionId } : null
-    case 'guest.older':
-      return text(sessionId, 200) && Number.isSafeInteger(before) && (before as number) >= 0
-        ? { sessionId, before }
-        : null
-    case 'guest.send':
-      return text(sessionId, 200) && text(requestId, 100) && isGuestText(params.text)
-        ? { sessionId, requestId, text: params.text }
-        : null
-    case 'guest.answer':
-      return text(sessionId, 200) && text(requestId, 400) && text(optionId, 400)
-        ? { sessionId, requestId, optionId }
-        : null
-    case 'guest.start':
-      return text(requestId, 100) && isGuestText(params.text)
-        ? { requestId, text: params.text }
-        : null
-    case 'guest.files':
-    case 'guest.file':
-      return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
-        ? { path }
-        : null
-  }
+export function isGuestLookMethod(method: unknown): method is (typeof LOOK_METHODS)[number] {
+  return LOOK_METHODS.includes(method as (typeof LOOK_METHODS)[number])
 }
 
-export function isGuestText(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_GUEST_TEXT
+/** The appearance settings of the owner's app. */
+export interface GuestLook {
+  appearance: SettingsFile['appearance']
+}
+
+/** The events a guest hears, each only when it is about what is shared with them. */
+export const GUEST_EVENTS = [
+  'session.patches',
+  'session.summary',
+  'session.removed',
+  'projects.changed',
+  'agent.status',
+  'agent.removed',
+  'agent.options',
+  'timers.changed',
+  'files.changed',
+  'git.changed',
+  'git.pr',
+  'git.tools',
+  'guests.held',
+] as const satisfies readonly HostEvent['type'][]
+
+/** The agent host's word to the remote host that what was shared is gone, which ends the share. */
+export interface GuestGone {
+  type: 'guest.gone'
 }
 
 /** A guest's first message once the channel is up. */
@@ -229,11 +148,16 @@ export interface GuestJoin {
 
 export interface GuestWelcome {
   type: 'welcome'
-  /** The guest's name as the owner sees it, which may differ when it was taken. */
+  /** The guest's id and their name as the owner sees them, which may differ when it was taken. */
+  id: string
   name: string
   rights: GuestRights
   kind: 'session' | 'project'
+  host: { platform: Platform; version: string }
 }
+
+/** What a guest's page keeps of the welcome, for the app it shows. */
+export type GuestSeat = Pick<GuestWelcome, 'id' | 'name' | 'rights' | 'kind'>
 
 /** Why the host ends a guest's connection; after `rights` and `restart` the page comes back. */
 export type GuestEnd = 'removed' | 'ended' | 'rights' | 'restart'

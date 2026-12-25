@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ThreadState } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -66,7 +67,7 @@ export function NoConclusion({ sessionId, endId }: { sessionId: string; endId: s
   const working = useSessionsStore((s) => !!s.byId[sessionId]?.stillRunning?.reportsBack)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  if (!silent || working) return null
+  if (!silent || working || isGuest()) return null
   const ask = () => {
     setSending(true)
     setError(null)

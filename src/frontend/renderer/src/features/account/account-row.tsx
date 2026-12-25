@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
-import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { Logout01Icon, Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
 import { useThemeComponent } from '@renderer/components/theme-components/hooks'
 import { ThemedControl } from '@renderer/components/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
+import { guestSeat } from '@renderer/lib/guest'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAccountStore } from '@renderer/stores/account'
@@ -27,7 +28,8 @@ export function useAccountShell(): Pick<
   AppShellProps,
   'user' | 'userMenu' | 'userAction' | 'userTools'
 > {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'share'])
+  const guest = guestSeat()
   const status = useAccountStore((s) => s.status)
   const identity = identityOf(status)
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
@@ -68,6 +70,24 @@ export function useAccountShell(): Pick<
           ? 'signed-in'
           : 'signed-out'
 
+  if (guest) {
+    return {
+      user: {
+        name: guest.name,
+        mark: (
+          <span className="ui-as-user__initials">
+            <Icon icon={UserIcon} size={12} />
+          </span>
+        ),
+      },
+      userMenu: () => null,
+      userAction: {
+        icon: Logout01Icon,
+        label: t('share:guest.leave'),
+        onClick: guest.leave,
+      },
+    }
+  }
   return {
     user: {
       name,

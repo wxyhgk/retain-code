@@ -28574,6 +28574,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           addEventListener: vi.fn(),
           removeEventListener: vi.fn(),
         })),
+        kettu: {},
       })
     }
 

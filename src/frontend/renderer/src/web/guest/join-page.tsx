@@ -10,35 +10,42 @@ import { Button } from '@renderer/components/ui/button'
 import { Field, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { useGuestViewStore } from '@renderer/stores/guest-view'
-import type { GuestClient } from './client'
-import { ProjectView } from './project-view'
-import { SessionView } from './session-view'
 
 /** What a new password cannot mend: the invitation itself is over. */
 const OVER: readonly GuestProblem[] = ['ended', 'removed']
 
-/** `client` is null for a link that is not whole. */
-export function GuestPage({ client }: { client: GuestClient | null }) {
-  const phase = useGuestViewStore((s) => s.phase)
-  const kind = useGuestViewStore((s) => s.welcome?.kind)
-  if (!client || phase !== 'in') return <Invitation client={client} />
-  return kind === 'project' ? <ProjectView client={client} /> : <SessionView client={client} />
-}
-
-function Invitation({ client }: { client: GuestClient | null }) {
+/** The invitation, as someone opens it: who they are and the password they were given. */
+export function JoinPage({
+  whole,
+  name: initialName,
+  problem: initialProblem,
+  join,
+}: {
+  /** Whether the link says all it has to. */
+  whole: boolean
+  name: string
+  problem: GuestProblem | null
+  /** Resolves to why it did not work, or to null once the app is on its way. */
+  join(name: string, password: string): Promise<GuestProblem | null>
+}) {
   const { t } = useTranslation('share')
-  const joining = useGuestViewStore((s) => s.phase === 'joining')
-  const problem = useGuestViewStore((s) => s.problem)
-  const [name, setName] = useState(client?.name ?? '')
+  const [joining, setJoining] = useState(false)
+  const [problem, setProblem] = useState(initialProblem)
+  const [name, setName] = useState(initialName)
   const [password, setPassword] = useState('')
-  const over = !client || (problem !== null && OVER.includes(problem))
+  const over = !whole || (problem !== null && OVER.includes(problem))
   const given = normalizeGuestName(name)
 
   const submit = (event: FormEvent): void => {
     event.preventDefault()
     if (joining || !given || password === '') return
-    void client?.join(given, password)
+    setJoining(true)
+    setProblem(null)
+    void join(given, password).then((why) => {
+      if (!why) return
+      setProblem(why)
+      setJoining(false)
+    })
   }
 
   return (
@@ -49,11 +56,11 @@ function Invitation({ client }: { client: GuestClient | null }) {
           <h1 className="text-xl font-semibold">{t('guest.title')}</h1>
           {!over && <p className="text-sm text-secondary">{t('guest.intro')}</p>}
         </div>
-        {(problem || !client) && (
+        {(problem || !whole) && (
           <Alert variant="warning">
             <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
             <AlertDescription>
-              {t(client && problem ? `guest.problem.${problem}` : 'guest.badLink')}
+              {t(whole && problem ? `guest.problem.${problem}` : 'guest.badLink')}
             </AlertDescription>
           </Alert>
         )}
@@ -66,7 +73,7 @@ function Invitation({ client }: { client: GuestClient | null }) {
                 value={name}
                 maxLength={MAX_GUEST_NAME}
                 autoComplete="nickname"
-                autoFocus={name === ''}
+                autoFocus={initialName === ''}
                 disabled={joining}
                 onChange={(event) => setName(event.target.value)}
               />
@@ -79,7 +86,7 @@ function Invitation({ client }: { client: GuestClient | null }) {
                 value={password}
                 maxLength={MAX_SHARE_PASSWORD}
                 autoComplete="off"
-                autoFocus={name !== ''}
+                autoFocus={initialName !== ''}
                 disabled={joining}
                 onChange={(event) => setPassword(event.target.value)}
               />

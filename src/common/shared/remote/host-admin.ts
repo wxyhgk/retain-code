@@ -2,6 +2,7 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import type { GuestLook } from '../guest'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
@@ -1194,6 +1195,8 @@ export interface HostAdminContract {
   'remote.reorderRelays': { params: { order: string[] }; result: null }
   'remote.setRelayMode': { params: { mode: RelayRoutingMode }; result: null }
   'host.info': { params: undefined; result: HostInfo }
+  /** How the owner's app looks, for the page of someone they shared a session with. */
+  'guests.look': { params: undefined; result: GuestLook }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }
   'sharing.status': { params: undefined; result: SharingStatus }
   'sharing.refresh': { params: undefined; result: SharingStatus }
@@ -1458,6 +1461,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'remote.reorderRelays': true,
   'remote.setRelayMode': true,
   'host.info': true,
+  'guests.look': true,
   'host.restart': true,
   'sharing.status': true,
   'sharing.refresh': true,

@@ -58,6 +58,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { isGuest, mayWrite } from '@renderer/lib/guest'
 import { i18n } from '@renderer/lib/i18n'
 import {
   fileManagerName,
@@ -494,7 +495,9 @@ export function FileTree({
   const cutPaths = useMemo(() => (clipboard?.cut ? clipboard.paths : EMPTY_PATHS), [clipboard])
   const terminal = useTerminalAllowed(projectPath)
   const sessionId = panelSession(panel)
-  const composerTarget = useComposerTarget(panel)
+  const ownTarget = useComposerTarget(panel)
+  const composerTarget = mayWrite() ? ownTarget : null
+  const guest = isGuest()
   const previews = useHtmlPreview(sessionId, projectPath)
 
   const adding = edit?.kind === 'new' ? edit : null
@@ -837,6 +840,12 @@ export function FileTree({
       event.stopPropagation()
       action()
     }
+    const edits =
+      event.key === 'F2' ||
+      event.key === 'Delete' ||
+      event.key === 'Backspace' ||
+      (plainMod && ['KeyC', 'KeyX', 'KeyV'].includes(event.code))
+    if (guest && edits) return
     if (event.key === 'F2' && !mod && targets.length === 1)
       return run(() => startRename(targets[0]!))
     if ((event.key === 'Delete' && !mod) || (event.key === 'Backspace' && plainMod)) {
@@ -1119,151 +1128,167 @@ export function FileTree({
           />
         </ContextMenuTrigger>
         {/* The menu leaves the focus alone for what takes it once it closes. */}
-        <ContextMenuContent className="min-w-56" finalFocus={() => !keepsFocus.current}>
-          {menuPage !== null && sessionId && (
-            <>
-              <ContextMenuItem onClick={() => void previewHtml(sessionId, menuPage)}>
-                <PaneIcon icon={BrowserIcon} size={16} />
-                {t('htmlPreview.preview')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-            </>
-          )}
-          <ContextMenuItem
-            onClick={() => queue(() => onEdit({ kind: 'new', folder: menuFolder, type: 'file' }))}
-          >
-            <PaneIcon icon={FileAddIcon} size={16} />
-            {t('tree.newFile')}
-          </ContextMenuItem>
-          <ContextMenuItem
-            onClick={() => queue(() => onEdit({ kind: 'new', folder: menuFolder, type: 'folder' }))}
-          >
-            <PaneIcon icon={FolderAddIcon} size={16} />
-            {t('tree.newFolder')}
-          </ContextMenuItem>
-          {/* The browser's picker opens while the click lasts, so it is not queued. */}
-          {isWeb && (
-            <ContextMenuItem
-              onClick={() =>
-                void chooseFiles().then((chosen) =>
-                  upload(
-                    menuFolder,
-                    chosen.map((file) => ({ file, folder: false })),
-                  ),
-                )
-              }
-            >
-              <PaneIcon icon={FileUploadIcon} size={16} />
-              {t('upload.choose')}
-            </ContextMenuItem>
-          )}
-          {canRemoteUpload && (
-            <ContextMenuItem onClick={() => void uploadProjectFiles(projectPath, menuFolder)}>
-              <PaneIcon icon={FileUploadIcon} size={16} />
-              {t('upload.choose')}
-            </ContextMenuItem>
-          )}
-          {(isWeb || canRemoteUpload) && canChooseFolder() && (
-            <ContextMenuItem
-              onClick={() => void chooseFolder().then((chosen) => upload(menuFolder, chosen))}
-            >
-              <PaneIcon icon={FolderUploadIcon} size={16} />
-              {t('upload.chooseFolder')}
-            </ContextMenuItem>
-          )}
-          {canRemoteDownload && menuTargets.length > 0 && (
-            <ContextMenuItem
-              onClick={() =>
-                menuSingleFile !== null
-                  ? void downloadProjectFile(projectPath, menuSingleFile)
-                  : void downloadProjectArchive(projectPath, menuTargets)
-              }
-            >
-              <PaneIcon icon={Download01Icon} size={16} />
-              {menuSingleFile !== null ? t('transfer.download') : t('transfer.downloadZip')}
-            </ContextMenuItem>
-          )}
-          <ContextMenuSeparator />
-          {local && (
-            <ContextMenuItem onClick={() => reveal(menuTargets[0] ?? '')}>
-              <PaneIcon icon={FolderOpenIcon} size={16} />
-              {t('preview.showIn', { name: fileManagerName() })}
-              {shortcut('Alt+Mod+R')}
-            </ContextMenuItem>
-          )}
-          {terminal && (
-            <ContextMenuItem onClick={() => openTerminalIn(panel, menuFolder)}>
-              <PaneIcon icon={ComputerTerminal01Icon} size={16} />
-              {t('tree.openTerminal')}
-            </ContextMenuItem>
-          )}
-          {composerTarget && menuTargets.length > 0 && (
-            <ContextMenuItem onClick={() => queue(() => mention(menuTargets))}>
-              <PaneIcon icon={AtIcon} size={16} />
-              {t('tree.mention')}
-            </ContextMenuItem>
-          )}
-          {menuTargets.length > 0 && (
-            <>
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                onClick={() => putOnClipboard(projectPath, menuTargets, true, targetHostId)}
-              >
-                <PaneIcon icon={Scissor01Icon} size={16} />
-                {t('tree.cut')}
-                {shortcut('Mod+X')}
-              </ContextMenuItem>
-              <ContextMenuItem
-                onClick={() => putOnClipboard(projectPath, menuTargets, false, targetHostId)}
-              >
-                <PaneIcon icon={Copy01Icon} size={16} />
-                {t('tree.copy')}
-                {shortcut('Mod+C')}
-              </ContextMenuItem>
-            </>
-          )}
-          {clipboard && (
-            <>
-              {menuTargets.length === 0 && <ContextMenuSeparator />}
-              <ContextMenuItem onClick={() => void paste(menuFolder)}>
-                <PaneIcon icon={FilePasteIcon} size={16} />
-                {t('tree.paste')}
-                {shortcut('Mod+V')}
-              </ContextMenuItem>
-            </>
-          )}
-          {menuTargets.length > 0 && (
-            <>
-              <ContextMenuSeparator />
-              <ContextMenuItem onClick={() => copyPaths(projectPath, menuTargets, false)}>
-                <PaneIcon icon={Link01Icon} size={16} />
-                {t('tree.copyPath')}
-                {shortcut('Alt+Mod+C')}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={() => copyPaths(projectPath, menuTargets, true)}>
-                <PaneIcon icon={Link01Icon} size={16} />
-                {t('tree.copyRelativePath')}
-                {shortcut('Shift+Alt+Mod+C')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              {menuTargets.length === 1 && (
-                <ContextMenuItem onClick={() => queue(() => startRename(menuTargets[0]!))}>
-                  <PaneIcon icon={PencilEdit02Icon} size={16} />
-                  {t('tree.rename')}
-                  <ContextMenuShortcut>F2</ContextMenuShortcut>
+        {(!guest || menuTargets.length > 0) && (
+          <ContextMenuContent className="min-w-56" finalFocus={() => !keepsFocus.current}>
+            {menuPage !== null && sessionId && (
+              <>
+                <ContextMenuItem onClick={() => void previewHtml(sessionId, menuPage)}>
+                  <PaneIcon icon={BrowserIcon} size={16} />
+                  {t('htmlPreview.preview')}
                 </ContextMenuItem>
-              )}
+                <ContextMenuSeparator />
+              </>
+            )}
+            {!guest && (
+              <>
+                {' '}
+                <ContextMenuItem
+                  onClick={() =>
+                    queue(() => onEdit({ kind: 'new', folder: menuFolder, type: 'file' }))
+                  }
+                >
+                  <PaneIcon icon={FileAddIcon} size={16} />
+                  {t('tree.newFile')}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onClick={() =>
+                    queue(() => onEdit({ kind: 'new', folder: menuFolder, type: 'folder' }))
+                  }
+                >
+                  <PaneIcon icon={FolderAddIcon} size={16} />
+                  {t('tree.newFolder')}
+                </ContextMenuItem>
+              </>
+            )}
+            {/* The browser's picker opens while the click lasts, so it is not queued. */}
+            {isWeb && !guest && (
               <ContextMenuItem
-                variant="destructive"
-                onClick={() => queue(() => askDelete(menuTargets))}
+                onClick={() =>
+                  void chooseFiles().then((chosen) =>
+                    upload(
+                      menuFolder,
+                      chosen.map((file) => ({ file, folder: false })),
+                    ),
+                  )
+                }
               >
-                <PaneIcon icon={Delete02Icon} size={16} />
-                {t('tree.delete')}
-                {shortcut(isMac ? 'Mod+Backspace' : 'Delete')}
+                <PaneIcon icon={FileUploadIcon} size={16} />
+                {t('upload.choose')}
               </ContextMenuItem>
-            </>
-          )}
-        </ContextMenuContent>
+            )}
+            {canRemoteUpload && (
+              <ContextMenuItem onClick={() => void uploadProjectFiles(projectPath, menuFolder)}>
+                <PaneIcon icon={FileUploadIcon} size={16} />
+                {t('upload.choose')}
+              </ContextMenuItem>
+            )}
+            {(isWeb || canRemoteUpload) && !guest && canChooseFolder() && (
+              <ContextMenuItem
+                onClick={() => void chooseFolder().then((chosen) => upload(menuFolder, chosen))}
+              >
+                <PaneIcon icon={FolderUploadIcon} size={16} />
+                {t('upload.chooseFolder')}
+              </ContextMenuItem>
+            )}
+            {canRemoteDownload && menuTargets.length > 0 && (
+              <ContextMenuItem
+                onClick={() =>
+                  menuSingleFile !== null
+                    ? void downloadProjectFile(projectPath, menuSingleFile)
+                    : void downloadProjectArchive(projectPath, menuTargets)
+                }
+              >
+                <PaneIcon icon={Download01Icon} size={16} />
+                {menuSingleFile !== null ? t('transfer.download') : t('transfer.downloadZip')}
+              </ContextMenuItem>
+            )}
+            {!guest && <ContextMenuSeparator />}
+            {local && (
+              <ContextMenuItem onClick={() => reveal(menuTargets[0] ?? '')}>
+                <PaneIcon icon={FolderOpenIcon} size={16} />
+                {t('preview.showIn', { name: fileManagerName() })}
+                {shortcut('Alt+Mod+R')}
+              </ContextMenuItem>
+            )}
+            {terminal && (
+              <ContextMenuItem onClick={() => openTerminalIn(panel, menuFolder)}>
+                <PaneIcon icon={ComputerTerminal01Icon} size={16} />
+                {t('tree.openTerminal')}
+              </ContextMenuItem>
+            )}
+            {composerTarget && menuTargets.length > 0 && (
+              <ContextMenuItem onClick={() => queue(() => mention(menuTargets))}>
+                <PaneIcon icon={AtIcon} size={16} />
+                {t('tree.mention')}
+              </ContextMenuItem>
+            )}
+            {menuTargets.length > 0 && !guest && (
+              <>
+                <ContextMenuSeparator />
+                <ContextMenuItem
+                  onClick={() => putOnClipboard(projectPath, menuTargets, true, targetHostId)}
+                >
+                  <PaneIcon icon={Scissor01Icon} size={16} />
+                  {t('tree.cut')}
+                  {shortcut('Mod+X')}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onClick={() => putOnClipboard(projectPath, menuTargets, false, targetHostId)}
+                >
+                  <PaneIcon icon={Copy01Icon} size={16} />
+                  {t('tree.copy')}
+                  {shortcut('Mod+C')}
+                </ContextMenuItem>
+              </>
+            )}
+            {clipboard && (
+              <>
+                {menuTargets.length === 0 && <ContextMenuSeparator />}
+                <ContextMenuItem onClick={() => void paste(menuFolder)}>
+                  <PaneIcon icon={FilePasteIcon} size={16} />
+                  {t('tree.paste')}
+                  {shortcut('Mod+V')}
+                </ContextMenuItem>
+              </>
+            )}
+            {menuTargets.length > 0 && (
+              <>
+                {composerTarget && <ContextMenuSeparator />}
+                <ContextMenuItem onClick={() => copyPaths(projectPath, menuTargets, false)}>
+                  <PaneIcon icon={Link01Icon} size={16} />
+                  {t('tree.copyPath')}
+                  {shortcut('Alt+Mod+C')}
+                </ContextMenuItem>
+                <ContextMenuItem onClick={() => copyPaths(projectPath, menuTargets, true)}>
+                  <PaneIcon icon={Link01Icon} size={16} />
+                  {t('tree.copyRelativePath')}
+                  {shortcut('Shift+Alt+Mod+C')}
+                </ContextMenuItem>
+                {!guest && (
+                  <>
+                    {' '}
+                    <ContextMenuSeparator />
+                    {menuTargets.length === 1 && (
+                      <ContextMenuItem onClick={() => queue(() => startRename(menuTargets[0]!))}>
+                        <PaneIcon icon={PencilEdit02Icon} size={16} />
+                        {t('tree.rename')}
+                        <ContextMenuShortcut>F2</ContextMenuShortcut>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem
+                      variant="destructive"
+                      onClick={() => queue(() => askDelete(menuTargets))}
+                    >
+                      <PaneIcon icon={Delete02Icon} size={16} />
+                      {t('tree.delete')}
+                      {shortcut(isMac ? 'Mod+Backspace' : 'Delete')}
+                    </ContextMenuItem>
+                  </>
+                )}
+              </>
+            )}
+          </ContextMenuContent>
+        )}
       </ContextMenu>
       <AnchoredFileHoverPopover hover={hover} side="left" />
       {/* Suppress dnd-kit's built-in DOM feedback; global FileDragOverlay renders the physics pill. */}

@@ -52,6 +52,7 @@ import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targ
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { relativePath } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName } from '@renderer/lib/platform'
 import { useThemeComponent } from '@renderer/components/theme-components/hooks'
@@ -197,7 +198,7 @@ export const ChangesCard = memo(function ChangesCard({
         : null,
     [origin, botId, botRole, botVisibility],
   )
-  const botWork = useBotWorkReadOnly(botSummary)
+  const readOnly = useBotWorkReadOnly(botSummary) || isGuest()
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
@@ -389,7 +390,7 @@ export const ChangesCard = memo(function ChangesCard({
     })
   }
 
-  const dialog = !botWork && (
+  const dialog = !readOnly && (
     <TurnUndoDialog
       open={undoOpen}
       onOpenChange={setUndoOpen}
@@ -406,7 +407,7 @@ export const ChangesCard = memo(function ChangesCard({
     undone,
     open: cardOpen,
     onToggle: () => setCardOpen((open) => !open),
-    undo: botWork
+    undo: readOnly
       ? null
       : {
           label: undoLabel,
@@ -493,7 +494,7 @@ export const ChangesCard = memo(function ChangesCard({
             {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
-          {!botWork && (
+          {!readOnly && (
             <span className="ks-changes__actions">
               <Button
                 variant="outline"
@@ -605,7 +606,7 @@ export const ChangesCard = memo(function ChangesCard({
           {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
         </button>
         <span className="ks-changes__actions">
-          {!botWork && (
+          {!readOnly && (
             <Button
               variant="outline"
               className="ks-btn"

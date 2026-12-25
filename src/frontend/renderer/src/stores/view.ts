@@ -111,6 +111,7 @@ import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
+import { isGuest } from '@renderer/lib/guest'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -3964,6 +3965,7 @@ export interface OpenSettingsItemOptions {
  * A part gathered into another section opens there, at its own page when it has one.
  */
 export function openSettings(section: SettingsPart | null = null): void {
+  if (isGuest()) return
   const place = section ? settingsPlace(section, null) : { section: null, item: null }
   const defaultRow = section ? defaultRowOfPart(section) : null
   const current = useViewStore.getState().settings
@@ -3987,6 +3989,7 @@ export function openSettingsItem(
   item: string | null,
   options?: OpenSettingsItemOptions,
 ): void {
+  if (isGuest()) return
   const place = settingsPlace(section, item)
   const current = useViewStore.getState().settings
   const apply = (): void => {

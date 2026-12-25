@@ -23,6 +23,7 @@ import {
   signalText,
 } from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { mayStart } from '@renderer/lib/guest'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots'
@@ -316,7 +317,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       : []),
   ]
   return {
-    nav,
+    nav: mayStart() ? nav : nav.slice(1),
     active: moreActive ? 'more' : (active ?? undefined),
     onNavigate: (id) => {
       if (id === 'newSession') return newSession()

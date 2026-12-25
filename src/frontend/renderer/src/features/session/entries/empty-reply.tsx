@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { emptyReplyPrompt, emptyReplyRetry } from '@shared/empty-reply'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { isGuest } from '@renderer/lib/guest'
 import { errorCode, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
@@ -112,6 +113,7 @@ function Retry({
       setSending(false)
     })
   }
+  if (isGuest()) return null
   return (
     <Button size="xs" variant="outline" disabled={sending || !free} onClick={retry}>
       {t('common:actions.retry')}

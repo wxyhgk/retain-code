@@ -18,6 +18,7 @@ import {
 } from '@shared/composer-attachments'
 import type { SlashCommand } from '@shared/thread'
 import type { ComposerAddSection } from '@renderer/components/affect/chat-composer'
+import { isGuest } from '@renderer/lib/guest'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -62,7 +63,7 @@ export function useAddMenu({
   /** Opens the session's side chat; absent where there is none. */
   onSideChat?: () => void
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
-  const { t } = useTranslation('composer')
+  const { t } = useTranslation(['composer', 'share'])
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
   const { disabled, attachmentsDisabled, full, hostId, remote, source, editor, update, sidePanel } =
@@ -285,6 +286,11 @@ export function useAddMenu({
   return {
     sections,
     onAttach,
-    ...(disabled ? { disabled: t('attachments.waitForAgent', { agent: agentName }) } : {}),
+    // A guest's message is words alone.
+    ...(isGuest()
+      ? { disabled: t('share:guest.ownerOnly') }
+      : disabled
+        ? { disabled: t('attachments.waitForAgent', { agent: agentName }) }
+        : {}),
   }
 }

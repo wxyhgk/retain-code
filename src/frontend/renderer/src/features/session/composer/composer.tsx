@@ -73,6 +73,7 @@ import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { attachmentHost, botHost, errorMessage, host, hostAt, rawBotId } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { isGuest, mayAnswer } from '@renderer/lib/guest'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
@@ -947,7 +948,7 @@ function ComposerInner({
   trayShowComputer = false,
   trayShowBackground = false,
 }: ComposerProps & { session: ComposerSessionSlice }) {
-  const { t, i18n } = useTranslation('composer')
+  const { t, i18n } = useTranslation(['composer', 'share'])
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
   const toolsTheme = useThemeComponent('composer.tools')
@@ -2930,7 +2931,9 @@ function ComposerInner({
       : mustSwitch && !pending
         ? t('prompt.placeholder.pickAgent')
         : awaiting
-          ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
+          ? mayAnswer()
+            ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
+            : t('share:guest.awaiting')
           : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
             ? t(
                 reached.extraUsage
@@ -3521,42 +3524,45 @@ function ComposerInner({
               model={workerModel}
             />
           ) : (
-            <AgentModelPicker
-              surface="session"
-              sessionId={sessionId}
-              hostId={hostId}
-              agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
-              agents={railAgents}
-              config={config}
-              originalAgentId={
-                pending && pending.agentId !== session.agentId && !mustSwitch
-                  ? session.agentId
-                  : null
-              }
-              originalConfig={
-                pending && pending.agentId !== session.agentId && !mustSwitch
-                  ? session.config
-                  : null
-              }
-              running={activeRunning}
-              switchLocked={!canSwitchAgent && !mustSwitch}
-              lockedAgentId={pending?.agentId ?? session.agentId}
-              pendingSwitch={pending !== null}
-              open={modelMenuOpen}
-              onOpenChange={setModelMenuOpen}
-              outOfCredit={!!outOfCredit}
-              roles={rolesEnabled ? roles : undefined}
-              activeRoleRef={effectiveRoleRef}
-              activeRoleFallback={effectiveRoleFallback}
-              onChooseRole={rolesEnabled ? stableChooseRole : undefined}
-              onClearRole={rolesEnabled ? stableClearRole : undefined}
-              activeProvider={pending ? pendingActiveProvider : effectiveProvider}
-              sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
-              hasTurns={hasTurns}
-              onPickModel={stablePickModel}
-              onChangeOption={stableChangeOption}
-              onPickProvider={stablePickProvider}
-            />
+            // A running session's model is the owner's to change.
+            <span className="contents" inert={isGuest()}>
+              <AgentModelPicker
+                surface="session"
+                sessionId={sessionId}
+                hostId={hostId}
+                agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
+                agents={railAgents}
+                config={config}
+                originalAgentId={
+                  pending && pending.agentId !== session.agentId && !mustSwitch
+                    ? session.agentId
+                    : null
+                }
+                originalConfig={
+                  pending && pending.agentId !== session.agentId && !mustSwitch
+                    ? session.config
+                    : null
+                }
+                running={activeRunning}
+                switchLocked={!canSwitchAgent && !mustSwitch}
+                lockedAgentId={pending?.agentId ?? session.agentId}
+                pendingSwitch={pending !== null}
+                open={modelMenuOpen}
+                onOpenChange={setModelMenuOpen}
+                outOfCredit={!!outOfCredit}
+                roles={rolesEnabled ? roles : undefined}
+                activeRoleRef={effectiveRoleRef}
+                activeRoleFallback={effectiveRoleFallback}
+                onChooseRole={rolesEnabled ? stableChooseRole : undefined}
+                onClearRole={rolesEnabled ? stableClearRole : undefined}
+                activeProvider={pending ? pendingActiveProvider : effectiveProvider}
+                sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
+                hasTurns={hasTurns}
+                onPickModel={stablePickModel}
+                onChangeOption={stableChangeOption}
+                onPickProvider={stablePickProvider}
+              />
+            </span>
           ))
         }
         models={[]}

@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { isGuest } from '@renderer/lib/guest'
 import { host, sessionHost } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { cn } from '@renderer/lib/utils'
@@ -65,7 +66,7 @@ export function CutTurnEnd({
         </AlertDescription>
       )}
       {error && <AlertDescription className="col-start-2 text-small">{error}</AlertDescription>}
-      {resumable && (
+      {resumable && !isGuest() && (
         <AlertAction className={hasDetail ? undefined : 'self-center'}>
           <Button size="xs" variant="outline" disabled={sending} onClick={resume}>
             {t('thread.resume')}

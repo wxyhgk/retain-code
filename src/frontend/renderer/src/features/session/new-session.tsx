@@ -114,6 +114,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
+import { isGuest, mayAnswer } from '@renderer/lib/guest'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
@@ -961,6 +962,7 @@ function DraftComposer({
   const existingRunningCount = whereExisting ? liveExisting.running : 0
   const showWorktreeMenu =
     !parent &&
+    !isGuest() &&
     !inScratch &&
     !workflowMode &&
     !!workingPath &&
@@ -2459,6 +2461,7 @@ function DraftComposer({
               mode={
                 !parent &&
                 !inBotMode &&
+                !isGuest() &&
                 workflowEnabled && (
                   <ModeSwitch
                     taskPath={taskPath}
@@ -2841,13 +2844,13 @@ function PickUp({ hidden }: { hidden: boolean }) {
 }
 
 function PickupStatus({ session, now }: { session: SessionSummary; now: number }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'share'])
   const state = pickupState(session)
   switch (state) {
     case 'waiting':
       return (
         <span className="kettu-pickup__status" data-status="waiting">
-          {t('newSession.pickup.waiting')}
+          {t(mayAnswer() ? 'newSession.pickup.waiting' : 'share:guest.awaiting')}
         </span>
       )
     case 'working':

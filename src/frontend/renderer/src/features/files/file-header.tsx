@@ -3,6 +3,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { copyOrTell } from '@renderer/lib/clipboard'
+import { isGuest } from '@renderer/lib/guest'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 
 /** Between a Markdown or SVG file drawn as it shows and its text in the editor. */
@@ -23,7 +24,7 @@ export function PreviewEditToggle({
       onChange={onChange}
       options={[
         { value: 'preview', label: t('preview.preview') },
-        { value: 'edit', label: t('preview.edit') },
+        { value: 'edit', label: t(isGuest() ? 'preview.source' : 'preview.edit') },
       ]}
     />
   )
