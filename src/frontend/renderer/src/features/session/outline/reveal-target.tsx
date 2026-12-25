@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { revealFindEntry } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useThreadsStore } from '@renderer/stores/threads'
-import type { ThreadJumps } from '../thread'
+import type { ThreadJumps } from '../thread-jumps'
 import { markFound } from './found'
 import { useJumpToMessage } from './use-jump'
 

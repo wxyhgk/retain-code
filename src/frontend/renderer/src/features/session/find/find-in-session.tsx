@@ -27,7 +27,7 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { clearFindReveal, revealFindEntry, showFind, useFindStore } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useJumpToMessage } from '../outline/use-jump'
-import type { ThreadJumps } from '../thread'
+import type { ThreadJumps } from '../thread-jumps'
 import { clearMarks, entryRangesOf, findEntryElement, setMarks } from './find-marks'
 import {
   occurrenceCountOf,

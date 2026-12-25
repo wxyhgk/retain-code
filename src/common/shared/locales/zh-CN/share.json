@@ -88,6 +88,34 @@
     "sent": "已发到讨论",
     "arrived": "{{name}} 在讨论里写了一条"
   },
+  "presence": {
+    "people": "在场的人",
+    "label": "在场的人：{{names}}",
+    "follow": "跟随",
+    "followName": "跟随 {{name}}",
+    "stop": "停止",
+    "stopName": "停止跟随 {{name}}",
+    "following": "正在跟随 {{name}}",
+    "waiting": "等 {{name}} 回来…",
+    "gone": "{{name}} 已离开，不再跟随",
+    "unseen": "看不到 {{name}} 在哪里了，不再跟随",
+    "hide": "不显示我在看哪里",
+    "reads": "{{name}} 在看这里",
+    "away": "暂时离开",
+    "at": {
+      "none": "看不到在哪里",
+      "session": "在这个会话里",
+      "elsewhere": "在「{{title}}」",
+      "other": "另一个会话",
+      "latest": "在看最新消息",
+      "earlier": "在看前面的消息",
+      "file": "在看 {{path}}",
+      "line": "在看 {{path}} 第 {{line}} 行",
+      "diff": "在看 {{path}} 的改动",
+      "changes": "在看改动",
+      "discussion": "在看讨论"
+    }
+  },
   "guest": {
     "title": "加入分享的会话",
     "intro": "填写你的名字和收到的密码。",

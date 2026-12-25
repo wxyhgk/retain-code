@@ -26,6 +26,7 @@ import { useBoardStore } from '@renderer/stores/board'
 import { useFloatingEditorsStore } from '@renderer/stores/file-editors'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
+import { FollowBar } from '@renderer/features/presence'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -1022,6 +1023,7 @@ function MainFrame() {
         {MAIN_AREA}
       </div>
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
+      <FollowBar />
     </div>
   )
 }

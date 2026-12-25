@@ -21,6 +21,7 @@
 @import './decision.css';
 @import './sync-settings.css';
 @import './session-import.css';
+@import './presence.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */

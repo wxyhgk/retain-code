@@ -2907,6 +2907,15 @@
   --artifact-band-duration: calc(1.6s * var(--motion-scale));
   --artifact-pulse-duration: calc(1.6s * var(--motion-scale));
 
+  /* People in a shared session: each guest keeps one of the six, and the owner their own. */
+  --person-owner: var(--text-primary);
+  --person-1: var(--agent-teal);
+  --person-2: var(--agent-violet);
+  --person-3: var(--agent-amber);
+  --person-4: var(--agent-rose);
+  --person-5: var(--agent-green);
+  --person-6: var(--context-1);
+
   /* Component slot color tokens, pointing at the semantic palette by default. */
   --message-user-bg: var(--thread-chip);
 

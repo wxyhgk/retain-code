@@ -55,7 +55,9 @@ import {
 } from '@shared/markdown-toc'
 import type { MediaGrant } from '@shared/media'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
+import { registerFile, type LineMark } from '@renderer/stores/reading-places'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
+import { PersonMark } from '@renderer/components/person-mark'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -525,6 +527,30 @@ export default function MarkdownReader({
     return undefined
   }, [viewKey, initialAnchor, onConsumeInitialAnchor])
 
+  const [people, setPeople] = useState<(LineMark & { top: number })[]>([])
+  useEffect(() => {
+    const scroller = box.current
+    if (!scroller) return
+    const offsetOf = (line: number): number => {
+      const most = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      return findPreviewScrollTopForLine(measureBlockMetrics.current(), { line, ratio: 0 }, most)
+    }
+    const [projectPath = '', , ...file] = viewKey.split('\0')
+    const withdraw = registerFile(projectPath, file.join('\0'), {
+      scroller,
+      top: () =>
+        findPreviewAnchorLine(measureBlockMetrics.current(), scroller.scrollTop, totalLines, 0)
+          .line,
+      line: () => null,
+      distanceTo: (line) => offsetOf(line) - scroller.scrollTop,
+      mark: (marks) => setPeople(marks.map((mark) => ({ ...mark, top: offsetOf(mark.line) }))),
+    })
+    return () => {
+      withdraw()
+      setPeople([])
+    }
+  }, [viewKey, totalLines])
+
   const [marked, setMarked] = useState<{ top: number; height: number; jump: number } | null>(null)
   const citedLine = cited?.line ?? null
   const citedEnd = cited?.endLine ?? null
@@ -992,6 +1018,9 @@ export default function MarkdownReader({
               style={{ top: marked.top, height: marked.height }}
             />
           )}
+          {people.map(({ id, name, color, top }) => (
+            <PersonMark key={id} name={name} color={color} top={top} />
+          ))}
           {selected && (canComment || agent) && (
             <PassageActions
               key={`${selected.passage.lines?.join('-')}:${selected.passage.text}`}

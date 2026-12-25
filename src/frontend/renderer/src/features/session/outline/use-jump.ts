@@ -5,7 +5,7 @@ import { useMessageScroller } from '@renderer/components/ui/message-scroller'
 import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { loadForJump, useThreadsStore } from '@renderer/stores/threads'
-import type { ThreadJumps } from '../thread'
+import type { ThreadJumps } from '../thread-jumps'
 
 // A jump shows its spinner only when it waits this long for its pages.
 const SPINNER_AFTER_MS = 200

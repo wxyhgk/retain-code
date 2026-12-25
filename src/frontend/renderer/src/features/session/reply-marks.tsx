@@ -8,7 +8,7 @@ import {
   useReplyComments,
   useReplyCommentsStore,
 } from '@renderer/stores/reply-comments'
-import type { ThreadJumps } from './thread'
+import type { ThreadJumps } from './thread-jumps'
 import { useJumpToMessage } from './outline/use-jump'
 import { findPassage } from './passage-range'
 import { letSmoothScroll } from './scroll-steady'

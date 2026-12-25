@@ -38,6 +38,7 @@ import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
 import { moveFileReviews, type FileReviewItem } from '@renderer/stores/file-reviews'
+import { offerLines } from './editor-lines'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
@@ -686,6 +687,7 @@ export default function CodeEditor({
     view.current = editor
     const shown = getBuffer(projectPath, file.path)
     if (shown) shown.view = editor
+    const withdraw = offerLines(editor, projectPath, file.path)
     // Taken as it scrolls: by the time this cleans up, the editor may be off the page and read 0.
     const remember = () => {
       const buffer = getBuffer(projectPath, file.path)
@@ -747,6 +749,7 @@ export default function CodeEditor({
     editor.dom.addEventListener('pointerdown', onPointerDown)
 
     return () => {
+      withdraw()
       editor.scrollDOM.removeEventListener('scroll', remember)
       editor.dom.removeEventListener('focusout', onFocusOut)
       editor.dom.removeEventListener('pointerdown', onPointerDown)

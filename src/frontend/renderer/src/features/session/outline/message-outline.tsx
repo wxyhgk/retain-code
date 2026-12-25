@@ -29,7 +29,7 @@ import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { askFindMatch, useFindStore } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
-import type { ThreadJumps } from '../thread'
+import type { ThreadJumps } from '../thread-jumps'
 import { BackgroundDots, TurnDots } from '../turn-dots'
 import {
   copyOutlinePrompt,
