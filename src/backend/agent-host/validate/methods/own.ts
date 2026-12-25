@@ -50,7 +50,7 @@ export type OwnMethod =
 
 export function ownValidators(
   platform: Platform,
-): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'timers'> {
+): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'guests' | 'timers'> {
   return {
     'settings.pageAnswer': (params) => {
       const o = fields(params)
@@ -181,6 +181,12 @@ export function ownValidators(
       return { sessionId: sessionId(o), text, ageMs: nonNegInt(o, 'ageMs') }
     },
     'sessions.elsewhere': none,
+    'guests.held': none,
+    'guests.release': (params) => {
+      const o = fields(params)
+      if (typeof o.send !== 'boolean') throw invalidParams('send must be a boolean')
+      return { id: string(o, 'id', 2 * ID_CHARS), send: o.send }
+    },
     'timers.list': (params) => ({ sessionId: sessionId(fields(params)) }),
     'timers.cancel': (params) => {
       const o = fields(params)

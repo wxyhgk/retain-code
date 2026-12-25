@@ -77,6 +77,8 @@ import type { InboxAsk, InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
+import type { PortGuest } from './remote/share'
+import type { ShareAnswer, ShareCall, ShareState } from './remote/share-control'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
@@ -198,6 +200,8 @@ export type MainToHost =
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
+  // A guest's session, which serves the guest contract alone; the port travels as a device's does.
+  | { type: 'host:connect-guest'; guest: PortGuest }
   | { type: 'host:settings'; settings: HostSettings }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
@@ -1349,6 +1353,8 @@ export type MainToRemoteHost =
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
+  // The owner's call about what is shared with guests; answered by remote-host:share-answer.
+  | { type: 'remote-host:share'; requestId: number; call: ShareCall }
   // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
   | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
@@ -1675,6 +1681,11 @@ export type RemoteHostToMain =
   | { type: 'remote-host:status'; status: RemoteHostStatus }
   // A port to the agent host for a device's session; answered by remote-host:port.
   | { type: 'remote-host:open-port'; requestId: number; device: PortDevice }
+  // The same for a guest of something shared, whose port serves what was shared alone.
+  | { type: 'remote-host:open-guest-port'; requestId: number; guest: PortGuest }
+  | { type: 'remote-host:share-answer'; requestId: number; answer: ShareAnswer }
+  // What is shared, who is in and what may be reached, whenever it changes.
+  | { type: 'remote-host:shares'; state: ShareState }
   // A port to the terminal host for a device's terminals; answered by remote-host:port in the
   // desktop app and by remote-host:terminal-socket under Node.js.
   | { type: 'remote-host:open-terminal-port'; requestId: number; device: PortDevice }

@@ -247,6 +247,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.unwatch': HOST_MS,
   'sessions.show': HOST_MS,
   'sessions.elsewhere': HOST_MS,
+  'guests.held': HOST_MS,
+  'guests.release': AGENT_MS,
   'sessions.drafts': HOST_MS,
   'sessions.setDraft': HOST_MS,
   'sessions.prompt': AGENT_MS,

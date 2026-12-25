@@ -2605,6 +2605,8 @@ async function start(): Promise<void> {
       agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
     },
     openPort: (device) => agentHost.connectDevice(device),
+    openGuestPort: (guest) => agentHost.connectGuest(guest),
+    sharesChanged: (state) => broadcast('remote:shares', state),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
     openRemoteDesktopPort: (device, via) => {

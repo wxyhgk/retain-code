@@ -154,6 +154,10 @@ class GuestConnection {
     if (this.state === 'closed') return
     const { channel } = this
     if (!channel) return this.end()
+    // What they wrote and the owner has not let through goes with them.
+    if (reason === 'removed' || reason === 'ended') {
+      this.port?.send({ type: 'notify', method: 'guest.out' })
+    }
     // Nothing they ask from now on counts, even while the word is on its way.
     this.leave()
     const closing: GuestClosing = { type: 'closing', reason }

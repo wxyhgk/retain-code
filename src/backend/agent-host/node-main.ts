@@ -6,6 +6,7 @@ import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import { identifyPort } from '@shared/remote/device'
+import { parsePortGuest } from '@shared/remote/share'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { ownCompileCache } from '../../server/daemon/compile-cache'
@@ -48,7 +49,17 @@ const host = startAgentHost({
         const socketPath = message.socketPath
         if (!socketPath) fail(new Error('host:init names no socket'))
         listening = listenPorts(socketPath, (port) =>
-          identifyPort(port, 'host:connect', (rest, device) => host.connect(rest, device)),
+          identifyPort(
+            port,
+            'host:connect',
+            (rest, device) => host.connect(rest, device),
+            (first, rest) => {
+              const { type, guest } = (first ?? {}) as { type?: unknown; guest?: unknown }
+              if (type !== 'host:connect-guest') return false
+              host.connectGuest(rest, parsePortGuest(guest))
+              return true
+            },
+          ),
         ).then(() => listener(message), fail)
       } else if (listening) {
         void listening.then(() => listener(message))

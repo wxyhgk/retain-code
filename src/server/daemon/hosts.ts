@@ -2701,6 +2701,9 @@ export class Hosts {
       case 'remote-host:sync-handoff-result':
         this.requests.get(message.requestId)?.(message)
         break
+      // Sharing with guests is set up in the desktop app alone.
+      case 'remote-host:shares':
+      case 'remote-host:share-answer':
       case 'remote-host:client-tunnel-result':
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':

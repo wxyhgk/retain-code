@@ -31,6 +31,7 @@ export class HostClients {
       | 'fileAccess'
       | 'files'
       | 'git'
+      | 'guests'
       | 'machine'
       | 'market'
       | 'mcpLibrary'
@@ -177,6 +178,7 @@ export class HostClients {
       ...this.parts.files.handlers(),
       ...this.parts.machine.handlers(),
       ...this.parts.git.handlers(),
+      ...this.parts.guests.handlers(),
       ...this.parts.routines.handlers(),
       ...this.parts.bots.handlers(),
       ...this.parts.plugins.handlers(),

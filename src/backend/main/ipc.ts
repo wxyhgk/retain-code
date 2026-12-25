@@ -56,6 +56,7 @@ import {
   parseUpdateOwnRelayInput,
 } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { parseShareCall } from '@shared/remote/share-control'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -1836,6 +1837,11 @@ export function registerIpcHandlers({
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
+  handle('remote:share', 1, (_, value) => {
+    const call = parseShareCall(value)
+    if (!call) throw new Error('"remote:share" takes a call about what is shared')
+    return remoteHost.share(call)
+  })
   handle('remote:pair', 0, ({ event }) => {
     const page = event.sender
     const codeId = remoteHost.pair((pairing) => {

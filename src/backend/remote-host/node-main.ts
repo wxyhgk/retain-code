@@ -110,6 +110,12 @@ const host = startRemoteHost(
       port?.send({ type: 'host:connect', device })
       return port
     },
+    openGuestPort: async (guest) => {
+      if (!agentHostSocket) return null
+      const port = await connectPort(agentHostSocket).catch(() => null)
+      port?.send({ type: 'host:connect-guest', guest })
+      return port
+    },
     openTerminalPort: async (device) => {
       const socketPath = await terminalSocket(device)
       if (!socketPath) return null

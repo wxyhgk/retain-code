@@ -84,6 +84,8 @@ export class DirectListener {
   private boundPort = 0
   private own: unknown[] = []
   private webEnabled = false
+  /** Whether something is shared with guests, whose page is served though the web client is not. */
+  private sharing = false
   private lastSettings: DirectSettings | undefined
   private failure: Extract<DirectStatus, { state: 'failed' }> | null = null
   private current: DirectStatus = { state: 'off' }
@@ -107,7 +109,15 @@ export class DirectListener {
       server: options.server,
       limits: this.limits,
       log: options.log,
+      guestsOnly: () => !this.webEnabled,
     })
+  }
+
+  /** Something is shared with guests now, or nothing any more. */
+  setSharing(sharing: boolean): void {
+    if (this.sharing === sharing) return
+    this.sharing = sharing
+    if (!sharing && !this.webEnabled) this.web.endAll()
   }
 
   get status(): DirectStatus {
@@ -350,7 +360,7 @@ export class DirectListener {
       // mean, so only an HTTP request starts with a method's letter.
       const byte = chunk[0]!
       if (byte >= 0x41 && byte <= 0x5a) {
-        if (!this.webEnabled) {
+        if (!this.webEnabled && !this.sharing) {
           socket.destroy()
           return
         }

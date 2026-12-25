@@ -3,6 +3,10 @@
 import { isBotTurnAccess, type BotTurnAccess } from './bot-channel-roles'
 import { cutText } from './whole-text'
 
+/** The channel of a message a guest of a shared session wrote, by no plugin. */
+export const GUEST_CHANNEL = 'share'
+export const GUEST_ROLE = 'guest'
+
 /** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
 export interface FromChannel {
   /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */

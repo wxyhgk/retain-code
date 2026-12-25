@@ -79,7 +79,8 @@ interface SharesFile {
 
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
-const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0
 
 function parseGuest(value: unknown): StoredGuest | null {
   if (typeof value !== 'object' || value === null) return null
@@ -185,6 +186,10 @@ export class ShareStore {
     return new ShareStore(file, options, shares)
   }
 
+  get empty(): boolean {
+    return this.shares.size === 0
+  }
+
   /** Everything shared, with who `online` says is connected. */
   list(online: (guestId: string, shareId: string) => boolean): Share[] {
     return [...this.shares.values()].map((share) => ({
@@ -220,7 +225,8 @@ export class ShareStore {
     const key = await makeKey(inviteId)
     let share = [...this.shares.values()].find((item) => sameTarget(item.target, target))
     if (!share && this.shares.size >= MAX_SHARES) return null
-    if (share && share.invites.filter((item) => this.isOpen(item)).length >= MAX_INVITES) return null
+    if (share && share.invites.filter((item) => this.isOpen(item)).length >= MAX_INVITES)
+      return null
     if (!share) {
       share = {
         id: randomBytes(16).toString('hex'),
@@ -387,8 +393,7 @@ export class ShareStore {
   /** Forgets the invitations that take nobody new and that no guest comes back with. */
   private tidy(share: StoredShare): void {
     share.invites = share.invites.filter(
-      (invite) =>
-        this.isOpen(invite) || share.guests.some((guest) => guest.inviteId === invite.id),
+      (invite) => this.isOpen(invite) || share.guests.some((guest) => guest.inviteId === invite.id),
     )
   }
 
@@ -396,12 +401,9 @@ export class ShareStore {
     const nonce = randomBytes(NONCE_BYTES)
     const cipher = createCipheriv('aes-256-gcm', this.options.storeKey, nonce)
     cipher.setAAD(Buffer.from(id))
-    return Buffer.concat([
-      nonce,
-      cipher.update(key),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]).toString('base64')
+    return Buffer.concat([nonce, cipher.update(key), cipher.final(), cipher.getAuthTag()]).toString(
+      'base64',
+    )
   }
 
   private open(sealed: string, id: string): Uint8Array | null {

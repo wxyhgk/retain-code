@@ -134,6 +134,7 @@ const onAccountChanged = subscribe('account:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
+const onRemoteShares = subscribe('remote:shares')
 const onRemoteUserForwardsChanged = subscribe('remote:user-forwards-changed')
 const onRemoteInboxChanged = subscribe('remote:inbox-changed')
 const onRemoteInboxAsks = subscribe('remote:inbox-asks')
@@ -263,6 +264,8 @@ const api: KettuApi = {
   },
   remote: {
     status: () => invoke('remote:status'),
+    share: (call) => invoke('remote:share', call),
+    onShares: onRemoteShares,
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
     answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),

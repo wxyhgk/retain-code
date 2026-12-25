@@ -191,12 +191,14 @@ export function parsePortDevice(value: unknown): PortDevice | null {
 /**
  * Reads who a port on a host's socket serves from its first message: a paired device's port starts
  * with a message of type `connect` that names it, as main sends it in the desktop app; any other
- * first message is a window's first request, which the port still carries.
+ * first message is a window's first request, which the port still carries. `other` is asked first
+ * about such a message, and takes the port itself when it answers true.
  */
 export function identifyPort(
   port: PortChannel,
   connect: string,
   serve: (port: PortChannel, device: PortDevice | null) => void,
+  other?: (first: unknown, port: PortChannel) => boolean,
 ): void {
   let identified = false
   let listener: ((data: unknown) => void) | null = null
@@ -218,6 +220,7 @@ export function identifyPort(
     }
     identified = true
     if ((data as { type?: unknown } | null)?.type !== connect) {
+      if (other?.(data, rest)) return
       waiting.push(data)
       return serve(rest, null)
     }

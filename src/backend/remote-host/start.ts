@@ -35,7 +35,11 @@ import { DEVICE_ID, deviceId, type PairedDevice, type PortDevice } from '@shared
 import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
-import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
+import {
+  isAccountId,
+  type DirectAddress,
+  type WelcomeDaemonClientInfo,
+} from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
 import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
@@ -89,6 +93,8 @@ import {
   serializeRelayPreference,
   type RelayOwnEntry,
 } from '@shared/remote/relay-regions'
+import type { PortGuest } from '@shared/remote/share'
+import { SHARING_OFF, parseShareCall, type ShareAnswer } from '@shared/remote/share-control'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
@@ -129,6 +135,7 @@ import {
   parseWaiting,
 } from './notifications'
 import { webPushStoreKey } from './web-push'
+import { Sharing } from './sharing'
 import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopViewerInbound,
@@ -173,6 +180,8 @@ const RELAY_MOVE_FLUSH_MS = 2_000
 export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while the agent host is down. */
   openAgentPort(device: PortDevice): Promise<PortChannel | null>
+  /** The same for a guest of something shared, who gets a port that serves nothing else. */
+  openGuestPort(guest: PortGuest): Promise<PortChannel | null>
   /**
    * A port to the terminal host for a device's terminals, or null while devices may not use it or
    * it cannot run.
@@ -250,6 +259,8 @@ interface Serving {
   /** This computer's host ID (`deviceId(server.options.staticKey.publicKey)`). */
   hostId: string
   server: RemoteServer
+  /** What is shared with guests, and their connections. */
+  sharing: Sharing
   direct: DirectListener
   /** Paid official-tier Kettu relay switch (never falls back to `main`). */
   officialSwitch: RelaySwitch
@@ -1243,6 +1254,7 @@ export function startRemoteHost(
         seen: (deviceId: string) => regions?.seen(deviceId),
       },
       notifications: () => notifications,
+      guests: () => sharing,
     })
     const notifications =
       relayKey && relayId && pushUrl
@@ -1482,7 +1494,35 @@ export function startRemoteHost(
         if (!validInfoKeys.has(key)) ownInfoMap.delete(key)
       }
     }
-    const direct = new DirectListener({ server, changed, log, webRoot: init!.webRoot ?? null })
+    const webRoot = init!.webRoot ?? null
+    const reachedAt = (): DirectAddress[] => {
+      const { status } = direct
+      return webRoot && status.state === 'listening' ? status.addresses : []
+    }
+    const sharing = await Sharing.load({
+      userDataPath,
+      staticKey,
+      privateKey: Buffer.from(options.privateKey, 'base64'),
+      addresses: () => reachedAt(),
+      relay: () => null,
+      openAgentPort: (guest) => deps.openGuestPort(guest),
+      changed: () => sharingChanged(),
+      log,
+    })
+    const sharingChanged = (): void => {
+      direct.setSharing(sharing.active)
+      if (ready && !stopped) send({ type: 'remote-host:shares', state: sharing.state })
+    }
+    const direct = new DirectListener({
+      server,
+      changed: () => {
+        changed()
+        sharingChanged()
+      },
+      log,
+      webRoot,
+    })
+    direct.setSharing(sharing.active)
     // Ready once direct connections listen or have failed, so the first status says which.
     await direct.apply(options.direct)
     const sshPort = init!.sshPort
@@ -1499,6 +1539,7 @@ export function startRemoteHost(
     const report = (): void => {
       ready = true
       changed()
+      sharingChanged()
     }
     const ownHost = (): ReverseHost | null => {
       const served = onRelay()
@@ -1525,6 +1566,7 @@ export function startRemoteHost(
     const started: Serving = {
       hostId,
       server,
+      sharing,
       direct,
       officialSwitch,
       communitySwitch,
@@ -1722,7 +1764,11 @@ export function startRemoteHost(
     current.syncSwitch()?.stop()
     current.direct.stop()
     current.loopback?.stop()
-    await Promise.all([current.server.stop(reason), current.relayMoves])
+    await Promise.all([
+      current.server.stop(reason),
+      current.sharing.stop(reason === 'remote_off'),
+      current.relayMoves,
+    ])
     notifyRelayNodes()
     return null
   }
@@ -2751,6 +2797,18 @@ export function startRemoteHost(
         if (!started) reply(false)
         break
       }
+      case 'remote-host:share': {
+        const { requestId } = message
+        const call = parseShareCall(message.call)
+        if (!Number.isSafeInteger(requestId)) break
+        const answer = (answer: ShareAnswer): void =>
+          send({ type: 'remote-host:share-answer', requestId, answer })
+        const off = (): void => answer(SHARING_OFF)
+        if (!call || !withServing(async ({ sharing }) => answer(await sharing.call(call)), off)) {
+          off()
+        }
+        break
+      }
       case 'remote-host:pair':
         if (Number.isSafeInteger(message.codeId)) {
           withServing(({ server: s }) => s.options.pairing.open(message.codeId))
@@ -2904,8 +2962,8 @@ export function startRemoteHost(
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
         const done = (): void => send({ type: 'remote-host:reset', requestId })
-        const reset = withServing(async ({ server: s }) => {
-          await s.reset()
+        const reset = withServing(async ({ server: s, sharing }) => {
+          await Promise.all([s.reset(), sharing.stopAll()])
           done()
         }, done)
         if (!reset) done()
