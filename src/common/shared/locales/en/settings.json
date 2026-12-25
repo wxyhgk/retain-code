@@ -7200,6 +7200,7 @@
   "ask": {
     "title": "Let an agent do it: “{{query}}”",
     "line": "Opens a new session with this request, for you to send.",
+    "lineOff": "The tools an agent changes settings with are off. This turns them on, then opens a new session for you to send.",
     "prompt": "Please change Kettu’s settings for me: {{wish}}"
   },
   "changed": {

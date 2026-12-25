@@ -52,7 +52,7 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
-import { askAgent } from './ask-ai'
+import { askAgent, lacksSettingsTools } from './ask-ai'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import { SetButton, Skel } from './controls'
 import { AllSettings, ChangedSettings, SettingsHome } from './home'
@@ -484,7 +484,7 @@ function SettingsLayout({
       spoken={spoken}
       scope={scope}
       onGo={go}
-      onAsk={() => askAgent(needle, scope.hostId)}
+      onAsk={() => void askAgent(needle, scope)}
     />
   )
   const body =
@@ -547,7 +547,7 @@ function SettingsLayout({
           onChange={setQuery}
           inputRef={search}
           onEnter={() => {
-            if (searching && (hitCount === 0 || spoken)) askAgent(needle, scope.hostId)
+            if (searching && (hitCount === 0 || spoken)) void askAgent(needle, scope)
           }}
         />
         <button
@@ -736,11 +736,15 @@ function SearchResults({
   onAsk: () => void
 }) {
   const { t } = useTranslation('settings')
+  const toolsOff = scope.useSettingsStore((s) => lacksSettingsTools(s.settings))
   const ask = (
     <div className="ui-sg-card kettu-settings__ask">
       <button type="button" className="ui-sg-row k-item k-result" onClick={onAsk}>
         <Icon icon={AiMagicIcon} size={18} />
-        <RowText name={t('ask.title', { query })} description={t('ask.line')} />
+        <RowText
+          name={t('ask.title', { query })}
+          description={t(toolsOff ? 'ask.lineOff' : 'ask.line')}
+        />
         <span className="k-chevron">
           <Icon icon={ArrowRight01Icon} size={14} />
         </span>
