@@ -207,7 +207,7 @@ export const ChangesCard = memo(function ChangesCard({
   )
   const allProjects = useProjectsStore((s) => s.projects)
   const canCommitRepo = (repoRoot: string | null): boolean => {
-    if (!repoRoot) return false
+    if (!repoRoot || isGuest()) return false
     if (sidePanelAvailable) return true
     if (findProjectForRepoPath(allProjects, repoRoot) !== undefined) return true
     if (!activeBotId) return false
