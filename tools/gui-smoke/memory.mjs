@@ -51,13 +51,15 @@ const LONG = 'The long session'
 const SHORT = Array.from({ length: 6 }, (_, i) => `Session number ${i + 1}`)
 /** The scripted turns of a session; `chinese` and `content` draw every kind of block. */
 const TURNS = ['/content', 'Fix the clock', '/tables', '/chinese', '/svg', 'Check it again']
-const LONG_TURNS = [
-  ...TURNS,
-  '/long-stream --size 120k --rate 5000',
-  '/tool-storm --count 150 --pace 0',
-  ...Array.from({ length: 12 }, (_, i) => `Change file ${i}`),
-  ...TURNS,
-]
+const LONG_TURNS = Array.from({ length: 60 }, (_, i) =>
+  i % 10 === 4
+    ? '/tool-storm --count 40 --pace 0'
+    : i % 3 === 0
+      ? `/long-stream --size ${4 + (i % 7)}k --rate 5000`
+      : i % 3 === 1
+        ? `Change file ${i}`
+        : (TURNS[i % TURNS.length] ?? 'Go on'),
+)
 
 const root = mkdtempSync(join(tmpdir(), 'kettu-memory-'))
 /** @type {import('node:child_process').ChildProcess | null} */
@@ -132,6 +134,7 @@ async function tour() {
     await sleep(900)
   }
   await pages.nth(count - 1).click()
+  await page.locator('[data-sidebar-hidden-page]').first().waitFor()
   const more = await page
     .locator('[data-sidebar-hidden-page]')
     .evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-sidebar-hidden-page')))
