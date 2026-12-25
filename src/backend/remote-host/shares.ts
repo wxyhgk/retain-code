@@ -369,6 +369,11 @@ export class ShareStore {
       }
       share.guests.push(guest)
       this.save()
+    } else if (agent && !guest.agent) {
+      // Who said once that they are an agent stays one, and keeps nothing only people have.
+      guest.agent = true
+      guest.rights = rightsOf({ ...guest.rights, direct: false }, true)
+      this.save()
     }
     return admitted(share, guest)
   }

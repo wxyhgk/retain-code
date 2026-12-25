@@ -24,7 +24,8 @@ it('keeps what people said over a restart, until the session goes', async () => 
   const first = new DiscussionStore(dir, () => {})
   await first.add(note('a'))
   expect(await first.add(note('a'))).toMatchObject({ added: false })
-  await first.add(note('b', 's2'))
+  const codex = { id: 'g', name: 'Codex', agent: true as const }
+  await first.add({ ...note('b', 's2'), guest: codex })
   await first.settle('s1', 'a', true)
   await first.flush()
 
@@ -33,7 +34,7 @@ it('keeps what people said over a restart, until the session goes', async () => 
   await second.sessionRemoved('s1')
   await second.flush()
   expect(await readFile(path.join(dir, 'state', 'discussions.json'), 'utf8')).not.toContain('"s1"')
-  expect(await second.list('s2')).toHaveLength(1)
+  expect(await second.list('s2')).toMatchObject([{ guest: codex }])
 })
 
 it('drops a settled comment before anything else, once a session has too many', async () => {

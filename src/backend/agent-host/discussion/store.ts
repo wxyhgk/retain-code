@@ -61,13 +61,17 @@ function parseNote(value: unknown): DiscussionNote | null {
   const { id, sessionId, guest, text, anchor, settled, at } = value as Record<string, unknown>
   if (!isText(id, MAX_ID_CHARS) || !isText(sessionId, MAX_ID_CHARS)) return null
   if (!isText(text, NOTE_CHARS) || typeof settled !== 'boolean' || !isCount(at)) return null
-  const by = guest as { id?: unknown; name?: unknown } | null
+  const by = guest as { id?: unknown; name?: unknown; agent?: unknown } | null
   if (by !== null && (!isText(by?.id, MAX_ID_CHARS) || !isText(by.name, MAX_ID_CHARS))) return null
   // A comment whose place does not read is still what someone said.
   return {
     id,
     sessionId,
-    guest: by && { id: by.id as string, name: by.name as string },
+    guest: by && {
+      id: by.id as string,
+      name: by.name as string,
+      ...(by.agent === true ? { agent: true } : {}),
+    },
     text,
     anchor: parseAnchor(anchor),
     settled,
@@ -120,15 +124,18 @@ export class DiscussionStore {
 
   /**
    * Keeps a note, and answers with it and those that went for it. One whose id is there already
-   * was sent twice: it stays as it is, and `added` says so.
+   * was sent twice: it stays as it is, and `added` says so. `check` sees those before it and may
+   * throw, with nothing written in between.
    */
   async add(
     note: Omit<DiscussionNote, 'at' | 'settled'>,
+    check?: (before: readonly DiscussionNote[]) => void,
   ): Promise<{ note: DiscussionNote; added: boolean; dropped: DiscussionNote[] }> {
     await this.ready
     const notes = this.of(note.sessionId)
     const before = notes.find(({ id }) => id === note.id)
     if (before) return { note: before, added: false, dropped: [] }
+    check?.(notes)
     // In the order they came, also after the clock was set back.
     const added: DiscussionNote = {
       ...note,

@@ -1,15 +1,16 @@
 // The discussion beside a session: what its owner and guests say to each other. Nothing here goes
 // to the agent; the owner puts a comment into the composer, and sends it as their own message.
 
-import type { DiscussionNote } from '@shared/discussion'
+import { MAX_AGENT_NOTES, type DiscussionNote } from '@shared/discussion'
 import type { PortGuest } from '@shared/remote/share'
 import { HostError, notFound } from '../errors'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 
-/** What one guest may write in a minute. */
+/** What one guest may write in a minute, and what an agent may. */
 const MAX_PER_MINUTE = 30
+const MAX_AGENT_PER_MINUTE = 6
 const MINUTE_MS = 60_000
 
 export class HostDiscussion {
@@ -37,10 +38,23 @@ export class HostDiscussion {
     return note
   }
 
-  private countIn({ id }: PortGuest): void {
+  /** Agents say so many things in a row, all of them together, before a person has a say. */
+  private leaveRoom(before: readonly DiscussionNote[]): void {
+    const person = before.findLastIndex(({ guest }) => !guest?.agent)
+    const open = before.slice(person + 1).filter(({ settled }) => !settled)
+    if (open.length < MAX_AGENT_NOTES) return
+    throw new HostError(
+      'busy',
+      `Agents wrote the last ${open.length} notes. Wait until a person writes or settles one`,
+    )
+  }
+
+  private countIn({ id, agent }: PortGuest): void {
     const now = Date.now()
     const recent = (this.written.get(id) ?? []).filter((at) => now - at < MINUTE_MS)
-    if (recent.length >= MAX_PER_MINUTE) throw new HostError('busy', 'Too many notes at once')
+    if (recent.length >= (agent ? MAX_AGENT_PER_MINUTE : MAX_PER_MINUTE)) {
+      throw new HostError('busy', 'Too many notes at once')
+    }
     this.written.set(id, [...recent, now])
   }
 
@@ -64,13 +78,15 @@ export class HostDiscussion {
           }
           this.countIn(guest)
         }
-        const { note, added, dropped } = await discussions.add({
-          id,
-          sessionId,
-          guest: guest && { id: guest.id, name: guest.name },
-          text,
-          anchor,
-        })
+        const by = guest && {
+          id: guest.id,
+          name: guest.name,
+          ...(guest.agent ? { agent: true as const } : {}),
+        }
+        const { note, added, dropped } = await discussions.add(
+          { id, sessionId, guest: by, text, anchor },
+          guest?.agent ? (before) => this.leaveRoom(before) : undefined,
+        )
         if ((note.guest?.id ?? null) !== (guest?.id ?? null)) {
           throw new HostError('invalid_params', 'Another note has this id')
         }

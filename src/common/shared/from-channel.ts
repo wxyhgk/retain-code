@@ -6,6 +6,8 @@ import { cutText } from './whole-text'
 /** The channel of a message a guest of a shared session wrote, by no plugin. */
 export const GUEST_CHANNEL = 'share'
 export const GUEST_ROLE = 'guest'
+/** The role of a guest's coding agent. */
+export const GUEST_AGENT_ROLE = 'guest-agent'
 
 /** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
 export interface FromChannel {
@@ -35,6 +37,11 @@ export interface FromChannel {
   role?: string
   /** What the sender may do: the message runs in a turn of its own at this, and joins no other. */
   access?: BotTurnAccess
+}
+
+/** Whether a guest's coding agent wrote the message rather than a person. */
+export function isGuestAgent(channel: Pick<FromChannel, 'channelKey' | 'role'>): boolean {
+  return channel.channelKey === GUEST_CHANNEL && channel.role === GUEST_AGENT_ROLE
 }
 
 /** The most characters of a quoted message a channel message carries. */

@@ -14,14 +14,17 @@ export const GUEST_PROTOCOL = 4
 /** The most characters of a message a guest writes. */
 export const MAX_GUEST_TEXT = 20_000
 
-/** What each request takes: a right of the guest, and whether only a shared project has it. */
+/** What each request takes: a right of the guest, and what else has to hold. */
 interface Rule {
   right: keyof GuestRights | null
   project?: true
+  /** Only for people: a guest's coding agent reads, talks and suggests, and nothing more. */
+  person?: true
 }
 
 const READ: Rule = { right: null }
 const SEND: Rule = { right: 'send' }
+const PERSON_SENDS: Rule = { right: 'send', person: true }
 
 /**
  * Everything a guest may ask of the agent host. A method added for windows or devices is refused
@@ -41,7 +44,8 @@ const HOST_RULES = {
   'sessions.entry': READ,
   'sessions.requests': READ,
   'sessions.outline': READ,
-  'sessions.outlineTitles': READ,
+  // The owner's model writes the titles that are missing.
+  'sessions.outlineTitles': { right: null, person: true },
   'sessions.find': READ,
   'sessions.outputs': READ,
   'sessions.watch': READ,
@@ -57,8 +61,8 @@ const HOST_RULES = {
   // Talking reaches only people, so whoever may watch may do it.
   'discussion.list': READ,
   'discussion.post': READ,
-  'discussion.settle': READ,
-  'discussion.remove': READ,
+  'discussion.settle': { right: null, person: true },
+  'discussion.remove': { right: null, person: true },
   'files.list': READ,
   'files.watch': READ,
   'files.unwatch': READ,
@@ -80,17 +84,17 @@ const HOST_RULES = {
   'git.currentPullRequest': READ,
   'git.tools': READ,
   // Only bytes the guest hands over, and only what they added themselves.
-  'attachments.add': SEND,
-  'attachments.read': SEND,
-  'attachments.update': SEND,
-  'attachments.remove': SEND,
-  'attachments.held': SEND,
+  'attachments.add': PERSON_SENDS,
+  'attachments.read': PERSON_SENDS,
+  'attachments.update': PERSON_SENDS,
+  'attachments.remove': PERSON_SENDS,
+  'attachments.held': PERSON_SENDS,
   // Both wait for the owner, who sends the message on or drops it, unless the guest sends directly.
   'sessions.queue': SEND,
   'sessions.prompt': SEND,
-  'sessions.create': { right: 'send', project: true },
-  'sessions.cancel': SEND,
-  'permissions.respond': { right: 'approve' },
+  'sessions.create': { right: 'send', project: true, person: true },
+  'sessions.cancel': PERSON_SENDS,
+  'permissions.respond': { right: 'approve', person: true },
 } as const satisfies Partial<Record<HostMethod, Rule>>
 
 export type GuestMethod = keyof typeof HOST_RULES
@@ -101,10 +105,11 @@ export type GuestMethod = keyof typeof HOST_RULES
  */
 export function guestMayAsk(
   method: unknown,
-  guest: { rights: GuestRights; target: { kind: 'session' | 'project' } },
+  guest: { rights: GuestRights; target: { kind: 'session' | 'project' }; agent?: boolean },
 ): method is GuestMethod {
   if (typeof method !== 'string' || !Object.hasOwn(HOST_RULES, method)) return false
-  const { right, project }: Rule = HOST_RULES[method as GuestMethod]
+  const { right, project, person }: Rule = HOST_RULES[method as GuestMethod]
+  if (person && guest.agent) return false
   if (project && guest.target.kind !== 'project') return false
   return right === null || guest.rights[right] === true
 }
