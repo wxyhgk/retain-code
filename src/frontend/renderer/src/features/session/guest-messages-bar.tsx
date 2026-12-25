@@ -97,7 +97,7 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
             <>
               <button
                 type="button"
-                className="ks-tray-btn ks-tray-btn--danger"
+                className="ks-tray-btn ks-tray-btn--ghost"
                 aria-label={t('held.dropName', { name })}
                 disabled={busy}
                 onClick={() => void answer(false)}
@@ -106,7 +106,7 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
               </button>
               <button
                 type="button"
-                className="ks-tray-btn"
+                className="ks-tray-btn ks-tray-btn--quiet"
                 aria-label={t('held.sendName', { name })}
                 disabled={busy}
                 onClick={() => void answer(true)}

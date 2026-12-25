@@ -31,6 +31,7 @@ import { openFile } from '@renderer/stores/files'
 import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { NoteText } from './note-text'
 
 /** Notes of one person this close together share one name. */
 const TOGETHER_MS = 5 * 60_000
@@ -153,7 +154,7 @@ function Note({ note, first }: { note: DiscussionNote; first: boolean }) {
           </button>
         )}
         <p className="text-body wrap-anywhere whitespace-pre-wrap text-primary" dir="auto">
-          {note.text}
+          <NoteText text={note.text} />
         </p>
       </div>
       {note.settled && <p className="text-small text-tertiary">{t('discussion.settled')}</p>}
