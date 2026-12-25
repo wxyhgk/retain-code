@@ -46,6 +46,7 @@ import {
   type MadeInvite,
   type Sharing,
 } from '@renderer/stores/guest-shares'
+import { AgentDialog } from './agent-dialog'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 const RIGHTS = ['send', 'direct', 'approve', 'take'] as const
@@ -209,6 +210,8 @@ function Invitation({ made }: { made: MadeInvite }) {
   const { t } = useTranslation('share')
   // A server with a certificate is one others reach from anywhere, this network included.
   const local = made.anywhere?.startsWith('https:') ? [] : made.local
+  const link = made.anywhere ?? made.local[0]
+  const [agent, setAgent] = useState(false)
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {made.anywhere && (
@@ -223,6 +226,14 @@ function Invitation({ made }: { made: MadeInvite }) {
       )}
       <Secret label={t('made.password')} copy={t('copyPassword')} text={made.password} />
       <p className="text-small text-tertiary">{t('made.apart')}</p>
+      {link && (
+        <>
+          <Button variant="outline" size="md" className="self-start" onClick={() => setAgent(true)}>
+            {t('agent.addTheirs')}
+          </Button>
+          <AgentDialog link={link} open={agent} onOpenChange={setAgent} />
+        </>
+      )}
     </div>
   )
 }

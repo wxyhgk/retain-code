@@ -31,7 +31,7 @@ import {
   type StoredAccount,
 } from '../../backend/main/account/store'
 import { terminalQr } from './qr'
-import type { Questions } from './questions'
+import type { Questions } from '../../common/node/questions'
 
 export interface AccountCommandDeps {
   api: AccountApi

@@ -50,6 +50,7 @@ export const INTEGRATION_TESTS = [
   'src/backend/agent-host/ssh/draft-probe.test.ts',
   'src/backend/agent-host/ssh/sign-in.test.ts',
   'src/backend/agent-host/ssh/ssh.test.ts',
+  'src/server/agent-guest/share.test.ts',
   'src/server/daemon/plugin-host.test.ts',
   'src/server/daemon/service.test.ts',
   // Runs a real Vite build of vite.viewers.config.mts and evaluates the emitted ESM viewer bundles

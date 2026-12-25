@@ -20,7 +20,7 @@ import {
 } from '@shared/remote/pairing'
 import type { ControlClient } from './control'
 import { terminalQr } from './qr'
-import { canConfirm, type ConfirmTerminal } from './questions'
+import { canConfirm, type ConfirmTerminal } from '../../common/node/questions'
 
 export { terminalQr }
 

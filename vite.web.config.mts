@@ -11,6 +11,7 @@ import { defineConfig, normalizePath, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { agentGuest } from './tools/build/agent-guest'
 import { pageRuntime } from './tools/build/page-runtime'
 import { appShim, sandboxShim, pluginFrame } from './tools/build/sandbox-shim'
 import { webChunkGroups } from './tools/build/web-chunks'
@@ -135,8 +136,8 @@ export default defineConfig(({ mode }) => {
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/frontend/renderer') }),
-      // The daemon's package ships the web client too.
-      standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
+      // The daemon's package ships the web client too, and the program for agents holds ws.
+      standaloneThirdPartyNotices(source('.'), ['ws'], [agentMarkNotice(source('.'))]),
       pageRuntime(source('src/common/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/frontend/renderer/src/web/sandbox-shim.ts')),
       pluginFrame(source('src/frontend/renderer/src/lib/plugin-frame/runtime.ts')),
@@ -157,6 +158,10 @@ export default defineConfig(({ mode }) => {
             }),
           ]
         : []),
+      agentGuest(source('src/server/agent-guest/main.ts'), {
+        shared: source('src/common/shared'),
+        version,
+      }),
       pdfjsData(),
       noCircularChunks(),
       ...(hosted || relay ? [integrity()] : []),

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Logout01Icon, Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
+import { GuestMenu } from '@renderer/features/guests'
 import { useThemeComponent } from '@renderer/components/theme-components/hooks'
 import { ThemedControl } from '@renderer/components/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -80,7 +81,7 @@ export function useAccountShell(): Pick<
           </span>
         ),
       },
-      userMenu: () => null,
+      userMenu: (close) => <GuestMenu close={close} />,
       userAction: {
         icon: Logout01Icon,
         label: t('share:guest.leave'),

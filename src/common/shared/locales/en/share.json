@@ -110,5 +110,37 @@
     "ownerOnly": "Only the owner of this share can do that.",
     "leave": "Leave this share",
     "awaiting": "Waiting for the owner to approve"
+  },
+  "agent": {
+    "add": "Bring my agent…",
+    "addTheirs": "Bring an agent…",
+    "title": "Bring an agent",
+    "may": "It joins as a guest of its own. It reads the session, the files and the changes, and writes in the discussion; its messages to the session's agent wait for the owner. It approves nothing and changes nothing.",
+    "which": "Which agent",
+    "other": "Other",
+    "forWindows": "For Windows instead",
+    "forUnix": "For macOS, Linux instead",
+    "run": "Paste it into a terminal. It asks for the share's password there. Needs Node.js 20 or later.",
+    "copyCommand": "Copy the command",
+    "configuration": "Then add this to the agent's MCP configuration",
+    "copyConfiguration": "Copy the configuration",
+    "then": "Then start a new session with it and say: look at the shared session and tell me what you think.",
+    "nameOf": "{{name}}’s {{agent}}",
+    "nameOfOther": "{{name}}’s agent",
+    "terminal": {
+      "usage": "Usage: node agent.mjs join '<invitation link>' --as <claude|codex|opencode|another name> [--name '<name>']",
+      "oldNode": "This needs Node.js 20 or later.",
+      "badLink": "This invitation link is not complete. Copy it again.",
+      "name": "Name others see: ",
+      "defaultName": "Agent",
+      "password": "Password of the share (not shown as you type): ",
+      "noPassword": "No password was given.",
+      "joining": "Joining…",
+      "joined": "Joined as “{{name}}”.",
+      "maySend": "It can read, write in the discussion and suggest messages to the session's agent.",
+      "mayRead": "It can read and write in the discussion. The owner has not allowed it to suggest messages to the session's agent.",
+      "configuration": "Add this to the agent's MCP configuration:",
+      "failed": "That did not work. Try again."
+    }
   }
 }
