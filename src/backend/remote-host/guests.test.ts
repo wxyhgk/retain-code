@@ -1,0 +1,234 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PortChannel } from '@shared/port-channel'
+import { GuestRefused, GuestLink, openGuestChannel, type GuestLinkState } from '@shared/remote/guest-link'
+import { generateKeyPair } from '@shared/remote/noise'
+import { DIRECT_PAIRING_VERSION } from '@shared/remote/pairing'
+import {
+  END_AFTER,
+  INVITE_TTL_MS,
+  LOCK_AFTER,
+  LOCK_MS,
+  type PortGuest,
+  type ShareTarget,
+} from '@shared/remote/share'
+import { GuestDesk } from './guests'
+import { ShareStore } from './shares'
+import { memoryPorts, memoryTransports } from './testing/memory'
+
+const target: ShareTarget = { kind: 'session', sessionId: 's1' }
+const storeKey = new Uint8Array(32).fill(9)
+const right = new Uint8Array(32).fill(1)
+const wrong = new Uint8Array(32).fill(2)
+const dirs: string[] = []
+const links: GuestLink[] = []
+afterEach(async () => {
+  for (const link of links.splice(0)) link.close()
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+async function setUp() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-shares-'))
+  dirs.push(dir)
+  let now = 1_000_000
+  const load = (): Promise<ShareStore> =>
+    ShareStore.load(dir, { storeKey, log: () => {}, now: () => now })
+  const shares = await load()
+  const staticKey = await generateKeyPair()
+  const opened: { guest: PortGuest; port: PortChannel; asked: unknown[] }[] = []
+  const desk = new GuestDesk({
+    staticKey,
+    shares,
+    openAgentPort: (guest) => {
+      const [port, agent] = memoryPorts()
+      const asked: unknown[] = []
+      agent.onMessage((message) => {
+        asked.push(message)
+        agent.send({ type: 'response', id: (message as { id: number }).id, result: 'done' })
+      })
+      opened.push({ guest, port: agent, asked })
+      return Promise.resolve(port)
+    },
+    changed: () => {},
+    log: () => {},
+  })
+  const invited = (await shares.invite(target, () => Promise.resolve(right)))!
+  const payload = {
+    inviteId: invited.inviteId,
+    host: {
+      version: DIRECT_PAIRING_VERSION,
+      hostKey: staticKey.publicKey,
+      secret: new Uint8Array(32),
+      addresses: [],
+    },
+  }
+  const dial = () => {
+    const [guest, host] = memoryTransports()
+    host.onMessage((message) => desk.accept(host, message))
+    return Promise.resolve(guest)
+  }
+  /** Why the host refuses a try, or null when it lets it in. */
+  const attempt = async (psk: Uint8Array, key?: Awaited<ReturnType<typeof generateKeyPair>>) => {
+    try {
+      const channel = await openGuestChannel({
+        transport: await dial(),
+        payload,
+        psk,
+        key: key ?? (await generateKeyPair()),
+        name: 'Ada',
+      })
+      channel.close()
+      return null
+    } catch (error) {
+      return error instanceof GuestRefused ? error.reason : String(error)
+    }
+  }
+  const join = async (name = 'Ada', key?: Awaited<ReturnType<typeof generateKeyPair>>) => {
+    const states: GuestLinkState[] = []
+    const link = new GuestLink({
+      dial,
+      payload,
+      psk: right,
+      key: key ?? (await generateKeyPair()),
+      name,
+      changed: (state) => states.push(state),
+      event: () => {},
+      delays: [5],
+    })
+    links.push(link)
+    const last = (): GuestLinkState => states.at(-1)!
+    await vi.waitFor(() => expect(['open', 'ended']).toContain(last().state))
+    return { link, states, last }
+  }
+  return {
+    dir,
+    load,
+    shares,
+    desk,
+    opened,
+    invited,
+    attempt,
+    join,
+    pass: (ms: number) => (now += ms),
+  }
+}
+
+describe('a guest', () => {
+  it('comes in with the password, only watches, and reaches only what was shared', async () => {
+    const { desk, shares, opened, join, invited } = await setUp()
+    const { link, last } = await join()
+    expect(last()).toMatchObject({
+      state: 'open',
+      welcome: { name: 'Ada', rights: { send: false, approve: false }, kind: 'session' },
+    })
+    expect(opened[0]!.guest).toMatchObject({ shareId: invited.shareId, target })
+    await expect(link.request('guest.sessions', {})).resolves.toBe('done')
+    const send = { sessionId: 's1', text: 'hi', requestId: 'r1' }
+    await expect(link.request('guest.send', send)).rejects.toMatchObject({ code: 'forbidden' })
+    for (const method of ['sessions.prompt', 'sessions.list', 'settings.get', 'file.read']) {
+      await expect(link.request(method as 'guest.sessions', {})).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    expect(opened[0]!.asked).toHaveLength(1)
+    const [share] = shares.list((id, shareId) => desk.online(id, shareId))
+    expect(share!.guests).toMatchObject([{ name: 'Ada', online: true }])
+  })
+
+  it('gets a name of its own when another has it', async () => {
+    const { join, shares } = await setUp()
+    await join('Ada')
+    await join('ada')
+    expect(shares.list(() => false)[0]!.guests.map((guest) => guest.name)).toEqual([
+      'Ada',
+      'ada (2)',
+    ])
+  })
+
+  it('comes back at once with the rights the owner gives', async () => {
+    const { desk, opened, join, invited } = await setUp()
+    const { link, last } = await join()
+    const rights = { send: true, approve: false }
+    expect(desk.setRights(invited.shareId, opened[0]!.guest.id, rights)).toBe(true)
+    await vi.waitFor(() => expect(last()).toMatchObject({ state: 'open', welcome: { rights } }))
+    expect(opened).toHaveLength(2)
+    expect(opened[1]!.guest).toMatchObject({ id: opened[0]!.guest.id, rights })
+    const send = { sessionId: 's1', text: 'hi', requestId: 'r1' }
+    await expect(link.request('guest.send', send)).resolves.toBe('done')
+  })
+
+  it('is out for good once removed, with a new key too', async () => {
+    const { desk, opened, join, attempt, invited } = await setUp()
+    const key = await generateKeyPair()
+    const { last } = await join('Ada', key)
+    const other = await join('Bob')
+    expect(desk.remove(invited.shareId, opened[0]!.guest.id)).toBe(true)
+    await vi.waitFor(() => expect(last()).toEqual({ state: 'ended', problem: 'removed' }))
+    expect(await attempt(right, key)).toBe('removed')
+    expect(await attempt(right)).toBe('ended')
+    expect(other.last().state).toBe('open')
+  })
+
+  it('is out when sharing stops', async () => {
+    const { desk, join, attempt, invited } = await setUp()
+    const { last } = await join()
+    expect(desk.stopShare(invited.shareId)).toBe(true)
+    await vi.waitFor(() => expect(last()).toEqual({ state: 'ended', problem: 'ended' }))
+    expect(await attempt(right)).toBe('ended')
+  })
+})
+
+describe('an invitation', () => {
+  it('locks after wrong passwords, which a guest already in can still use', async () => {
+    const { attempt, join, pass, shares } = await setUp()
+    const key = await generateKeyPair()
+    const guest = await join('Ada', key)
+    guest.link.close()
+    for (let i = 0; i < LOCK_AFTER; i++) expect(await attempt(wrong)).toBe('password')
+    expect(await attempt(wrong)).toBe('locked')
+    expect(await attempt(right)).toBe('locked')
+    expect(shares.list(() => false)[0]!.invites[0]!.lockedUntil).not.toBeNull()
+    expect(await attempt(right, key)).toBeNull()
+    pass(LOCK_MS + 1)
+    expect(await attempt(right)).toBeNull()
+  })
+
+  it('counts tries sent at once', async () => {
+    const { attempt } = await setUp()
+    const answers = await Promise.all(Array.from({ length: 12 }, () => attempt(wrong)))
+    expect(answers.filter((answer) => answer === 'password')).toHaveLength(LOCK_AFTER)
+  })
+
+  it('ends after too many wrong passwords in all', async () => {
+    const { attempt, pass } = await setUp()
+    for (let i = 0; i < END_AFTER; i++) {
+      if (i % LOCK_AFTER === 0) pass(LOCK_MS + 1)
+      expect(await attempt(wrong)).toBe('password')
+    }
+    pass(LOCK_MS + 1)
+    expect(await attempt(right)).toBe('ended')
+  })
+
+  it('takes nobody new once it expired', async () => {
+    const { attempt, join, pass } = await setUp()
+    const key = await generateKeyPair()
+    await join('Ada', key)
+    pass(INVITE_TTL_MS + 1)
+    expect(await attempt(right)).toBe('ended')
+    expect(await attempt(right, key)).toBeNull()
+  })
+
+  it('is kept over a restart without its password or its key', async () => {
+    const { dir, load, shares, invited } = await setUp()
+    await shares.flush()
+    const text = await readFile(path.join(dir, 'remote', 'shares.json'), 'utf8')
+    expect(text).not.toContain(Buffer.from(right).toString('base64'))
+    const again = await load()
+    expect(again.find(invited.inviteId)?.key).toEqual(right)
+    again.stop(invited.shareId)
+    await again.flush()
+    expect((await load()).find(invited.inviteId)).toBeNull()
+  })
+})

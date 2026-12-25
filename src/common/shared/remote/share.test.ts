@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest'
+import { guestMayAsk, parseGuestParams } from '../guest'
+import { HOST_METHODS } from '../agent-host'
+import { DIRECT_PAIRING_VERSION, type PairingPayload } from './pairing'
+import {
+  decodeShare,
+  encodeShare,
+  guestFrame,
+  isSharePassword,
+  localShareLink,
+  newSharePassword,
+  normalizeGuestName,
+  parseGuestFrame,
+  parsePortGuest,
+  parseRefusal,
+  refusalFrame,
+  shareKey,
+} from './share'
+
+const bytes = (length: number, from = 0): Uint8Array =>
+  Uint8Array.from({ length }, (_, index) => (from + index) % 256)
+const host: PairingPayload = {
+  version: DIRECT_PAIRING_VERSION,
+  hostKey: bytes(32),
+  secret: bytes(32, 100),
+  addresses: [{ host: '192.168.1.8', port: 47821 }],
+}
+const inviteId = bytes(16, 7)
+
+describe('an invitation link', () => {
+  it('carries everything in the fragment, and nothing of the password', () => {
+    const link = localShareLink(host.addresses[0]!, { inviteId, host })!
+    const url = new URL(link)
+    expect(url.origin + url.pathname + url.search).toBe('http://192.168.1.8:47821/join')
+    expect(decodeShare(url.hash.slice(1))).toEqual({ inviteId, host })
+  })
+
+  it('refuses what is no invitation', () => {
+    const text = encodeShare({ inviteId, host })
+    for (const bad of ['', '.', text.slice(2), text.replace('.', ''), `${text}!`]) {
+      expect(decodeShare(bad)).toBeNull()
+    }
+  })
+})
+
+describe('the password', () => {
+  it('makes a key only together with the link it goes with', async () => {
+    const key = await shareKey('open sesame', inviteId, host.secret)
+    expect(key).toHaveLength(32)
+    expect(await shareKey(' open sesame ', inviteId, host.secret)).toEqual(key)
+    expect(await shareKey('open sesamf', inviteId, host.secret)).not.toEqual(key)
+    expect(await shareKey('open sesame', bytes(16, 8), host.secret)).not.toEqual(key)
+    expect(await shareKey('open sesame', inviteId, bytes(32, 101))).not.toEqual(key)
+  })
+
+  it('is long enough, and a new one each time', () => {
+    expect(isSharePassword('12345')).toBe(false)
+    expect(isSharePassword('     1     ')).toBe(false)
+    const made = newSharePassword()
+    expect(isSharePassword(made)).toBe(true)
+    expect(newSharePassword()).not.toBe(made)
+  })
+})
+
+describe("a guest's first frame", () => {
+  it('is told from a device message, and a refusal is read back', () => {
+    const message = bytes(96, 3)
+    expect(parseGuestFrame(guestFrame(inviteId, message))).toEqual({ inviteId, message })
+    expect(parseGuestFrame(message)).toBeNull()
+    expect(parseGuestFrame(guestFrame(inviteId, new Uint8Array(0)))).toBeNull()
+    expect(parseRefusal(refusalFrame('locked'))).toBe('locked')
+    expect(parseRefusal(message)).toBeNull()
+  })
+})
+
+describe("a guest's name", () => {
+  it('stays on one line without marks', () => {
+    expect(normalizeGuestName('  Ada \n<b>\u202eL"  ')).toBe('Ada b L')
+    expect(normalizeGuestName('\u200b\n')).toBeNull()
+    expect(normalizeGuestName('x'.repeat(200))).toHaveLength(40)
+  })
+})
+
+describe('what a guest may ask', () => {
+  const session = { kind: 'session' as const }
+  const project = { kind: 'project' as const }
+  const none = { send: false, approve: false }
+
+  it('is none of the requests windows and devices make', () => {
+    const all = { rights: { send: true, approve: true }, target: project }
+    expect(HOST_METHODS.filter((method) => guestMayAsk(method, all))).toEqual([])
+    for (const method of ['toString', '__proto__', '', null, 'guest.nothing']) {
+      expect(guestMayAsk(method, all)).toBe(false)
+    }
+  })
+
+  it('follows each right and what was shared', () => {
+    expect(guestMayAsk('guest.watch', { rights: none, target: session })).toBe(true)
+    expect(guestMayAsk('guest.send', { rights: none, target: session })).toBe(false)
+    expect(guestMayAsk('guest.answer', { rights: none, target: session })).toBe(false)
+    const sends = { send: true, approve: false }
+    expect(guestMayAsk('guest.send', { rights: sends, target: session })).toBe(true)
+    expect(guestMayAsk('guest.answer', { rights: sends, target: session })).toBe(false)
+    expect(guestMayAsk('guest.start', { rights: sends, target: session })).toBe(false)
+    expect(guestMayAsk('guest.start', { rights: sends, target: project })).toBe(true)
+    expect(guestMayAsk('guest.file', { rights: none, target: session })).toBe(false)
+  })
+
+  it('keeps only the params it knows', () => {
+    const params = { sessionId: 's1', requestId: 'r1', text: 'hi', kettu: true, from: {} }
+    expect(parseGuestParams('guest.send', params)).toEqual({
+      sessionId: 's1',
+      requestId: 'r1',
+      text: 'hi',
+    })
+    expect(parseGuestParams('guest.send', { ...params, text: ' ' })).toBeNull()
+    expect(parseGuestParams('guest.send', { ...params, text: 'x'.repeat(20_001) })).toBeNull()
+    expect(parseGuestParams('guest.older', { sessionId: 's1', before: -1 })).toBeNull()
+    expect(parseGuestParams('guest.watch', null)).toBeNull()
+  })
+})
+
+describe("the identity of a guest's port", () => {
+  const guest = {
+    id: 'a'.repeat(32),
+    name: 'Ada',
+    shareId: 'b'.repeat(32),
+    target: { kind: 'session', sessionId: 's1' },
+    rights: { send: true, approve: false },
+  }
+  it('is read whole or not at all', () => {
+    expect(parsePortGuest({ ...guest, extra: 1 })).toEqual(guest)
+    for (const wrong of [
+      { id: 'x' },
+      { name: 'Ada\n' },
+      { shareId: undefined },
+      { target: { kind: 'session' } },
+      { target: { kind: 'all' } },
+      { rights: { send: 'yes', approve: false } },
+    ]) {
+      expect(parsePortGuest({ ...guest, ...wrong })).toBeNull()
+    }
+  })
+})
