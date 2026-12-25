@@ -4,7 +4,7 @@ import { isAbsolutePath } from '@shared/file-location'
 import type { PresencePlace, PresenceSpot } from '@shared/presence'
 import { isNarrowWindow } from '@renderer/features/shell'
 import { openDiff, openFile } from '@renderer/stores/files'
-import { fileLines, threadPlace, type FileLines } from '@renderer/stores/reading-places'
+import { changesOf, fileLines, threadPlace, type FileLines } from '@renderer/stores/reading-places'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeSidePanel,
@@ -59,7 +59,14 @@ function panelSpot(view: View, sessionId: string): PresenceSpot | null {
   if (projectPath === null) return null
   const pane = shownSidePane(view, sessionId)
   if (pane === 'discussion') return { kind: 'discussion' }
-  if (pane === 'git') return { kind: 'changes' }
+  if (pane === 'git') {
+    const list = changesOf(sessionId)
+    return {
+      kind: 'changes',
+      projectPath: list?.projectPath ?? projectPath,
+      path: list?.path ?? null,
+    }
+  }
   const tab = shownTab(view, sessionId)
   if (tab?.kind === 'file') return fileSpot(projectPath, tab)
   if (tab?.kind !== 'diff') return null

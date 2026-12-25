@@ -47,7 +47,12 @@ export type PresenceSpot =
       /** The same file as the Files pane names it; null for one outside the project. */
       file: string | null
     }
-  | { kind: 'changes' }
+  | {
+      kind: 'changes'
+      projectPath: string
+      /** The changed file they opened last in the list, as git names it. */
+      path: string | null
+    }
   | { kind: 'discussion' }
 
 export interface PresencePlace {

@@ -6,6 +6,8 @@ const SETTLE_MS = 110
 /** Further away than this many views, it goes there at once. */
 const FAR_VIEWS = 3
 const THERE_PX = 0.75
+/** What comes into view is measured only then, which may move the place once more. */
+const SETTLED_FRAMES = 8
 
 export interface ScrollGlide {
   /** Goes to where `distance` is 0, asked before each frame; null while nothing is there yet. */
@@ -16,38 +18,41 @@ export interface ScrollGlide {
 export function scrollGlide(scroller: () => HTMLElement | null): ScrollGlide {
   let frame = 0
   let way: (() => number | null) | null = null
+  let atOnce = false
   let last = 0
+  let still = 0
 
   const stop = (): void => {
     cancelAnimationFrame(frame)
     frame = 0
     way = null
   }
+  const move = (box: HTMLElement, left: number, passed: number): void => {
+    if (atOnce || Math.abs(left) > box.clientHeight * FAR_VIEWS) {
+      box.scrollTop += left
+      return
+    }
+    const by = left * (1 - Math.exp(-Math.min(64, passed) / SETTLE_MS))
+    // A scroller keeps whole pixels on some displays: less than one would never arrive.
+    box.scrollTop += Math.abs(by) < 1 ? Math.sign(left) * Math.min(1, Math.abs(left)) : by
+  }
   const step = (now: number): void => {
     frame = 0
     const box = scroller()
     const left = way?.() ?? null
-    if (!box || left === null || Math.abs(left) < THERE_PX) return stop()
-    const share = 1 - Math.exp(-Math.min(64, now - last) / SETTLE_MS)
-    last = now
+    if (!box || left === null) return stop()
     const from = box.scrollTop
-    const by = left * share
-    // A scroller keeps whole pixels on some displays: less than one would never arrive.
-    box.scrollTop = from + (Math.abs(by) < 1 ? Math.sign(left) * Math.min(1, Math.abs(left)) : by)
-    if (box.scrollTop === from) return stop()
+    if (Math.abs(left) >= THERE_PX) move(box, left, now - last)
+    last = now
+    still = box.scrollTop === from ? still + 1 : 0
+    if (still >= SETTLED_FRAMES) return stop()
     frame = requestAnimationFrame(step)
   }
   return {
     to(distance, instant) {
-      const box = scroller()
-      const left = distance()
-      if (!box || left === null) return
-      if (instant || Math.abs(left) > box.clientHeight * FAR_VIEWS) {
-        stop()
-        box.scrollTop += left
-        return
-      }
       way = distance
+      atOnce = instant
+      still = 0
       if (frame) return
       last = performance.now()
       frame = requestAnimationFrame(step)

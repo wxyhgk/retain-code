@@ -7,7 +7,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { sessionHost } from '@renderer/lib/host'
 import { scrollGlide } from '@renderer/lib/scroll-glide'
 import { leader, peopleOf, personName, usePresenceStore } from '@renderer/stores/presence'
-import { onReadingPlace } from '@renderer/stores/reading-places'
+import { changesOf, onReadingPlace } from '@renderer/stores/reading-places'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import type { PresencePerson } from '@shared/presence'
@@ -93,6 +93,11 @@ function goAlong(): void {
   arrived = viewKey()
   if (place.spot) lookAt(place.spot.kind !== 'thread')
   alongLines(place.spot)
+  if (place.spot?.kind === 'changes' && place.spot.path !== null) {
+    const list = changesOf(place.sessionId)
+    const { projectPath, path } = place.spot
+    if (list?.projectPath === projectPath && list.path !== path) list.open(path)
+  }
 }
 
 /** The lines of the file they read, once it is on screen here. */

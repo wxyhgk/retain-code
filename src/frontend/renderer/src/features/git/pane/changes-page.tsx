@@ -57,6 +57,7 @@ import {
   toggled,
   type TickState,
 } from './commit-selection'
+import { useChangesPlace } from './changes-place'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
 import { isGuest } from '@renderer/lib/guest'
 import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
@@ -240,6 +241,8 @@ export function ChangesPage({
     },
     [projectPath],
   )
+
+  useChangesPlace(panel, projectPath, files, expandedPaths, handleToggle)
 
   const display = resolveChangesDisplay(changes)
   if (display.kind === 'loading') {

@@ -23,11 +23,20 @@ export interface FileLines {
   mark(marks: readonly LineMark[]): void
 }
 
+/** The list of changed files in a session's side panel. */
+export interface ChangesList {
+  projectPath: string
+  /** The file opened last in the list, as git names it. */
+  path: string | null
+  open(path: string): void
+}
+
 /** Null at the thread's end; undefined while nothing of the thread is shown. */
 type ThreadReader = () => ThreadPlace | null | undefined
 
 const threads = new Map<string, ThreadReader>()
 const files = new Map<string, FileLines>()
+const changes = new Map<string, ChangesList>()
 const listeners = new Set<() => void>()
 
 const fileKey = (projectPath: string, path: string): string => `${projectPath}\0${path}`
@@ -57,7 +66,13 @@ export function fileLines(projectPath: string, path: string): FileLines | null {
   return files.get(fileKey(projectPath, path)) ?? null
 }
 
-/** Called when a thread or a file comes on screen. */
+export function registerChanges(sessionId: string, list: ChangesList): () => void {
+  return keep(changes, sessionId, list)
+}
+
+export const changesOf = (sessionId: string): ChangesList | null => changes.get(sessionId) ?? null
+
+/** Called when a thread, a file or the changes come on screen, or another file opens in these. */
 export function onReadingPlace(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)

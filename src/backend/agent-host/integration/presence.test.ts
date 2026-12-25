@@ -153,7 +153,11 @@ it('takes from a guest only places they reach, and hides folders from those who 
   })
   await expect(ming.in(secret)).rejects.toMatchObject({ code: 'not_found' })
   await expect(ming.in(shared, file(outside))).rejects.toMatchObject({ code: 'not_found' })
+  await expect(
+    ming.in(shared, { kind: 'changes', projectPath: outside, path: null }),
+  ).rejects.toMatchObject({ code: 'not_found' })
   const invalid: unknown[] = [
+    { kind: 'changes', projectPath: host.project, path: '../a.txt' },
     file(host.project, '../outside/a.txt'),
     file(host.project, '/etc/hosts'),
     file('relative'),
@@ -197,13 +201,15 @@ it('counts one person once, where they were last active, until every window of t
     { id: 'Bot-id', agent: true, place: null },
   ])
   await owner.in(first)
-  await phone.in(first, { kind: 'changes' })
-  await expect.poll(() => ming.seen.owner).toEqual({ sessionId: first, spot: { kind: 'changes' } })
+  await phone.in(first, { kind: 'discussion' })
+  await expect
+    .poll(() => ming.seen.owner)
+    .toEqual({ sessionId: first, spot: { kind: 'discussion' } })
   expect(owner.people.map(({ id }) => id).sort()).toEqual(['Bot-id', 'Ming-id'])
   expect(ming.people.map(({ id }) => id).sort()).toEqual(['Bot-id', 'owner'])
 
   // A window in the background gives way to one in front, and its place stays while it is alone.
-  await phone.go({ sessionId: first, spot: { kind: 'changes' } }, true)
+  await phone.go({ sessionId: first, spot: { kind: 'discussion' } }, true)
   await expect.poll(() => ming.seen.owner).toEqual({ sessionId: first, spot: THREAD })
   await owner.go({ sessionId: first, spot: THREAD }, true)
   await expect.poll(() => ming.people.find(({ id }) => id === 'owner')?.away).toBe(true)

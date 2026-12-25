@@ -38,7 +38,7 @@ const marksField = StateField.define<DecorationSet>({
 })
 
 const theme = EditorView.theme({
-  '.cm-person-line': { boxShadow: 'inset 2px 0 0 var(--person)' },
+  '.cm-person-line': { boxShadow: '-2px 0 0 var(--person)' },
   '.cm-person-line::after': {
     content: 'attr(data-people)',
     float: 'right',
@@ -57,10 +57,12 @@ const theme = EditorView.theme({
 /** Offers the editor's lines while it is on screen; `path` is the file's as its tab names it. */
 export function offerLines(editor: EditorView, projectPath: string, path: string): () => void {
   const { scrollDOM } = editor
-  // The document starts below the scroller's top by its padding.
-  const heightAt = (): number => Math.max(0, scrollDOM.scrollTop - editor.documentPadding.top)
+  // From the document's own top, which is below the scroller's by what stands above the lines.
+  const heightAt = (): number =>
+    Math.max(0, scrollDOM.getBoundingClientRect().top - editor.documentTop)
+  // A line of which only the last pixel shows is not the first.
   const top = (): number =>
-    editor.state.doc.lineAt(editor.lineBlockAtHeight(heightAt()).from).number
+    editor.state.doc.lineAt(editor.lineBlockAtHeight(heightAt() + 1.5).from).number
   return registerFile(projectPath, path, {
     scroller: scrollDOM,
     top,
@@ -73,9 +75,10 @@ export function offerLines(editor: EditorView, projectPath: string, path: string
     distanceTo(line) {
       const { doc } = editor.state
       const at = editor.lineBlockAt(doc.line(Math.min(Math.max(1, line), doc.lines)).from).top
-      const most = scrollDOM.scrollHeight - scrollDOM.clientHeight
-      const goal = line <= 1 ? 0 : at + editor.documentPadding.top
-      return Math.min(goal, most) - scrollDOM.scrollTop
+      const { scrollTop, scrollHeight, clientHeight } = scrollDOM
+      if (line <= 1) return -scrollTop
+      const by = at + editor.documentTop - scrollDOM.getBoundingClientRect().top
+      return Math.min(by, scrollHeight - clientHeight - scrollTop)
     },
     mark(marks) {
       if (marks.length === 0 && !editor.state.field(marksField, false)) return

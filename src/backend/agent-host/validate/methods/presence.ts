@@ -67,6 +67,11 @@ function spotOf(o: Fields, platform: Platform): PresenceSpot {
         file: o.file === null ? null : pathInside(o, 'file', platform),
       }
     case 'changes':
+      return {
+        kind: o.kind,
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: o.path === null ? null : gitPath(o, 'path'),
+      }
     case 'discussion':
       return { kind: o.kind }
     default:

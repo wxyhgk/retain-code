@@ -29,7 +29,9 @@ function spotWords(t: TFunction<'share'>, spot: PresenceSpot | null): string {
     case 'diff':
       return t('presence.at.diff', { path: shortPath(spot.path) })
     case 'changes':
-      return t('presence.at.changes')
+      return spot.path === null
+        ? t('presence.at.changes')
+        : t('presence.at.diff', { path: shortPath(spot.path) })
     case 'discussion':
       return t('presence.at.discussion')
     case undefined:
