@@ -55,6 +55,10 @@
     border-start-start-radius: min(var(--sheet-inside-radius), var(--sheet-head));
     border-start-end-radius: min(var(--sheet-inside-radius), var(--sheet-head));
   }
+  /* What also ends the sheet is cut to all four corners, in the sheet's place (shell.css). */
+  .kettu-sheet-head + :last-child {
+    border-radius: min(var(--sheet-inside-radius), var(--sheet-head));
+  }
   html {
     @apply font-sans;
     font-feature-settings: var(--ui-features);

@@ -521,6 +521,13 @@
   background: var(--bg-app);
   pointer-events: none;
 }
+/* What follows the head and ends the sheet cuts its content to the card's corners by itself, so the
+   sheet leaves them square: Chromium draws one round cut with equal corners as it goes, but one
+   inside another, or one with only its top round, into textures of the sheet's whole size. A sheet
+   below another keeps its corners. */
+.kettu-sheet:where(:has(> .kettu-sheet-head + :last-child, > * > .kettu-sheet-head + :last-child)) {
+  border-radius: max(0px, var(--radius-card) - var(--sheet-head));
+}
 /* The content starts inside the card's edge. */
 .kettu-sheet-head {
   margin-bottom: min(var(--border-width), var(--sheet-head));
