@@ -43,6 +43,8 @@ function spotWords(t: TFunction<'share'>, spot: PresenceSpot | null): string {
 /** For the reader of the session `here`: someone in another is said to be in that one. */
 export function whereIs(t: TFunction<'share'>, person: PresencePerson, here: string): string {
   const { place, away } = person
+  // An agent reads through its tools and is at no place anyone could follow it to.
+  if (person.agent) return t('agentGuest')
   if (!place) return t(away ? 'presence.away' : 'presence.at.none')
   const other = useSessionsStore.getState().byId[place.sessionId]
   const words =

@@ -123,11 +123,9 @@ function PersonRow({
       className="person-row"
       disabled={!may}
       aria-pressed={followed}
-      aria-label={[
-        t(followed ? 'presence.stopName' : 'presence.followName', { name }),
-        ...(person.agent ? [t('agentGuest')] : []),
-        where,
-      ].join(', ')}
+      aria-label={[t(followed ? 'presence.stopName' : 'presence.followName', { name }), where].join(
+        ', ',
+      )}
       onClick={() => {
         if (followed) stopFollowing()
         else follow(hostId, person)
@@ -136,11 +134,8 @@ function PersonRow({
     >
       <PersonAvatar person={person} />
       <span className="min-w-0 flex-1 text-left">
-        <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className="truncate text-primary" title={name}>
-            {name}
-          </span>
-          {person.agent && <span className="shrink-0 text-xs text-muted">{t('agentGuest')}</span>}
+        <span className="block truncate text-primary" title={name}>
+          {name}
         </span>
         <span className="block truncate text-xs text-secondary" title={where}>
           {where}
