@@ -6,9 +6,11 @@
 // and so says more than the resident size on a busy computer.
 //
 //   node tools/gui-smoke/memory.mjs --app <executable> [--arg <app argument>]... --fixture <folder>
-//     [--port 9331] [--json <file>] [--dump <folder>] [--snapshot <folder>] [--only idle,long,tour]
+//     [--port 9331] [--json <file>] [--dump <folder>] [--snapshot <folder>] [--only idle,long,tour,rest]
 //
 // The first run fills the fixture with scripted sessions; later runs start from a copy of it.
+// `rest`, left out by default and best run alone, walks through all that and then leaves the window
+// untouched for minutes.
 // `--dump` keeps Chromium's own account of the page's memory by part, `--snapshot` a heap snapshot.
 import { execFileSync, spawn } from 'node:child_process'
 import {
@@ -47,6 +49,8 @@ const settleMs = Number(values['settle-ms'])
 const only = values.only.split(',')
 const fixture = resolve(values.fixture)
 const project = join(fixture, 'project')
+/** Longer than the page waits before it gives memory back, with the time between two of its looks. */
+const REST_MS = 260_000
 const LONG = 'The long session'
 const SHORT = Array.from({ length: 6 }, (_, i) => `Session number ${i + 1}`)
 /** The scripted turns of a session; `chinese` and `content` draw every kind of block. */
@@ -88,6 +92,14 @@ if (only.includes('tour')) {
   await tour()
   await sleep(settleMs)
   result.tour = await measure('tour')
+}
+if (only.includes('rest')) {
+  // On its own, since the numbers of the others collect the garbage that this one is about.
+  await openSession(LONG)
+  await scrollThread()
+  await tour()
+  await sleep(REST_MS)
+  result.rest = await measure('rest')
 }
 if (values.json) writeFileSync(values.json, `${JSON.stringify(result, null, 2)}\n`)
 await run.browser.close().catch(() => {})
