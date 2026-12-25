@@ -15,6 +15,7 @@ import { pushFromSettings } from '../account-server/push-settings'
 import { RelaySigner } from '../account-server/relay'
 import { RelayHub } from '../account-server/relay-hub'
 import { accountServer } from '../account-server/server'
+import { SnapshotStore } from '../account-server/snapshots'
 import { SyncStore } from '../account-server/sync-store'
 import { WebClient } from '../account-server/web'
 import { accountFile, loadAccountDeviceId } from '../../backend/main/account/store'
@@ -121,6 +122,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
     throw new ServeError(error.message)
   })
   const sync = new SyncStore(database)
+  const snapshots = new SnapshotStore(database)
   const hub = new RelayHub({
     verify: (token) => signer.caller(token, Date.now()) ?? accounts.caller(token),
     alive: (familyId) => accounts.alive(familyId),
@@ -170,6 +172,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
       },
     },
     ...(push ? { push } : {}),
+    snapshots,
     web: new WebClient(webFolder),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
     log: (level, message) => log[level](message),
@@ -183,6 +186,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
     http.closeAllConnections()
     await Promise.all(closed)
     sync.close()
+    snapshots.close()
     accounts.close()
   }
 
