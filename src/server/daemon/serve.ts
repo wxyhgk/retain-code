@@ -11,6 +11,7 @@ import type { AccountKeys } from '@shared/account-key'
 import { importKeyPair } from '@shared/remote/noise'
 import { encodeRelayBytes, RELAY_URL_ENV } from '@shared/remote/relay'
 import { Accounts, Refused, type Caller, type SignUp } from '../account-server/accounts'
+import { pushFromSettings } from '../account-server/push-settings'
 import { RelaySigner } from '../account-server/relay'
 import { RelayHub } from '../account-server/relay-hub'
 import { accountServer } from '../account-server/server'
@@ -113,6 +114,12 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
     signUp,
     signUpCode: setting('KETTU_ACCOUNT_SIGNUP_CODE'),
   })
+  const push = await pushFromSettings(setting, folder, accounts, (level, message) =>
+    log[level](message),
+  ).catch((error: Error) => {
+    accounts.close()
+    throw new ServeError(error.message)
+  })
   const sync = new SyncStore(database)
   const hub = new RelayHub({
     verify: (token) => signer.caller(token, Date.now()) ?? accounts.caller(token),
@@ -162,6 +169,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
         return run
       },
     },
+    ...(push ? { push } : {}),
     web: new WebClient(webFolder),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
     log: (level, message) => log[level](message),
@@ -170,6 +178,7 @@ export async function startServe(options: ServeOptions): Promise<RunningServer> 
   const loopback = createServer((socket) => void http.emit('connection', socket))
   const close = async (): Promise<void> => {
     hub.close()
+    push?.close()
     const closed = [http, loopback].map((server) => new Promise((done) => server.close(done)))
     http.closeAllConnections()
     await Promise.all(closed)

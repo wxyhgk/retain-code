@@ -1258,7 +1258,7 @@ export function startRemoteHost(
       guests: () => sharing,
     })
     const notifications =
-      relayKey && relayId && pushUrl
+      relayKey && relayId
         ? new DeviceNotifications({
             devices,
             key: relayKey,

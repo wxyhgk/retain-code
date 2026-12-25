@@ -130,6 +130,21 @@ describe('sending a push', () => {
     })
   })
 
+  it("shows a device's gateway its pass alone, never the account's token", async () => {
+    const gateway = { url: 'https://own.example.test', pass: 'kpp_the-pass-of-the-device' }
+    const apns = { token: DEVICE_TOKEN, environment: 'production' as const }
+    const t = await setup([200], { target: { apns, gateway } })
+    t.sender.send(job)
+    await t.finished
+    const [request] = t.requests
+    expect(request!.url).toBe(`${gateway.url}/v1/push`)
+    expect(request!.headers.Authorization).toBe(`Bearer ${gateway.pass}`)
+    expect(JSON.stringify(request)).not.toContain(ACCESS_TOKEN)
+    const signature = Buffer.from(request!.headers['Kettu-Signature']!, 'base64url')
+    const signed = pushRequestText(gateway.url, t.hostId, request!.body)
+    expect(await verifyRelaySignature(t.key.publicKey, signature, signed)).toBe(true)
+  })
+
   it('leaves out the title, the text and the answers for a device without details', async () => {
     const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details: false } })
     t.sender.send(job)

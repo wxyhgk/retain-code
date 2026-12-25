@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { normalizeEmail } from '@shared/account-key'
 import { WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import { Accounts, type SignUp } from './accounts'
+import { pushFromSettings } from './push-settings'
 import { RelaySigner } from './relay'
 import { RelayHub } from './relay-hub'
 import { accountServer } from './server'
@@ -78,17 +79,20 @@ async function main(): Promise<void> {
           features: [WEBHOOKS_FEATURE],
         })
       : null
+  const log = (level: 'info' | 'warn', message: string): void => {
+    const line = `${new Date().toISOString()} ${level} ${message}\n`
+    if (level === 'warn') process.stderr.write(line)
+    else process.stdout.write(line)
+  }
+  const push = await pushFromSettings(setting, data, accounts, log)
   const server = accountServer({
     accounts,
     signer,
     relay: hub ? { hub, sync: relay } : relay,
     web: new WebClient(setting('KETTU_ACCOUNT_WEB') ?? path.join(import.meta.dirname, 'web')),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
-    log: (level, message) => {
-      const line = `${new Date().toISOString()} ${level} ${message}\n`
-      if (level === 'warn') process.stderr.write(line)
-      else process.stdout.write(line)
-    },
+    ...(push ? { push } : {}),
+    log,
   })
   const { host, port } = listenAddress(setting('KETTU_ACCOUNT_LISTEN') ?? DEFAULT_LISTEN)
   server.on('error', (error) => fail(error.message))
@@ -97,6 +101,7 @@ async function main(): Promise<void> {
   })
   const stop = (): void => {
     hub?.close()
+    push?.close()
     server.close(() => {
       accounts.close()
       process.exit(0)

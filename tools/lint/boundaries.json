@@ -8,6 +8,7 @@
   ],
   "daemon": [
     "src/backend/agent-host/download-failure.ts",
+    "src/server/account-server/push-settings.ts",
     "src/backend/agent-host/system/process-tree.ts",
     "src/backend/agent-host/system/shell-env.ts",
     "src/backend/main/account/index.ts",
