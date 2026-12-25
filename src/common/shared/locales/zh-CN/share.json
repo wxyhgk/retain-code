@@ -153,6 +153,8 @@
     "made": "拿到链接的人都能看，不用账号。",
     "madeLocked": "打开时需要密码，请和链接分开发。",
     "links": "已有的链接",
+    "madeAt": "{{date}} 生成",
+    "locked": "需要密码",
     "endsAt": "{{date}} 到期",
     "endsNever": "一直有效",
     "copyName": "复制「{{name}}」的链接",

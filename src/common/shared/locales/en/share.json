@@ -154,6 +154,8 @@
     "made": "Anyone with the link can read it, without an account.",
     "madeLocked": "It takes the password to open. Send the two separately.",
     "links": "Your links",
+    "madeAt": "Made {{date}}",
+    "locked": "Password",
     "endsAt": "Expires {{date}}",
     "endsNever": "Never expires",
     "copyName": "Copy the link of “{{name}}”",

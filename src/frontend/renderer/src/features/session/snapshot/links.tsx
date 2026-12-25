@@ -17,7 +17,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Switch } from '@renderer/components/ui/switch'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { fullTime } from '@renderer/lib/format'
+import { calendarDate, monthDayTime } from '@renderer/lib/format'
 
 export function Section({
   title,
@@ -200,10 +200,13 @@ function LinkRow({ link, remove }: { link: SnapshotLink; remove: (id: string) =>
   const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
   const name = link.title || t('untitled')
-  const ends =
+  const facts = [
+    t('snapshot.madeAt', { date: calendarDate(link.createdAt) }),
     link.expiresAt === null
       ? t('snapshot.endsNever')
-      : t('snapshot.endsAt', { date: fullTime(link.expiresAt) })
+      : t('snapshot.endsAt', { date: monthDayTime(link.expiresAt) }),
+    ...(link.password ? [t('snapshot.locked')] : []),
+  ].join(' \u00b7 ')
   const text = link.link && link.password ? `${link.link}\n${link.password}` : link.link
   return (
     <li className="border-t first:border-t-0">
@@ -215,8 +218,8 @@ function LinkRow({ link, remove }: { link: SnapshotLink; remove: (id: string) =>
             <b className="min-w-0 truncate text-ui font-medium" dir="auto" title={name}>
               {name}
             </b>
-            <span className="truncate text-small text-tertiary" title={fullTime(link.createdAt)}>
-              {link.link === null ? t('snapshot.notOurs') : ends}
+            <span className="truncate text-small text-tertiary">
+              {link.link === null ? t('snapshot.notOurs') : facts}
             </span>
           </span>
         }
