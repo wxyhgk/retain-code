@@ -4,7 +4,7 @@
 // can be judged by its numbers: resident size (`ps`) and, on macOS, the physical footprint.
 //
 //   node tools/memory/measure.mjs --app <executable> [--arg <app argument>]...
-//     [--scenario empty|idle|sessions|store|logs]
+//     [--scenario empty|idle|sessions|store|logs|hosts]
 //     [--sessions 6] [--saved 400] [--settle 20] [--port 9332] [--runs 1] [--json <file>]
 //     [--heap <folder>] [--regions <folder>] [--warm] [--keep]
 //
@@ -13,6 +13,7 @@
 // sessions  scripted sessions of the fake agent that ran and were left idle
 // store     a history of many saved sessions, none of them open
 // logs      a home folder with many transcripts of Claude Code, whose usage the app reads
+// hosts     a terminal in use and remote access on, with no relay and only this computer's address
 //
 // `--warm` starts the app once before, so it finds its compile cache as after the first launch.
 // `--heap` also writes a heap snapshot of main and of each host, after the numbers were taken, and
@@ -143,7 +144,7 @@ async function attach(child, said) {
       await sleep(100)
     }
     const host = () => Promise.reject(new Error('the empty app has no host'))
-    return { host, stop: () => quit(child) }
+    return { host, terminal: host, stop: () => quit(child) }
   }
   while (!/DevTools listening on ws:/.test(said())) {
     if (child.exitCode !== null) throw new Error(`the app exited early:\n${said().slice(-2000)}`)
@@ -173,7 +174,21 @@ async function attach(child, said) {
     await browser.close().catch(() => {})
     await quit(child)
   }
-  return { host, stop }
+  /** Opens a shell in the project. @param {string} project */
+  const terminal = async (project) => {
+    mkdirSync(project, { recursive: true })
+    await host('projects.add', { path: project })
+    await main.evaluate(
+      (projectPath) =>
+        /** @type {any} */ (window).kettu.terminals.request('terminals.create', {
+          projectPath,
+          cols: 80,
+          rows: 24,
+        }),
+      project,
+    )
+  }
+  return { host, terminal, stop }
 }
 
 /** Writes the empty app into `folder` and gives its path. @param {string} folder */
@@ -392,6 +407,17 @@ function settings(folder) {
       general: { language: 'en' },
       onboarding: { done: true, step: 'done' },
       updates: { automatic: 'off' },
+      ...(values.scenario === 'hosts'
+        ? {
+            remote: {
+              enabled: true,
+              communityRelay: false,
+              officialRelay: false,
+              discoverable: false,
+              direct: { enabled: true, listen: [{ address: '127.0.0.1' }] },
+            },
+          }
+        : {}),
     }),
   )
 }
@@ -464,6 +490,7 @@ try {
       if (values.scenario === 'sessions') {
         await runSessions(app.host, join(root, 'project'), Number(values.sessions))
       }
+      if (values.scenario === 'hosts') await app.terminal(join(root, 'project'))
       await sleep(Number(values.settle) * 1000)
       const usage = await measure(/** @type {number} */ (app.child.pid), app.hosts)
       runs.push(usage)
