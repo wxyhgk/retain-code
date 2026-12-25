@@ -29,6 +29,7 @@ import {
   type HostSettingsPart,
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
+import { SHARING_OFF } from '@shared/remote/share-control'
 import {
   applyListEdit,
   DEFAULT_SETTINGS,
@@ -868,6 +869,9 @@ function createScope(hostId: string): OtherScope {
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
     answerPairing: (codeId, add, name) =>
       done(admin('remote.answerPairing', { codeId, add, name })),
+    // Sharing is the computer's own, set up at its own window.
+    share: () => Promise.resolve(SHARING_OFF),
+    onShares: () => () => {},
     createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
     redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
     revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),

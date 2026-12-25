@@ -53,6 +53,7 @@ import { initScreenWindows } from '@renderer/stores/screen-windows'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
+import { announceGuestMessages } from '@renderer/app/guest-notices'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
 import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
@@ -275,6 +276,11 @@ import {
   elsewhereHostOpened,
   receiveElsewhere,
 } from '@renderer/stores/elsewhere'
+import {
+  guestMessagesHostClosed,
+  guestMessagesHostOpened,
+  receiveGuestMessages,
+} from '@renderer/stores/guest-messages'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
@@ -418,6 +424,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'sessions.elsewhere':
       receiveElsewhere(hostId, event.elsewhere)
+      return
+    case 'guests.held':
+      announceGuestMessages(receiveGuestMessages(hostId, event.held))
       return
     case 'session.draft':
       receiveSessionDraft(event.draft, hostId)
@@ -675,6 +684,7 @@ function loadSessionState(): Promise<unknown> {
   ]).then((settled) => {
     void draftSyncHostOpened(null)
     elsewhereHostOpened(null)
+    guestMessagesHostOpened(null)
     return settled
   })
 }
@@ -1080,6 +1090,7 @@ export function bootstrap(): Promise<unknown> {
       clearHostSessionBrowserTabs(null)
       draftSyncHostClosed(null)
       elsewhereHostClosed(null)
+      guestMessagesHostClosed(null)
       clearHostPluginProjectAdds(null)
       return
     }
@@ -1207,6 +1218,7 @@ export function bootstrap(): Promise<unknown> {
         hostBrowserTabsOpened(hostId)
         void draftSyncHostOpened(hostId)
         elsewhereHostOpened(hostId)
+        guestMessagesHostOpened(hostId)
         artifactsHostOpened(hostId)
         appsChanged(hostId)
         routinesHostOpened(hostId)
@@ -1240,6 +1252,7 @@ export function bootstrap(): Promise<unknown> {
         clearHostSessionBrowserTabs(hostId)
         draftSyncHostClosed(hostId)
         elsewhereHostClosed(hostId)
+        guestMessagesHostClosed(hostId)
         clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)

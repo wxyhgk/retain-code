@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
+import { GUEST_CHANNEL } from '@shared/from-channel'
 import {
   kettuEventFrom,
   sessionReportFrom,
@@ -448,7 +449,7 @@ export function QueueStack({
                 : promptText(item)))
           const attachments = queuedAttachments(item).length
           const canSend = running && canInterruptOrSteer && canSendQueuedPromptNow(item)
-          const canEdit = !report && !item.kettu && !item.approval
+          const canEdit = !report && !item.kettu && !item.approval && !item.channel
           const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
@@ -459,6 +460,7 @@ export function QueueStack({
               !decisionEvent &&
               (item.from.bot?.name || item.from.title) &&
               t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
+            item.channel?.channelKey === GUEST_CHANNEL && item.channel.senderLabel,
             item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
           ].filter((one): one is string => !!one)
           const card = (

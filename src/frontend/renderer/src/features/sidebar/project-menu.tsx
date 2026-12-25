@@ -38,6 +38,7 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { mapWslPathToWindows } from '@shared/wsl-path'
+import { ShareMenuItem } from '@renderer/features/guests'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { useLocalWslDistroForHost } from '@renderer/features/files'
 import { openHostSettingsItem } from '@renderer/stores/host-sections'
@@ -145,6 +146,7 @@ export function ProjectMenuItems({
     canGroup,
     finishedCount: onArchiveFinished ? finishedCount : 0,
     canArchive: canArchiveProject(project),
+    canShare: local && !isWeb,
     gone,
     away,
   })
@@ -270,6 +272,15 @@ export function ProjectMenuItems({
             <MenuGlyph icon={InboxDownloadIcon} />
             {t('project.importSessions')}
           </DropdownMenuItem>
+        )
+      case 'share':
+        return (
+          <ShareMenuItem
+            key={item}
+            disabled={disabled}
+            target={{ kind: 'project', projectPath: project.path }}
+            name={project.name}
+          />
         )
       case 'archiveFinished':
         return (

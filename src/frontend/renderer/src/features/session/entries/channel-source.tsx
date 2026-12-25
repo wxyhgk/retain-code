@@ -1,14 +1,35 @@
-// Above a message from a Bot's chat channel: who wrote it, where it came from and when, whether what
-// it asks for waits for the owner, and the message there it replied to.
+// Above a message that came from someone else: from a guest of a shared session, who wrote it; from
+// a Bot's chat channel, who wrote it, where it came from and when, whether what it asks for waits
+// for the owner, and the message there it replied to.
 
 import { useTranslation } from 'react-i18next'
+import { GUEST_CHANNEL } from '@shared/from-channel'
 import type { FromChannel } from '@shared/thread'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { useChannelName, useChannelView } from '@renderer/features/bots/channel-view'
 import { clockTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
-export function ChannelSource({
+export function ChannelSource(props: {
+  sessionId: string
+  channel: FromChannel
+  at: number | undefined
+}) {
+  const { channel, at } = props
+  if (channel.channelKey !== GUEST_CHANNEL) return <BotChannelSource {...props} />
+  return (
+    <div className="flex w-full min-w-0 justify-end pb-1 text-caption text-tertiary">
+      <span className="min-w-0 truncate">
+        <b className="font-medium text-secondary" dir="auto">
+          {channel.senderLabel}
+        </b>
+        {at !== undefined && ` · ${clockTime(at)}`}
+      </span>
+    </div>
+  )
+}
+
+function BotChannelSource({
   sessionId,
   channel,
   at,

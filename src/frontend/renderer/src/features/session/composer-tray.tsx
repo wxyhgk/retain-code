@@ -20,6 +20,7 @@ import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import type { StashedPrompt } from '@renderer/stores/prompt-stash'
 import { AgentTimersBar } from './agent-timers-bar'
+import { GuestMessagesBar } from './guest-messages-bar'
 import { StashTraySection } from './composer/prompt-stash-tray'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { glideTrayRows } from './tray-glide'
@@ -27,7 +28,8 @@ import { SessionLiveDock } from './session-live-dock'
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'agent-timers' | 'inter-session' | 'stash'
+type TrayKind =
+  'state' | 'live' | 'ssh-forwards' | 'agent-timers' | 'guest-messages' | 'inter-session' | 'stash'
 
 export interface ComposerTrayStashProps {
   items: readonly StashedPrompt[]
@@ -135,6 +137,10 @@ export function ComposerTray(props: TrayProps) {
   )
   const onAgentTimersOpen = useCallback(
     (next: boolean) => (next ? show('agent-timers') : close()),
+    [show, close],
+  )
+  const onGuestMessagesOpen = useCallback(
+    (next: boolean) => (next ? show('guest-messages') : close()),
     [show, close],
   )
   const onInterSessionOpen = useCallback(
@@ -285,6 +291,15 @@ export function ComposerTray(props: TrayProps) {
             hostId={forwardsHostId}
             open={open === 'agent-timers'}
             onOpenChange={onAgentTimersOpen}
+          />
+        )}
+        {forwardsSessionId && (
+          <GuestMessagesBar
+            key={`guests:${forwardsSessionId}`}
+            sessionId={forwardsSessionId}
+            hostId={forwardsHostId}
+            open={open === 'guest-messages'}
+            onOpenChange={onGuestMessagesOpen}
           />
         )}
         {!props.alone && (
