@@ -32,6 +32,8 @@ import type { InviteTry, ShareStore } from './shares'
 const HELLO_TIMEOUT_MS = 10_000
 /** Connections one guest may have, as one for each tab they opened it in. */
 const MAX_PER_GUEST = 4
+/** How long a guest's last word has to leave. */
+const CLOSING_MS = 1000
 /** Connections still proving their password, over all invitations. */
 const MAX_WAITING = 16
 /** What may wait to leave for a guest before the connection is given up as too slow. */
@@ -74,26 +76,30 @@ export class GuestDesk {
   /** Gives a guest other rights; they come back with them at once. */
   setRights(shareId: string, guestId: string, rights: GuestRights): boolean {
     if (!this.options.shares.setRights(shareId, guestId, rights)) return false
-    for (const connection of this.of(shareId, guestId)) connection.close('rights')
+    for (const connection of this.of(shareId, guestId)) void connection.close('rights')
     return true
   }
 
   remove(shareId: string, guestId: string): boolean {
     if (!this.options.shares.remove(shareId, guestId)) return false
-    for (const connection of this.of(shareId, guestId)) connection.close('removed')
+    for (const connection of this.of(shareId, guestId)) void connection.close('removed')
     return true
   }
 
   stopShare(shareId: string): boolean {
     if (!this.options.shares.stop(shareId)) return false
-    for (const connection of this.of(shareId)) connection.close('ended')
+    for (const connection of this.of(shareId)) void connection.close('ended')
     return true
   }
 
-  /** Remote access ends, for guests as for devices; `ended` when what is shared ends with it. */
-  stop(reason: GuestEnd): void {
+  /**
+   * Remote access ends, for guests as for devices; `ended` when what is shared ends with it.
+   * Resolves once every guest was told.
+   */
+  async stop(reason: GuestEnd): Promise<void> {
     this.stopped = true
-    for (const connection of [...this.waiting, ...this.joined]) connection.close(reason)
+    const connections = [...this.waiting, ...this.joined]
+    await Promise.all(connections.map((connection) => connection.close(reason)))
   }
 
   /** The connection may join: its guest is not on too many already. */
@@ -150,7 +156,7 @@ class GuestConnection {
   }
 
   /** Tells the guest why, then ends the connection. */
-  close(reason: GuestEnd): void {
+  async close(reason: GuestEnd): Promise<void> {
     if (this.state === 'closed') return
     const { channel } = this
     if (!channel) return this.end()
@@ -161,10 +167,13 @@ class GuestConnection {
     // Nothing they ask from now on counts, even while the word is on its way.
     this.leave()
     const closing: GuestClosing = { type: 'closing', reason }
-    void channel
-      .send({ kind: 'json', value: closing })
-      .catch(() => {})
-      .then(() => this.transport.close())
+    await channel.send({ kind: 'json', value: closing }).catch(() => {})
+    // The process may end right after, so the word must have left, unless they read too slowly.
+    let timer: NodeJS.Timeout | undefined
+    const waited = new Promise<void>((resolve) => (timer = setTimeout(resolve, CLOSING_MS)))
+    await Promise.race([this.transport.drained(), waited])
+    clearTimeout(timer)
+    this.transport.close()
   }
 
   private refuse(reason: GuestRefusal): void {
@@ -235,9 +244,9 @@ class GuestConnection {
     clearTimeout(this.timer)
     const { shares, openAgentPort } = this.desk.options
     const guest = shares.admit(this.attempt!, this.publicKey!, named)
-    if (!guest) return this.close('ended')
+    if (!guest) return void this.close('ended')
     this.guest = guest
-    if (!this.desk.join(this)) return this.close('restart')
+    if (!this.desk.join(this)) return void this.close('restart')
     const port = await openAgentPort(guest).catch(() => null)
     // Removed, or given other rights, while the port opened.
     const now = shares.current(guest.shareId, guest.id)
@@ -245,11 +254,11 @@ class GuestConnection {
       now?.rights.send === guest.rights.send && now.rights.approve === guest.rights.approve
     if (this.isClosed() || !port || !same) {
       port?.close()
-      return this.close('restart')
+      return void this.close('restart')
     }
     this.port = port
     port.onMessage((message) => this.answered(message))
-    port.onClose(() => this.close('restart'))
+    port.onClose(() => void this.close('restart'))
     this.state = 'open'
     this.keepalive = new Keepalive({
       ...HOST_KEEPALIVE,
@@ -294,7 +303,7 @@ class GuestConnection {
 
   private send(value: unknown): void {
     if (this.state === 'closed' || !this.channel) return
-    if (this.transport.buffered() > MAX_BUFFERED) return this.close('restart')
+    if (this.transport.buffered() > MAX_BUFFERED) return void this.close('restart')
     this.channel.send({ kind: 'json', value }).catch(() => this.end())
   }
 

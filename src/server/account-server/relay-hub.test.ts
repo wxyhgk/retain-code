@@ -12,6 +12,7 @@ import {
   TOKEN_GRACE_MS,
   type RelayKey,
 } from '@shared/remote/relay'
+import { guestFrame, guestPass, guestPassHash } from '@shared/remote/share'
 import { RelayHub, type RelayCaller } from './relay-hub'
 
 /** A socket with its messages in order, each taken once. */
@@ -182,5 +183,66 @@ describe('the relay inside the account service', () => {
     expect(await (await hosts('a/phone')).json()).toMatchObject({ hosts: [{ id, name: 'NAS' }] })
     expect(await (await hosts('b/phone')).json()).toEqual({ hosts: [] })
     expect((await hosts('nobody')).status).toBe(401)
+  })
+
+  describe('a guest', () => {
+    const inviteId = new Uint8Array(16).fill(1)
+    const pass = guestPass(inviteId, new Uint8Array(32).fill(2))
+    const guest = (own = pass): Peer => {
+      const one = peer(`/v1/hosts/${id}/connect`)
+      one.socket.on('open', () => one.send(connectMessage(null, own)))
+      return one
+    }
+    const joinGuest = async (host: Peer): Promise<[Peer, Peer]> => {
+      const from = guest()
+      const { token: once } = await host.json()
+      const to = peer(`/v1/hosts/${id}/accept/${once}`)
+      expect(await from.json()).toEqual({ type: 'joined' })
+      return [from, to]
+    }
+
+    it('gets in by a pass the host gave out, and by no other', async () => {
+      expect(await guest().closed).toBe(RELAY_CLOSE.offline)
+      const host = await signedIn('a/host')
+      expect(await guest().closed).toBe(RELAY_CLOSE.offline)
+      host.send({ type: 'guests', passes: [guestPassHash(pass)] })
+      const [from, to] = await joinGuest(host)
+      const first = Buffer.from(guestFrame(inviteId, Uint8Array.of(1, 2, 3)))
+      from.socket.send(first)
+      expect(await to.next()).toEqual(first)
+      from.socket.send(Buffer.from('more'))
+      expect(await to.next()).toEqual(Buffer.from('more'))
+      // What the relay keeps of a pass is no pass, and one taken back lets nobody new in.
+      expect(await guest(guestPassHash(pass)).closed).toBe(RELAY_CLOSE.offline)
+      host.send({ type: 'guests', passes: [] })
+      host.socket.send('ping')
+      expect(await host.next()).toBe('pong')
+      expect(await guest().closed).toBe(RELAY_CLOSE.offline)
+    })
+
+    it('says nothing to the host but as a guest', async () => {
+      const host = await signedIn('a/host')
+      host.send({ type: 'guests', passes: [guestPassHash(pass)] })
+      const [from, to] = await joinGuest(host)
+      from.socket.send(Buffer.alloc(96, 5))
+      expect(await from.closed).toBe(RELAY_CLOSE.malformed)
+      expect(await to.closed).toBe(RELAY_CLOSE.malformed)
+    })
+
+    it("goes with the host's sign-in", async () => {
+      const host = await signedIn('a/host')
+      host.send({ type: 'guests', passes: [guestPassHash(pass)] })
+      const [from] = await joinGuest(host)
+      ended.add('host')
+      hub.sweep()
+      expect(await from.closed).toBe(RELAY_CLOSE.forbidden)
+    })
+
+    it('is told of by a signed-in host alone', async () => {
+      const host = peer(`/v1/hosts/${id}`)
+      await host.json()
+      host.send({ type: 'guests', passes: [] })
+      expect(await host.closed).toBe(RELAY_CLOSE.malformed)
+    })
   })
 })

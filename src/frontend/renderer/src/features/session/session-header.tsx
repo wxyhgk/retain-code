@@ -594,7 +594,7 @@ export const SessionHeader = memo(function SessionHeader({
           anchor={titleButtonRef}
         />
       )}
-      {!isWeb && <ShareMark sessionId={summary.id} title={title} />}
+      {!isWeb && <ShareMark session={summary} title={title} />}
       <HeaderTools
         projectPath={summary.projectPath}
         panel={summary.id}

@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
-import { GuestRefused, GuestLink, openGuestChannel, type GuestLinkState } from '@shared/remote/guest-link'
+import {
+  GuestRefused,
+  GuestLink,
+  openGuestChannel,
+  type GuestLinkState,
+} from '@shared/remote/guest-link'
 import { generateKeyPair } from '@shared/remote/noise'
 import { DIRECT_PAIRING_VERSION } from '@shared/remote/pairing'
 import {
@@ -11,6 +16,8 @@ import {
   INVITE_TTL_MS,
   LOCK_AFTER,
   LOCK_MS,
+  guestPass,
+  guestPassHash,
   type PortGuest,
   type ShareTarget,
 } from '@shared/remote/share'
@@ -22,6 +29,7 @@ const target: ShareTarget = { kind: 'session', sessionId: 's1' }
 const storeKey = new Uint8Array(32).fill(9)
 const right = new Uint8Array(32).fill(1)
 const wrong = new Uint8Array(32).fill(2)
+const relayPass = guestPassHash(guestPass(new Uint8Array(16), new Uint8Array(32)))
 const dirs: string[] = []
 const links: GuestLink[] = []
 afterEach(async () => {
@@ -54,7 +62,9 @@ async function setUp() {
     changed: () => {},
     log: () => {},
   })
-  const invited = (await shares.invite(target, () => Promise.resolve(right)))!
+  const invited = (await shares.invite(target, () =>
+    Promise.resolve({ key: right, pass: relayPass }),
+  ))!
   const payload = {
     inviteId: invited.inviteId,
     host: {
@@ -160,7 +170,7 @@ describe('a guest', () => {
   })
 
   it('is out for good once removed, with a new key too', async () => {
-    const { desk, opened, join, attempt, invited } = await setUp()
+    const { desk, shares, opened, join, attempt, invited } = await setUp()
     const key = await generateKeyPair()
     const { last } = await join('Ada', key)
     const other = await join('Bob')
@@ -169,6 +179,10 @@ describe('a guest', () => {
     expect(await attempt(right, key)).toBe('removed')
     expect(await attempt(right)).toBe('ended')
     expect(other.last().state).toBe('open')
+    // The one still in comes back by the same pass, and once they are out as well nobody does.
+    expect(shares.passes).toEqual([relayPass])
+    desk.remove(invited.shareId, opened[1]!.guest.id)
+    expect(shares.passes).toEqual([])
   })
 
   it('is out when sharing stops', async () => {
@@ -177,6 +191,13 @@ describe('a guest', () => {
     expect(desk.stopShare(invited.shareId)).toBe(true)
     await vi.waitFor(() => expect(last()).toEqual({ state: 'ended', problem: 'ended' }))
     expect(await attempt(right)).toBe('ended')
+  })
+
+  it('is told before the connection goes when remote access ends', async () => {
+    const { desk, join } = await setUp()
+    const { last } = await join()
+    await desk.stop('ended')
+    await vi.waitFor(() => expect(last()).toEqual({ state: 'ended', problem: 'ended' }))
   })
 })
 

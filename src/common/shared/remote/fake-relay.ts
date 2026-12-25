@@ -300,7 +300,9 @@ export class FakeRelayServer {
         this.renewed.push(message.token)
         return
       }
-      if (signedIn) return this.refuse(socket, RELAY_CLOSE.malformed)
+      if (signedIn || message.type !== 'sign-in') {
+        return this.refuse(socket, RELAY_CLOSE.malformed)
+      }
       const publicKey = decodeRelayBytes(message.publicKey)!
       const signature = decodeRelayBytes(message.signature)!
       const text = signInText(this.origin, id, nonce)

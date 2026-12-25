@@ -146,12 +146,14 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
 /** The links and the password of the invitation just made, each copied on its own. */
 function Invitation({ made }: { made: MadeInvite }) {
   const { t } = useTranslation('share')
+  // A server with a certificate is one others reach from anywhere, this network included.
+  const local = made.anywhere?.startsWith('https:') ? [] : made.local
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {made.anywhere && (
         <Secret label={t('made.anywhere')} copy={t('copyLink')} text={made.anywhere} />
       )}
-      {made.local.map((link, index) => (
+      {local.map((link, index) => (
         <Secret
           key={link}
           label={index === 0 ? t('made.network') : null}

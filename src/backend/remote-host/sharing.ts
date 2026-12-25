@@ -7,6 +7,8 @@ import { PAIRING_VERSION } from '@shared/remote/pairing'
 import type { KeyPair } from '@shared/remote/primitives'
 import type { DirectAddress } from '@shared/remote/protocol'
 import {
+  guestPass,
+  guestPassHash,
   localShareLink,
   relayShareLink,
   shareKey,
@@ -66,6 +68,11 @@ export class Sharing {
     return !this.shares.empty
   }
 
+  /** What a relay lets guests through by, hashed. */
+  get passes(): string[] {
+    return this.shares.passes
+  }
+
   takes(message: Uint8Array): boolean {
     return this.desk.takes(message)
   }
@@ -104,8 +111,7 @@ export class Sharing {
    */
   async stop(forGood: boolean): Promise<void> {
     if (forGood) this.shares.stopAll()
-    this.desk.stop(forGood ? 'ended' : 'restart')
-    await this.shares.flush()
+    await Promise.all([this.desk.stop(forGood ? 'ended' : 'restart'), this.shares.flush()])
   }
 
   /** Ends everything shared, as when this computer gets a new identity. */
@@ -116,7 +122,10 @@ export class Sharing {
 
   private async invite(target: ShareTarget, password: string): Promise<NewInvite | null> {
     const secret = new Uint8Array(randomBytes(SECRET_BYTES))
-    const made = await this.shares.invite(target, (id) => shareKey(password, id, secret))
+    const made = await this.shares.invite(target, async (id) => ({
+      key: await shareKey(password, id, secret),
+      pass: guestPassHash(guestPass(id, secret)),
+    }))
     if (!made) return null
     await this.shares.flush()
     const { inviteId, shareId, expiresAt } = made

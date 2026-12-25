@@ -71,7 +71,7 @@
       "removed": "You were removed from this session.",
       "full": "Too many people are here already.",
       "invalid": "This page could not join. Reload it and try again.",
-      "unreachable": "The computer cannot be reached. It may be asleep, or on another network."
+      "unreachable": "The computer cannot be reached. It may be asleep, on another network, or no longer sharing this."
     },
     "reconnecting": "Reconnecting…",
     "watching": "You can only watch",

@@ -202,6 +202,19 @@ export async function shareKey(
   return key
 }
 
+/**
+ * What a relay lets a guest through by. It comes from the link alone, so the relay learns nothing
+ * of the password, and it opens nothing: behind it the host still asks for the password.
+ */
+export function guestPass(inviteId: Uint8Array, secret: Uint8Array): string {
+  return encodeRelayBytes(hkdf(sha256, secret, inviteId, utf8('kettu-share/relay/1'), 32))
+}
+
+/** The pass as the host and the relay keep it, which nobody can connect with. */
+export function guestPassHash(pass: string): string {
+  return encodeRelayBytes(sha256(utf8(pass)))
+}
+
 /** Binds a handshake to its invitation, and keeps it apart from a device's. */
 export const sharePrologue = (inviteId: Uint8Array): Uint8Array =>
   joined(utf8('kettu-share/1\0'), inviteId)
@@ -265,7 +278,10 @@ export function decodeShare(text: string): SharePayload | null {
 }
 
 /** The link on the host's own port; null for an address a browser cannot open. */
-export function localShareLink({ host, port }: DirectAddress, payload: SharePayload): string | null {
+export function localShareLink(
+  { host, port }: DirectAddress,
+  payload: SharePayload,
+): string | null {
   if (host.includes('%')) return null
   const name = host.includes(':') ? `[${host}]` : host
   return `http://${name}:${port}${SHARE_PATH}#${encodeShare(payload)}`

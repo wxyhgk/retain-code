@@ -1,7 +1,8 @@
 // The relay inside the account service, for a server that runs no relay program beside it: the part
 // of the relay protocol one account's computers and browsers need, as `@shared/remote/relay` speaks
 // it. It joins a device's socket to a host's and passes the channel's encrypted messages between
-// them unread, and only for devices signed in to the host's account. It knows the sign-ins, so one
+// them unread, and only for devices signed in to the host's account, or for guests with a pass the
+// host gave out, who reach nothing but its door for guests. It knows the sign-ins, so one
 // that ended is cut off at once instead of when its token lapses.
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -11,9 +12,11 @@ import {
   ACCEPT_TIMEOUT_MS,
   CONNECT_TIMEOUT_MS,
   decodeRelayBytes,
+  GUESTS_FEATURE,
   HOSTS_FEATURE,
   hostsPath,
   MAX_DEVICE_CONNECTIONS,
+  MAX_GUEST_CONNECTIONS,
   MAX_LISTED_HOSTS,
   MAX_RELAY_MESSAGE,
   newRelayToken,
@@ -36,6 +39,7 @@ import {
   type RelayHostProfile,
   type RelayListedHost,
 } from '@shared/remote/relay'
+import { guestPassHash, parseGuestFrame } from '@shared/remote/share'
 import { bearer, sendJson } from './http'
 
 /** The sign-in a relay or access token belongs to, and when the token lapses. */
@@ -69,6 +73,8 @@ interface Host {
   socket: WebSocket
   caller: RelayCaller
   profile: RelayHostProfile | null
+  /** The hashes of the passes its guests connect with. */
+  guests: ReadonlySet<string>
 }
 
 interface Waiting {
@@ -80,7 +86,7 @@ interface Waiting {
 /** What the sweep knows of an open socket. */
 interface Seen {
   answered: boolean
-  /** The device's sign-in, once it connected; a host's is in `hosts`. */
+  /** The device's sign-in once it connected, or the host's for a guest; a host's is in `hosts`. */
   familyId: string | null
 }
 
@@ -97,6 +103,8 @@ export class RelayHub {
   private readonly joined = new Map<WebSocket, WebSocket>()
   /** Devices waiting for or joined to each host. */
   private readonly devices = new Map<string, Set<WebSocket>>()
+  /** The same for guests. */
+  private readonly guests = new Map<string, Set<WebSocket>>()
   private readonly sockets = new Map<WebSocket, Seen>()
   private readonly strangers = new Set<WebSocket>()
   private readonly listeners = new Set<() => void>()
@@ -118,7 +126,7 @@ export class RelayHub {
           relay: 'kettu',
           protocol: RELAY_PROTOCOL,
           regions: [],
-          features: [HOSTS_FEATURE, RELAY_TOKENS_FEATURE, SYNC_FEATURE],
+          features: [HOSTS_FEATURE, RELAY_TOKENS_FEATURE, SYNC_FEATURE, GUESTS_FEATURE],
         })
       case pingPath():
         response.writeHead(204, { 'cache-control': 'no-store' }).end()
@@ -224,6 +232,11 @@ export class RelayHub {
         for (const listener of [...this.listeners]) listener()
         return
       }
+      if (message.type === 'guests') {
+        if (!host) return refuse(socket, RELAY_CLOSE.malformed)
+        host.guests = new Set(message.passes)
+        return
+      }
       if (message.type === 'token') {
         if (!host) return refuse(socket, RELAY_CLOSE.malformed)
         const caller = this.caller(message.token)
@@ -241,7 +254,7 @@ export class RelayHub {
         clearTimeout(timer)
         this.strangers.delete(socket)
         const before = this.hosts.get(id)
-        host = { id, socket, caller, profile: null }
+        host = { id, socket, caller, profile: null, guests: new Set() }
         this.hosts.set(id, host)
         if (before) {
           before.socket.send(JSON.stringify({ type: 'replaced' }))
@@ -277,39 +290,68 @@ export class RelayHub {
 
   private device(socket: WebSocket, id: string): void {
     const timer = setTimeout(() => refuse(socket, RELAY_CLOSE.timeout), CONNECT_TIMEOUT_MS)
+    /** Whether this is a guest that has not said anything to the host yet. */
+    let unmarked = false
     socket.on('close', () => clearTimeout(timer))
     socket.on('message', (data, binary) => {
       const text = binary ? null : String(data)
       if (text === PING) return socket.send(PONG)
       const peer = this.joined.get(socket)
-      if (peer)
-        return binary ? this.pass(socket, peer, data) : refuse(socket, RELAY_CLOSE.malformed)
+      if (peer) {
+        // What a guest says first must be for the host's door for guests, never a device's sign-in.
+        if (!binary || (unmarked && !parseGuestFrame(data as Buffer))) {
+          return refuse(socket, RELAY_CLOSE.malformed)
+        }
+        unmarked = false
+        return this.pass(socket, peer, data)
+      }
       const message = parseDeviceToRelay(text)
       if (!message || !this.strangers.has(socket)) return refuse(socket, RELAY_CLOSE.malformed)
       clearTimeout(timer)
       this.strangers.delete(socket)
-      const caller = this.caller(message.token)
       const host = this.hosts.get(id)
+      if (message.guest !== undefined) {
+        // One refusal for a wrong pass and a host that is away, which says nothing of either.
+        if (!host?.guests.has(guestPassHash(message.guest))) {
+          return refuse(socket, RELAY_CLOSE.offline)
+        }
+        unmarked = true
+        const { familyId } = host.caller
+        return this.incoming(socket, host, this.guests, MAX_GUEST_CONNECTIONS, familyId)
+      }
+      const caller = this.caller(message.token)
       // Without a valid sign-in, nothing is said of which hosts there are.
       if (!caller) return refuse(socket, RELAY_CLOSE.forbidden)
       if (!host) return refuse(socket, RELAY_CLOSE.offline)
       if (caller.accountId !== host.caller.accountId) return refuse(socket, RELAY_CLOSE.forbidden)
-      const devices = this.devices.get(id) ?? new Set()
-      if (devices.size >= MAX_DEVICE_CONNECTIONS) return refuse(socket, RELAY_CLOSE.tooMany)
-      devices.add(socket)
-      this.devices.set(id, devices)
-      this.sockets.get(socket)!.familyId = caller.familyId
-      const token = newRelayToken()
-      this.waiting.set(token, {
-        device: socket,
-        hostId: id,
-        timer: setTimeout(() => {
-          this.waiting.delete(token)
-          refuse(socket, RELAY_CLOSE.offline)
-        }, ACCEPT_TIMEOUT_MS),
-      })
-      host.socket.send(JSON.stringify({ type: 'incoming', token }))
+      this.incoming(socket, host, this.devices, MAX_DEVICE_CONNECTIONS, caller.familyId)
     })
+  }
+
+  /** Asks the host to take a device or a guest, unless `max` of `kind` are with it already. */
+  private incoming(
+    socket: WebSocket,
+    host: Host,
+    kind: Map<string, Set<WebSocket>>,
+    max: number,
+    familyId: string,
+  ): void {
+    const { id } = host
+    const others = kind.get(id) ?? new Set()
+    if (others.size >= max) return refuse(socket, RELAY_CLOSE.tooMany)
+    others.add(socket)
+    kind.set(id, others)
+    this.sockets.get(socket)!.familyId = familyId
+    const token = newRelayToken()
+    this.waiting.set(token, {
+      device: socket,
+      hostId: id,
+      timer: setTimeout(() => {
+        this.waiting.delete(token)
+        refuse(socket, RELAY_CLOSE.offline)
+      }, ACCEPT_TIMEOUT_MS),
+    })
+    host.socket.send(JSON.stringify({ type: 'incoming', token }))
   }
 
   /** The host's socket for one device, which the one-time token names. */
@@ -351,8 +393,10 @@ export class RelayHub {
       peer.resume()
       peer.close(code === RELAY_CLOSE.tooBig || (code >= 4000 && code < 5000) ? code : 1000)
     }
-    for (const [id, devices] of this.devices) {
-      if (devices.delete(socket) && devices.size === 0) this.devices.delete(id)
+    for (const kind of [this.devices, this.guests]) {
+      for (const [id, sockets] of kind) {
+        if (sockets.delete(socket) && sockets.size === 0) kind.delete(id)
+      }
     }
     const gone = [...this.hosts.values()].find((host) => host.socket === socket)
     if (gone) this.hosts.delete(gone.id)

@@ -236,7 +236,8 @@ function RequestRow({
     }
   }
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    // The scroller clips each entry at its edge, which would cut the last buttons' shadow.
+    <div className="flex min-w-0 flex-col gap-2 pb-1">
       <div className="flex flex-wrap gap-2">
         {request.options.map(({ id, name, allows }) => (
           <Button

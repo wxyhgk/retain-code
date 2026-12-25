@@ -26,6 +26,7 @@ import {
   type Share,
   type ShareTarget,
 } from '@shared/remote/share'
+import { decodeRelayBytes } from '@shared/remote/relay'
 import { cutText } from '@shared/whole-text'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
@@ -37,6 +38,7 @@ const MAX_REMOVED = 200
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 const KEY_BYTES = 32
+const PASS_BYTES = 32
 
 interface StoredGuest {
   id: string
@@ -53,6 +55,8 @@ interface StoredInvite {
   id: string
   /** The handshake key, sealed, in base64. */
   key: string
+  /** The hash of the pass a relay lets its guests through by. */
+  pass: string
   expiresAt: number
   /** False once a guest was removed, who still knows its password. */
   open: boolean
@@ -102,11 +106,15 @@ function parseGuest(value: unknown): StoredGuest | null {
 
 function parseInvite(value: unknown): StoredInvite | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, key, expiresAt, open, row, wrong, lockedUntil } = value as Record<string, unknown>
+  const { id, key, pass, expiresAt, open, row, wrong, lockedUntil } = value as Record<
+    string,
+    unknown
+  >
   if (!isShareId(id) || typeof key !== 'string' || !isTime(expiresAt)) return null
+  if (typeof pass !== 'string' || decodeRelayBytes(pass)?.length !== PASS_BYTES) return null
   if (typeof open !== 'boolean' || !isCount(row) || !isCount(wrong)) return null
   if (lockedUntil !== null && !isTime(lockedUntil)) return null
-  return { id, key, expiresAt, open, row, wrong, lockedUntil }
+  return { id, key, pass, expiresAt, open, row, wrong, lockedUntil }
 }
 
 function parseShare(value: unknown): StoredShare | null {
@@ -215,14 +223,14 @@ export class ShareStore {
 
   /**
    * A new invitation to `target`, which is shared from now on if it was not; null when there are
-   * too many. `makeKey` derives the handshake key for the invitation's id.
+   * too many. `makeKeys` derives, for the invitation's id, the handshake key and the pass's hash.
    */
   async invite(
     target: ShareTarget,
-    makeKey: (inviteId: Uint8Array) => Promise<Uint8Array>,
+    makeKeys: (inviteId: Uint8Array) => Promise<{ key: Uint8Array; pass: string }>,
   ): Promise<{ shareId: string; inviteId: Uint8Array; expiresAt: number } | null> {
     const inviteId = new Uint8Array(randomBytes(INVITE_ID_BYTES))
-    const key = await makeKey(inviteId)
+    const { key, pass } = await makeKeys(inviteId)
     let share = [...this.shares.values()].find((item) => sameTarget(item.target, target))
     if (!share && this.shares.size >= MAX_SHARES) return null
     if (share && share.invites.filter((item) => this.isOpen(item)).length >= MAX_INVITES)
@@ -243,6 +251,7 @@ export class ShareStore {
     share.invites.push({
       id,
       key: this.seal(key, id),
+      pass,
       expiresAt,
       open: true,
       row: 0,
@@ -252,6 +261,18 @@ export class ShareStore {
     this.tidy(share)
     this.save()
     return { shareId: share.id, inviteId, expiresAt }
+  }
+
+  /** The hashes of the passes a relay lets guests through by: those new people or guests use. */
+  get passes(): string[] {
+    return [...this.shares.values()].flatMap(({ guests, invites }) =>
+      invites
+        .filter(({ id, open, wrong, expiresAt }) => {
+          const takesNew = open && wrong < END_AFTER && this.now() < expiresAt
+          return takesNew || guests.some((guest) => guest.inviteId === id)
+        })
+        .map(({ pass }) => pass),
+    )
   }
 
   /** The invitation a first frame names, or null for one that is gone. */

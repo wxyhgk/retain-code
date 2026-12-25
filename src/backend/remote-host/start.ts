@@ -1448,7 +1448,8 @@ export function startRemoteHost(
             discoverable
               ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
               : null,
-          changed: () => {},
+          guests: () => sharing.passes,
+          changed: () => sharingChanged(),
           unauthorized: (_region, token) => send({ type: 'remote-host:relay-unauthorized', token }),
           log,
         })
@@ -1504,13 +1505,17 @@ export function startRemoteHost(
       staticKey,
       privateKey: Buffer.from(options.privateKey, 'base64'),
       addresses: () => reachedAt(),
-      relay: () => null,
+      relay: () => {
+        const origin = syncSwitch?.switch.current?.guestRelay
+        return origin && relayId ? { id: relayId, origin } : null
+      },
       openAgentPort: (guest) => deps.openGuestPort(guest),
       changed: () => sharingChanged(),
       log,
     })
     const sharingChanged = (): void => {
       direct.setSharing(sharing.active)
+      syncSwitch?.switch.current?.guestsChanged()
       if (ready && !stopped) send({ type: 'remote-host:shares', state: sharing.state })
     }
     const direct = new DirectListener({
@@ -1757,6 +1762,8 @@ export function startRemoteHost(
     userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
     current.discovery.setEnabled(false)
+    // While they can still be told; without the word, their page would wait for this computer.
+    if (reason === 'remote_off' && current.sharing.active) await current.sharing.stop(true)
     current.officialSwitch.stop()
     current.communitySwitch.stop()
     for (const active of current.ownSwitches.values()) active.switch.stop()

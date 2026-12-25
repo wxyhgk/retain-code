@@ -6,6 +6,8 @@ import {
   decodeShare,
   encodeShare,
   guestFrame,
+  guestPass,
+  guestPassHash,
   isSharePassword,
   localShareLink,
   newSharePassword,
@@ -51,6 +53,15 @@ describe('the password', () => {
     expect(await shareKey('open sesamf', inviteId, host.secret)).not.toEqual(key)
     expect(await shareKey('open sesame', bytes(16, 8), host.secret)).not.toEqual(key)
     expect(await shareKey('open sesame', inviteId, bytes(32, 101))).not.toEqual(key)
+  })
+
+  it('has no part in the pass a relay reads, which is of one invitation and its link', () => {
+    const pass = guestPass(inviteId, host.secret)
+    expect(pass).toMatch(/^[\w-]{43}$/)
+    expect(guestPass(inviteId, host.secret)).toBe(pass)
+    expect(guestPass(bytes(16, 8), host.secret)).not.toBe(pass)
+    expect(guestPass(inviteId, bytes(32, 101))).not.toBe(pass)
+    expect(guestPassHash(pass)).not.toBe(pass)
   })
 
   it('is long enough, and a new one each time', () => {

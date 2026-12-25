@@ -46,6 +46,10 @@ export const TOKEN_GRACE_MS = 5 * 60_000
 export const MAX_RELAY_MESSAGE = 64 * 1024
 /** Devices joined to one host at once. */
 export const MAX_DEVICE_CONNECTIONS = 16
+/** The same for guests, counted apart so that they never take a device's place. */
+export const MAX_GUEST_CONNECTIONS = 64
+/** The most guest passes a host has a relay know. */
+export const MAX_GUEST_PASSES = 1024
 /** The most regions a client takes from one list. */
 export const MAX_REGIONS = 8
 /** Maximum saved self-hosted relay entries in host configuration. */
@@ -196,6 +200,8 @@ export type HostToRelay =
   | { type: 'token'; token: string }
   /** Lists the host to its account's devices; null takes it off the list. Only once `ready`. */
   | { type: 'profile'; profile: RelayHostProfile | null }
+  /** The hashes of the passes guests connect with, in place of those before. Only once `ready`. */
+  | { type: 'guests'; passes: string[] }
 
 /** How a relay with HOSTS_FEATURE lists a host to the devices of its account. */
 export interface RelayHostProfile {
@@ -247,6 +253,12 @@ export const WEBHOOKS_FEATURE = 'webhooks'
 /** The relay hosts zero-knowledge E2EE configuration sync blobs (`/v1/sync/*`). */
 export const SYNC_FEATURE = 'sync'
 
+/**
+ * The relay joins guests to a host by a pass the host told it the hash of, and serves the page they
+ * join with at `/join`. A pass gets no further than the host's door for guests.
+ */
+export const GUESTS_FEATURE = 'guests'
+
 /** The longest name a profile carries. */
 export const MAX_PROFILE_NAME = 64
 
@@ -258,15 +270,22 @@ const PLATFORM = /^[a-z0-9_-]{1,32}$/
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const X25519_KEY_BYTES = 32
+const GUEST_PASS_BYTES = 32
 const MAX_FEATURES = 16
 const MAX_FEATURE = 32
 
 /**
  * What a device sends first, and what the relay answers once the host accepted; with DRAIN_FEATURE
  * among its features, the relay may later send `drain` on the joined socket as text. A device
- * sends no token to a relay with ACCESS_KEY_FEATURE, which joins any device to the host.
+ * sends no token to a relay with ACCESS_KEY_FEATURE, which joins any device to the host. A guest
+ * sends its pass to a relay with GUESTS_FEATURE.
  */
-export type DeviceToRelay = { type: 'connect'; token?: string; features?: string[] }
+export type DeviceToRelay = {
+  type: 'connect'
+  token?: string
+  guest?: string
+  features?: string[]
+}
 export type RelayToDevice = { type: 'joined' } | { type: 'drain' }
 
 /** A region `GET /v1` lists, or one of the signed list with the pin of its certificate. */
@@ -526,6 +545,10 @@ function parseJson(text: unknown): Record<string, unknown> | null {
 const isRelayToken = (value: unknown): value is string =>
   typeof value === 'string' && RELAY_TOKEN.test(value)
 
+/** A guest's pass, or its hash: 32 bytes in base64url. */
+const isGuestPass = (value: unknown): value is string =>
+  typeof value === 'string' && decodeRelayBytes(value)?.length === GUEST_PASS_BYTES
+
 const isAccessToken = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ACCESS_TOKEN
 
@@ -559,6 +582,11 @@ export function parseHostToRelay(text: unknown): HostToRelay | null {
     const profile = parseProfile(message.profile)
     return profile ? { type: 'profile', profile } : null
   }
+  if (message.type === 'guests') {
+    const { passes } = message
+    if (!Array.isArray(passes) || passes.length > MAX_GUEST_PASSES) return null
+    return passes.every(isGuestPass) ? { type: 'guests', passes } : null
+  }
   if (message.type !== 'sign-in') return null
   const { publicKey, signature, token } = message
   if (typeof publicKey !== 'string' || typeof signature !== 'string') return null
@@ -572,8 +600,10 @@ export function parseHostToRelay(text: unknown): HostToRelay | null {
 export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
   const message = parseJson(text)
   if (message?.type !== 'connect') return null
-  const { token, features } = message
+  const { token, guest, features } = message
   if (token !== undefined && !isAccessToken(token)) return null
+  // Who has a sign-in is no guest.
+  if (guest !== undefined && (token !== undefined || !isGuestPass(guest))) return null
   if (features !== undefined && !Array.isArray(features)) return null
   const kept = (features ?? [])
     .slice(0, MAX_FEATURES)
@@ -584,6 +614,7 @@ export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
   return {
     type: 'connect',
     ...(token === undefined ? {} : { token }),
+    ...(guest === undefined ? {} : { guest }),
     ...(kept.length > 0 ? { features: kept } : {}),
   }
 }
@@ -592,7 +623,8 @@ export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
  * A device's `connect`, asking the relay to say when the region drains; with no token for a relay
  * the host's owner runs, which must never get the account's.
  */
-export function connectMessage(token: string | null): DeviceToRelay {
+export function connectMessage(token: string | null, guest?: string): DeviceToRelay {
+  if (guest !== undefined) return { type: 'connect', guest }
   return token === null
     ? { type: 'connect', features: [DRAIN_FEATURE] }
     : { type: 'connect', token, features: [DRAIN_FEATURE] }
