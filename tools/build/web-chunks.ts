@@ -38,6 +38,8 @@ const STAGES: readonly Stage[] = [
       '../../../common/shared/remote/pair.ts',
     ],
   },
+  // The page of someone who was let into one session, which must not bring the app with it.
+  { name: 'guest', roots: ['web/guest/start.tsx'] },
   {
     name: 'app',
     roots: [
