@@ -1,6 +1,7 @@
 // The picture of a structure with its controls: the toolbar over it, the player under it.
 import { createViewer } from '../vendor/fast-mol.mjs'
 import { h, icon, segmented } from './dom.mjs'
+import { moveWithTwoFingers } from './two-fingers.mjs'
 
 const MAX_ATOMS = 4000
 const still = matchMedia('(prefers-reduced-motion: reduce)')
@@ -33,6 +34,9 @@ export function createStage(
     bondsPerFrame: true,
     maxAtoms: MAX_ATOMS,
   })
+
+  const picture = h('div', { class: 'picture' }, canvas, reading, overlay)
+  moveWithTwoFingers(picture, canvas, () => viewer)
 
   /** The structure as it is without a mode, and the mode shown over it. */
   let structure = null
@@ -191,7 +195,7 @@ export function createStage(
           icon('reset'),
         ),
       ),
-      h('div', { class: 'picture' }, canvas, reading, overlay),
+      picture,
       player,
     ),
     goTo,
