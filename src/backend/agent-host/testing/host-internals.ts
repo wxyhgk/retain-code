@@ -36,6 +36,7 @@ import { HostService } from '../host/service'
 import { HostSessions } from '../host/sessions'
 import { HostSettingsAccess } from '../host/settings'
 import { HostSsh } from '../host/ssh'
+import { HostSnapshots } from '../host/snapshots'
 import { HostStores } from '../host/stores'
 import { HostSurfaces } from '../host/surfaces'
 import { HostWeb } from '../host/web'
@@ -75,6 +76,7 @@ const PARTS: Record<keyof HostParts, object> = {
   sessions: HostSessions.prototype,
   settings: HostSettingsAccess.prototype,
   ssh: HostSsh.prototype,
+  snapshots: HostSnapshots.prototype,
   stores: HostStores.prototype,
   surfaces: HostSurfaces.prototype,
   web: HostWeb.prototype,

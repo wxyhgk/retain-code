@@ -36,6 +36,7 @@ import { HostService } from './service'
 import { HostSessions } from './sessions'
 import { HostSettingsAccess } from './settings'
 import { HostSsh } from './ssh'
+import { HostSnapshots } from './snapshots'
 import { HostStores } from './stores'
 import { HostSurfaces } from './surfaces'
 import { HostWeb } from './web'
@@ -75,6 +76,7 @@ export interface HostParts {
   readonly sessions: HostSessions
   readonly settings: HostSettingsAccess
   readonly ssh: HostSsh
+  readonly snapshots: HostSnapshots
   readonly stores: HostStores
   readonly surfaces: HostSurfaces
   readonly web: HostWeb
@@ -129,6 +131,7 @@ export function createHostParts(
     sessions: new HostSessions(options, core, parts),
     settings: new HostSettingsAccess(options, core, parts),
     ssh: new HostSsh(options, core, parts),
+    snapshots: new HostSnapshots(options, core),
     stores: new HostStores(options, core),
     surfaces: new HostSurfaces(options, core, parts),
     web: new HostWeb(options, core, parts),

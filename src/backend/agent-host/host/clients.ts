@@ -44,6 +44,7 @@ export class HostClients {
       | 'routines'
       | 'sessions'
       | 'settings'
+      | 'snapshots'
       | 'ssh'
       | 'surfaces'
       | 'web'
@@ -181,6 +182,7 @@ export class HostClients {
       ...this.parts.git.handlers(),
       ...this.parts.guests.handlers(),
       ...this.parts.discussion.handlers(),
+      ...this.parts.snapshots.handlers(),
       ...this.parts.routines.handlers(),
       ...this.parts.bots.handlers(),
       ...this.parts.plugins.handlers(),

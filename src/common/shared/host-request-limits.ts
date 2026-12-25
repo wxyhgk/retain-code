@@ -251,6 +251,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'discussion.post': HOST_MS,
   'discussion.settle': HOST_MS,
   'discussion.remove': HOST_MS,
+  'snapshots.turns': HOST_MS,
+  'snapshots.read': AGENT_MS,
   'guests.held': HOST_MS,
   'guests.release': AGENT_MS,
   'sessions.drafts': HOST_MS,

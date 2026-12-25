@@ -203,6 +203,7 @@ import type {
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
 import type { DiscussionNote, NoteAnchor } from './discussion'
+import type { SnapshotPage, SnapshotTurn } from './snapshot'
 import type { SessionDraft } from './session-drafts'
 import type {
   AgentInboxAnswer,
@@ -3908,6 +3909,13 @@ export interface HostContract
     result: void
   }
   'discussion.remove': { params: { sessionId: string; id: string }; result: void }
+  // What a read-only snapshot is made of: the turns to choose from, and the chosen ones a page at a
+  // time from `from`, with secrets hidden here, where they are known, and paths made relative.
+  'snapshots.turns': { params: { sessionId: string }; result: { turns: SnapshotTurn[] } }
+  'snapshots.read': {
+    params: { sessionId: string; turns: string[]; from: number; tools: boolean; changes: boolean }
+    result: SnapshotPage
+  }
   // Messages of guests that wait for the owner, oldest first, and the owner's word on one.
   'guests.held': { params: void; result: HeldGuestMessage[] }
   'guests.release': { params: { id: string; send: boolean }; result: void }
@@ -5682,6 +5690,8 @@ export const HOST_METHODS = [
   'discussion.post',
   'discussion.settle',
   'discussion.remove',
+  'snapshots.turns',
+  'snapshots.read',
   'guests.held',
   'guests.release',
   'sessions.drafts',

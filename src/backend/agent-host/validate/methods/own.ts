@@ -16,6 +16,7 @@ import { FILE_EDITOR_ID, FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import type { Platform } from '@shared/platform'
 import { browserSettings } from '@shared/remote/host-admin'
 import { SESSION_DRAFT_CHARS } from '@shared/session-drafts'
+import { MAX_SNAPSHOT_TURNS } from '@shared/snapshot'
 import { CONTROL_VALUE_CHARS } from '../../control-tree/registry'
 import { invalidParams } from '../../errors'
 import { t } from '../../i18n'
@@ -73,7 +74,8 @@ function noteAnchor(o: Record<string, unknown>, platform: Platform): NoteAnchor 
 
 export function ownValidators(
   platform: Platform,
-): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'timers'> {
+): Pick<Validators, OwnMethod> &
+  ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'snapshots' | 'timers'> {
   return {
     'settings.pageAnswer': (params) => {
       const o = fields(params)
@@ -223,6 +225,21 @@ export function ownValidators(
     'discussion.remove': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), id: string(o, 'id', ID_CHARS) }
+    },
+    'snapshots.turns': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'snapshots.read': (params) => {
+      const o = fields(params)
+      const { turns } = o
+      if (!Array.isArray(turns) || turns.length > MAX_SNAPSHOT_TURNS) {
+        throw invalidParams(`turns must be a list of at most ${MAX_SNAPSHOT_TURNS} ids`)
+      }
+      return {
+        sessionId: sessionId(o),
+        turns: turns.map((id: unknown) => string({ id }, 'id', ID_CHARS)),
+        from: nonNegInt(o, 'from'),
+        tools: flag(o, 'tools'),
+        changes: flag(o, 'changes'),
+      }
     },
     'guests.held': none,
     'guests.release': (params) => {
