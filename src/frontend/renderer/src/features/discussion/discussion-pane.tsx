@@ -1,7 +1,7 @@
 // The Discussion tab: what the owner and the guests of a session say to each other. The agent
 // sees none of it until someone takes a note into the composer and sends it.
 
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { BubbleChatIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { NOTE_CHARS, type DiscussionNote, type NoteAnchor } from '@shared/discussion'
@@ -122,7 +122,7 @@ function Note({ note, first }: { note: DiscussionNote; first: boolean }) {
     void work.catch((error: unknown) => toast(errorMessage(error)))
   return (
     <li
-      className={cn('group/note relative px-3 pb-1', first ? 'pt-3' : 'pt-1')}
+      className={cn('group/note relative px-3', first ? 'pt-3' : 'pt-1')}
       data-discussion-note={note.id}
     >
       {first && (
@@ -153,31 +153,23 @@ function Note({ note, first }: { note: DiscussionNote; first: boolean }) {
           {note.text}
         </p>
       </div>
-      <div className="flex min-h-6 items-center gap-1">
-        {note.settled && (
-          <span className="text-small text-tertiary">{t('discussion.settled')}</span>
+      {note.settled && <p className="text-small text-tertiary">{t('discussion.settled')}</p>}
+      <div className="absolute top-1.5 right-2 flex items-center rounded-md border border-subtle bg-popover p-0.5 opacity-0 transition-opacity group-focus-within/note:opacity-100 group-hover/note:opacity-100 pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:w-fit pointer-coarse:opacity-100">
+        {mayWrite() && (
+          <Button variant="ghost" size="xs" onClick={() => takeOver(note)}>
+            {t('discussion.take')}
+          </Button>
         )}
-        <div className="-ml-1.5 flex items-center opacity-0 transition-opacity group-focus-within/note:opacity-100 group-hover/note:opacity-100 pointer-coarse:opacity-100">
-          {mayWrite() && (
-            <Button variant="ghost" size="xs" onClick={() => takeOver(note)}>
-              {t('discussion.take')}
-            </Button>
-          )}
-          {note.anchor && (own || !isGuest()) && (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => change(settleNote(note, !note.settled))}
-            >
-              {t(note.settled ? 'discussion.reopen' : 'discussion.settle')}
-            </Button>
-          )}
-          {(own || !isGuest()) && (
-            <Button variant="ghost" size="xs" onClick={() => change(removeNote(note))}>
-              {t('discussion.remove')}
-            </Button>
-          )}
-        </div>
+        {note.anchor && (own || !isGuest()) && (
+          <Button variant="ghost" size="xs" onClick={() => change(settleNote(note, !note.settled))}>
+            {t(note.settled ? 'discussion.reopen' : 'discussion.settle')}
+          </Button>
+        )}
+        {(own || !isGuest()) && (
+          <Button variant="ghost" size="xs" onClick={() => change(removeNote(note))}>
+            {t('discussion.remove')}
+          </Button>
+        )}
       </div>
     </li>
   )
@@ -261,6 +253,7 @@ export default function DiscussionPane({ sessionId }: { sessionId: string }) {
   const list = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
   const latest = notes?.at(-1)
+  useEffect(() => loadDiscussion(sessionId), [sessionId])
   useLayoutEffect(() => {
     if (!latest) return
     markDiscussionSeen(sessionId)

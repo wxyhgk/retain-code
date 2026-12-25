@@ -150,4 +150,10 @@ export default async function walkThread({ page, step, seed, folder }) {
       await page.waitForTimeout(1_500)
     })
   }
+  await step('thread: discussion pane', async () => {
+    await seed('seedThread', sessionId, folder, 'messages', 'discussion')
+    await page.waitForTimeout(1_000)
+    await seed('seedNotes', sessionId, folder)
+    await page.waitForTimeout(500)
+  })
 }

@@ -2,6 +2,7 @@
 // unbroken paths, many options and large counts, so its cards are measured with real words.
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId, SessionView, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
+import { receiveNote } from '@renderer/stores/discussion'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -1151,12 +1152,38 @@ const SCENES: Record<string, () => Draft[]> = {
 
 let shown: SessionSummary | undefined
 
+/** Fills a session's discussion, once its own notes were read. */
+export function seedNotes(sessionId: string, projectPath: string): void {
+  for (let i = 0; i < 40; i++) {
+    receiveNote({
+      id: `note-${i}`,
+      sessionId,
+      guest: i % 3 === 0 ? null : { id: `guest-${i % 3}`, name: `${NAME}${i % 3}` },
+      text: i % 2 === 0 ? LINE : `${LINE}\n${NAME}`,
+      anchor:
+        i % 4 === 0
+          ? {
+              kind: 'file',
+              projectPath,
+              path: `src/${NAME}.ts`,
+              lines: [i + 1, i + 90],
+              quote: NAME,
+            }
+          : i % 4 === 1
+            ? { kind: 'reply', entryId: 'messages-1', start: 0, end: 10, quote: LINE }
+            : null,
+      settled: i % 8 === 0,
+      at: NOW - (40 - i) * 200_000,
+    })
+  }
+}
+
 /** Fills the session `sessionId` with one scene's entries, and keeps it in the crowd. */
 export function seedThread(
   sessionId: string,
   projectPath: string,
   scene: string,
-  pane: 'sideChat' | 'swarm' | null = null,
+  pane: 'sideChat' | 'swarm' | 'discussion' | null = null,
 ): void {
   const drafts = SCENES[scene]
   if (!drafts) throw new Error(`no scene is called ${scene}`)
