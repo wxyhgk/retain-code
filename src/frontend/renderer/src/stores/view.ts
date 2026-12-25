@@ -381,6 +381,7 @@ export type SidePane =
   | 'board'
   | 'sideChat'
   | 'swarm'
+  | 'discussion'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts, the
@@ -463,6 +464,7 @@ const SINGLE_TABS: readonly SidePane[] = [
   'board',
   'sideChat',
   'swarm',
+  'discussion',
   'requests',
   'artifacts',
   'computer',

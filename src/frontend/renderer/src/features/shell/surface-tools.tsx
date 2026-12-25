@@ -4,7 +4,7 @@ import { toolOf, type SurfaceItem } from './surface-item'
 import { SURFACE_ICON, type SurfaceRow } from './surface-rows'
 
 /** Always on the bar where they can open, in this order; the others join while they are open. */
-const FIXED = ['files', 'git', 'terminal', 'browser'] as const
+const FIXED = ['files', 'git', 'terminal', 'browser', 'discussion'] as const
 
 export interface SurfaceTool {
   id: string

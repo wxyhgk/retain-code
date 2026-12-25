@@ -108,6 +108,7 @@ import {
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useDiscussionNews } from '@renderer/stores/discussion'
 import { useSideChatNews } from '@renderer/stores/side-chat'
 import {
   arrangeSurfaceKeys,
@@ -361,6 +362,7 @@ function useSingleItems(
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
   const chatNews = useSideChatNews(sessionId)
+  const noteNews = useDiscussionNews(sessionId)
   const swarm = useSwarmContext(sessionId)
   const { approvals: swarmApprovals } = useSwarmApprovals(
     swarm.coordinatorSessionId,
@@ -392,12 +394,14 @@ function useSingleItems(
             ? { tone: 'fox', label: t('shell:surfaces.news') }
             : kind === 'sideChat' && chatNews
               ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-              : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
-                ? {
-                    tone: 'live',
-                    label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
-                  }
-                : null
+              : kind === 'discussion' && noteNews
+                ? { tone: 'fox', label: t('shell:surfaces.news') }
+                : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
+                  ? {
+                      tone: 'live',
+                      label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
+                    }
+                  : null
         const control: SurfaceItem['control'] = kind === 'computer' ? computerControlKind : null
         const needs =
           kind === 'board' && !selected
@@ -442,6 +446,7 @@ function useSingleItems(
     activity.needs,
     boardNews,
     chatNews,
+    noteNews,
     computerControlKind,
     sessionAgent,
     hostId,

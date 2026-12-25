@@ -308,6 +308,16 @@ it('lets the people of a session talk beside it, out of sight of the agent', asy
     .poll(() => second.events.filter(({ type }) => type === 'discussion.note'))
     .toHaveLength(2)
 
+  // A comment points at nothing the guest cannot open.
+  await expect(
+    guest.request('discussion.post', {
+      sessionId: shared,
+      id: 'far',
+      text: 'Look',
+      anchor: { ...anchor, projectPath: path.dirname(host.project) },
+    }),
+  ).rejects.toMatchObject({ code: 'not_found' })
+
   // Nobody speaks for another, and no guest changes what another said.
   await expect(post(guest, 'one')).rejects.toMatchObject({ code: 'invalid_params' })
   for (const [from, id] of [

@@ -2,7 +2,7 @@
 
 export { Glyph, MenuGlyph } from './glyph'
 
-export { PanelButton } from './panel-button'
+export { PaneBody, PaneEmpty, PaneIcon, PanelButton } from './panel-button'
 export { isShellResizing, observeShellResize } from './shell-resize'
 export { TopBar, PageHead, PAGE_TITLE } from './top-bar'
 export { isNarrowWindow, usePhoneWindow } from './narrow'

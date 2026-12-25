@@ -118,6 +118,7 @@ const SideChatPane = lazyPart(() => import('@renderer/features/side-chat/side-ch
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazyPart(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
+const DiscussionPane = lazyPart(() => import('@renderer/features/discussion'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
 const BrowserPane = lazyPart(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
@@ -145,6 +146,7 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   board: 'board',
   sideChat: 'side-chat',
   swarm: 'swarm',
+  discussion: 'discussion',
 }
 
 // The content and the panel share one minimum width.
@@ -1000,6 +1002,12 @@ export function SidePanelArea({
                             <SideChatPane key={renderPanel} sessionId={renderPanel} />
                           ) : (
                             <UnavailablePane kind="sideChat" reason="firstMessage" />
+                          )
+                        ) : held === 'discussion' ? (
+                          panelSession(renderPanel) ? (
+                            <DiscussionPane key={renderPanel} sessionId={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="discussion" reason="firstMessage" />
                           )
                         ) : held === 'artifacts' ? (
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />

@@ -63,6 +63,27 @@
     "arrived": "{{name}} 写了一条消息，等你放行",
     "open": "打开"
   },
+  "discussion": {
+    "title": "讨论",
+    "you": "你",
+    "owner": "主人",
+    "placeholder": "写给在场的人，智能体看不到",
+    "send": "发送",
+    "emptyTitle": "还没有人说话",
+    "emptyText": "这里的话只给参与会话的人看，智能体看不到。",
+    "failed": "没能读取讨论",
+    "retry": "重试",
+    "show": "查看位置",
+    "take": "采纳",
+    "settle": "解决",
+    "reopen": "重新打开",
+    "settled": "已解决",
+    "remove": "删除",
+    "dropQuote": "去掉引用",
+    "toDiscussion": "发到讨论",
+    "sent": "已发到讨论",
+    "arrived": "{{name}} 在讨论里写了一条"
+  },
   "guest": {
     "title": "加入分享的会话",
     "intro": "填写你的名字和收到的密码。",

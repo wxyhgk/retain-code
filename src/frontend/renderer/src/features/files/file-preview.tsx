@@ -142,6 +142,8 @@ import {
   useFilesStore,
   type OpenFile,
 } from '@renderer/stores/files'
+import { useDiscussable } from '@renderer/stores/discussion'
+import { mayWrite } from '@renderer/lib/guest'
 import {
   addFileReview,
   resolveFileReviewTarget,
@@ -157,6 +159,7 @@ import { OpenWith } from './editors/open-with'
 import { useEditorOf } from './editors/use-editor-of'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
+import { discussLines } from './discuss-lines'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
@@ -258,6 +261,7 @@ export function FilePreview({
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
+  const discussable = useDiscussable(sessionId) && !file.agent
   const page =
     useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
@@ -832,18 +836,35 @@ export function FilePreview({
             text={activeDraftPop.text}
             at={activeDraftPop.at}
             onCancel={() => setDraftPop(null)}
-            onSubmit={(comment) => {
-              addFileReview(panel, {
-                projectPath,
-                ...(activeDraftPop.root && { root: activeDraftPop.root }),
-                path: activeDraftPop.path,
-                startLine: activeDraftPop.range[0],
-                endLine: activeDraftPop.range[1],
-                text: activeDraftPop.text,
-                comment,
-              })
-              setDraftPop(null)
-            }}
+            onDiscuss={
+              discussable && sessionId
+                ? (comment) => {
+                    discussLines(
+                      sessionId,
+                      activeDraftPop,
+                      activeDraftPop.root ?? projectPath,
+                      comment,
+                    )
+                    setDraftPop(null)
+                  }
+                : null
+            }
+            onSubmit={
+              !mayWrite()
+                ? null
+                : (comment) => {
+                    addFileReview(panel, {
+                      projectPath,
+                      ...(activeDraftPop.root && { root: activeDraftPop.root }),
+                      path: activeDraftPop.path,
+                      startLine: activeDraftPop.range[0],
+                      endLine: activeDraftPop.range[1],
+                      text: activeDraftPop.text,
+                      comment,
+                    })
+                    setDraftPop(null)
+                  }
+            }
           />
         )}
       </div>

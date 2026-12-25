@@ -19,7 +19,7 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import { applySlashChoice, leadingCommands, leadingNames, mentionedSkills } from '@shared/slash'
 import { isSkillCommand, isStackableCommand } from '@shared/thread'
 import { putBackDraft } from '@renderer/app/actions'
-import { onAppEvent, type AppEvent, type CaptureAnswer } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent, type AppEvent, type CaptureAnswer } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
@@ -210,6 +210,19 @@ export function matchesFocusComposer(
 export function appendComposerText(current: string, added: string): string {
   const existing = current.replace(/\s+$/, '')
   return existing ? `${existing}\n\n${added}` : added
+}
+
+/** Puts `text` after what the session's composer holds. */
+export function addToComposer(sessionId: string, text: string): void {
+  emitAppEvent({ kind: 'mention-into-composer', draft: sessionId, mention: text })
+}
+
+/** Scrolls the session's thread to a passage of a message, which lights up for a moment. */
+export function showPassage(
+  sessionId: string,
+  at: { entryId: string; start: number; end: number; passage: string },
+): void {
+  emitAppEvent({ kind: 'reveal-passage', sessionId, paneId: null, ...at })
 }
 
 /**

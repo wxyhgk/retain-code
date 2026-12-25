@@ -63,6 +63,27 @@
     "arrived": "{{name}} wrote a message that waits for you",
     "open": "Open"
   },
+  "discussion": {
+    "title": "Discussion",
+    "you": "You",
+    "owner": "Owner",
+    "placeholder": "Write to the people here, not to the agent",
+    "send": "Send",
+    "emptyTitle": "No notes yet",
+    "emptyText": "What you write here is for the people of this session. The agent does not see it.",
+    "failed": "Could not read the discussion",
+    "retry": "Try again",
+    "show": "Show the place",
+    "take": "To composer",
+    "settle": "Resolve",
+    "reopen": "Reopen",
+    "settled": "Resolved",
+    "remove": "Delete",
+    "dropQuote": "Remove the quote",
+    "toDiscussion": "To discussion",
+    "sent": "Added to the discussion",
+    "arrived": "{{name}} wrote in the discussion"
+  },
   "guest": {
     "title": "Join a shared session",
     "intro": "Enter your name and the password you were given.",

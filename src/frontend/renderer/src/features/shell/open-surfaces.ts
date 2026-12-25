@@ -122,6 +122,7 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
       !sessionId &&
       (kind === 'devices' ||
         kind === 'sideChat' ||
+        kind === 'discussion' ||
         kind === 'requests' ||
         kind === 'computer' ||
         kind === 'swarm')

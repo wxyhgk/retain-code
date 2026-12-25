@@ -336,7 +336,7 @@ export class HostGuests {
   }
 
   /** Whether the folder is the shared project's, or one a shared session works in. */
-  private async reachesFolder(guest: PortGuest, folder: string): Promise<boolean> {
+  async reachesFolder(guest: PortGuest, folder: string): Promise<boolean> {
     const { target } = guest
     const project =
       target.kind === 'project' ? this.core.projects.find(target.projectPath) : undefined

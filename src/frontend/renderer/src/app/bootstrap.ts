@@ -54,6 +54,7 @@ import { initScreenWindows } from '@renderer/stores/screen-windows'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
+import { announceNote } from '@renderer/app/discussion-notices'
 import { announceGuestMessages } from '@renderer/app/guest-notices'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
@@ -282,6 +283,12 @@ import {
   guestMessagesHostOpened,
   receiveGuestMessages,
 } from '@renderer/stores/guest-messages'
+import {
+  discussionsHostChanged,
+  forgetDiscussion,
+  receiveNote,
+  receiveNoteRemoved,
+} from '@renderer/stores/discussion'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
@@ -401,6 +408,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       cancelPendingSummary(event.sessionId)
       forgetInboxSession(event.sessionId)
       forgetViewers(event.sessionId)
+      forgetDiscussion(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
@@ -428,6 +436,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'guests.held':
       announceGuestMessages(receiveGuestMessages(hostId, event.held))
+      return
+    case 'discussion.note':
+      receiveNote(event.note)
+      announceNote(event.note)
+      return
+    case 'discussion.removed':
+      receiveNoteRemoved(event.sessionId, event.id)
       return
     case 'session.draft':
       receiveSessionDraft(event.draft, hostId)
@@ -686,6 +701,7 @@ function loadSessionState(): Promise<unknown> {
     void draftSyncHostOpened(null)
     elsewhereHostOpened(null)
     guestMessagesHostOpened(null)
+    discussionsHostChanged()
     return settled
   })
 }
@@ -1235,6 +1251,7 @@ export function bootstrap(): Promise<unknown> {
         void draftSyncHostOpened(hostId)
         elsewhereHostOpened(hostId)
         guestMessagesHostOpened(hostId)
+        discussionsHostChanged()
         artifactsHostOpened(hostId)
         appsChanged(hostId)
         routinesHostOpened(hostId)

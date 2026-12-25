@@ -1,6 +1,7 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
+  BubbleChatIcon,
   BubbleChatQuestionIcon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
@@ -36,6 +37,7 @@ import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
+import { useDiscussable } from '@renderer/stores/discussion'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -70,6 +72,7 @@ export type SurfaceRowId =
   | 'swarm'
   | 'artifacts'
   | 'sideChat'
+  | 'discussion'
   | 'requests'
   | 'computer'
 
@@ -85,6 +88,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   swarm: SWARM_ICON,
   artifacts: StackStarIcon,
   sideChat: BubbleChatQuestionIcon,
+  discussion: BubbleChatIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
 }
@@ -103,12 +107,13 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'swarm', key: null, group: 1 },
   { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
+  { id: 'discussion', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
 ]
 
 /** What a guest reaches: the shared session's own work, and nothing of the owner's computer. */
-const GUEST_ROWS = new Set<SurfaceRowId>(['files', 'git', 'board'])
+const GUEST_ROWS = new Set<SurfaceRowId>(['files', 'git', 'board', 'discussion'])
 
 /** How many of the session's artifacts the list offers; the board lists them all. */
 const LISTED_ARTIFACTS = 6
@@ -224,15 +229,18 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
     swarm: null,
     artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
+    discussion: sessionId ? null : 'firstMessage',
     requests: !sessionId ? 'firstMessage' : readsModelRequests(agentId) ? null : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
   }
+  const discussable = useDiscussable(sessionId)
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
       (!isGuest() || GUEST_ROWS.has(row.id)) &&
       (row.id !== 'swarm' || swarm.hasSwarm) &&
+      (row.id !== 'discussion' || discussable) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       (!botWork ||
         (row.id !== 'terminal' &&
@@ -382,7 +390,13 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
     if (sessionId && !botWork) openSideChat(sessionId)
-  } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
+  } else if (
+    id === 'devices' ||
+    id === 'requests' ||
+    id === 'computer' ||
+    id === 'swarm' ||
+    id === 'discussion'
+  ) {
     if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {
     if (!sessionId && !projectPath) return

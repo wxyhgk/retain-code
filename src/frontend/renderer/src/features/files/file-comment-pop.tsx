@@ -37,7 +37,10 @@ interface FileCommentPopProps {
   text: string
   at: AnchorBox
   onCancel: () => void
-  onSubmit: (comment: string) => void
+  /** Puts it into the composer; without one, it can only be discussed. */
+  onSubmit: ((comment: string) => void) | null
+  /** Says it to the people of the session instead of the agent, where there are any. */
+  onDiscuss: ((comment: string) => void) | null
 }
 
 /**
@@ -54,8 +57,9 @@ export function FileCommentPop({
   at,
   onCancel,
   onSubmit,
+  onDiscuss,
 }: FileCommentPopProps) {
-  const { t } = useTranslation(['files', 'artifacts'])
+  const { t } = useTranslation(['files', 'artifacts', 'share'])
   const [startLine, endLine] = range
   const draftKeyPath = draftPath ?? path
   const draftKey = reviewDraftKey(panel, draftKeyPath, startLine, endLine)
@@ -97,12 +101,13 @@ export function FileCommentPop({
     setReviewDraft(panel, draftKeyPath, startLine, endLine, next, projectPath)
   }
 
-  const submit = () => {
+  const give = (to: ((comment: string) => void) | null) => {
     const trimmed = body.trim()
-    if (!trimmed) return
+    if (!trimmed || !to) return
     clearReviewDraft(panel, draftKeyPath, startLine, endLine)
-    onSubmit(trimmed)
+    to(trimmed)
   }
+  const submit = () => give(onSubmit ?? onDiscuss)
 
   const cancel = () => {
     clearReviewDraft(panel, draftKeyPath, startLine, endLine)
@@ -161,8 +166,15 @@ export function FileCommentPop({
         <Button variant="ghost" size="sm" onClick={cancel}>
           {t('artifacts:comments.cancel')}
         </Button>
+        {onSubmit && onDiscuss && (
+          <Button variant="ghost" size="sm" disabled={!body.trim()} onClick={() => give(onDiscuss)}>
+            {t('share:discussion.toDiscussion')}
+          </Button>
+        )}
         <Button size="sm" disabled={!body.trim()} onClick={submit}>
-          {t('files:review.addButton')}
+          {onSubmit || !onDiscuss
+            ? t('files:review.addButton')
+            : t('share:discussion.toDiscussion')}
           <kbd className="kp-review-pop__kbd">{formatShortcut('Mod+Enter')}</kbd>
         </Button>
       </div>

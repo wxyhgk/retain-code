@@ -55,7 +55,12 @@ export {
 export { subagentModelName } from './subagent/model'
 export { useSessionView } from './use-thread'
 export { readDraft, writeDraft } from './composer/drafts'
-export { type PromptBoxState, appendComposerText } from './composer/use-prompt-box'
+export {
+  addToComposer,
+  appendComposerText,
+  showPassage,
+  type PromptBoxState,
+} from './composer/use-prompt-box'
 export { useSessionHost } from './entries/session-host'
 export { BlockCopy, BlockFrame, BlockSpacer, PreviewSourceSwitch } from './markdown/block-frame'
 

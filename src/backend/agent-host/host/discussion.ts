@@ -55,7 +55,15 @@ export class HostDiscussion {
       'discussion.post': async ({ sessionId, id, text, anchor }, { portId }) => {
         if (!this.core.sessions.has(sessionId)) throw notFound('There is no such session')
         const guest = this.parts.guests.at(portId)
-        if (guest) this.countIn(guest)
+        if (guest) {
+          if (
+            anchor?.kind === 'file' &&
+            !(await this.parts.guests.reachesFolder(guest, anchor.projectPath))
+          ) {
+            throw notFound('There is no such project')
+          }
+          this.countIn(guest)
+        }
         const { note, added, dropped } = await discussions.add({
           id,
           sessionId,

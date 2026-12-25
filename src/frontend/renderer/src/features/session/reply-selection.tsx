@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { NOTE_QUOTE_CHARS } from '@shared/discussion'
 import { randomId } from '@shared/random-id'
 import {
   firstLineSelectionRect,
@@ -16,6 +17,7 @@ import { SlotButtons } from '@renderer/features/slots'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { discussPassage, useDiscussable } from '@renderer/stores/discussion'
 import { addComment } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
@@ -160,7 +162,7 @@ export function ReplyToSelection({
   viewport: RefObject<HTMLElement | null>
   commenting: boolean
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'share'])
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const paneId = usePane()?.paneId ?? null
   const [passage, setPassage] = useState<Passage | null>(null)
@@ -219,6 +221,7 @@ export function ReplyToSelection({
   const sideOn = useThreadsStore(
     (s) => sidePanelAvailable && !!s.replicas[sessionId]?.state?.session.sideChat,
   )
+  const discussable = useDiscussable(sessionId) && sidePanelAvailable
   const { hostId } = useSessionHost(sessionId)
   const actions = useSlotActions('message.action', {
     hostId,
@@ -232,6 +235,15 @@ export function ReplyToSelection({
     window.getSelection()?.removeAllRanges()
     close()
     openSideChat(sessionId, text)
+  }
+
+  const discuss = () => {
+    if (!passage) return
+    const { entryId, start, end } = passage
+    const quote = passage.text.slice(0, NOTE_QUOTE_CHARS)
+    window.getSelection()?.removeAllRanges()
+    close()
+    discussPassage(sessionId, { kind: 'reply', entryId, start, end, quote })
   }
 
   const quoteToComposer = () => {
@@ -384,7 +396,9 @@ export function ReplyToSelection({
 
   return (
     <Popover
-      open={open && (writing || visible) && (commenting || sideOn || actions.length > 0)}
+      open={
+        open && (writing || visible) && (commenting || sideOn || discussable || actions.length > 0)
+      }
       onOpenChange={(next, details) => {
         if (next) return
         // A click elsewhere must not lose what was typed, and Esc keeps it for the same passage.
@@ -485,6 +499,16 @@ export function ReplyToSelection({
                 onClick={askAside}
               >
                 {t('reply.side')}
+              </Button>
+            )}
+            {discussable && (
+              <Button
+                variant="ghost"
+                className="ks-reply-pill"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={discuss}
+              >
+                {t('share:discussion.title')}
               </Button>
             )}
             <SlotButtons bar="selection" actions={actions} />

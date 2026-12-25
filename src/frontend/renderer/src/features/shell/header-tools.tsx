@@ -36,6 +36,7 @@ import { isMac } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
+import { useDiscussable, useDiscussionNews } from '@renderer/stores/discussion'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -170,7 +171,7 @@ export function HeaderTools({
 
 /** 顶栏快捷按钮定义，对应侧边面板中的常用标签。 */
 interface Tool {
-  id: 'swarm' | 'board' | 'files'
+  id: 'swarm' | 'board' | 'files' | 'discussion'
   /** 悬停提示文案，必要时附带运行与待处理摘要。 */
   label: string
   icon: IconSvgElement
@@ -250,6 +251,8 @@ function useBarTools({
     }
     toggleSidePane(panel, id, true)
   }
+  const discussable = useDiscussable(sessionId)
+  const noteNews = useDiscussionNews(sessionId)
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const tools: Tool[] = []
   if (swarm.hasSwarm && sessionId) {
@@ -293,6 +296,16 @@ function useBarTools({
       icon: SURFACE_ICON.files,
       open: shownPane === 'files',
       onSelect: select('files'),
+    })
+  }
+  if (discussable) {
+    tools.push({
+      id: 'discussion',
+      label: t('surfaces.list.discussion'),
+      icon: SURFACE_ICON.discussion,
+      open: shownPane === 'discussion',
+      dot: noteNews ? 'news' : undefined,
+      onSelect: select('discussion'),
     })
   }
   return tools

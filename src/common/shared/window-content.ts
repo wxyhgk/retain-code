@@ -44,6 +44,7 @@ const SIDE_KINDS = [
   'board',
   'sideChat',
   'swarm',
+  'discussion',
 ] as const
 
 export type WindowMainKind = (typeof MAIN_KINDS)[number]

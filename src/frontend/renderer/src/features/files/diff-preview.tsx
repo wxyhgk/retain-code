@@ -8,11 +8,13 @@ import {
   type RefObject,
 } from 'react'
 import type { SelectedLineRange, FileDiffMetadata } from '@pierre/diffs'
+import { NOTE_QUOTE_CHARS } from '@shared/discussion'
 import {
   ArrowDown01Icon,
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
   AtIcon,
+  BubbleChatIcon,
   File01Icon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
@@ -43,7 +45,8 @@ import {
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
-import type { DocTab } from '@renderer/stores/view'
+import { discussPassage, useDiscussable } from '@renderer/stores/discussion'
+import { panelSession, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
@@ -354,7 +357,9 @@ function Changes({
   partialPatch: boolean
   encoding?: ShownDiffEncoding
 }) {
-  const { t } = useTranslation(['files', 'composer'])
+  const { t } = useTranslation(['files', 'composer', 'share'])
+  const sessionId = panel ? panelSession(panel) : null
+  const discussable = useDiscussable(sessionId)
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const floatingChat = usePreviewFloatingChat()
@@ -513,6 +518,20 @@ function Changes({
     if (!missed) setSelected(null)
   }
 
+  const discuss = (): void => {
+    const { projectFile } = diff
+    if (!lines || projectFile === null || !sessionId) return
+    const passage = extractDiffSelectionContext(fileDiff, selected, displayPath)
+    discussPassage(sessionId, {
+      kind: 'file',
+      projectPath,
+      path: projectFile,
+      lines,
+      quote: passage?.text.slice(0, NOTE_QUOTE_CHARS) || displayPath,
+    })
+    setSelected(null)
+  }
+
   const revert = (): void => {
     const { projectFile } = diff
     if (projectFile === null || touched.length === 0) return
@@ -578,6 +597,12 @@ function Changes({
                     {lines[0] === lines[1]
                       ? t('diff.mentionLine', { line: lines[0] })
                       : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+                  </button>
+                )}
+                {lines && discussable && (
+                  <button type="button" className="kp-lines" onClick={discuss}>
+                    <PaneIcon icon={BubbleChatIcon} size={13} />
+                    {t('share:discussion.title')}
                   </button>
                 )}
                 {touched.length > 0 && (
