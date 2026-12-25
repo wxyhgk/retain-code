@@ -1,11 +1,13 @@
-/* Settings > Archived sessions: wider column aligned with other pages' left edge, toolbar,
+/* Settings > Archived sessions, whose rows the worktrees page shares: wider column aligned with other pages' left edge, toolbar,
    compact 38 px rows, filter popovers, sticky multi-select bar, and bulk delete list. */
-.kettu-settings .kettu-settings__body[data-section='archived'] {
+.kettu-settings .kettu-settings__body:is([data-section='archived'], [data-section='worktrees']) {
   max-width: calc(800px * var(--ui-scale));
   margin-left: max(0px, calc((100% - 640px) / 2));
   margin-right: 0;
 }
-.kettu-settings .kettu-settings__body[data-section='archived'] .k-groups:empty {
+.kettu-settings
+  .kettu-settings__body:is([data-section='archived'], [data-section='worktrees'])
+  .k-groups:empty {
   display: none;
 }
 
@@ -606,6 +608,17 @@
   .k-ar-row:not(.is-selecting):has(.k-ar-acts):is(:hover, :focus-within)
   .k-ar-when {
   display: none;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ar-size {
+  min-width: calc(60px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-lead.is-on {
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-row.is-leaving {
+  opacity: 0.55;
 }
 
 :is(.kettu-settings, .kettu-sd) .k-ar mark {

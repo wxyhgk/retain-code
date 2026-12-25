@@ -27,6 +27,7 @@ import type { StepLimit, TaskEngineDeps, TaskSessionHooks } from './engine/deps'
 import { createTaskParts, type TaskParts } from './engine/parts'
 import type { ReportOptions } from './engine/report-deadline'
 import type { PickResult, ReportInput, ReportResult } from './engine/reports'
+import type { TaskWorktree } from '../worktrees/cleanup'
 import type { ResolvedWorkflow } from './library'
 import type { PickInput } from './picks'
 import type { WorktreeInspection } from '@shared/git'
@@ -372,6 +373,10 @@ export class TaskEngine implements TaskSessionHooks {
     expected: WorktreeInspection,
   ): Promise<TaskWorktreeRemoved> {
     return this.parts.flow.removeWorktree(taskId, lane, expected)
+  }
+
+  worktrees(): TaskWorktree[] {
+    return this.parts.flow.worktrees()
   }
 
   leftWorktrees(taskId: string): Promise<TaskLeftWorktree[]> {

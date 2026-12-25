@@ -4127,6 +4127,32 @@ describe('worktree requests', () => {
     )
   })
 
+  it('takes the folder of a worktree to look at or clean up only as an absolute path', () => {
+    const expected = {
+      exists: true,
+      branchExists: true,
+      head: 'a'.repeat(40),
+      uncommitted: 2,
+      unpushed: 0,
+      merged: true,
+    }
+    const path = '/p/app-worktrees/one'
+    expect(posix['worktrees.check']({ path, more: 1 })).toEqual({ path })
+    expect(posix['worktrees.size']({ path })).toEqual({ path })
+    expect(posix['worktrees.clean']({ path, branch: 'keep', expected })).toEqual({
+      path,
+      branch: 'keep',
+      expected,
+    })
+    for (const wrong of [undefined, '', 'one', '/p/\0', 3]) {
+      rejects(() => posix['worktrees.check']({ path: wrong }))
+      rejects(() => posix['worktrees.size']({ path: wrong }))
+      rejects(() => posix['worktrees.clean']({ path: wrong, branch: 'keep', expected }))
+    }
+    rejects(() => posix['worktrees.clean']({ path, branch: 'discard', expected }))
+    rejects(() => posix['worktrees.clean']({ path, branch: 'keep' }))
+  })
+
   it('reads the setup output whole or from an offset', () => {
     expect(posix['worktrees.setupLog']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     expect(posix['worktrees.setupLog']({ sessionId: 's', from: 1200 })).toEqual({

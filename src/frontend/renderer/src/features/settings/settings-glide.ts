@@ -50,6 +50,15 @@ export const attachArchivedGlide = glideRef({
   ownsFill: (row) => row.matches('.is-sel'),
 })
 
+/** Ref of a card of worktrees; only those that can be picked light up. */
+export const attachWorktreesGlide = glideRef({
+  resolve: (target) => {
+    const row = target.closest('.k-ar-row')
+    return row?.querySelector(':scope > .k-ar-hit') ? row : null
+  },
+  ownsFill: (row) => row.matches('.is-sel'),
+})
+
 /** Ref of the Bots a deletion names; the fill waits in the gaps between them. */
 export const attachArchivedBotsGlide = glideRef({
   resolve: (target) => target.closest('.k-ar-dlg-bot') ?? undefined,

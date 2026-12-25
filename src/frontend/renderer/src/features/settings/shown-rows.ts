@@ -38,7 +38,7 @@ const FIRST: Partial<Record<SettingsSection, readonly SettingId[]>> = {
   ],
   agents: ['agents.agents', 'agents.add-agent', 'general.default-agent'],
   permissions: ['general.strict-permissions', 'general.agent-passwords', 'computer-use.enabled'],
-  storage: ['storage.archived', 'advanced.storage'],
+  storage: ['storage.archived', 'advanced.storage', 'storage.worktrees'],
   devtools: ['git.git', 'git.gh', 'git.new-session-workspace', 'terminal.shell'],
 }
 

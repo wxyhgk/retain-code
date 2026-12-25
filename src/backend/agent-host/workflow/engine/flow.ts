@@ -19,6 +19,7 @@ import {
   type TaskWorktreeRemoved,
 } from '@shared/workflow'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from '../graph'
+import type { TaskWorktree } from '../../worktrees/cleanup'
 import type { LaneRecord, RoundRecord, TaskRecord, WaitingRecord } from '../model'
 import { blockedFor } from '../picks'
 import { pickRemoteAgent } from '../remote'
@@ -843,6 +844,27 @@ export class TaskFlow {
     const state = await this.parts.branches.inspect(this.core.task(taskId), lane)
     if (!state) throw new HostError('conflict', t('worktree.changedSinceInspected'))
     return state
+  }
+
+  /** Every worktree the tasks have, running and ended ones alike. */
+  worktrees(): TaskWorktree[] {
+    return [...this.core.tasks.values()].flatMap((task) =>
+      task.lanes.flatMap((lane) =>
+        lane.worktree && lane.state !== 'removed'
+          ? [
+              {
+                taskId: task.id,
+                title: task.title,
+                lane: lane.id,
+                projectPath: task.projectPath,
+                worktree: lane.worktree,
+                running: task.status === 'running',
+                updatedAt: task.updatedAt,
+              },
+            ]
+          : [],
+      ),
+    )
   }
 
   /** The worktrees that stay on disk when the task is deleted. */

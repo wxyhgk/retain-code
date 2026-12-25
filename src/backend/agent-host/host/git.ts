@@ -1,11 +1,13 @@
 // Git for the projects: the git service, the ports that keep a project's status live, and the
 // GitHub star card.
 
+import os from 'node:os'
 import type { HostEvent } from '@shared/agent-host'
 import { folderName, pathKey, samePath } from '../../../common/node/paths'
 import { HostError } from '../errors'
 import type { GitServiceApi } from '../git/api'
 import { GitRetains } from '../git/retains'
+import { WorktreeCleanup } from '../worktrees/cleanup'
 import { GitHubStar, gitHubStarFile } from '../github-star'
 import { t } from '../i18n'
 import { isInRepository } from '../projects/project-repositories'
@@ -26,7 +28,7 @@ export class HostGit {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'activity' | 'files' | 'lightTasks' | 'plugins' | 'workflows'
+      'activity' | 'files' | 'lightTasks' | 'machine' | 'plugins' | 'workflows'
     >,
   ) {}
 
@@ -147,9 +149,40 @@ export class HostGit {
     return canonical
   }
 
+  private cleanup(): WorktreeCleanup {
+    const { core, options, parts } = this
+    return new WorktreeCleanup({
+      platform: options.platform,
+      homeDir: options.homeDir ?? os.homedir(),
+      exec: core.execRunner.exec,
+      root: () => core.settings.git.worktreeRoot,
+      projectFolders: () => core.projects.paths(),
+      repositories: async () => {
+        const projects = await core.projects.listScanned()
+        return projects.flatMap(({ repositories = [] }) =>
+          repositories.filter((entry) => entry.git && !entry.missing).map((entry) => entry.path),
+        )
+      },
+      sessions: core.sessions.worktreeFolders,
+      tasks: {
+        worktrees: () => parts.workflows.tasks.worktrees(),
+        inspectWorktree: (taskId, lane) => parts.workflows.tasks.inspectWorktree(taskId, lane),
+        removeWorktree: (taskId, lane, expected) =>
+          parts.workflows.tasks.removeWorktree(taskId, lane, expected),
+      },
+      worktrees: () => parts.machine.worktrees,
+    })
+  }
+
   handlers(): HandlersOf<`worktrees.${string}` | `git.${string}` | `star.${string}`> {
     const { sessions, projects } = this.core
+    const cleanup = this.cleanup()
     return {
+      'worktrees.list': () => this.gitCall(() => cleanup.list()),
+      'worktrees.check': ({ path }) => this.gitCall(() => cleanup.check(path)),
+      'worktrees.size': ({ path }) => this.gitCall(() => cleanup.size(path)),
+      'worktrees.clean': ({ path, branch, expected }) =>
+        this.gitCall(() => cleanup.remove(path, branch, expected)),
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktree(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {

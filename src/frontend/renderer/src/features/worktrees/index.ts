@@ -2,6 +2,8 @@
 
 export {
   askRemoval,
+  commitsAtStake,
+  endTerminalsIn,
   shownState,
   worktreeAtStake,
   type Inspected,

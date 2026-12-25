@@ -298,6 +298,11 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.botWorkDelivery': AGENT_MS,
   'sessions.branches': AGENT_MS,
   'sessions.switchBranch': AGENT_MS,
+  'worktrees.list': AGENT_MS,
+  'worktrees.check': AGENT_MS,
+  // Measured two at a time, so the last of many waits for the others.
+  'worktrees.size': NONE,
+  'worktrees.clean': NONE,
   'worktrees.inspect': AGENT_MS,
   'worktrees.remove': NONE,
   'worktrees.retrySetup': NONE,

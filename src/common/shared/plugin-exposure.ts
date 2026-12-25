@@ -343,6 +343,9 @@ export const HOST_METHODS_OPEN = {
     'sessions.blob',
   ],
   'git.read': [
+    'worktrees.list',
+    'worktrees.check',
+    'worktrees.size',
     'worktrees.inspect',
     'worktrees.setupLog',
     'git.status',
@@ -366,6 +369,7 @@ export const HOST_METHODS_OPEN = {
     'autofix.snapshot',
   ],
   'git.write': [
+    'worktrees.clean',
     'worktrees.remove',
     'worktrees.retrySetup',
     'worktrees.skipSetup',

@@ -20,6 +20,7 @@ export const INTEGRATION_TESTS = [
   'src/backend/agent-host/opencode/connection.test.ts',
   'src/backend/agent-host/pi/connection.test.ts',
   'src/backend/agent-host/workflow/branch-worktrees.test.ts',
+  'src/backend/agent-host/worktrees/cleanup.test.ts',
   'src/backend/agent-host/worktrees/copy.test.ts',
   'src/backend/agent-host/mini-apps/runner.test.ts',
   'src/backend/agent-host/git/no-push.test.ts',
