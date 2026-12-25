@@ -39,6 +39,7 @@ export class HostClients {
       | 'mcpRouter'
       | 'memory'
       | 'plugins'
+      | 'presence'
       | 'providers'
       | 'remote'
       | 'routines'
@@ -63,6 +64,7 @@ export class HostClients {
       broadcasted: (event) => {
         this.parts.remote.syncedChanges.saw(event)
         this.parts.plugins.pluginWorkspace.saw(event)
+        this.parts.presence.saw(event)
       },
       log,
     })
@@ -163,6 +165,7 @@ export class HostClients {
     this.parts.git.gitRetains.dropPort(portId)
     this.parts.git.git?.releaseAll(portId)
     this.parts.files.fileWatches.dropPort(portId)
+    this.parts.presence.portClosed(portId)
   }
 
   /** Every request of the windows and devices, each answered by the part it is about. */
@@ -181,6 +184,7 @@ export class HostClients {
       ...this.parts.git.handlers(),
       ...this.parts.guests.handlers(),
       ...this.parts.discussion.handlers(),
+      ...this.parts.presence.handlers(),
       ...this.parts.routines.handlers(),
       ...this.parts.bots.handlers(),
       ...this.parts.plugins.handlers(),

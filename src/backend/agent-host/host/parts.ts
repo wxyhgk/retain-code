@@ -28,6 +28,7 @@ import { HostMemory } from './memory'
 import { HostNotices } from './notices'
 import type { HostOptions } from './options'
 import { HostPlugins } from './plugins'
+import { HostPresence } from './presence'
 import { HostProviders } from './providers'
 import { HostRemote } from './remote'
 import { HostRoutines } from './routines'
@@ -67,6 +68,7 @@ export interface HostParts {
   readonly memory: HostMemory
   readonly notices: HostNotices
   readonly plugins: HostPlugins
+  readonly presence: HostPresence
   readonly providers: HostProviders
   readonly remote: HostRemote
   readonly routines: HostRoutines
@@ -121,6 +123,7 @@ export function createHostParts(
     memory: new HostMemory(options, core, parts),
     notices: new HostNotices(options, core, parts),
     plugins: new HostPlugins(options, core, parts),
+    presence: new HostPresence(options, core, parts),
     providers: new HostProviders(options, core, parts),
     remote: new HostRemote(options, core, parts),
     routines: new HostRoutines(options, core, parts),

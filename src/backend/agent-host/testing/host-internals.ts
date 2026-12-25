@@ -28,6 +28,7 @@ import { HostMcpRouter } from '../host/mcp-router'
 import { HostMemory } from '../host/memory'
 import { HostNotices } from '../host/notices'
 import { HostPlugins } from '../host/plugins'
+import { HostPresence } from '../host/presence'
 import { HostProviders } from '../host/providers'
 import { HostRemote } from '../host/remote'
 import { HostRoutines } from '../host/routines'
@@ -67,6 +68,7 @@ const PARTS: Record<keyof HostParts, object> = {
   memory: HostMemory.prototype,
   notices: HostNotices.prototype,
   plugins: HostPlugins.prototype,
+  presence: HostPresence.prototype,
   providers: HostProviders.prototype,
   remote: HostRemote.prototype,
   routines: HostRoutines.prototype,

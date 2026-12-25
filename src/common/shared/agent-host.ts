@@ -203,6 +203,7 @@ import type {
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
 import type { DiscussionNote, NoteAnchor } from './discussion'
+import type { PresencePerson, PresenceReport } from './presence'
 import type { SessionDraft } from './session-drafts'
 import type {
   AgentInboxAnswer,
@@ -3908,6 +3909,10 @@ export interface HostContract
     result: void
   }
   'discussion.remove': { params: { sessionId: string; id: string }; result: void }
+  // Who else is in what is shared, each as the one who asks may know them; `presence.changed`
+  // tells of it after the client's first report.
+  'presence.list': { params: undefined; result: PresencePerson[] }
+  'presence.report': { params: PresenceReport; result: void }
   // Messages of guests that wait for the owner, oldest first, and the owner's word on one.
   'guests.held': { params: void; result: HeldGuestMessage[] }
   'guests.release': { params: { id: string; send: boolean }; result: void }
@@ -5682,6 +5687,8 @@ export const HOST_METHODS = [
   'discussion.post',
   'discussion.settle',
   'discussion.remove',
+  'presence.list',
+  'presence.report',
   'guests.held',
   'guests.release',
   'sessions.drafts',
@@ -6269,6 +6276,8 @@ export type HostEvent =
   // A note was written or changed, or is gone.
   | { type: 'discussion.note'; note: DiscussionNote }
   | { type: 'discussion.removed'; sessionId: string; id: string }
+  // Sent to each client by itself, as each may know different people.
+  | { type: 'presence.changed'; people: PresencePerson[] }
   // Every message of a guest that waits for the owner.
   | { type: 'guests.held'; held: HeldGuestMessage[] }
   // To every port but the one that wrote it: a session's unsent text, empty once sent or cleared.

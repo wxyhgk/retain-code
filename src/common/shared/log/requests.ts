@@ -104,8 +104,8 @@ const READS = new Set([
   'attach',
 ])
 
-// Keystrokes, flow control and the calls of an app's page: too many to log, and a terminal's input
-// is never logged.
+// Keystrokes, flow control, the calls of an app's page and where someone reads: too many to log,
+// and a terminal's input is never logged.
 const UNLOGGED = new Set([
   'terminals.input',
   'terminals.ack',
@@ -115,6 +115,7 @@ const UNLOGGED = new Set([
   'apps.next',
   'apps.send',
   'apps.close',
+  'presence.report',
 ])
 
 export function isReadMethod(method: string): boolean {
