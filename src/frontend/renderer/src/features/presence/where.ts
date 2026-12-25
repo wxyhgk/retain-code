@@ -23,8 +23,9 @@ function spotWords(t: TFunction<'share'>, spot: PresenceSpot | null): string {
       return t(spot.at ? 'presence.at.earlier' : 'presence.at.latest')
     case 'file': {
       const path = shortPath(spot.path)
-      const line = spot.line ?? spot.top
-      return line === null ? t('presence.at.file', { path }) : t('presence.at.line', { path, line })
+      return spot.line === null
+        ? t('presence.at.file', { path })
+        : t('presence.at.line', { path, line: spot.line })
     }
     case 'diff':
       return t('presence.at.diff', { path: shortPath(spot.path) })

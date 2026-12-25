@@ -100,7 +100,9 @@ export function usePeopleOf(session: SessionSummary): PresencePerson[] {
 export function useThreadReaders(sessionId: string): string {
   return usePresenceStore((s) => {
     const here: ThreadReader[] = []
-    for (const { id, role, name, place } of peopleOf(s, sessionHost(sessionId))) {
+    for (const { id, role, name, place, following } of peopleOf(s, sessionHost(sessionId))) {
+      // One who follows is where the followed is, and whom this window follows is where it is.
+      if (following !== null || s.following?.id === id) continue
       if (place?.sessionId !== sessionId || place.spot?.kind !== 'thread') continue
       if (place.spot.at) here.push({ id, role, name, at: place.spot.at })
     }

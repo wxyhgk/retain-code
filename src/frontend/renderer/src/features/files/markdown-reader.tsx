@@ -1018,8 +1018,14 @@ export default function MarkdownReader({
               style={{ top: marked.top, height: marked.height }}
             />
           )}
-          {people.map(({ id, name, color, top }) => (
-            <PersonMark key={id} name={name} color={color} top={top} />
+          {people.map(({ id, name, color, top }, i) => (
+            <PersonMark
+              key={id}
+              name={name}
+              color={color}
+              top={top}
+              row={people.slice(0, i).filter((other) => other.top === top).length}
+            />
           ))}
           {selected && (canComment || agent) && (
             <PassageActions

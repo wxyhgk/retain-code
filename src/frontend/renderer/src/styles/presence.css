@@ -40,14 +40,14 @@
 /* Where someone else reads, at the left edge of the thread's column or the page. */
 .person-marks {
   position: absolute;
-  inset: 0 auto auto -10px;
+  inset: 0 auto auto 6px;
   width: 0;
   pointer-events: none;
 }
 .person-mark {
   position: absolute;
   top: 0;
-  left: 0;
+  left: 16px;
   width: 3px;
   height: 18px;
   border-radius: 999px;

@@ -23,7 +23,7 @@ export function PersonMark({
       aria-label={label}
       title={label}
       className="person-mark"
-      style={{ transform: `translate(${row * 5}px, ${top}px)`, backgroundColor: color }}
+      style={{ transform: `translate(${row * -5}px, ${top}px)`, backgroundColor: color }}
     />
   )
 }

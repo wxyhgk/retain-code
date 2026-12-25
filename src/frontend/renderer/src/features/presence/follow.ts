@@ -23,6 +23,8 @@ const SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'End', 'Home', 'PageDown', 
 /** What a press in the thread or the panel may be on without taking the window back. */
 const CONTROLS = 'button, a, summary, input, textarea, select, [role="button"], [aria-haspopup]'
 
+/** When the person came back, whose page then still opens. */
+let backAt = -Infinity
 let waiting: { timer: ReturnType<typeof setTimeout>; for: 'gone' | 'unseen' } | null = null
 /** What the window showed when it last arrived somewhere behind the person. */
 let arrived = ''
@@ -60,7 +62,7 @@ function wait(why: 'gone' | 'unseen'): void {
       stopFollowing()
       toast(i18n.t(`share:presence.${why}`, { name }))
     },
-    why === 'gone' ? GONE_MS : PLACELESS_MS,
+    why === 'gone' || performance.now() - backAt < GONE_MS ? GONE_MS : PLACELESS_MS,
   )
   waiting = { timer, for: why }
 }
@@ -72,6 +74,7 @@ function goAlong(): void {
   if (!following) return
   const person = peopleOf(state, following.hostId).find(({ id }) => id === following.id)
   if (following.lost === Boolean(person)) {
+    if (person) backAt = performance.now()
     usePresenceStore.setState({ following: { ...following, lost: !person } })
     return
   }
