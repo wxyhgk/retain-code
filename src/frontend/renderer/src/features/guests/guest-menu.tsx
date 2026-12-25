@@ -2,15 +2,18 @@
 
 import { AiChat02Icon, Logout01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { LEAST_RIGHTS } from '@shared/remote/share'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu } from '@renderer/components/affect/profile-menu'
 import { guestSeat } from '@renderer/lib/guest'
 import { setAgentDialog } from '@renderer/stores/agent-dialog'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useRightsWords } from './rights-words'
 
 export function GuestMenu({ close }: { close: () => void }) {
   const { t } = useTranslation('share')
   const guest = guestSeat()
+  const may = useRightsWords(guest?.rights ?? LEAST_RIGHTS)
   useOverlayPresence(true, { dismissible: true })
   if (!guest) return null
   return (
@@ -18,7 +21,7 @@ export function GuestMenu({ close }: { close: () => void }) {
       <ProfileMenu
         className="kettu-account__card"
         name={guest.name}
-        email={t(guest.rights.send ? 'may.send' : 'may.watch')}
+        email={may}
         items={[
           {
             id: 'agent',

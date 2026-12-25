@@ -48,6 +48,7 @@ import {
 } from '@renderer/stores/guest-shares'
 import { AgentDialog } from './agent-dialog'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useRightsWords } from './rights-words'
 
 const RIGHTS = ['send', 'direct', 'approve', 'take'] as const
 
@@ -316,22 +317,11 @@ function GuestRow({
   call: (what: ShareCall) => Promise<void>
 }) {
   const { t } = useTranslation('share')
-  const { send, direct, approve, take } = guest.rights
   // The host gives an agent neither of the two.
   const rights = guest.agent
     ? RIGHTS.filter((right) => right === 'send' || right === 'direct')
     : RIGHTS
-  const sends = direct ? 'direct' : send ? 'send' : null
-  const may = sends
-    ? approve
-      ? (`${sends}Approve` as const)
-      : sends
-    : approve
-      ? 'approve'
-      : take
-        ? null
-        : 'watch'
-  const all = [may && t(`may.${may}`), take && t('may.take')].filter(Boolean).join(' · ')
+  const all = useRightsWords(guest.rights)
   return (
     <li className="border-t first:border-t-0">
       <Cells
@@ -375,7 +365,7 @@ function GuestRow({
                 <DropdownMenuCheckboxItem
                   key={right}
                   checked={guest.rights[right]}
-                  disabled={right === 'direct' && !send}
+                  disabled={right === 'direct' && !guest.rights.send}
                   closeOnClick={false}
                   onCheckedChange={(next) =>
                     void call({
