@@ -107,13 +107,14 @@ src/
 │   └── node/              The processes that run Node.js: files, logs, SSH, commands, proxies
 └── server/                What runs without the app
     ├── daemon/            The `kettu` CLI: runs the hosts under Node.js on a computer without the app
+    ├── agent-guest/       The single file a guest's own agent joins a share with
     └── account-server/    The self-hosted account service: password sign-in, in front of a relay
 tools/
 ├── fake-agent/        Scripted ACP agent for development and tests
 └── workflow/          The release run's scripts: signing, the update files and the protocol bridge
 ```
 
-The agent host's root keeps only its entries, the large classes and the contracts every part of it uses (the connection, drivers, storage, errors). The rest sits in a folder per topic: `install/` (installing and updating harnesses), `antigravity/`, `system/` (processes, shells, toolchain paths), `projects/`, `files/`, `browser/`, `turns/` (what happens inside a turn), `lifecycle/` (sessions starting, resuming and being dispatched), `small-model/` (the requests Kettu makes of an agent's small model), `agent-config/`, `keeper/`, and one folder per harness, such as `claude/`, `codex/` and `acp/`.
+The agent host's root keeps only its entries, the large classes and the contracts every part of it uses (the connection, drivers, storage, errors). The rest sits in a folder per topic: `install/` (installing and updating harnesses), `antigravity/`, `system/` (processes, shells, toolchain paths), `projects/`, `files/`, `browser/`, `turns/` (what happens inside a turn), `lifecycle/` (sessions starting, resuming and being dispatched), `small-model/` (the requests Kettu makes of an agent's small model), `agent-config/`, `keeper/`, `handoff/` (a session as a file, code included), `snapshots/` (a session as a page to read), and one folder per harness, such as `claude/`, `codex/` and `acp/`.
 
 On macOS the user's own Claude Code sessions run under the keeper (`agent-host/keeper/`), a small process apart from the app, so they go on through a quit, an update or a crash. The next host takes them over and goes through what they wrote meanwhile (`claude/kept.ts`, `sessions/kept.ts`). It answers only the checks the host would have let pass; everything that is the user's to decide waits. An older keeper may meet a newer app: raise `KEEPER_VERSION` when what they say to each other changes.
 
