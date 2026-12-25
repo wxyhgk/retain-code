@@ -5,8 +5,10 @@
 import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { normalizeEmail } from '@shared/account-key'
+import { WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import { Accounts, type SignUp } from './accounts'
 import { RelaySigner } from './relay'
+import { RelayHub } from './relay-hub'
 import { accountServer } from './server'
 import { WebClient } from './web'
 
@@ -65,10 +67,21 @@ async function main(): Promise<void> {
   }
   if (command !== undefined) fail('usage: kettu-account [accounts | remove <email>]')
 
+  const signer = await RelaySigner.load(data, setting('KETTU_ACCOUNT_RELAY_KEYS') ?? undefined)
+  // The relay program lets in no guests of what is shared, so with this set the service joins
+  // computers, browsers and guests itself, and the program keeps the synced items and the webhooks.
+  const hub =
+    setting('KETTU_ACCOUNT_GUESTS') === '1'
+      ? new RelayHub({
+          verify: (token) => signer.caller(token, Date.now()) ?? accounts.caller(token),
+          alive: (familyId) => accounts.alive(familyId),
+          features: [WEBHOOKS_FEATURE],
+        })
+      : null
   const server = accountServer({
     accounts,
-    signer: await RelaySigner.load(data, setting('KETTU_ACCOUNT_RELAY_KEYS') ?? undefined),
-    relay,
+    signer,
+    relay: hub ? { hub, sync: relay } : relay,
     web: new WebClient(setting('KETTU_ACCOUNT_WEB') ?? path.join(import.meta.dirname, 'web')),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
     log: (level, message) => {
@@ -83,6 +96,7 @@ async function main(): Promise<void> {
     process.stdout.write(`kettu-account listens on ${host}:${port}\n`)
   })
   const stop = (): void => {
+    hub?.close()
     server.close(() => {
       accounts.close()
       process.exit(0)

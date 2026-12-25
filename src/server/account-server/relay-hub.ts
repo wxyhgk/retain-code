@@ -1,4 +1,5 @@
-// The relay inside the account service, for a server that runs no relay program beside it: the part
+// The relay inside the account service, for a server that runs no relay program beside it or leaves
+// that one the synced items and the webhooks alone, as it takes no guests: the part
 // of the relay protocol one account's computers and browsers need, as `@shared/remote/relay` speaks
 // it. It joins a device's socket to a host's and passes the channel's encrypted messages between
 // them unread, and only for devices signed in to the host's account, or for guests with a pass the
@@ -55,6 +56,8 @@ export interface RelayHubOptions {
   /** Whether the sign-in has not ended. */
   alive(familyId: string): boolean
   now?: () => number
+  /** What the server offers beside this relay under the same address, such as webhooks. */
+  features?: readonly string[]
   /** How often sockets are pinged and the sign-ins behind them looked at. */
   sweepMs?: number
 }
@@ -126,7 +129,13 @@ export class RelayHub {
           relay: 'kettu',
           protocol: RELAY_PROTOCOL,
           regions: [],
-          features: [HOSTS_FEATURE, RELAY_TOKENS_FEATURE, SYNC_FEATURE, GUESTS_FEATURE],
+          features: [
+            HOSTS_FEATURE,
+            RELAY_TOKENS_FEATURE,
+            SYNC_FEATURE,
+            GUESTS_FEATURE,
+            ...(this.options.features ?? []),
+          ],
         })
       case pingPath():
         response.writeHead(204, { 'cache-control': 'no-store' }).end()

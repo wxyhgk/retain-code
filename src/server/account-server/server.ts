@@ -15,11 +15,17 @@ import type { WebClient } from './web'
 
 const SYNC_PATH = '/api/v1/sync/'
 const RELAY_SYNC_PATH = '/v1/sync/'
+/** Where a computer waits for the webhooks a relay program takes for it. */
+const WEBHOOKS_PATH = '/v1/host'
 
-/** The relay run inside this service, with the encrypted items a relay keeps. */
+/** The relay run inside this service. */
 export interface OwnRelay {
   hub: RelayHub
-  sync: SyncStore
+  /**
+   * The encrypted items a relay keeps, or the address of the relay program that keeps them, and
+   * takes the webhooks, beside this service.
+   */
+  sync: SyncStore | URL
 }
 
 /** The computer this service runs on, when it is one of the account's: `kettu serve`. */
@@ -48,6 +54,9 @@ export interface AccountServerOptions {
 export function accountServer(options: AccountServerOptions): Server {
   const { accounts, signer, relay, computer } = options
   const own = relay instanceof URL ? null : relay
+  const store = own && !(own.sync instanceof URL) ? own.sync : null
+  /** The relay program beside this service, for all it does or for what the own one leaves it. */
+  const beside = relay instanceof URL ? relay : relay.sync instanceof URL ? relay.sync : null
   const now = options.now ?? Date.now
   // Guesses at one account from one address, and all guesses from one address.
   const perAccount = new AttemptLimit(10, 15 * 60_000, now)
@@ -193,7 +202,7 @@ export function accountServer(options: AccountServerOptions): Server {
     if (!url) throw new Refused(400, 'invalid_request', 'Not a path')
     const { pathname, search } = url
     if (computer) sameSite(request)
-    if (own) {
+    if (own && store) {
       for (const prefix of [SYNC_PATH, RELAY_SYNC_PATH]) {
         if (!pathname.startsWith(prefix)) continue
         const accountId =
@@ -202,21 +211,19 @@ export function accountServer(options: AccountServerOptions): Server {
             : own.hub.caller(bearer(request))?.accountId
         if (!accountId) throw new Refused(401, 'invalid_token', 'Sign in again')
         const route = pathname.slice(prefix.length)
-        return own.sync.answer(accountId, route, url.searchParams, request, response)
-      }
-      if (pathname === '/v1' || pathname.startsWith('/v1/')) {
-        return own.hub.answer(request, response, pathname)
+        return store.answer(accountId, route, url.searchParams, request, response)
       }
       if (pathname.startsWith('/hooks/')) throw new Refused(404, 'not_found', 'No such hook')
     }
-    if (relay instanceof URL && isRelayPath(pathname)) {
-      return proxyToRelay(relay, `${pathname}${search}`, request, response, addressOf(request))
+    if (own && isHubPath(pathname)) return own.hub.answer(request, response, pathname)
+    if (beside && isRelayPath(pathname)) {
+      return proxyToRelay(beside, `${pathname}${search}`, request, response, addressOf(request))
     }
-    if (pathname.startsWith(SYNC_PATH) && relay instanceof URL) {
+    if (pathname.startsWith(SYNC_PATH) && beside) {
       // The relay keeps the encrypted items of each account, and takes the same requests.
       const { token } = signer.token(callerOf(request), now())
       const target = `/v1/sync/${pathname.slice(SYNC_PATH.length)}${search}`
-      return proxyToRelay(relay, target, request, response, addressOf(request), {
+      return proxyToRelay(beside, target, request, response, addressOf(request), {
         authorization: `Bearer ${token}`,
       })
     }
@@ -250,11 +257,16 @@ export function accountServer(options: AccountServerOptions): Server {
   })
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!request.url?.startsWith('/v1/')) return void socket.destroy()
-    if (!(relay instanceof URL)) return relay.hub.upgrade(request, socket, head)
-    tunnelToRelay(relay, request, socket, head, addressOf(request))
+    const webhooks = request.url.split('?')[0] === WEBHOOKS_PATH
+    if (own && !(webhooks && beside)) return own.hub.upgrade(request, socket, head)
+    if (beside) tunnelToRelay(beside, request, socket, head, addressOf(request))
   })
   return server
 }
+
+/** What the relay inside this service answers itself; the items are asked for elsewhere. */
+const isHubPath = (pathname: string): boolean =>
+  pathname === '/v1' || (pathname.startsWith('/v1/') && !pathname.startsWith(RELAY_SYNC_PATH))
 
 const isRelayPath = (pathname: string): boolean =>
   pathname === '/v1' || pathname.startsWith('/v1/') || pathname.startsWith('/hooks/')

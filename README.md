@@ -140,7 +140,7 @@ Open the address to make the account; after the first one, the server takes no m
 
 - **Unified side panel**: Files, diffs, Git status, per-session terminals, session board, side chat, and live artifacts share one clean tab bar beside the thread.
 - **Interactive artifacts & built-in tools**: Preview pages, docs, slide decks, PDFs, and Office files; annotate elements, export to Word/PowerPoint, or publish to `kettu.page` — plus a built-in browser, iOS/Android device control, and computer use you can take over any time.
-- **Share with a link and a password**: Right-click a session or project and choose **Share…** to let others in from their browser, without an account. They only watch unless you let them write or approve, for a whole invitation or one by one, and you can remove anyone or stop at any time. Works on the same network, and from anywhere through your own `kettu serve`.
+- **Share with a link and a password**: Right-click a session or project and choose **Share…** to let others in from their browser, without an account. They only watch unless you let them write or approve, for a whole invitation or one by one, and you can remove anyone or stop at any time. Works on the same network, and from anywhere through your own `kettu serve` or account server.
 
 ### Workflows & Marketplace
 
