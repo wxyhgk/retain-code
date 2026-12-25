@@ -189,6 +189,11 @@ it('puts the code beside a project of the same repository, and starts at the def
   git(there.host.project, 'reset', '-q', '--hard', 'FETCH_HEAD')
   await writeFile(path.join(there.host.project, 'a.ts'), 'my own\n')
   await there.window.request('projects.add', { path: there.host.project })
+  // The agent's options are known from a session it had here.
+  await there.window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: there.host.project,
+  })
   const opened = await there.window.request('handoff.inspect', {
     id: 'open-0002',
     path: file,
@@ -199,7 +204,7 @@ it('puts the code beside a project of the same repository, and starts at the def
     id: 'open-0002',
     place: { kind: 'project', path: there.host.project },
     agentId: 'fake-agent',
-    model: null,
+    model: 'swift',
     effort: null,
   })
   expect(taken.projectPath).toBe(there.host.project)
@@ -208,6 +213,7 @@ it('puts the code beside a project of the same repository, and starts at the def
   await there.window.open(taken.id)
   const view = there.window.thread(taken.id).session
   expect(view.queue ?? []).toEqual([])
+  expect(view.config.find(({ category }) => category === 'model')?.value).toBe('swift')
   expect(view.config.find(({ category }) => category === 'mode')?.value ?? null).not.toBe('bypass')
 })
 

@@ -10,6 +10,7 @@ import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import { storedSession, type PositionedEntry, type StoredBlob } from '../threads/model'
+import { chosenConfig } from './config-values'
 import type { SessionManagerDeps } from './deps'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
@@ -118,6 +119,9 @@ export class SessionHandoffs {
         imported: true,
         importInfo: { tier: 'replica', sourceHarness: harnessOf(taken.sourceAgent) },
       }
+      // The mode is not a choice of theirs: the agent starts at its default one.
+      const known = this.deps.options?.get(agentId)?.config ?? []
+      const config = chosenConfig(known, options).filter(({ category }) => category !== 'mode')
       const all: ThreadEntry[] = [
         ...entries,
         {
@@ -146,7 +150,8 @@ export class SessionHandoffs {
           await threads?.write(record.id, {
             head: { agentId, acpSessionId: '' },
             entries: all.map((entry, at): PositionedEntry => ({ pos: at, entry })),
-            session: storedSession(this.parts.attach.closedView(record), null),
+            // What was picked is shown at once, not from the first message on.
+            session: storedSession({ ...this.parts.attach.closedView(record), config }, null),
             blobs,
             replace: true,
             checkpoint: true,
