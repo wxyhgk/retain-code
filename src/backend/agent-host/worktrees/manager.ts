@@ -74,6 +74,11 @@ export class WorktreeManager {
 
   constructor(private readonly deps: WorktreeManagerDeps) {}
 
+  /** The folder the worktrees of the project's repository go to, made when it is not there. */
+  folderFor(repoRoot: string): Promise<string> {
+    return this.deps.git.rootFor(repoRoot, this.deps.root())
+  }
+
   settings(projectPath: string): ProjectWorktreeSettings {
     return this.deps.settings(projectPath)
   }
