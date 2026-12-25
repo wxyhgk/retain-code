@@ -33,6 +33,7 @@ export class HostClients {
       | 'files'
       | 'git'
       | 'guests'
+      | 'handoff'
       | 'machine'
       | 'market'
       | 'mcpLibrary'
@@ -141,6 +142,7 @@ export class HostClients {
   }
 
   private portClosed(portId: string): void {
+    this.parts.handoff.portClosed(portId)
     this.parts.machine.load.portClosed(portId)
     this.parts.mcpLibrary.portClosed(portId)
     this.parts.artifacts.runtimeRequests.portClosed(portId)
@@ -181,6 +183,7 @@ export class HostClients {
       ...this.parts.git.handlers(),
       ...this.parts.guests.handlers(),
       ...this.parts.discussion.handlers(),
+      ...this.parts.handoff.handlers(),
       ...this.parts.routines.handlers(),
       ...this.parts.bots.handlers(),
       ...this.parts.plugins.handlers(),

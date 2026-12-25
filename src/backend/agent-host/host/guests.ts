@@ -69,7 +69,7 @@ export class HostGuests {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'files'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'files' | 'handoff'>,
   ) {}
 
   connect(port: PortChannel, guest: PortGuest): void {
@@ -109,6 +109,7 @@ export class HostGuests {
     if (!this.exists(guest)) this.gone(seat)
     // The owner took the right to write back from them.
     if (!guest.rights.send) this.dropHeld(guest.id)
+    if (!guest.rights.take) this.parts.handoff.guestOut(guest.id)
   }
 
   /** The guest a port serves; null for the owner's windows and devices. */
@@ -120,7 +121,10 @@ export class HostGuests {
   private receive(seat: Seat, message: unknown): void {
     const { type, id, method, params } = (message ?? {}) as Params
     // The remote host alone sends this one: the guest was put out, or the share ended.
-    if (type === 'notify' && method === 'guest.out') return this.dropHeld(seat.guest.id)
+    if (type === 'notify' && method === 'guest.out') {
+      this.parts.handoff.guestOut(seat.guest.id)
+      return this.dropHeld(seat.guest.id)
+    }
     if (type !== 'request' || !Number.isSafeInteger(id)) return
     this.run(seat, id as number, method, (params ?? {}) as Params).catch((error: unknown) => {
       seat.port.send({ type: 'error', id, error: this.errorOf(error, method) })
@@ -300,7 +304,7 @@ export class HostGuests {
     return summary !== null && summary.origin === 'user' && summary.parentId === null
   }
 
-  private reaches(guest: PortGuest, sessionId: string): boolean {
+  reaches(guest: PortGuest, sessionId: string): boolean {
     const summary = this.summary(sessionId)
     return summary !== null && this.within(guest, summary)
   }

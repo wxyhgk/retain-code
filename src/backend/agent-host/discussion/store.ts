@@ -146,6 +146,15 @@ export class DiscussionStore {
     return { note: added, added: true, dropped }
   }
 
+  /** Keeps what was said beside a session elsewhere, for the session made of it here. */
+  async bring(sessionId: string, notes: readonly DiscussionNote[]): Promise<void> {
+    await this.ready
+    if (notes.length === 0) return
+    this.of(sessionId).push(...notes.slice(-MAX_NOTES).map((note) => ({ ...note, sessionId })))
+    this.trim(sessionId)
+    this.save()
+  }
+
   async settle(sessionId: string, id: string, settled: boolean): Promise<DiscussionNote | null> {
     await this.ready
     const notes = this.of(sessionId)

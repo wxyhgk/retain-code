@@ -18,6 +18,7 @@ import { HostFileAccess } from './file-access'
 import { HostFiles } from './files'
 import { HostGit } from './git'
 import { HostGuests } from './guests'
+import { HostHandoff } from './handoff'
 import { HostLifecycle } from './lifecycle'
 import { HostLightTasks } from './light-tasks'
 import { HostMachine } from './machine'
@@ -58,6 +59,7 @@ export interface HostParts {
   readonly files: HostFiles
   readonly git: HostGit
   readonly guests: HostGuests
+  readonly handoff: HostHandoff
   readonly lifecycle: HostLifecycle
   readonly lightTasks: HostLightTasks
   readonly machine: HostMachine
@@ -112,6 +114,7 @@ export function createHostParts(
     files: new HostFiles(options, core, parts),
     git: new HostGit(options, core, parts),
     guests: new HostGuests(options, core, parts),
+    handoff: new HostHandoff(options, core, parts),
     lifecycle: new HostLifecycle(options, core, parts, lastFolderChange),
     lightTasks: new HostLightTasks(options, core, parts),
     machine: new HostMachine(options, core, parts),
