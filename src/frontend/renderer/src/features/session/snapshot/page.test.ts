@@ -180,7 +180,7 @@ describe("a snapshot's file", () => {
     expect(page.querySelector('math')).not.toBeNull()
     const links = [...page.querySelectorAll('a')]
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://example.com/?a=1&b=2'])
-    expect(page.querySelectorAll('picture img')).toHaveLength(1)
+    expect(page.querySelectorAll('figure img')).toHaveLength(2)
     expect(page.body.textContent).toContain('broken')
     expect(page.body.textContent).toContain('\u2611 done')
   })

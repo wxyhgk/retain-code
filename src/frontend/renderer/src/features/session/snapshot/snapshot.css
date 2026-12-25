@@ -129,6 +129,9 @@ samp {
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 0.86em;
 }
+pre code {
+  font-size: inherit;
+}
 :not(pre) > code,
 kbd {
   border-radius: 0.3rem;
@@ -186,6 +189,17 @@ img {
   max-width: 100%;
   height: auto;
 }
+.night {
+  display: none;
+}
+@media screen and (prefers-color-scheme: dark) {
+  .day {
+    display: none;
+  }
+  .night {
+    display: block;
+  }
+}
 .photo img {
   max-height: 32rem;
   border-radius: 0.6rem;
@@ -201,12 +215,17 @@ summary {
   color: var(--text-secondary);
   font-size: 0.88rem;
 }
-summary code {
+summary code,
+.steps > p code {
   background: none;
   padding: 0;
 }
 .steps {
   margin: 1rem 0;
+}
+.steps > p {
+  color: var(--text-secondary);
+  font-size: 0.88rem;
 }
 .steps > details,
 .steps > p,
@@ -279,6 +298,9 @@ summary code {
   .ask {
     max-width: 100%;
   }
+}
+@page {
+  margin: 15mm;
 }
 @media print {
   html {

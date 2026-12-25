@@ -139,10 +139,12 @@ export async function drawDiagram(code: string, name: string): Promise<string> {
     if (!picture || 'error' in picture || !isPictureUrl(picture.url)) return drawCode(code, '')
     urls.push(picture.url)
   }
+  // Both are in the page and its style shows one: a browser keeps the choice of a <picture> when it
+  // prints, which would put a dark reader's diagram on white paper.
+  const alt = escapeHtml(name)
   const [light, dark] = urls.map((url) => escapeHtml(url))
   return (
-    '<figure><picture>' +
-    `<source media="screen and (prefers-color-scheme: dark)" srcset="${dark!}">` +
-    `<img alt="${escapeHtml(name)}" src="${light!}"></picture></figure>`
+    `<figure><img class="day" alt="${alt}" src="${light!}">` +
+    `<img class="night" alt="${alt}" src="${dark!}"></figure>`
   )
 }
