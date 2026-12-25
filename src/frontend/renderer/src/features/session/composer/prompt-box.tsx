@@ -53,6 +53,7 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { basename } from '@renderer/lib/format'
+import { isGuest } from '@renderer/lib/guest'
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
@@ -1369,13 +1370,12 @@ export const PromptBox = memo(function PromptBox({
   }, [open, active, listId])
   const choose = (row: MentionRow) => {
     if (!mention || !projectPath) return
+    // A guest attaches files of their own, and names the owner's.
+    const asText = attachmentsDisabled || isGuest()
     // In text-only mode insert the project-relative path without creating a draft attachment so
     // the mention stays a clickable file chip while keeping attachments empty.
-    const inserted = mentionInsertName(
-      attachmentsDisabled ? { ...row, disambiguate: true } : row,
-      projectPath,
-    )
-    if (!attachmentsDisabled) {
+    const inserted = mentionInsertName(asText ? { ...row, disambiguate: true } : row, projectPath)
+    if (!asText) {
       const left = attachMention(
         draft,
         row.rootPath ?? projectPath,

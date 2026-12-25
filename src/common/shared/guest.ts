@@ -9,7 +9,7 @@ import type { GuestRefusal, GuestRights } from './remote/share'
 import type { SettingsFile } from './settings'
 
 /** The version of the messages between the two; both sides are of one app, which serves the page. */
-export const GUEST_PROTOCOL = 2
+export const GUEST_PROTOCOL = 3
 
 /** The most characters of a message a guest writes. */
 export const MAX_GUEST_TEXT = 20_000
@@ -74,7 +74,13 @@ const HOST_RULES = {
   'git.incoming': READ,
   'git.currentPullRequest': READ,
   'git.tools': READ,
-  // Both wait for the owner, who sends the message on or drops it.
+  // Only bytes the guest hands over, and only what they added themselves.
+  'attachments.add': SEND,
+  'attachments.read': SEND,
+  'attachments.update': SEND,
+  'attachments.remove': SEND,
+  'attachments.held': SEND,
+  // Both wait for the owner, who sends the message on or drops it, unless the guest sends directly.
   'sessions.queue': SEND,
   'sessions.prompt': SEND,
   'sessions.create': { right: 'send', project: true },

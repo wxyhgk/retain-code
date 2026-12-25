@@ -44,7 +44,7 @@ import {
   shouldMove,
   type PathRef,
 } from './paths'
-import { bytesOf, isBinary } from './places'
+import { withoutBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   PAGE_SETTINGS_FEATURE,
@@ -1368,7 +1368,9 @@ export class HostLink {
 
   private async post(session: Session, outgoing: Outgoing): Promise<void> {
     try {
-      const params = await this.withUploads(session, outgoing.params, 0)
+      const params = await withoutBinary(outgoing.params, async (bytes) => ({
+        $stream: await this.upload(session, bytes),
+      }))
       // The connection went while uploading: the request goes again on the next one.
       if (this.session !== session || !this.outgoing.has(outgoing)) return
       const id = this.nextId++
@@ -1383,22 +1385,6 @@ export class HostLink {
           : linkError('internal', (error as Error).message),
       )
     }
-  }
-
-  /** A copy of `value` with each binary value sent ahead as an upload and named in its place. */
-  private async withUploads(session: Session, value: unknown, depth: number): Promise<unknown> {
-    if (isBinary(value)) return { $stream: await this.upload(session, bytesOf(value)) }
-    if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return value
-    if (Array.isArray(value)) {
-      const copy: unknown[] = []
-      for (const item of value) copy.push(await this.withUploads(session, item, depth + 1))
-      return copy
-    }
-    const copy: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) {
-      copy[key] = await this.withUploads(session, item, depth + 1)
-    }
-    return copy
   }
 
   private async upload(session: Session, bytes: Uint8Array): Promise<number> {

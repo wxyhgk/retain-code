@@ -36,6 +36,8 @@ export interface SharingOptions {
   openAgentPort(guest: PortGuest): Promise<PortChannel | null>
   look: GuestDeskOptions['look']
   host: GuestDeskOptions['host']
+  /** The folder what guests send is assembled in, which devices' uploads share. */
+  uploads: string
   changed(): void
   log: LogFn
 }
@@ -48,12 +50,12 @@ export class Sharing {
   ) {}
 
   static async load(options: SharingOptions): Promise<Sharing> {
-    const { userDataPath, staticKey, privateKey, openAgentPort, look, host, changed, log } = options
+    const { userDataPath, privateKey, changed, log } = options
     const storeKey = new Uint8Array(
       hkdfSync('sha256', privateKey, new Uint8Array(0), 'kettu-share/store/1', 32),
     )
     const shares = await ShareStore.load(userDataPath, { storeKey, log, changed })
-    const desk = new GuestDesk({ staticKey, shares, openAgentPort, look, host, changed, log })
+    const desk = new GuestDesk({ ...options, shares })
     return new Sharing(options, shares, desk)
   }
 

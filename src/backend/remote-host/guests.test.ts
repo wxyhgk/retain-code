@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -26,6 +26,7 @@ import {
 } from '@shared/remote/share'
 import { GuestDesk } from './guests'
 import { ShareStore } from './shares'
+import { clearUploads } from './uploads'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
 const target: ShareTarget = { kind: 'session', sessionId: 's1' }
@@ -51,6 +52,8 @@ async function setUp(
     ShareStore.load(dir, { storeKey, log: () => {}, now: () => now })
   const shares = await load()
   const staticKey = await generateKeyPair()
+  const uploads = path.join(dir, 'uploads')
+  await clearUploads(uploads)
   const opened: { guest: PortGuest; port: PortChannel; asked: unknown[] }[] = []
   const desk = new GuestDesk({
     staticKey,
@@ -66,6 +69,7 @@ async function setUp(
       opened.push({ guest, port: agent, asked })
       return Promise.resolve(port)
     },
+    uploads,
     look: (_guest, method) => Promise.resolve({ result: method }),
     host: { platform: 'darwin', version: '1.0.0' },
     changed: () => {},
@@ -140,7 +144,7 @@ describe('a guest', () => {
     const { link, last } = await join()
     expect(last()).toMatchObject({
       state: 'open',
-      welcome: { name: 'Ada', rights: { send: false, approve: false }, kind: 'session' },
+      welcome: { name: 'Ada', rights: LEAST_RIGHTS, kind: 'session' },
     })
     expect(opened[0]!.guest).toMatchObject({ shareId: invited.shareId, target })
     await expect(link.request('sessions.list', {})).resolves.toBe('done')
@@ -154,7 +158,7 @@ describe('a guest', () => {
   })
 
   it('may do what the invitation says, until the owner changes it for them alone', async () => {
-    const given = { send: true, approve: false }
+    const given = { send: true, direct: true, approve: false }
     const { desk, load, shares, opened, join, invited } = await setUp(given)
     const key = await generateKeyPair()
     const { link, last } = await join('Ada', key)
@@ -163,7 +167,7 @@ describe('a guest', () => {
     await expect(link.request('permissions.respond', answer)).rejects.toMatchObject({
       code: 'forbidden',
     })
-    const none = { send: false, approve: false }
+    const none = LEAST_RIGHTS
     desk.setRights(invited.shareId, opened[0]!.guest.id, none)
     await vi.waitFor(() => expect(last()).toMatchObject({ welcome: { rights: none } }))
     // Coming back by the invitation gives nothing back; someone new gets what it says.
@@ -190,7 +194,7 @@ describe('a guest', () => {
   it('comes back at once with the rights the owner gives', async () => {
     const { desk, opened, join, invited } = await setUp()
     const { link, last } = await join()
-    const rights = { send: true, approve: false }
+    const rights = { ...LEAST_RIGHTS, send: true }
     expect(desk.setRights(invited.shareId, opened[0]!.guest.id, rights)).toBe(true)
     await vi.waitFor(() => expect(last()).toMatchObject({ state: 'open', welcome: { rights } }))
     expect(opened).toHaveLength(2)
@@ -219,6 +223,25 @@ describe('a guest', () => {
     expect(Buffer.from(part.bytes).equals(Buffer.from(bytes.slice(5, 200_005)))).toBe(true)
     expect(JSON.stringify(part.media)).not.toContain(dir)
     expect(await read('b.png')).toEqual({ kind: 'not_granted' })
+  })
+
+  it('hands over files only when they may write', async () => {
+    const bytes = Uint8Array.from({ length: 300_000 }, (_, i) => i % 251)
+    const add = { source: { bytes, mimeType: 'image/png', name: 'a.png' }, thumb: null }
+    const { desk, dir, invited, opened, join } = await setUp({ ...LEAST_RIGHTS, send: true })
+    const { link, last } = await join()
+    const all = Array.from({ length: 12 }, () => link.request('attachments.add', add))
+    await expect(Promise.all(all)).resolves.toHaveLength(12)
+    const [first] = opened[0]!.asked as { params: { source: { bytes: ArrayBuffer } } }[]
+    expect(Buffer.from(first!.params.source.bytes).equals(Buffer.from(bytes))).toBe(true)
+    await vi.waitFor(async () => expect(await readdir(path.join(dir, 'uploads'))).toEqual([]))
+
+    desk.setRights(invited.shareId, opened[0]!.guest.id, LEAST_RIGHTS)
+    await vi.waitFor(() => expect(last()).toMatchObject({ welcome: { rights: LEAST_RIGHTS } }))
+    await expect(link.request('attachments.add', add)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(opened.slice(1).flatMap(({ asked }) => asked)).toEqual([])
   })
 
   it('is out for good once removed, with a new key too', async () => {

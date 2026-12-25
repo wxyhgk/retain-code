@@ -37,6 +37,26 @@ export function isBinary(value: unknown): value is ArrayBuffer | ArrayBufferView
   return value instanceof ArrayBuffer || ArrayBuffer.isView(value)
 }
 
+/** A copy of `value` in which `change` gave what stands for each binary value, one by one. */
+export async function withoutBinary(
+  value: unknown,
+  change: (bytes: Uint8Array) => Promise<unknown>,
+  depth = 0,
+): Promise<unknown> {
+  if (isBinary(value)) return change(bytesOf(value))
+  if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return value
+  if (Array.isArray(value)) {
+    const copy: unknown[] = []
+    for (const item of value) copy.push(await withoutBinary(item, change, depth + 1))
+    return copy
+  }
+  const copy: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = await withoutBinary(item, change, depth + 1)
+  }
+  return copy
+}
+
 /** A binary value's bytes, without copying them. */
 export function bytesOf(value: ArrayBuffer | ArrayBufferView): Uint8Array {
   return value instanceof ArrayBuffer

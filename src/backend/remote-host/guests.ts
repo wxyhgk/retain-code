@@ -26,17 +26,19 @@ import {
   normalizeGuestName,
   parseGuestFrame,
   refusalFrame,
+  sameRights,
   sharePrologue,
   type GuestRefusal,
   type GuestRights,
   type PortGuest,
 } from '@shared/remote/share'
-import type { MediaReadResult } from '@shared/remote/streams'
+import { isUploadRef, type MediaReadResult } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import { bytesSource, Downloads, fileSource } from './downloads'
 import { mediaRange, openMedia } from './media-files'
 import type { InviteTry, ShareStore } from './shares'
+import { UploadCounts, UploadError, Uploads } from './uploads'
 
 const HELLO_TIMEOUT_MS = 10_000
 /** Connections one guest may have, as one for each tab they opened it in. */
@@ -59,6 +61,8 @@ export interface GuestDeskOptions {
   /** Answers what a guest may ask of the owner's app: how it looks. */
   look(guestId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer>
   host: { platform: Platform; version: string }
+  /** The folder what guests send is assembled in. */
+  uploads: string
   /** Who is connected changed. */
   changed(): void
   log: LogFn
@@ -69,6 +73,8 @@ export interface GuestDeskOptions {
 export class GuestDesk {
   private readonly waiting = new Set<GuestConnection>()
   private readonly joined = new Set<GuestConnection>()
+  /** Each guest's uploads on their way, over all their connections. */
+  readonly uploads = new UploadCounts()
   private stopped = false
 
   constructor(readonly options: GuestDeskOptions) {}
@@ -154,6 +160,8 @@ class GuestConnection {
   private keepalive: Keepalive | null = null
   private readonly running = new Set<number>()
   private downloads: Downloads | null = null
+  /** Only of a guest who may write, for what goes with their messages. */
+  private uploads: Uploads | null = null
   /** This host's own requests on the port, with negative ids, which no guest's may have. */
   private readonly asked = new Map<number, (answer: Record<string, unknown>) => void>()
   private lastAsked = 0
@@ -252,8 +260,9 @@ class GuestConnection {
   }
 
   private receive(message: ChannelMessage): void {
-    // A guest uploads nothing.
-    if (message.kind === 'bytes') return this.end()
+    if (message.kind === 'bytes') {
+      return this.uploads ? this.uploads.bytes(message.stream, message.data) : this.end()
+    }
     if (this.state === 'join') return void this.join(message.value)
     if (this.state !== 'open') return this.end()
     const keepalive = keepaliveMessage(message.value)
@@ -275,8 +284,7 @@ class GuestConnection {
     const port = await openAgentPort(guest).catch(() => null)
     // Removed, or given other rights, while the port opened.
     const now = shares.current(guest.shareId, guest.id)
-    const same =
-      now?.rights.send === guest.rights.send && now.rights.approve === guest.rights.approve
+    const same = now !== null && sameRights(now.rights, guest.rights)
     if (this.isClosed() || !port || !same) {
       port?.close()
       return void this.close('restart')
@@ -285,6 +293,16 @@ class GuestConnection {
     port.onMessage((message) => this.answered(message))
     port.onClose(() => void this.close('restart'))
     this.state = 'open'
+    if (guest.rights.send) {
+      this.uploads = new Uploads({
+        folder: this.desk.options.uploads,
+        deviceId: guest.id,
+        counts: this.desk.uploads,
+        transport: this.transport,
+        cancelled: (stream, { code, message }) =>
+          this.send({ type: 'stream.cancel', stream, error: { code, message } }),
+      })
+    }
     this.keepalive = new Keepalive({
       ...HOST_KEEPALIVE,
       ping: () => this.send({ type: 'ping' }),
@@ -303,8 +321,13 @@ class GuestConnection {
 
   /** Passes a request on when it is one this guest may make; anything else is answered here. */
   private ask(value: unknown): void {
-    const { type, id, method, params, stream } = (value ?? {}) as Record<string, unknown>
+    const { type, id, method, params, stream, size } = (value ?? {}) as Record<string, unknown>
     if (type === 'stream.cancel') return this.downloads!.cancel(stream as number)
+    if (type === 'stream.open') {
+      if (!this.uploads?.open(stream, size)) this.end()
+      return
+    }
+    if (type === 'stream.end') return this.uploads?.end(stream as number)
     if (type !== 'request' || !Number.isSafeInteger(id) || (id as number) < 0) return this.end()
     const refuse = (error: PortError): void => this.send({ type: 'error', id, error })
     const own = method === 'media.read' || isGuestLookMethod(method)
@@ -315,7 +338,7 @@ class GuestConnection {
       return refuse({ code: 'busy', message: 'Too many requests at once' })
     }
     this.running.add(id as number)
-    if (!own) return void this.port!.send({ type: 'request', id, method, params })
+    if (!own) return void this.pass(id as number, method as string, params)
     const answer = method === 'media.read' ? this.readMedia(params) : this.look(method, params)
     void answer
       .catch((error: unknown) => ({
@@ -327,6 +350,28 @@ class GuestConnection {
         this.send({ type: answered.error ? 'error' : 'response', id, ...answered })
         if (start !== undefined) this.downloads?.start(start)
       })
+  }
+
+  /** Passes a request on, with the bytes of the uploads it names in their places. */
+  private async pass(id: number, method: string, params: unknown): Promise<void> {
+    const request = { type: 'request', id, method, params }
+    const named = this.uploads ? findPlaces(request, 'params', isUploadRef) : []
+    try {
+      // Each is claimed at once, so one named twice fails here.
+      const bytes = named.map(({ holder, key }) =>
+        this.uploads!.claim((holder[key] as { $stream: unknown }).$stream),
+      )
+      const all = named.length > 0 ? await Promise.all(bytes) : []
+      named.forEach(({ holder, key }, index) => (holder[key] = all[index]))
+      this.port?.send(request)
+    } catch (error) {
+      this.running.delete(id)
+      const { code, message } =
+        error instanceof UploadError
+          ? error.error
+          : { code: 'internal', message: 'The request failed' }
+      this.send({ type: 'error', id, error: { code, message } })
+    }
   }
 
   private async look(method: HostAdminMethod, params: unknown): Promise<object> {
@@ -436,6 +481,7 @@ class GuestConnection {
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.downloads?.closeAll()
+    this.uploads?.closeAll()
     for (const answer of this.asked.values()) answer({ type: 'error', error: CLOSED })
     this.asked.clear()
     const { port } = this

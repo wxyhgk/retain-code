@@ -19,11 +19,13 @@ import type {
   SessionSummaryResult,
 } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { GUEST_CHANNEL, GUEST_ROLE } from '@shared/from-channel'
 import { isRankedHarness, permissionModeRank, rankedModesOf } from '@shared/permission-modes'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortError } from '@shared/port-rpc'
 import type { PortGuest } from '@shared/remote/share'
+import type { Attachment, UserContent } from '@shared/thread'
 import { isInside, samePath } from '../../../common/node/paths'
 import { HostError, notFound } from '../errors'
 import type { HostCore } from './core'
@@ -33,6 +35,10 @@ import type { HandlersOf, HostParts } from './parts'
 /** Messages of one guest that may wait for the owner, and in the queue of one session. */
 const MAX_HELD = 10
 const MAX_QUEUED = 5
+/** Files one guest may have added to messages not written yet. */
+const MAX_ATTACHED = 2 * ATTACHMENT_LIMIT
+/** The latest messages remembered, so one asked for again after a drop is not sent twice. */
+const MAX_TAKEN = 500
 /** More generations of sessions than any starts from one another. */
 const MAX_DEPTH = 32
 
@@ -54,13 +60,16 @@ export class HostGuests {
   private readonly seats = new Set<Seat>()
   /** The messages that wait for the owner, oldest first; a restart of the host drops them. */
   private held: HeldGuestMessage[] = []
+  /** What each guest added to messages not written yet, by its id. */
+  private readonly attached = new Map<string, Map<string, Attachment>>()
+  private readonly taken = new Set<string>()
   /** The sessions being made for a guest's message, by the message's id. */
   private readonly starting = new Map<string, Promise<SessionSummary>>()
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'files'>,
   ) {}
 
   connect(port: PortChannel, guest: PortGuest): void {
@@ -150,10 +159,34 @@ export class HostGuests {
       }
       case 'guests.held':
         return answer(this.held.filter(({ guestId }) => guestId === guest.id))
+      case 'attachments.add':
+        return pass(method, this.uploaded(guest, params))
+      case 'attachments.read': {
+        const id = String(params.id)
+        const written = this.held.filter((item) => item.guestId === guest.id)
+        const own =
+          this.attached.get(guest.id)?.has(id) ||
+          written.some(({ attachments }) => attachments?.some((file) => file.id === id))
+        if (!own) throw notFound('There is no such attachment')
+        return pass(method, params)
+      }
+      case 'attachments.update':
+      case 'attachments.remove': {
+        const own = this.attached.get(guest.id)
+        if (!own?.has(String(params.id))) throw notFound('There is no such attachment')
+        if (method === 'attachments.remove') own.delete(String(params.id))
+        return pass(method, params)
+      }
+      case 'attachments.held': {
+        const ids: unknown[] = Array.isArray(params.ids) ? params.ids : []
+        const own = this.attached.get(guest.id)
+        return pass(method, { ids: ids.filter((item) => own?.has(String(item))) })
+      }
       case 'sessions.queue':
-      case 'sessions.prompt':
-        this.write(guest, params)
-        return answer(method === 'sessions.queue' ? { itemId: null } : undefined)
+      case 'sessions.prompt': {
+        const written = await this.write(guest, params)
+        return answer(method === 'sessions.queue' ? written : undefined)
+      }
       case 'sessions.create':
         return answer(await this.start(seat, params))
       default:
@@ -192,6 +225,13 @@ export class HostGuests {
         return this.projectsFor(guest, result as Project[])
       case 'agents.list':
         return (result as AgentStatus[]).map(agentForGuest)
+      case 'attachments.add':
+      case 'attachments.update': {
+        const added = result as Attachment
+        const own = this.attached.get(guest.id) ?? new Map<string, Attachment>()
+        this.attached.set(guest.id, own.set(added.id, added))
+        return added
+      }
       default:
         return result
     }
@@ -325,29 +365,103 @@ export class HostGuests {
 
   /** A session was deleted: its messages go, and a share of it ends. */
   sessionRemoved(sessionId: string): void {
-    if (this.held.some((item) => item.sessionId === sessionId)) {
-      this.setHeld(this.held.filter((item) => item.sessionId !== sessionId))
-    }
+    this.dropWhere((item) => item.sessionId === sessionId)
     for (const seat of [...this.seats]) if (!this.exists(seat.guest)) this.gone(seat)
   }
 
-  private write(guest: PortGuest, { sessionId, content, requestId }: Params): void {
-    const text = textOf(content)
+  /** A file of the guest's own, by its bytes: the other sources name files of the owner's. */
+  private uploaded({ id }: PortGuest, { source, thumb }: Params): Params {
+    const { bytes, mimeType, name } = (source ?? {}) as Params
+    if (!(bytes instanceof ArrayBuffer)) {
+      throw new HostError('invalid_params', 'A guest adds only what they send')
+    }
+    if ((this.attached.get(id)?.size ?? 0) >= MAX_ATTACHED) {
+      throw new HostError('busy', 'Too many files wait to be sent')
+    }
+    return { source: { bytes, mimeType, name }, thumb }
+  }
+
+  private async write(
+    guest: PortGuest,
+    { sessionId, content, requestId }: Params,
+  ): Promise<{ itemId: string | null }> {
     if (typeof sessionId !== 'string') throw new HostError('invalid_params', 'No session is named')
     this.core.sessions.assertUserWritable(sessionId)
     const id = messageId(guest, requestId)
-    if (this.held.some((item) => item.id === id)) return
-    this.assertRoom(guest)
-    this.hold(guest, id, sessionId, text)
+    if (this.taken.has(id)) return { itemId: null }
+    const message = this.messageOf(guest, id, sessionId, content)
+    if (!guest.rights.direct) this.assertRoom(guest)
+    return this.accept(guest, message)
   }
 
-  private async deliver({
+  /** Sends the message on for a guest who may send directly, or keeps it for the owner. */
+  private async accept(
+    guest: PortGuest,
+    message: HeldGuestMessage,
+  ): Promise<{ itemId: string | null }> {
+    const own = this.attached.get(guest.id)
+    const files = message.attachments ?? []
+    this.taken.add(message.id)
+    for (const { id } of files) own?.delete(id)
+    for (const id of this.taken) {
+      if (this.taken.size <= MAX_TAKEN) break
+      this.taken.delete(id)
+    }
+    if (!guest.rights.direct) {
+      this.setHeld([...this.held, message])
+      return { itemId: null }
+    }
+    try {
+      return await this.deliver(message)
+    } catch (error) {
+      // The guest still has it in the composer, to send again.
+      this.taken.delete(message.id)
+      for (const file of files) own?.set(file.id, file)
+      throw error
+    }
+  }
+
+  /** What a guest wrote: words, and files they added themselves. */
+  private messageOf(
+    { id: guestId, name: guestName }: PortGuest,
+    id: string,
+    sessionId: string,
+    content: unknown,
+  ): HeldGuestMessage {
+    const parts = Array.isArray(content) ? (content as Partial<UserContent>[]) : []
+    const words: string[] = []
+    const attachments: Attachment[] = []
+    for (const part of parts) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        words.push(part.text)
+        continue
+      }
+      const ref = part?.type === 'ref' ? part.ref : undefined
+      if (ref?.kind !== 'attachment') {
+        throw new HostError('invalid_params', 'A guest sends words and files alone')
+      }
+      const file = this.attached.get(guestId)?.get(String(ref.attachment?.id))
+      if (!file) throw notFound('There is no such attachment')
+      attachments.push(file)
+    }
+    const text = words.join('\n')
+    if ((text.trim() === '' && attachments.length === 0) || text.length > MAX_GUEST_TEXT) {
+      throw new HostError('invalid_params', 'The message is empty or too long')
+    }
+    if (attachments.length > ATTACHMENT_LIMIT) {
+      throw new HostError('invalid_params', 'The message has too many files')
+    }
+    return { id, sessionId, guestId, guestName, text, attachments, at: Date.now() }
+  }
+
+  private deliver({
     id,
     sessionId,
     guestId,
     guestName,
     text,
-  }: HeldGuestMessage): Promise<void> {
+    attachments = [],
+  }: HeldGuestMessage): Promise<{ itemId: string | null }> {
     this.core.sessions.assertUserWritable(sessionId)
     const queue = this.core.sessions.liveThread(sessionId)?.session.queue ?? []
     if (queue.filter((item) => item.channel?.chatId === guestId).length >= MAX_QUEUED) {
@@ -362,31 +476,38 @@ export class HostGuests {
     }
     // A guest's words cannot pass for the lines Kettu writes around them, such as who wrote them.
     const words = text.replace(/<(?=\/?kettu-)/gi, '&lt;')
-    await this.core.sessions.queue(
-      sessionId,
-      [{ type: 'text', text: words }],
-      undefined,
-      undefined,
-      undefined,
-      { channel, requestId: id },
-    )
+    const content: UserContent[] = [
+      ...(text.trim() === '' ? [] : [{ type: 'text' as const, text: words }]),
+      ...attachments.map((attachment) => ({
+        type: 'ref' as const,
+        ref: { kind: 'attachment' as const, attachment },
+      })),
+    ]
+    return this.core.sessions.queue(sessionId, content, undefined, undefined, undefined, {
+      channel,
+      requestId: id,
+    })
   }
 
-  /** A session of the project for a guest, whose first message waits for the owner in it. */
+  /** A session of the project for a guest, made for their first message in it. */
   private start(seat: Seat, params: Params): Promise<SessionSummary> {
     const { guest } = seat
-    const text = textOf(params.prompt)
+    const { text, attachments = [] } = this.messageOf(guest, '', '', params.prompt)
     // The page names no request of its own here, so the same words twice at once are one.
-    const id = messageId(guest, `new:${text}`)
+    const names = attachments.map((file) => file.id).join()
+    const id = messageId(guest, `new:${text}${names}`)
     const before = this.starting.get(id)
     if (before) return before
     // Before a session is made, which a refusal afterwards would leave behind empty.
     this.assertRoom(guest)
     const started = this.create(guest, params)
-      .then((summary) => {
+      .then(async (summary) => {
         // Put out, or no longer allowed to write, while the session was made.
         if (!this.seats.has(seat)) throw new HostError('forbidden', 'The guest has left')
-        this.hold(guest, `${id}:${summary.id}`, summary.id, text)
+        await this.accept(
+          guest,
+          this.messageOf(guest, `${id}:${summary.id}`, summary.id, params.prompt),
+        )
         return summary
       })
       .finally(() => this.starting.delete(id))
@@ -428,18 +549,21 @@ export class HostGuests {
     }
   }
 
-  /**
-   * Every message waits until the owner sends it on. The mode an agent runs in says nothing of what
-   * it reads without asking, which may be the owner's other files and sessions.
-   */
-  private hold(guest: PortGuest, id: string, sessionId: string, text: string): void {
-    const { id: guestId, name: guestName } = guest
-    this.setHeld([...this.held, { id, sessionId, guestId, guestName, text, at: Date.now() }])
+  private dropHeld(guest: string): void {
+    this.dropWhere(({ guestId }) => guestId === guest)
+    this.releaseFiles([...(this.attached.get(guest)?.values() ?? [])])
+    this.attached.delete(guest)
   }
 
-  private dropHeld(guest: string): void {
-    const kept = this.held.filter(({ guestId }) => guestId !== guest)
-    if (kept.length < this.held.length) this.setHeld(kept)
+  private dropWhere(gone: (message: HeldGuestMessage) => boolean): void {
+    const dropped = this.held.filter(gone)
+    if (dropped.length === 0) return
+    this.setHeld(this.held.filter((item) => !dropped.includes(item)))
+    this.releaseFiles(dropped.flatMap(({ attachments }) => attachments ?? []))
+  }
+
+  private releaseFiles(files: readonly Attachment[]): void {
+    if (files.length > 0) void this.parts.files.attachments.release(files.map(({ id }) => id))
   }
 
   private setHeld(held: HeldGuestMessage[]): void {
@@ -455,7 +579,7 @@ export class HostGuests {
         if (!message) return
         // At once, so a second click does not send it twice; back when it could not be sent.
         this.setHeld(this.held.filter((item) => item !== message))
-        if (!send) return
+        if (!send) return this.releaseFiles(message.attachments ?? [])
         await this.deliver(message).catch((error: unknown) => {
           this.setHeld([message, ...this.held])
           throw error
@@ -470,19 +594,6 @@ function namedSessions({ sessionId, grantSessionId, sessionIds }: Params): strin
   const named: unknown[] = [sessionId, grantSessionId].filter((id) => id !== undefined)
   if (Array.isArray(sessionIds)) named.push(...(sessionIds as unknown[]))
   return named.map(String)
-}
-
-/** The words of a message, which is all a guest may send. */
-function textOf(content: unknown): string {
-  const parts = Array.isArray(content) ? (content as { type?: unknown; text?: unknown }[]) : []
-  if (parts.some((part) => part?.type !== 'text' || typeof part.text !== 'string')) {
-    throw new HostError('invalid_params', 'A guest sends words alone')
-  }
-  const text = parts.map((part) => part.text as string).join('\n')
-  if (text.trim() === '' || text.length > MAX_GUEST_TEXT) {
-    throw new HostError('invalid_params', 'The message is empty or too long')
-  }
-  return text
 }
 
 function messageId({ id }: PortGuest, requestId: unknown): string {

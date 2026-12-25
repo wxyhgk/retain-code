@@ -33,6 +33,7 @@ import {
   type MainView,
 } from '@renderer/stores/view'
 import { nameOf } from './paths'
+import { isGuest } from '@renderer/lib/guest'
 
 /** Resolved editable composer target for Files pane mention and quote actions. */
 export interface ComposerTarget {
@@ -371,7 +372,7 @@ export function mentionPaths(
 ): MentionMiss | null {
   const view = composerOf(target)
   if (!view) return 'no-composer'
-  const textOnly = isAttachmentsDisabledEditor(view)
+  const textOnly = isAttachmentsDisabledEditor(view) || isGuest()
   const draft = draftOf(target)
   const names: string[] = []
   for (const { path, folder, displayPath } of entries) {
@@ -414,7 +415,7 @@ export function mentionLines(
   if (!target) return 'no-composer'
   const view = composerOf(target)
   if (!view) return 'no-composer'
-  const textOnly = isAttachmentsDisabledEditor(view)
+  const textOnly = isAttachmentsDisabledEditor(view) || isGuest()
   if (!textOnly && attachMention(target.draft, projectPath, path, false) > 0) return 'full'
   typeMention(view, mentionText(path, lines, textOnly))
   return null

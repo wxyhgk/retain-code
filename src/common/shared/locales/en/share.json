@@ -29,16 +29,20 @@
   "online": "Here now",
   "offline": "Away",
   "send": "Send messages",
+  "direct": "Send without waiting",
   "approve": "Approve",
   "remove": "Remove",
   "joiners": "People who join may",
   "sendMeans": "Can put the agent to work on your computer. Each message waits for you to send it on.",
+  "directMeans": "Messages reach the agent at once, as if you had sent them. Only for people you trust.",
   "approveMeans": "Can approve commands and file changes in your place. Only for people you fully trust.",
   "may": {
     "watch": "Can watch",
     "send": "Can send",
+    "direct": "Can send directly",
     "approve": "Can approve",
-    "all": "Can send and approve"
+    "sendApprove": "Can send and approve",
+    "directApprove": "Can send directly and approve"
   },
   "rightsName": "What {{name}} can do",
   "stop": "Stop sharing",

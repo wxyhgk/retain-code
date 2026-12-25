@@ -48,7 +48,13 @@ import {
 } from '@renderer/stores/guest-shares'
 import { useSettingsStore } from '@renderer/stores/settings'
 
-const RIGHTS = ['send', 'approve'] as const
+const RIGHTS = ['send', 'direct', 'approve'] as const
+
+/** Sending directly is a way of sending, so it comes and goes with that right. */
+function withRight(rights: GuestRights, right: (typeof RIGHTS)[number], on: boolean): GuestRights {
+  const next = { ...rights, [right]: on }
+  return { ...next, direct: next.send && next.direct }
+}
 
 export function ShareDialog() {
   const { sharing, open } = useGuestSharesStore((s) => s)
@@ -188,8 +194,8 @@ function Joiners({
             <Switch
               className="shrink-0"
               checked={rights[right]}
-              disabled={busy}
-              onCheckedChange={(next) => change({ ...rights, [right]: next })}
+              disabled={busy || (right === 'direct' && !rights.send)}
+              onCheckedChange={(next) => change(withRight(rights, right, next))}
             />
           </label>
         ))}
@@ -299,8 +305,15 @@ function GuestRow({
   call: (what: ShareCall) => Promise<void>
 }) {
   const { t } = useTranslation('share')
-  const { send, approve } = guest.rights
-  const may = send && approve ? 'all' : send ? 'send' : approve ? 'approve' : 'watch'
+  const { send, direct, approve } = guest.rights
+  const sends = direct ? 'direct' : send ? 'send' : null
+  const may = sends
+    ? approve
+      ? (`${sends}Approve` as const)
+      : sends
+    : approve
+      ? 'approve'
+      : 'watch'
   return (
     <li className="border-t first:border-t-0">
       <Cells
@@ -343,13 +356,14 @@ function GuestRow({
                 <DropdownMenuCheckboxItem
                   key={right}
                   checked={guest.rights[right]}
+                  disabled={right === 'direct' && !send}
                   closeOnClick={false}
                   onCheckedChange={(next) =>
                     void call({
                       do: 'rights',
                       shareId,
                       guestId: guest.id,
-                      rights: { ...guest.rights, [right]: next },
+                      rights: withRight(guest.rights, right, next),
                     })
                   }
                 >

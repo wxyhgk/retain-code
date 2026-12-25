@@ -8,11 +8,13 @@ import {
   guestFrame,
   guestPass,
   guestPassHash,
+  LEAST_RIGHTS,
   isSharePassword,
   localShareLink,
   newSharePassword,
   normalizeGuestName,
   parseGuestFrame,
+  parseGuestRights,
   parsePortGuest,
   parseRefusal,
   refusalFrame,
@@ -95,10 +97,10 @@ describe("a guest's name", () => {
 describe('what a guest may ask', () => {
   const session = { kind: 'session' as const }
   const project = { kind: 'project' as const }
-  const none = { send: false, approve: false }
+  const none = LEAST_RIGHTS
 
   it('is a short list, which a method added for windows does not join by itself', () => {
-    const all = { rights: { send: true, approve: true }, target: project }
+    const all = { rights: { send: true, direct: true, approve: true }, target: project }
     expect(HOST_METHODS.filter((method) => guestMayAsk(method, all)).sort()).toMatchInlineSnapshot(`
       [
         "agents.list",
@@ -163,12 +165,19 @@ describe('what a guest may ask', () => {
     expect(guestMayAsk('sessions.prompt', { rights: none, target: session })).toBe(false)
     expect(guestMayAsk('sessions.cancel', { rights: none, target: session })).toBe(false)
     expect(guestMayAsk('permissions.respond', { rights: none, target: session })).toBe(false)
-    const sends = { send: true, approve: false }
+    const sends = { ...LEAST_RIGHTS, send: true }
     expect(guestMayAsk('sessions.prompt', { rights: sends, target: session })).toBe(true)
     expect(guestMayAsk('permissions.respond', { rights: sends, target: session })).toBe(false)
     expect(guestMayAsk('sessions.create', { rights: sends, target: session })).toBe(false)
     expect(guestMayAsk('sessions.create', { rights: sends, target: project })).toBe(true)
   })
+})
+
+it('reads rights kept before sending directly was one, which means nothing alone', () => {
+  const sends = { send: true, approve: false }
+  expect(parseGuestRights(sends)).toEqual({ ...sends, direct: false })
+  const alone = { send: false, direct: true, approve: false }
+  expect(parseGuestRights(alone)).toEqual(LEAST_RIGHTS)
 })
 
 describe("the identity of a guest's port", () => {
@@ -177,7 +186,7 @@ describe("the identity of a guest's port", () => {
     name: 'Ada',
     shareId: 'b'.repeat(32),
     target: { kind: 'session', sessionId: 's1' },
-    rights: { send: true, approve: false },
+    rights: { send: true, direct: false, approve: false },
   }
   it('is read whole or not at all', () => {
     expect(parsePortGuest({ ...guest, extra: 1 })).toEqual(guest)
@@ -188,6 +197,7 @@ describe("the identity of a guest's port", () => {
       { target: { kind: 'session' } },
       { target: { kind: 'all' } },
       { rights: { send: 'yes', approve: false } },
+      { rights: { send: true, direct: 1, approve: false } },
     ]) {
       expect(parsePortGuest({ ...guest, ...wrong })).toBeNull()
     }

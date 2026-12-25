@@ -5,7 +5,8 @@ import { GUEST_PROTOCOL, parseGuestClosing, type GuestProblem, type GuestWelcome
 import { PortRequestError, isPortError } from '../port-rpc'
 import { startDeviceChannel, type DeviceChannel } from './device-channel'
 import { DEVICE_KEEPALIVE, Keepalive, keepaliveMessage } from './keepalive'
-import { findPlaces } from './places'
+import { BYTES_PER_FRAME } from './channel'
+import { findPlaces, isBinary, withoutBinary } from './places'
 import type { KeyPair } from './primitives'
 import {
   guestFrame,
@@ -100,6 +101,9 @@ const FIRST_TRIES = 2
 /** How long the host has to answer the handshake and to welcome the guest. */
 const OPEN_TIMEOUT_MS = 20_000
 
+/** Bytes that may wait to leave before an upload waits for them. */
+const HIGH_WATER = 256 * 1024
+
 /** Requests on their way at once, below what the host takes; the rest wait their turn. */
 const MAX_RUNNING = 48
 
@@ -122,6 +126,9 @@ export class GuestLink {
   /** Requests that wait until fewer are on their way. */
   private readonly queued: (() => void)[] = []
   private nextId = 1
+  private nextUpload = 1
+  /** The uploads so far: one goes after another, since the host takes few at once. */
+  private uploading: Promise<unknown> = Promise.resolve()
   private wasOpen = false
   private failures = 0
   private closed = false
@@ -140,13 +147,42 @@ export class GuestLink {
     if (!channel || !this.keepalive) {
       throw new PortRequestError({ code: 'unavailable', message: 'Not connected' })
     }
+    const bytes = findPlaces({ params }, 'params', isBinary).length > 0
+    const sent = bytes ? await this.withUploads(channel, params) : params
     signal?.throwIfAborted()
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
       this.waiting.set(id, { resolve, reject })
       signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
-      channel.send({ type: 'request', id, method, params }).catch(reject)
+      channel.send({ type: 'request', id, method, params: sent }).catch(reject)
     })
+  }
+
+  /** A copy of `params` with each binary value sent ahead and named in its place. */
+  private withUploads(channel: DeviceChannel, params: unknown): Promise<unknown> {
+    const sent = this.uploading.then(() =>
+      withoutBinary(params, async (bytes) => ({ $stream: await this.upload(channel, bytes) })),
+    )
+    this.uploading = sent.catch(() => {})
+    return sent
+  }
+
+  private async upload(channel: DeviceChannel, bytes: Uint8Array): Promise<number> {
+    const stream = this.nextUpload
+    this.nextUpload += 2
+    const check = (): void => {
+      if (this.channel === channel) return
+      throw new PortRequestError({ code: 'unavailable', message: 'The connection dropped' })
+    }
+    check()
+    await channel.send({ type: 'stream.open', stream, size: bytes.length })
+    for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
+      await channel.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
+      if (channel.buffered() > HIGH_WATER) await channel.drained()
+      check()
+    }
+    await channel.send({ type: 'stream.end', stream })
+    return stream
   }
 
   /** Reads now whether the connection still answers, as when the page comes to the front. */

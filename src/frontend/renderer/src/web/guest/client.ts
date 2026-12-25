@@ -5,7 +5,7 @@
 import type { GuestProblem, GuestWelcome } from '@shared/guest'
 import { GuestLink, type GuestLinkState } from '@shared/remote/guest-link'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
-import { hexOf, shareKey, type SharePayload } from '@shared/remote/share'
+import { hexOf, sameRights, shareKey, type SharePayload } from '@shared/remote/share'
 import type { Transport } from '@shared/remote/transport'
 import { run } from '../storage'
 import type { GuestHost } from './host'
@@ -104,11 +104,7 @@ export class GuestClient {
 
   private changed(first: GuestWelcome, state: GuestLinkState): void {
     // The app is built for what the guest may do, so it starts again when that changed.
-    if (
-      state.state === 'open' &&
-      (state.welcome.rights.send !== first.rights.send ||
-        state.welcome.rights.approve !== first.rights.approve)
-    ) {
+    if (state.state === 'open' && !sameRights(state.welcome.rights, first.rights)) {
       return location.reload()
     }
     this.host?.changed(state)

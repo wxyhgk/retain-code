@@ -1510,6 +1510,7 @@ export function startRemoteHost(
         const origin = syncSwitch?.switch.current?.guestRelay
         return origin && relayId ? { id: relayId, origin } : null
       },
+      uploads,
       openAgentPort: (guest) => deps.openGuestPort(guest),
       look: admin,
       host: { platform, version: appVersion },

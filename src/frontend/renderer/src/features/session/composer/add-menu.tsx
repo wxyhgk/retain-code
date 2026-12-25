@@ -31,6 +31,9 @@ import { useComposerItems } from '@renderer/features/slots'
 import { insertSign } from './mentions'
 import type { PromptBoxState } from './use-prompt-box'
 
+/** What a guest adds: files of their own, and names of the owner's. */
+const GUEST_ADDS: ReadonlySet<string> = new Set(['files', 'mention', 'commands'])
+
 /**
  * **+**: adds files, photos or a folder through the system dialog, a screenshot of the session's
  * browser, or starts a mention or a slash command, as the Chat Composer's plus menu. A row that
@@ -63,7 +66,7 @@ export function useAddMenu({
   /** Opens the session's side chat; absent where there is none. */
   onSideChat?: () => void
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
-  const { t } = useTranslation(['composer', 'share'])
+  const { t } = useTranslation('composer')
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
   const { disabled, attachmentsDisabled, full, hostId, remote, source, editor, update, sidePanel } =
@@ -259,7 +262,15 @@ export function useAddMenu({
       : []),
     ...(added.section ? [added.section] : []),
   ]
-  const sections = filterAddSectionsForAttachmentPolicy(rawSections, attachmentsDisabled)
+  const offered = filterAddSectionsForAttachmentPolicy(rawSections, attachmentsDisabled)
+  const sections = isGuest()
+    ? offered
+        .map((section) => ({
+          ...section,
+          rows: section.rows.filter(({ id }) => GUEST_ADDS.has(id)),
+        }))
+        .filter(({ rows }) => rows.length > 0)
+    : offered
   /** Types `sign` at the caret, as a word of its own, which opens its list. */
   const startWord = (sign: '@' | '/') => {
     const current = editor.current?.text() ?? source.text
@@ -286,11 +297,6 @@ export function useAddMenu({
   return {
     sections,
     onAttach,
-    // A guest's message is words alone.
-    ...(isGuest()
-      ? { disabled: t('share:guest.ownerOnly') }
-      : disabled
-        ? { disabled: t('attachments.waitForAgent', { agent: agentName }) }
-        : {}),
+    ...(disabled ? { disabled: t('attachments.waitForAgent', { agent: agentName }) } : {}),
   }
 }

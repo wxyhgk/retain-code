@@ -2,7 +2,7 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { HostMethod } from '@shared/agent-host'
-import type { GuestRights, ShareTarget } from '@shared/remote/share'
+import { LEAST_RIGHTS, type GuestRights, type ShareTarget } from '@shared/remote/share'
 import { startTestHost, TestPort, type TestHost } from '../testing/harness'
 
 const hosts: TestHost[] = []
@@ -20,7 +20,7 @@ class TestGuest extends TestPort {
       name,
       shareId: 'share',
       target,
-      rights: { send: false, approve: false, ...rights },
+      rights: { ...LEAST_RIGHTS, ...rights },
     })
   }
 
@@ -181,6 +181,104 @@ it("holds a guest's message for the owner", async () => {
   await guest.write(sessionId, 'Two', 'd')
   new TestGuest(host, 'Ming', target, {})
   expect(await window.request('guests.held', undefined)).toEqual([])
+})
+
+it("sends a trusted guest's messages at once, and in a session of their own too", async () => {
+  const { host, window, session } = await start()
+  const sessionId = await session()
+  const target: ShareTarget = { kind: 'project', projectPath: host.project }
+  const guest = new TestGuest(host, 'Ming', target, { send: true, direct: true })
+  await guest.see(sessionId)
+  await guest.write(sessionId, 'Go on', 'a')
+  await guest.write(sessionId, 'Go on', 'a')
+  const said = (id: string) => window.entries(id).filter(({ kind }) => kind === 'user')
+  await window.untilStatus(sessionId, 'ready')
+  await expect
+    .poll(() => said(sessionId))
+    .toMatchObject([{ channel: { senderLabel: 'Ming', role: 'guest' } }])
+  const { id } = await guest.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+    prompt: [{ type: 'text', text: 'Start here' }],
+  })
+  await window.open(id)
+  await expect.poll(() => JSON.stringify(said(id))).toContain('Start here')
+  expect(await window.request('guests.held', undefined)).toEqual([])
+})
+
+it('takes from a guest only files they send, and lets each reach only their own', async () => {
+  const { host, window, session } = await start()
+  const sessionId = await session()
+  const secret = path.join(host.project, 'secret.txt')
+  await writeFile(secret, 'Secret')
+  const target: ShareTarget = { kind: 'session', sessionId }
+  const guest = new TestGuest(host, 'Ming', target, { send: true })
+  const other = new TestGuest(host, 'Kai', target, { send: true })
+  await guest.see(sessionId)
+  for (const source of [
+    { filePath: secret },
+    { folderPath: host.project },
+    { projectPath: host.project, path: 'secret.txt' },
+    { grantId: 'g' },
+  ]) {
+    await expect(guest.anything('attachments.add', { source, thumb: null })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  }
+  const add = (from: TestGuest, text: string, extra = {}) =>
+    from.request('attachments.add', {
+      source: {
+        bytes: new TextEncoder().encode(text).buffer as ArrayBuffer,
+        mimeType: 'text/plain',
+        name: 'notes.txt',
+        ...extra,
+      },
+      thumb: null,
+    })
+  // The bytes alone count, whatever else the request names.
+  const file = await add(guest, 'Read me', { filePath: secret })
+  const read = await guest.request('attachments.read', { id: file.id })
+  expect(new TextDecoder().decode(read.bytes)).toBe('Read me')
+
+  const mine = await add(other, 'Mine')
+  const owners = await window.request('attachments.add', {
+    source: { bytes: new ArrayBuffer(3), mimeType: 'text/plain', name: 'o.txt' },
+    thumb: null,
+  })
+  const sent = (id: string) => ({
+    sessionId,
+    content: [{ type: 'ref', ref: { kind: 'attachment', attachment: { ...file, id } } }],
+  })
+  for (const { id } of [mine, owners]) {
+    for (const [method, params] of [
+      ['attachments.read', { id }],
+      ['attachments.remove', { id }],
+      ['attachments.update', { id, thumb: null, scaled: null }],
+      ['sessions.queue', sent(id)],
+    ] as const) {
+      await expect(guest.anything(method, params), method).rejects.toMatchObject({
+        code: 'not_found',
+      })
+    }
+  }
+  expect(await guest.request('attachments.held', { ids: [file.id, mine.id] })).toEqual([file.id])
+
+  await guest.anything('sessions.queue', sent(file.id))
+  const [held] = await window.request('guests.held', undefined)
+  expect(held).toMatchObject({ text: '', attachments: [{ id: file.id, name: 'notes.txt' }] })
+  await window.request('guests.release', { id: held!.id, send: true })
+  await expect
+    .poll(() => JSON.stringify(window.entries(sessionId).filter(({ kind }) => kind === 'user')))
+    .toContain('notes.txt')
+
+  // What was written and dropped, or belongs to a guest put out, leaves no file behind.
+  const dropped = await add(guest, 'Drop')
+  await guest.anything('sessions.queue', sent(dropped.id))
+  other.post({ type: 'notify', method: 'guest.out' })
+  guest.post({ type: 'notify', method: 'guest.out' })
+  await expect
+    .poll(() => window.request('attachments.held', { ids: [dropped.id, mine.id] }))
+    .toEqual([])
 })
 
 it('makes a guest no more sessions than messages may wait, and none twice', async () => {

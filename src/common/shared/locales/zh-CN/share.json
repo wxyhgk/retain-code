@@ -29,16 +29,20 @@
   "online": "在线",
   "offline": "不在",
   "send": "发消息",
+  "direct": "直接发送",
   "approve": "批准",
   "remove": "移除",
   "joiners": "加入的人可以",
   "sendMeans": "能让智能体在你的电脑上干活。每条消息等你点发送才会发出。",
+  "directMeans": "不用等你放行，消息马上发给智能体。只给信任的人。",
   "approveMeans": "能代替你批准运行命令和修改文件，只给完全信任的人。",
   "may": {
     "watch": "只能看",
     "send": "能发消息",
+    "direct": "能直接发消息",
     "approve": "能批准",
-    "all": "能发消息和批准"
+    "sendApprove": "能发消息和批准",
+    "directApprove": "能直接发消息和批准"
   },
   "rightsName": "{{name}} 能做什么",
   "stop": "停止分享",

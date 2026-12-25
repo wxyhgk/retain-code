@@ -30,11 +30,9 @@ import {
   hostAt,
   learnAttachmentHost,
 } from '@renderer/lib/host'
-import { isGuest } from '@renderer/lib/guest'
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { hostPlatform } from '@renderer/lib/platform'
-import { toast } from '@renderer/components/ui/toast'
 import {
   draftAttachments,
   findAttachmentDraft,
@@ -437,10 +435,6 @@ export async function attachFiles(
   files: readonly File[],
   hostId: string | null,
 ): Promise<number> {
-  if (isGuest()) {
-    toast(i18n.t('share:guest.ownerOnly'))
-    return 0
-  }
   const taken = files.slice(0, attachmentRoom(draft))
   if (taken.length === 0) return files.length
   // A folder is a File too, which only its grant tells apart.

@@ -259,7 +259,7 @@ export class ShareStore {
       id,
       key: this.seal(key, id),
       pass,
-      rights: { send: rights.send, approve: rights.approve },
+      rights: { ...rights },
       expiresAt,
       open: true,
       row: 0,
@@ -368,7 +368,7 @@ export class ShareStore {
   setRights(shareId: string, guestId: string, rights: GuestRights): boolean {
     const guest = this.shares.get(shareId)?.guests.find((item) => item.id === guestId)
     if (!guest) return false
-    guest.rights = { send: rights.send, approve: rights.approve }
+    guest.rights = { ...rights }
     this.save()
     return true
   }

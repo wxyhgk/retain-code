@@ -15,12 +15,18 @@ import { decodeRelayBytes, encodeRelayBytes } from './relay'
 export interface GuestRights {
   /** Write messages to the agent, which is close to using the owner's computer. */
   send: boolean
+  /** With `send`: their messages reach the agent without the owner sending each one on. */
+  direct: boolean
   /** Answer the agent's requests for permission. */
   approve: boolean
 }
 
 /** A new guest only watches. */
-export const LEAST_RIGHTS: GuestRights = { send: false, approve: false }
+export const LEAST_RIGHTS: GuestRights = { send: false, direct: false, approve: false }
+
+export function sameRights(a: GuestRights, b: GuestRights): boolean {
+  return a.send === b.send && a.direct === b.direct && a.approve === b.approve
+}
 
 export type ShareTarget =
   { kind: 'session'; sessionId: string } | { kind: 'project'; projectPath: string }
@@ -123,10 +129,14 @@ export function normalizeGuestName(value: unknown): string | null {
   return name === '' ? null : cutText(name, MAX_GUEST_NAME)
 }
 
+/** Reads rights; those kept before `direct` was one have it off, and it means nothing alone. */
 export function parseGuestRights(value: unknown): GuestRights | null {
   if (typeof value !== 'object' || value === null) return null
-  const { send, approve } = value as Record<string, unknown>
-  return typeof send === 'boolean' && typeof approve === 'boolean' ? { send, approve } : null
+  const { send, direct = false, approve } = value as Record<string, unknown>
+  if (typeof send !== 'boolean' || typeof direct !== 'boolean' || typeof approve !== 'boolean') {
+    return null
+  }
+  return { send, direct: send && direct, approve }
 }
 
 export function parseShareTarget(value: unknown): ShareTarget | null {

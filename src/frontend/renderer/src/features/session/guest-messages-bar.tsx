@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useGuestMessages } from '@renderer/stores/guest-messages'
+import { SentAttachments } from './entries/user-content'
 import { TrayMore } from './tray-more'
 
 export const GuestMessagesBar = memo(function GuestMessagesBar({
@@ -47,6 +48,8 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
   }
 
   const name = next.guestName
+  const files = next.attachments ?? []
+  const names = files.map((file) => file.name).join(', ')
   return (
     <div
       className="ks-tray__section"
@@ -63,7 +66,7 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
           {!open && (
             <>
               <i aria-hidden>·</i>
-              <span className="ks-row__sub">{next.text}</span>
+              <span className="ks-row__sub">{next.text || names}</span>
             </>
           )}
           {error && (
@@ -109,12 +112,16 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
         </div>
       </div>
       {open && (
-        <p
-          className="max-h-48 overflow-y-auto px-3 pb-2 text-body wrap-anywhere whitespace-pre-wrap text-secondary"
-          dir="auto"
-        >
-          {next.text}
-        </p>
+        <div className="flex max-h-48 flex-col items-start gap-2 overflow-y-auto px-3 pb-2">
+          {next.text && (
+            <p className="text-body wrap-anywhere whitespace-pre-wrap text-secondary" dir="auto">
+              {next.text}
+            </p>
+          )}
+          {files.length > 0 && (
+            <SentAttachments sessionId={sessionId} entryId={null} attachments={files} />
+          )}
+        </div>
       )}
     </div>
   )

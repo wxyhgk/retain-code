@@ -880,6 +880,8 @@ export interface HeldGuestMessage {
   guestId: string
   guestName: string
   text: string
+  /** What goes with it; missing from an older host, whose guests send words alone. */
+  attachments?: Attachment[]
   at: number
 }
 
