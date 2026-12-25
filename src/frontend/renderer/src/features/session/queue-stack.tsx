@@ -16,7 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
-import { GUEST_CHANNEL } from '@shared/from-channel'
+import { GUEST_CHANNEL, isGuestAgent } from '@shared/from-channel'
 import {
   kettuEventFrom,
   sessionReportFrom,
@@ -148,7 +148,7 @@ export function QueueStack({
   /** Imperative close handle so opening a composer tray panel closes the fan immediately. */
   closeRef?: RefObject<(() => void) | null>
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'share'])
   const cardTheme = useThemeComponent('composer.queue')
   const hostId = hostOfSession(session)
   const steering = useAgentsStore(
@@ -461,6 +461,7 @@ export function QueueStack({
               (item.from.bot?.name || item.from.title) &&
               t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
             item.channel?.channelKey === GUEST_CHANNEL && item.channel.senderLabel,
+            item.channel && isGuestAgent(item.channel) && t('share:agentGuest'),
             item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
           ].filter((one): one is string => !!one)
           const card = (

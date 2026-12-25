@@ -880,6 +880,8 @@ export interface HeldGuestMessage {
   sessionId: string
   guestId: string
   guestName: string
+  /** A guest's coding agent wrote it rather than a person. */
+  agent?: true
   text: string
   /** What goes with it; missing from an older host, whose guests send words alone. */
   attachments?: Attachment[]

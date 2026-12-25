@@ -15,7 +15,7 @@ import {
   type SshStep,
 } from '@shared/remote/hosts'
 import type { ControlClient } from './control'
-import { canConfirm, type ConfirmTerminal } from './questions'
+import { canConfirm, type ConfirmTerminal } from '../../common/node/questions'
 
 export interface HostCliTerminal {
   write(text: string): void

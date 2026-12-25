@@ -6,6 +6,11 @@ export const NOTE_CHARS = 4000
 export const NOTE_QUOTE_CHARS = 4000
 /** The notes one session keeps; the oldest go first, settled comments before the rest. */
 export const MAX_NOTES = 500
+/**
+ * The open notes agents may write in a row. Then a person has to say something or settle one, so
+ * two agents never answer each other without end.
+ */
+export const MAX_AGENT_NOTES = 8
 
 export type NoteAnchor =
   | {
@@ -26,12 +31,19 @@ export type NoteAnchor =
       quote: string
     }
 
+export interface NoteWriter {
+  id: string
+  name: string
+  /** A guest's coding agent rather than a person. */
+  agent?: true
+}
+
 export interface DiscussionNote {
   /** Made by who wrote it, so a note sent twice is one. */
   id: string
   sessionId: string
   /** Null for the owner, from any of their devices. */
-  guest: { id: string; name: string } | null
+  guest: NoteWriter | null
   text: string
   anchor: NoteAnchor | null
   /** A comment that is dealt with, which stays readable. */

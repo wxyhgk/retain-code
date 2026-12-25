@@ -20,7 +20,7 @@ import type {
 } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
-import { GUEST_CHANNEL, GUEST_ROLE } from '@shared/from-channel'
+import { GUEST_AGENT_ROLE, GUEST_CHANNEL, GUEST_ROLE } from '@shared/from-channel'
 import { isRankedHarness, permissionModeRank, rankedModesOf } from '@shared/permission-modes'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortError } from '@shared/port-rpc'
@@ -35,6 +35,10 @@ import type { HandlersOf, HostParts } from './parts'
 /** Messages of one guest that may wait for the owner, and in the queue of one session. */
 const MAX_HELD = 10
 const MAX_QUEUED = 5
+/** An agent's messages that may wait, and those it may write in `AGENT_SPAN_MS`, sent or not. */
+const MAX_AGENT_HELD = 3
+const MAX_AGENT_WRITES = 6
+const AGENT_SPAN_MS = 10 * 60_000
 /** Files one guest may have added to messages not written yet. */
 const MAX_ATTACHED = 2 * ATTACHMENT_LIMIT
 /** The latest messages remembered, so one asked for again after a drop is not sent twice. */
@@ -63,6 +67,8 @@ export class HostGuests {
   /** What each guest added to messages not written yet, by its id. */
   private readonly attached = new Map<string, Map<string, Attachment>>()
   private readonly taken = new Set<string>()
+  /** When each agent wrote its latest messages. */
+  private readonly agentWrites = new Map<string, number[]>()
   /** The sessions being made for a guest's message, by the message's id. */
   private readonly starting = new Map<string, Promise<SessionSummary>>()
 
@@ -408,6 +414,7 @@ export class HostGuests {
     if (this.taken.has(id)) return { itemId: null }
     const message = this.messageOf(guest, id, sessionId, content)
     if (!guest.rights.direct) this.assertRoom(guest)
+    if (guest.agent) this.countAgent(guest.id)
     return this.accept(guest, message)
   }
 
@@ -440,7 +447,7 @@ export class HostGuests {
 
   /** What a guest wrote: words, and files they added themselves. */
   private messageOf(
-    { id: guestId, name: guestName }: PortGuest,
+    { id: guestId, name: guestName, agent }: PortGuest,
     id: string,
     sessionId: string,
     content: unknown,
@@ -468,7 +475,16 @@ export class HostGuests {
     if (attachments.length > ATTACHMENT_LIMIT) {
       throw new HostError('invalid_params', 'The message has too many files')
     }
-    return { id, sessionId, guestId, guestName, text, attachments, at: Date.now() }
+    return {
+      id,
+      sessionId,
+      guestId,
+      guestName,
+      ...(agent ? { agent } : {}),
+      text,
+      attachments,
+      at: Date.now(),
+    }
   }
 
   private deliver({
@@ -476,6 +492,7 @@ export class HostGuests {
     sessionId,
     guestId,
     guestName,
+    agent,
     text,
     attachments = [],
   }: HeldGuestMessage): Promise<{ itemId: string | null }> {
@@ -489,7 +506,7 @@ export class HostGuests {
       title: 'Shared session',
       senderLabel: guestName,
       chatId: guestId,
-      role: GUEST_ROLE,
+      role: agent ? GUEST_AGENT_ROLE : GUEST_ROLE,
     }
     // A guest's words cannot pass for the lines Kettu writes around them, such as who wrote them.
     const words = text.replace(/<(?=\/?kettu-)/gi, '&lt;')
@@ -558,10 +575,19 @@ export class HostGuests {
     return this.core.sessions.create({ agentId, projectPath: target.projectPath, options })
   }
 
-  private assertRoom({ id }: PortGuest): void {
+  private countAgent(id: string): void {
+    const now = Date.now()
+    const recent = (this.agentWrites.get(id) ?? []).filter((at) => now - at < AGENT_SPAN_MS)
+    if (recent.length >= MAX_AGENT_WRITES) {
+      throw new HostError('busy', 'An agent writes only so many messages in ten minutes')
+    }
+    this.agentWrites.set(id, [...recent, now])
+  }
+
+  private assertRoom({ id, agent }: PortGuest): void {
     const starting = [...this.starting.keys()].filter((key) => key.startsWith(`${id}:`))
     const held = this.held.filter(({ guestId }) => guestId === id)
-    if (held.length + starting.length >= MAX_HELD) {
+    if (held.length + starting.length >= (agent ? MAX_AGENT_HELD : MAX_HELD)) {
       throw new HostError('busy', 'Too many messages wait for the owner')
     }
   }

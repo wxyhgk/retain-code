@@ -63,6 +63,12 @@ export const GuestMessagesBar = memo(function GuestMessagesBar({
         </span>
         <span className="ks-row__text">
           <b dir="auto">{name}</b>
+          {next.agent && (
+            <>
+              <i aria-hidden>·</i>
+              <span className="ks-row__sub shrink-0">{t('agentGuest')}</span>
+            </>
+          )}
           {!open && (
             <>
               <i aria-hidden>·</i>

@@ -132,7 +132,8 @@ function isDrawnText(range: Range, wanted: string): boolean {
  * The passage's range in `message`, when the text there is still the passage, as the Markdown it
  * was taken as or, for one of an older draft, as the page's text. The two space their blocks
  * differently from the range's text, so only what is not white space is compared. An image right
- * before the words belongs to the range found again, though the selection began after it.
+ * before the words belongs to the range found again, though the selection began after it. A passage
+ * that no selection gave, as a guest's agent quotes one, has no place yet and ends where it starts.
  */
 export function findPassage(
   message: HTMLElement,
@@ -147,7 +148,8 @@ export function findPassage(
   ) {
     return range
   }
-  if (!message.querySelector('[data-tex]')) return null
+  const placed = passage.end > passage.start
+  if (placed && !message.querySelector('[data-tex]')) return null
   const found = searchPassage(message, wanted, passage.start)
   if (found) return found
   return range && isDrawnText(range, wanted) ? range : null

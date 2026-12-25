@@ -3,7 +3,7 @@
 // for the owner, and the message there it replied to.
 
 import { useTranslation } from 'react-i18next'
-import { GUEST_CHANNEL } from '@shared/from-channel'
+import { GUEST_CHANNEL, isGuestAgent } from '@shared/from-channel'
 import type { FromChannel } from '@shared/thread'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { useChannelName, useChannelView } from '@renderer/features/bots/channel-view'
@@ -15,6 +15,7 @@ export function ChannelSource(props: {
   channel: FromChannel
   at: number | undefined
 }) {
+  const { t } = useTranslation('share')
   const { channel, at } = props
   if (channel.channelKey !== GUEST_CHANNEL) return <BotChannelSource {...props} />
   return (
@@ -23,6 +24,7 @@ export function ChannelSource(props: {
         <b className="font-medium text-secondary" dir="auto">
           {channel.senderLabel}
         </b>
+        {isGuestAgent(channel) && ` · ${t('agentGuest')}`}
         {at !== undefined && ` · ${clockTime(at)}`}
       </span>
     </div>

@@ -4,7 +4,7 @@ import { normalizeDeviceName } from '@shared/remote/device'
 import type { DiscoveryEnd, DiscoveryRequestEvent } from '@shared/remote/discovery'
 import { callControl, ControlError, type ControlClient } from './control'
 import { deviceLine, type PairTerminal } from './pair'
-import { canConfirm } from './questions'
+import { canConfirm } from '../../common/node/questions'
 import { requestReport } from './report'
 
 const CLOSED_REASONS: Record<Exclude<DiscoveryEnd, 'added'>, string> = {

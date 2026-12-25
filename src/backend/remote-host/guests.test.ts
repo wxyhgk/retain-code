@@ -199,6 +199,17 @@ describe('a guest', () => {
     })
   })
 
+  it('stays an agent once it said so, and loses what only people have', async () => {
+    const all = { send: true, direct: true, approve: true, take: true }
+    const { shares, invited } = await setUp(all)
+    const attempt = shares.find(invited.inviteId)!
+    const { publicKey } = await generateKeyPair()
+    expect(shares.admit(attempt, publicKey, 'Lin')).toMatchObject({ agent: false, rights: all })
+    const less = { agent: true, rights: { send: true, direct: false, approve: false, take: false } }
+    expect(shares.admit(attempt, publicKey, 'Lin', true)).toMatchObject(less)
+    expect(shares.admit(attempt, publicKey, 'Lin')).toMatchObject(less)
+  })
+
   it('gets a name of its own when another has it', async () => {
     const { join, shares } = await setUp()
     await join('Ada')

@@ -30,6 +30,7 @@
     "vite.web.config.mts",
     "vite.viewers.config.mts",
     "src/server/account-server/**/*",
+    "src/server/agent-guest/**/*",
     "src/backend/main/**/*",
     "native/bridge/version.json",
     "src/frontend/preload/**/*",

@@ -2,7 +2,7 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
-import { GUEST_CHANNEL } from '@shared/from-channel'
+import { GUEST_CHANNEL, isGuestAgent } from '@shared/from-channel'
 import type { AgentId, ThreadEntry, ToolEntry, UserContent, ContentRef } from '@shared/thread'
 import type { HistoryMessage } from '../connection'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
@@ -403,7 +403,8 @@ function toolLine(entry: Extract<ThreadEntry, { kind: 'tool' }>, detail: ToolDet
 function guestOf(entry: Extract<ThreadEntry, { kind: 'user' }>): string | null {
   const { channel } = entry
   if (channel?.channelKey !== GUEST_CHANNEL) return null
-  return `the guest "${channel.senderLabel}" of this shared session, not the user`
+  const who = isGuestAgent(channel) ? "a guest's coding agent" : 'the guest'
+  return `${who} "${channel.senderLabel}" of this shared session, not the user`
 }
 
 function assistantLine(

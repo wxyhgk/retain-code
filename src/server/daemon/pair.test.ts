@@ -20,7 +20,7 @@ import {
 } from './control'
 import { changePort, directReport } from './direct'
 import { browserText, forwardHost, pairDevice, terminalQr } from './pair'
-import { terminalQuestions } from './questions'
+import { terminalQuestions } from '../../common/node/questions'
 import { runRequestCommand } from './requests'
 import { terminalCommand } from './terminal'
 

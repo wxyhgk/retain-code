@@ -13,7 +13,13 @@ afterEach(async () => {
 
 /** A guest's port as the remote host opens it, but with none of its checks. */
 class TestGuest extends TestPort {
-  constructor(host: TestHost, name: string, target: ShareTarget, rights: Partial<GuestRights>) {
+  constructor(
+    host: TestHost,
+    name: string,
+    target: ShareTarget,
+    rights: Partial<GuestRights>,
+    agent = false,
+  ) {
     super()
     host.host.connectGuest(this, {
       id: `${name}-id`,
@@ -21,7 +27,7 @@ class TestGuest extends TestPort {
       shareId: 'share',
       target,
       rights: { ...LEAST_RIGHTS, ...rights },
-      agent: false,
+      agent,
     })
   }
 
@@ -359,6 +365,77 @@ it('lets the people of a session talk beside it, out of sight of the agent', asy
   const flood = Array.from({ length: 40 }, (_, i) => post(second, `f${i}`))
   const kept = (await Promise.allSettled(flood)).filter(({ status }) => status === 'fulfilled')
   expect(kept).toHaveLength(30)
+})
+
+it("lets a guest's agent read, talk and suggest, marked as one and never without end", async () => {
+  const { host, window, session } = await start()
+  const sessionId = await session()
+  const target: ShareTarget = { kind: 'session', sessionId }
+  const all: GuestRights = { send: true, direct: false, approve: true, take: true }
+  const agent = new TestGuest(host, 'Codex', target, all, true)
+  const person = new TestGuest(host, 'Ming', target, all)
+  const post = (from: TestGuest, id: string) =>
+    from.anything('discussion.post', {
+      sessionId,
+      id,
+      text: `Note ${id}`,
+      anchor: null,
+      // Nobody says who they are in what they send.
+      guest: { id: 'Codex-id', name: 'Codex', agent: from === person },
+      agent: from === person,
+    })
+
+  await post(agent, 'a1')
+  await post(person, 'p1')
+  expect(
+    (await person.request('discussion.list', { sessionId })).map(({ guest }) => guest),
+  ).toEqual([
+    { id: 'Codex-id', name: 'Codex', agent: true },
+    { id: 'Ming-id', name: 'Ming' },
+  ])
+  for (const [method, params] of [
+    ['sessions.cancel', { sessionId }],
+    ['permissions.respond', { sessionId, requestId: 'r', optionId: 'o' }],
+    ['sessions.create', { agentId: 'fake-agent', projectPath: host.project }],
+    ['discussion.settle', { sessionId, id: 'a1', settled: true }],
+    ['discussion.remove', { sessionId, id: 'a1' }],
+  ] as const) {
+    await expect(agent.anything(method, params), method).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+  }
+
+  // Two agents answer each other until a person has to say something.
+  const second = new TestGuest(host, 'Claude', target, all, true)
+  for (let i = 0; i < 4; i++) {
+    await post(agent, `x${i}`)
+    await post(second, `y${i}`)
+  }
+  await expect(post(second, 'more')).rejects.toMatchObject({ code: 'busy' })
+  await window.request('discussion.settle', { sessionId, id: 'x0', settled: true })
+  await post(second, 'after')
+  // One agent says six things in a minute, whoever speaks in between.
+  await post(person, 'p2')
+  await expect(post(agent, 'late')).resolves.toBeDefined()
+  await expect(post(agent, 'late2')).rejects.toMatchObject({ code: 'busy' })
+
+  for (const id of ['1', '2', '3']) await agent.write(sessionId, `Suggest ${id}`, id)
+  await expect(agent.write(sessionId, 'Suggest 4', '4')).rejects.toMatchObject({ code: 'busy' })
+  await person.write(sessionId, 'Mine', 'm')
+  const held = await window.request('guests.held', undefined)
+  expect(held.map((message) => message.agent)).toEqual([true, true, true, undefined])
+  for (const { id } of held) {
+    await window.request('guests.release', { id, send: id === held[0]!.id })
+  }
+  await expect
+    .poll(() => window.entries(sessionId).filter(({ kind }) => kind === 'user'))
+    .toMatchObject([{ channel: { senderLabel: 'Codex', role: 'guest-agent' } }])
+  // Free places do not let it write without end.
+  for (const id of ['5', '6', '7']) await agent.write(sessionId, `Suggest ${id}`, id)
+  for (const { id } of await window.request('guests.held', undefined)) {
+    await window.request('guests.release', { id, send: false })
+  }
+  await expect(agent.write(sessionId, 'Suggest 8', '8')).rejects.toMatchObject({ code: 'busy' })
 })
 
 it('makes a guest no more sessions than messages may wait, and none twice', async () => {

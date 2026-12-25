@@ -130,6 +130,9 @@ function Note({ note, first }: { note: DiscussionNote; first: boolean }) {
           <b className="truncate text-body font-medium text-primary" dir="auto">
             {name}
           </b>
+          {note.guest?.agent && (
+            <span className="shrink-0 text-small text-tertiary">{t('agentGuest')}</span>
+          )}
           <time
             className="shrink-0 text-small text-tertiary"
             dateTime={new Date(note.at).toISOString()}

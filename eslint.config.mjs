@@ -56,6 +56,7 @@ export default defineConfig([
       'src/backend/plugin-host/**/*.ts',
       'src/backend/remote-host/**/*.ts',
       'src/server/daemon/**/*.ts',
+      'src/server/agent-guest/**/*.ts',
       'src/common/node/**/*.ts',
       'tools/**/*.{ts,mjs}',
       'packages/plugin-api/**/*.mjs',
@@ -84,6 +85,7 @@ export default defineConfig([
       'src/backend/plugin-host/**/*.ts',
       'src/backend/remote-host/**/*.ts',
       'src/server/daemon/**/*.ts',
+      'src/server/agent-guest/**/*.ts',
       'src/common/node/**/*.ts',
     ],
     ignores: [

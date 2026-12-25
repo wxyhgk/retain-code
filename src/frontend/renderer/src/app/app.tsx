@@ -110,6 +110,7 @@ import {
   installSessionImportEventBridge,
   useSessionImportStore,
 } from '@renderer/stores/session-import'
+import { useAgentDialogStore } from '@renderer/stores/agent-dialog'
 import { initGuestShares, useGuestSharesStore } from '@renderer/stores/guest-shares'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
@@ -182,6 +183,9 @@ const ImportSessionsDialog = lazyPart(() =>
 )
 const ShareDialog = lazyPart(() =>
   import('@renderer/features/guests/share-dialog').then((m) => ({ default: m.ShareDialog })),
+)
+const AgentDialog = lazyPart(() =>
+  import('@renderer/features/guests/agent-dialog').then((m) => ({ default: m.OwnAgentDialog })),
 )
 const MigrationWizardHost = lazyPart(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
@@ -335,6 +339,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const shareMounted = useMountedOnce(useGuestSharesStore((s) => s.open))
+  const agentMounted = useMountedOnce(useAgentDialogStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
@@ -546,6 +551,11 @@ export function App() {
         {shareMounted && (
           <PartBoundary>
             <ShareDialog />
+          </PartBoundary>
+        )}
+        {agentMounted && (
+          <PartBoundary>
+            <AgentDialog />
           </PartBoundary>
         )}
         {archiveConfirmMounted && (
