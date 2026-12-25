@@ -60,7 +60,7 @@ function readSettingsAttention(): boolean {
   if (useProxyHealthStore.getState().status?.state === 'unreachable') return true
   if (hasPendingSignIn()) return true
   const updates = useUpdatesStore.getState()
-  if (!updates.settingsDot) return false
+  if (!updates.settingsDot || !useSettingsStore.getState().settings.updates.remind) return false
   const status = updates.status
   const state = status?.state
   if (
@@ -178,7 +178,8 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
   const unsubSettings = useSettingsStore.subscribe((state, prev) => {
     if (
       state.settings.proxy !== prev.settings.proxy ||
-      state.settings.agentProxies !== prev.settings.agentProxies
+      state.settings.agentProxies !== prev.settings.agentProxies ||
+      state.settings.updates.remind !== prev.settings.updates.remind
     ) {
       check()
     }

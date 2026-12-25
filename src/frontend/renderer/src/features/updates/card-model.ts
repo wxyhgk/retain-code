@@ -97,6 +97,10 @@ export interface UpdatesInput {
   batch: readonly HarnessBatchEntry[]
   /** Offline browser extension update snapshot for connected unpacked builds. */
   browserExtension?: BrowserExtensionUpdateStatus | null
+  /** Reminders are off: the card shows only the updates the user asked for. */
+  quiet?: boolean
+  /** The user pressed Update for the app's own update. */
+  appAsked?: boolean
 }
 
 /** The sessions of each harness with a turn running, which a harness update waits for. */
@@ -195,11 +199,12 @@ function batchItems(
  * ended, then those on offer.
  */
 export function updateCard(input: UpdatesInput): UpdateCard | null {
+  const quiet = input.quiet === true
   const { running, failed, failures } = updatesOf(input)
   const batch = batchItems(input, running, failures)
   const inBatch = (id: AgentId) => batch.some((item) => item.agentId === id)
   // An update started elsewhere, such as on the harness's settings page.
-  if (running && !inBatch(running.agentId)) {
+  if (running && !inBatch(running.agentId) && !quiet) {
     return {
       kind: 'installing',
       run: { kind: 'harness', run: running },
@@ -210,7 +215,7 @@ export function updateCard(input: UpdatesInput): UpdateCard | null {
   if (batch.some((item) => item.state === 'installing' || item.state === 'queued')) {
     return { kind: 'batch', items: batch, run: running }
   }
-  const app = input.app
+  const app = quiet && !input.appAsked ? null : input.app
   if (app?.kind === 'downloading' || app?.kind === 'moving') {
     return {
       kind: 'installing',
@@ -222,7 +227,7 @@ export function updateCard(input: UpdatesInput): UpdateCard | null {
   const updated = batch.filter((item) => item.state === 'updated').length
   const failedItem = batch.find((item) => item.state === 'failed' && item.failure)
   if (failedItem) return { kind: 'failed', failure: failedItem.failure!, updated }
-  if (failed) return { kind: 'failed', failure: failed, updated: 0 }
+  if (failed && !quiet) return { kind: 'failed', failure: failed, updated: 0 }
   const items = updateItems(input)
   const waiting = batch.find((item) => item.state === 'waiting')
   const waitingItem = items.find(
@@ -230,7 +235,11 @@ export function updateCard(input: UpdatesInput): UpdateCard | null {
       item.kind === 'harness' && item.offer.agentId === waiting?.agentId,
   )
   if (waitingItem) return { kind: 'waiting', item: waitingItem, batch }
-  const shown = items.filter((item) => item.kind === 'app' || !item.skipped)
+  const shown = items.filter((item) => {
+    if (item.kind === 'app') return app !== null
+    if (quiet) return item.kind === 'harness' && (item.waiting || item.queued)
+    return !item.skipped
+  })
   // "Updated to" only says what happened, so it gives way to anything still to do.
   const todo = shown.filter((item) => item.kind !== 'app' || item.notice.kind !== 'updated')
   if (batch.length > 0 && updated === batch.length) {

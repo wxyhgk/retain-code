@@ -19,9 +19,12 @@ import { useSettings } from './use-settings'
 export function NotificationSwitch({
   field,
   label,
+  disabled = false,
 }: {
   field: NotificationToggleKey
   label: string
+  /** Another setting keeps it from doing anything, so it shows as off. */
+  disabled?: boolean
 }) {
   const checked = useSettings().notifications[field]
   const [apply, error] = useApply()
@@ -30,7 +33,8 @@ export function NotificationSwitch({
       <ControlError error={error} />
       <SettingSwitch
         label={label}
-        checked={checked}
+        checked={checked && !disabled}
+        disabled={disabled}
         onChange={(v) => apply({ notifications: { [field]: v } })}
       />
     </>

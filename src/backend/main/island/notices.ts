@@ -253,10 +253,10 @@ export function buildNotices(
   now: number,
   limitView: LimitView = 'used',
   lines: readonly PlacedEntry[] = [],
+  remindOfUpdates = true,
 ): BuiltNotices {
   const built = [
-    appNotice(update),
-    agentNotice(hosts),
+    ...(remindOfUpdates ? [appNotice(update), agentNotice(hosts)] : []),
     limitNotice(hosts, now, limitView),
     ...lines.map(lineNotice),
   ].filter((entry) => entry !== null)

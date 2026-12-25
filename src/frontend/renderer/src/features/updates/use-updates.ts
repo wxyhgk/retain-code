@@ -9,6 +9,7 @@ import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { localHarnessCounts, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { appUpdateNotice } from './app-updates'
 import { updateBatch, updateCard, updateItems, type UpdatesInput } from './card-model'
@@ -29,11 +30,14 @@ export function useUpdates() {
   const installing = useUpdatesStore((s) => s.harnessInstalling)
   const batch = useUpdatesStore((s) => s.harnessBatch)
   const browserExtension = useBrowserExtensionUpdatesStore((s) => s.status)
+  const askedVersion = useUpdatesStore((s) => s.askedVersion)
+  const quiet = useSettingsStore((s) => s.settings.updates.remind !== true)
   const dismissedTaskIds = useFleetUpdatesStore((s) => s.dismissedTaskIds)
   // Harness updates are this computer's, so only its per-harness counts matter.
   const sessionCounts = useSessionsStore(useShallow((s) => localHarnessCounts(s.byId)))
+  const app = appUpdateNotice(status, updatedSeen, isLocalBeta)
   const input: UpdatesInput = {
-    app: appUpdateNotice(status, updatedSeen, isLocalBeta),
+    app,
     statuses,
     taskErrors,
     sessions: NO_SESSIONS,
@@ -43,6 +47,12 @@ export function useUpdates() {
     installing,
     batch,
     browserExtension,
+    quiet,
+    appAsked:
+      app !== null &&
+      (app.kind === 'moving' ||
+        (app.kind === 'ready' && app.waiting !== null) ||
+        (app.kind !== 'updated' && app.version === askedVersion)),
   }
   const items = updateItems(input)
   const rawCard = updateCard(input)

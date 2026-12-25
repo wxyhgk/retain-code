@@ -52,6 +52,7 @@ import {
   type FleetLegacySshWaiting,
   type FleetNodeSnapshot,
   type FleetRestartSession,
+  type FleetNodePhase,
   type FleetSummary,
   type FleetUpdateStrategy,
   type FleetVersionByChannel,
@@ -3087,6 +3088,23 @@ export function useFleetCombinedView(): FleetSidebarState {
   }
 }
 
+const FLEET_CLIENT_UPDATING: ReadonlySet<FleetNodePhase> = new Set([
+  'awaiting_confirmation',
+  'awaiting_host',
+  'waiting_idle',
+  'restarting',
+])
+
+/** Whether an update someone asked for is under way or waits for an answer, not merely on offer. */
+function fleetUpdating(state: FleetSidebarState): boolean {
+  return (
+    state.batchActive ||
+    Object.keys(state.pendingConfirmHarnesses).length > 0 ||
+    state.summary.nodes.some((node) => FLEET_CLIENT_UPDATING.has(node.phase)) ||
+    state.harnesses.items.some((item) => item.inBatch)
+  )
+}
+
 /**
  * Returns the active fleet state when the sidebar should render the multi-host update card
  * instead of the single-host UpdateCard (at least one remote host participates in a Kettu client
@@ -3094,5 +3112,6 @@ export function useFleetCombinedView(): FleetSidebarState {
  */
 export function useFleetSidebarSummary(): FleetSidebarState | null {
   const state = useFleetCombinedView()
-  return state.combined.shouldShowSidebar ? state : null
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
+  return state.combined.shouldShowSidebar && (remind || fleetUpdating(state)) ? state : null
 }

@@ -1359,7 +1359,7 @@ async function start(): Promise<void> {
       settings.get().notifications.island,
     allowed: (kind) =>
       kind === 'update'
-        ? settings.get().notifications.updates
+        ? settings.get().updates.remind && settings.get().notifications.updates
         : settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: appFocused,
     colorMode,
@@ -1411,6 +1411,7 @@ async function start(): Promise<void> {
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
+    remindOfUpdates: () => settings.get().updates.remind,
     pluginLines: () =>
       Object.entries(settings.get().appearance.pluginSlots)
         .filter(([, shown]) => shown)
@@ -3137,6 +3138,8 @@ async function start(): Promise<void> {
   updaterMade = updater
   /** Kettu's update is said once a version: on the island while it runs, else as a notification. */
   function announceUpdate(status: UpdateStatus): void {
+    // Without a reminder the version is not marked as said, so turning them on still says it.
+    if (!settings.get().updates.remind) return
     const update = appUpdate(status)
     if (!update || appState.get().notifiedUpdate === update.version) return
     appState.update({ notifiedUpdate: update.version })

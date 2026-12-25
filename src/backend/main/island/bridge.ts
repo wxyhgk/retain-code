@@ -139,6 +139,8 @@ export interface IslandBridgeDeps {
   open(target: IslandTarget | null): void
   /** Kettu's update now, for its notice. */
   updateStatus(): UpdateStatus | null
+  /** Whether updates are said by themselves; they are when omitted. */
+  remindOfUpdates?: () => boolean
   /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
   limitView?: () => LimitView
   /** The lines of plugins the user put on the island; none when omitted. */
@@ -1226,7 +1228,14 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(now = this.now()): BuiltView | null {
     try {
-      return buildView(this.hostStates(), now, this.deps.updateStatus(), this.limitView, this.lines)
+      return buildView(
+        this.hostStates(),
+        now,
+        this.deps.updateStatus(),
+        this.limitView,
+        this.lines,
+        this.deps.remindOfUpdates?.() ?? true,
+      )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

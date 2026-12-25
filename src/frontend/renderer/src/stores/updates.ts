@@ -48,6 +48,8 @@ interface UpdatesStore {
   justChecked: boolean
   /** Closed here, or initialized already by an earlier window of this version. */
   updatedDismissed: boolean
+  /** The version Update was pressed for, which the card follows even without reminders. */
+  askedVersion: string | null
   /** The dialog that restarts into a downloaded update, which only Restart opens. */
   dialogOpen: boolean
   /** Set when Restart in the release notes opened that dialog, which then leaves the notes out. */
@@ -84,6 +86,7 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   beta: null,
   justChecked: false,
   updatedDismissed: false,
+  askedVersion: null,
   dialogOpen: false,
   dialogAfterNotes: null,
   releaseNotesTarget: null,
@@ -394,11 +397,22 @@ export function useIsLocalBetaBuild(): boolean {
   return statusChannel === 'beta'
 }
 
+/** The version the user pressed Update for, kept once it is downloaded and waits to restart. */
+function askedVersionOf({ state }: UpdateStatus): Pick<UpdatesStore, 'askedVersion'> | null {
+  return state.kind === 'downloading' && state.manual ? { askedVersion: state.version } : null
+}
+
 export async function initUpdates(): Promise<void> {
-  window.kettu.updates.onChanged((status) => useUpdatesStore.setState({ status }))
+  window.kettu.updates.onChanged((status) =>
+    useUpdatesStore.setState({ status, ...askedVersionOf(status) }),
+  )
   window.kettu.updates.onBetaChanged((beta) => useUpdatesStore.setState({ beta }))
   const status = await window.kettu.updates.getStatus()
   const updatedDismissed = updatedNoticeDismissed(status)
-  useUpdatesStore.setState(updatedDismissed ? { status, updatedDismissed } : { status })
+  useUpdatesStore.setState({
+    status,
+    ...askedVersionOf(status),
+    ...(updatedDismissed ? { updatedDismissed } : {}),
+  })
   void refreshBetaStatus(false)
 }

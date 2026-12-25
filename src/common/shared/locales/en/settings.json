@@ -1000,6 +1000,7 @@
     "updates": {
       "name": "Kettu updates",
       "description": "A new version downloaded, or one waiting for a step of yours. Once per version.",
+      "remindOff": "Remind me of updates is off in Updates, so nothing is said here.",
       "keywords": "update version upgrade"
     },
     "planLimits": {
@@ -2865,6 +2866,11 @@
       "autoDetail": "Downloads from the fastest source and falls back to GitHub. Kettu’s download service records the version, system, region and IP address to count downloads.",
       "githubDetail": "Checks and downloads from GitHub only, without Kettu’s download service. Updates stop if GitHub can’t be reached.",
       "local": "In Local mode, updates come only from GitHub and Kettu’s services are never contacted."
+    },
+    "remind": {
+      "name": "Remind me of updates",
+      "description": "Says in the sidebar, on Overview and in notifications that a new version is out. Turned off, updates wait here and under Installed in Marketplace, and those you start still show their progress.",
+      "keywords": "update remind reminder notify notification badge dot quiet"
     },
     "autoUpdateSafeExtensions": {
       "name": "Auto-update safe extensions",
@@ -5192,7 +5198,7 @@
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
+      "description": "Kettu looks for new versions of your agents once a day and lists them on this page. Turned off, it does not check or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },
