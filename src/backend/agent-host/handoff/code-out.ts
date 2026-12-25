@@ -229,11 +229,9 @@ async function repositoryState(
         [...new Set([...changed, ...workFiles.map((e) => e.path)])],
         options,
       )
-  const bytesOf = (wanted: ReadonlySet<string> | null): number =>
-    workFiles.reduce(
-      (sum, entry) => sum + (wanted && !wanted.has(entry.path) ? 0 : (entry.size ?? 0)),
-      0,
-    )
+  const moved = new Set(changed)
+  const going = history === 'whole' ? workFiles.filter((e) => moved.has(e.path)) : workFiles
+  const stored = await storedBytes(git, call, going)
   return {
     manifest: {
       kind: 'git',
@@ -251,10 +249,7 @@ async function repositoryState(
     leftOut,
     suspicious,
     secretHistory: [...secretHistory].sort(),
-    // Text deflates to about a third.
-    bytes:
-      (history === 'whole' ? past : 0) +
-      Math.round(bytesOf(history === 'whole' ? new Set(changed) : null) / 3),
+    bytes: (history === 'whole' ? past : 0) + stored,
     pack: (target) => writePack(git, call, [sentHead, cleanIndex, cleanWork], target),
   }
 }
@@ -314,7 +309,7 @@ async function folderState(
     leftOut,
     suspicious: options.quick ? [] : await suspiciousFiles(root, names, options),
     secretHistory: [],
-    bytes: Math.round(files.reduce((sum, entry) => sum + (entry.size ?? 0), 0) / 3),
+    bytes: await storedBytes(git, call, files),
     pack: (target) => writePack(git, call, [work], target),
   }
 }
@@ -370,6 +365,21 @@ async function addNewFiles(
     ...call,
     input: `${wanted.join('\0')}\0`,
   })
+}
+
+/** What the files take compressed, as git keeps them, which is about what a pack of them takes. */
+async function storedBytes(
+  git: HandoffGit,
+  call: GitCall,
+  entries: readonly TreeEntry[],
+): Promise<number> {
+  const oids = [...new Set(entries.map((entry) => entry.oid))]
+  if (oids.length === 0) return 0
+  const sizes = await git.run(['cat-file', '--batch-check=%(objectsize:disk)'], {
+    ...call,
+    input: `${oids.join('\n')}\n`,
+  })
+  return lines(sizes).reduce((sum, size) => sum + (Number(size) || 0), 0)
 }
 
 /** Reads trees and makes changed ones, in the store of `call`. */
