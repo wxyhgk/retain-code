@@ -67,7 +67,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  max-width: min(360px, calc(100% - 24px));
+  max-width: min(300px, calc(100% - 24px));
   height: 32px;
   padding: 0 4px 0 12px;
   border-radius: 999px;
