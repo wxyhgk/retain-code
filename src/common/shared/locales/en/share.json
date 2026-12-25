@@ -164,6 +164,7 @@
       "codeText": "With uncommitted changes, without secret files.",
       "start": "Download",
       "fetching": "Downloading {{done}} of {{total}}",
+      "dropped": "The connection was lost. Try again.",
       "done": "{{file}} is downloaded",
       "doneText": "Choose “Open handoff file…” in Kettu to go on."
     },

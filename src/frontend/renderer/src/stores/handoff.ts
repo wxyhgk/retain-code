@@ -95,7 +95,12 @@ export function useHandoffProgress(id: string): { stage: HandoffStage; percent: 
 const RETRIES = 10
 const RETRY_MS = 2000
 /** Failures of the connection, which comes back by itself. */
-const PASSING = new Set(['host_restarted', 'host_offline', 'timeout'])
+const PASSING = new Set(['unavailable', 'host_restarted', 'host_offline', 'timeout'])
+
+export function connectionLost(error: unknown): boolean {
+  const { code } = (error ?? {}) as { code?: unknown }
+  return typeof code === 'string' && PASSING.has(code)
+}
 
 /** Reads a kept file part by part, going on where it was after the connection broke off. */
 export async function fetchHandoff(
@@ -124,8 +129,7 @@ export async function fetchHandoff(
         return new Blob(parts, { type: 'application/octet-stream' })
       }
     } catch (error) {
-      const { code } = error as { code?: unknown }
-      if (typeof code !== 'string' || !PASSING.has(code) || ++failed > RETRIES) throw error
+      if (!connectionLost(error) || ++failed > RETRIES) throw error
       await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
     }
   }

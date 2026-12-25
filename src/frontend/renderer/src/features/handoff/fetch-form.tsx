@@ -14,6 +14,7 @@ import { guestSeat } from '@renderer/lib/guest'
 import { errorMessage, host } from '@renderer/lib/host'
 import {
   closeHandoffDialog,
+  connectionLost,
   dropHandoff,
   fetchHandoff,
   newHandoffId,
@@ -67,7 +68,7 @@ export function FetchForm({ sessionId, name }: { sessionId: string; name: string
       setStep({ at: 'done', name: made.name })
     } catch (caught) {
       if (running.current !== run) return
-      setError(errorMessage(caught))
+      setError(connectionLost(caught) ? t('handoff.fetch.dropped') : errorMessage(caught))
       setStep({ at: 'choose' })
     } finally {
       if (running.current === run) stop()

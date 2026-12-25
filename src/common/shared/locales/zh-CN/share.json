@@ -156,6 +156,7 @@
       "codeText": "包括还没提交的改动，密钥文件不带。",
       "start": "下载",
       "fetching": "正在下载 {{done}} / {{total}}",
+      "dropped": "连接断了，请再试一次。",
       "done": "已下载 {{file}}",
       "doneText": "在 Kettu 里选「打开接力文件…」就能接着做。"
     },
