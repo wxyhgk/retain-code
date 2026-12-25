@@ -87,7 +87,7 @@ function Setup({ link, owner }: { link: string; owner: string | undefined }) {
             ))}
           </TabsList>
         </Tabs>
-        <Button variant="ghost" size="sm" onClick={() => setWindows(!windows)}>
+        <Button variant="link" size="sm" className="px-0" onClick={() => setWindows(!windows)}>
           {t(windows ? 'agent.forUnix' : 'agent.forWindows')}
         </Button>
       </div>
