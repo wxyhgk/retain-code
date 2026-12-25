@@ -6,6 +6,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import {
   agentKey,
@@ -728,6 +729,8 @@ export function noteActivity(): void {
  * agents of that host read again.
  */
 export function refreshOnMenu(hostId: string | null, runningAgents: readonly AgentId[]): void {
+  // The owner's agents answer the owner alone; a guest goes by the options read last.
+  if (isGuest()) return
   noteActivity()
   const current = useAgentOptionsStore.getState().prepared
   const openedAt = current?.summary?.prepared?.openedAt

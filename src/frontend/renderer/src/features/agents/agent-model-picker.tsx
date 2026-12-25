@@ -90,7 +90,6 @@ import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
@@ -99,6 +98,7 @@ import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
 import { useModelNotes } from '@renderer/features/agents/use-model-notes'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
+import { ManageButton } from '@renderer/features/agents/agent-picker-manage'
 import { NoModelFound } from '@renderer/features/agents/provider-menu'
 import {
   LEADING_NEW_MODELS,
@@ -180,6 +180,7 @@ import {
   resolveTriggerModelName,
   type BotAgentChoice,
 } from '@renderer/lib/bot-ui-state'
+import { isGuest } from '@renderer/lib/guest'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
@@ -679,7 +680,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   // Refresh plan limits for all ready reporting agents when the picker opens.
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen || isGuest()) return
     for (const status of agents) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
       if (
@@ -3279,22 +3280,14 @@ function UnifiedRail({
           )
         })}
       </div>
-      <button
-        type="button"
-        aria-label={viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage')}
-        className="kettu-agent-picker__agent kettu-agent-picker__manage"
-        onPointerEnter={(e) => {
-          if (e.pointerType !== 'mouse') return
+      <ManageButton
+        label={t(viewed === ROLES_SLOT ? 'agentPicker.manageRoles' : 'agentPicker.manage')}
+        onPoint={(target, label) => {
           hideHover()
-          showTip(e.currentTarget, {
-            key: viewed === ROLES_SLOT ? '__manage_roles__' : '__manage__',
-            l1: viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage'),
-          })
+          showTip(target, { key: `__manage__${label}`, l1: label })
         }}
         onClick={onManage}
-      >
-        <SettingsGlyph />
-      </button>
+      />
     </div>
   )
 }

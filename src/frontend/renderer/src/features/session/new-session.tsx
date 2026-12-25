@@ -271,6 +271,7 @@ import {
   type GreetingMoment,
   type GreetingPeriod,
 } from './new-session/greeting'
+import { useGuestDefault } from './new-session/guest-default'
 import { pickupSessions, pickupState } from './new-session/picker'
 import { RecentArtifacts } from './new-session/recent-artifacts'
 import { AgentGuide } from './new-session/agent-guide'
@@ -707,6 +708,7 @@ function DraftComposer({
     if (!paneId || agentId || parent || inBotMode) return
     if (resolvedDefaultAgent) applyDefaultPaneAgent(paneId, resolvedDefaultAgent)
   }, [paneId, agentId, parent, inBotMode, resolvedDefaultAgent])
+  useGuestDefault(parent || inBotMode ? null : paneId, agentId)
   // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
   const railAgents = useAgentsStore(
     useShallow((s) => {
