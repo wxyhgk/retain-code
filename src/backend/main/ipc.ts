@@ -1690,6 +1690,9 @@ export function registerIpcHandlers({
   handle('genui:open-plugin-frame', 1, ({ event }, html) =>
     genUiFrames.open(event.sender, html, 'plugin'),
   )
+  handle('genui:open-snapshot-frame', 1, ({ event }, html) =>
+    genUiFrames.open(event.sender, html, 'snapshot'),
+  )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),

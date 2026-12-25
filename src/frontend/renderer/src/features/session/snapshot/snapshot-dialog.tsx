@@ -28,6 +28,7 @@ import { sessionTitle } from '@renderer/stores/sessions'
 import { closeSnapshotDialog, useSnapshotsStore } from '@renderer/stores/snapshots'
 import type { SnapshotFile } from './build'
 import { LinkList, LinkOptions, MadeLink, Rows, Section, SwitchRow, type LinkChoice } from './links'
+import { PreviewFrame } from './preview-frame'
 import { TurnList } from './turn-list'
 
 const MAX_FILE_NAME = 120
@@ -287,19 +288,12 @@ function Preview({
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
-          {t('snapshot.check', { size: bytes(new Blob([html]).size) })}{' '}
+          {t('snapshot.check', { size: bytes(new Blob([html]).size) })}
           {hidden > 0 ? t('snapshot.hidden', { count: hidden }) : t('snapshot.hiddenNone')}
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-4">
-        <iframe
-          // It has no origin and may do nothing at all, not even open a link.
-          sandbox=""
-          referrerPolicy="no-referrer"
-          title={title}
-          srcDoc={html}
-          className="h-[min(26rem,45vh)] w-full rounded-lg border bg-app"
-        />
+        <PreviewFrame title={title} html={html} />
         {made ? (
           <MadeLink {...made} />
         ) : links?.state === 'ready' ? (

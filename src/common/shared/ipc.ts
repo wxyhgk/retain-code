@@ -730,6 +730,8 @@ export interface IpcInvokeContract
   'genui:open-editor-frame': { args: [html: string]; result: string }
   /** The same for a plugin's own page, under its stricter policy. */
   'genui:open-plugin-frame': { args: [html: string]; result: string }
+  /** The same for the preview of a session's snapshot, which runs no script. */
+  'genui:open-snapshot-frame': { args: [html: string]; result: string }
   /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
   'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
@@ -1655,6 +1657,8 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
     openEditorFrame(html: string): Promise<string>
     /** The same for a plugin's own page, under its stricter policy. */
     openPluginFrame(html: string): Promise<string>
+    /** The same for the preview of a session's snapshot, which runs no script. */
+    openSnapshotFrame(html: string): Promise<string>
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }

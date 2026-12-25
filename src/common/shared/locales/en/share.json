@@ -133,7 +133,7 @@
     "cancel": "Cancel",
     "close": "Done",
     "back": "Back",
-    "check": "This is what others will see. {{size}}.",
+    "check": "This is what others will see. {{size}}. ",
     "hidden_one": "{{count}} secret was hidden.",
     "hidden_other": "{{count}} secrets were hidden.",
     "hiddenNone": "No secrets were found; look it over before you send it.",

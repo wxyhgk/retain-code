@@ -20,6 +20,8 @@ export const SNAPSHOT_NOTE_HEADER = 'x-snapshot-note'
 
 /** The largest ciphertext the service takes. */
 export const MAX_SNAPSHOT_BYTES = 12 * 1024 * 1024
+/** The largest finished page a client opens, in the preview and behind a link. */
+export const MAX_SNAPSHOT_HTML_BYTES = 64 * 1024 * 1024
 export const MAX_SNAPSHOT_NOTE_CHARS = 4096
 /** How many days a link can work; null for one that ends only when it is deleted. */
 export const SNAPSHOT_DAYS = [1, 7, 30, null] as const

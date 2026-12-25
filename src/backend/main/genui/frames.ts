@@ -20,6 +20,7 @@ import {
   PLUGIN_FRAME_DOCUMENT_BYTES,
   PLUGIN_FRAME_HEADER_CSP,
 } from '@shared/plugin-frame/policy'
+import { MAX_SNAPSHOT_HTML_BYTES } from '@shared/snapshot-link'
 import { onPageGone } from '../page-cleanup'
 import { refuseRequests } from '../request-filter'
 
@@ -49,19 +50,25 @@ export const GENUI_FRAME_CSP = `sandbox allow-scripts; ${GENUI_SANDBOX_CSP}`
 /** The policy of a plugin's file editor: the same sandbox, with the editor page's own policy. */
 export const FILE_EDITOR_FRAME_CSP = `sandbox allow-scripts; ${FILE_EDITOR_CSP}`
 
-/** What a frame shows: a card of an agent's reply, a plugin's own page, or its file editor's. */
-export type GenUiFrameKind = 'card' | 'plugin' | 'editor'
+/** The policy of a session snapshot's preview: no script, and nothing but what the page holds. */
+export const SNAPSHOT_FRAME_CSP =
+  "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
+/** What a frame shows: a card of a reply, a plugin's own page or file editor, or a snapshot. */
+export type GenUiFrameKind = 'card' | 'plugin' | 'editor' | 'snapshot'
 
 const MAX_BYTES: Readonly<Record<GenUiFrameKind, number>> = {
   card: GENUI_FRAME_MAX_HTML_BYTES,
   plugin: PLUGIN_FRAME_DOCUMENT_BYTES,
   editor: FILE_EDITOR_FRAME_BYTES,
+  snapshot: MAX_SNAPSHOT_HTML_BYTES,
 }
 
 const POLICIES: Readonly<Record<GenUiFrameKind, string>> = {
   card: GENUI_FRAME_CSP,
   plugin: PLUGIN_FRAME_HEADER_CSP,
   editor: FILE_EDITOR_FRAME_CSP,
+  snapshot: SNAPSHOT_FRAME_CSP,
 }
 
 /** Security headers returned on every `kettu-genui://` response. */
