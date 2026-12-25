@@ -16,6 +16,7 @@ import {
   INVITE_TTL_MS,
   LOCK_AFTER,
   LOCK_MS,
+  guestFrame,
   guestPass,
   guestPassHash,
   type PortGuest,
@@ -191,6 +192,16 @@ describe('a guest', () => {
     expect(desk.stopShare(invited.shareId)).toBe(true)
     await vi.waitFor(() => expect(last()).toEqual({ state: 'ended', problem: 'ended' }))
     expect(await attempt(right)).toBe('ended')
+  })
+
+  it('is not kept out by strangers who name no invitation', async () => {
+    const { desk, join } = await setUp()
+    for (let id = 0; id < 40; id++) {
+      const [, host] = memoryTransports()
+      desk.accept(host, guestFrame(new Uint8Array(16).fill(id + 100), Uint8Array.of(1)))
+    }
+    const { last } = await join()
+    expect(last().state).toBe('open')
   })
 
   it('is told before the connection goes when remote access ends', async () => {

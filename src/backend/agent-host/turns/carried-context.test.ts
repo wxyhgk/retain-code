@@ -19,6 +19,21 @@ function turnWith(tool: Extract<ThreadEntry, { kind: 'tool' }>): string {
   return formatHistoryTurn(turns[0]!, 'Codex', 4096)
 }
 
+it("keeps a guest's words apart from the user's", () => {
+  const from = { channelKey: 'share', title: 'Shared session', senderLabel: 'Ming', chatId: 'g' }
+  const said = (id: string, text: string, steered = false): ThreadEntry => ({
+    kind: 'user',
+    id,
+    content: [{ type: 'text', text }],
+    channel: from,
+    ...(steered ? { steered } : {}),
+  })
+  const [turn] = threadTurns([said('u:1', 'Do it'), said('u:2', 'Now', true)], 'codex', () => '')
+  const guest = 'the guest "Ming" of this shared session, not the user'
+  expect(turn!.user).toBe(`[from ${guest}]\nDo it`)
+  expect(turn!.assistant).toBe(`[${guest}, during the turn]\nNow`)
+})
+
 describe('carried-context history formatting for settled request_user_input calls', () => {
   it('recognizes raw and fenced JSON payloads carrying settled answers objects', () => {
     expect(hasSettledAnswersPayload('{"answers":{}}')).toBe(true)

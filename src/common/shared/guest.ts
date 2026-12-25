@@ -122,10 +122,10 @@ export interface GuestContract {
     params: { sessionId: string; before: number }
     result: { entries: GuestEntry[]; older: number | null }
   }
-  /** `held` while the message waits for the owner. */
+  /** The message waits for the owner, who sends it on or drops it. */
   'guest.send': {
     params: { sessionId: string; text: string; requestId: string }
-    result: { state: 'sent' | 'held' }
+    result: null
   }
   'guest.answer': {
     params: { sessionId: string; requestId: string; optionId: string }
@@ -148,19 +148,18 @@ export type GuestEvent =
   | { type: 'guest.gone' }
 
 /** What each request takes: a right of the guest, and whether only a shared project has it. */
-const METHODS: Readonly<
-  Record<GuestMethod, { right: keyof GuestRights | null; project?: true }>
-> = {
-  'guest.sessions': { right: null },
-  'guest.watch': { right: null },
-  'guest.unwatch': { right: null },
-  'guest.older': { right: null },
-  'guest.send': { right: 'send' },
-  'guest.answer': { right: 'approve' },
-  'guest.start': { right: 'send', project: true },
-  'guest.files': { right: null, project: true },
-  'guest.file': { right: null, project: true },
-}
+const METHODS: Readonly<Record<GuestMethod, { right: keyof GuestRights | null; project?: true }>> =
+  {
+    'guest.sessions': { right: null },
+    'guest.watch': { right: null },
+    'guest.unwatch': { right: null },
+    'guest.older': { right: null },
+    'guest.send': { right: 'send' },
+    'guest.answer': { right: 'approve' },
+    'guest.start': { right: 'send', project: true },
+    'guest.files': { right: null, project: true },
+    'guest.file': { right: null, project: true },
+  }
 
 /**
  * Whether a guest may make this request at all. Everything a guest may ask is listed above, so a

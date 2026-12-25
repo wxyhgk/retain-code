@@ -66,7 +66,10 @@ export class GuestDesk {
 
   accept(transport: Transport, first: Uint8Array): void {
     if (this.stopped || this.waiting.size >= MAX_WAITING) return transport.close()
-    this.waiting.add(new GuestConnection(this, transport, first))
+    const connection = new GuestConnection(this, transport)
+    // Before its first message is read, which may end it at once.
+    this.waiting.add(connection)
+    void connection.answer(first)
   }
 
   online(guestId: string, shareId: string): boolean {
@@ -141,7 +144,6 @@ class GuestConnection {
   constructor(
     private readonly desk: GuestDesk,
     private readonly transport: Transport,
-    first: Uint8Array,
   ) {
     this.timer = setTimeout(() => this.end(), desk.options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
     transport.onClose(() => this.end())
@@ -152,7 +154,6 @@ class GuestConnection {
       if (this.channel) void this.channel.receive(message)
       else this.end()
     })
-    void this.answer(first)
   }
 
   /** Tells the guest why, then ends the connection. */
@@ -182,7 +183,7 @@ class GuestConnection {
     this.end()
   }
 
-  private async answer(first: Uint8Array): Promise<void> {
+  async answer(first: Uint8Array): Promise<void> {
     const { shares, staticKey, log } = this.desk.options
     const frame = parseGuestFrame(first)
     const attempt = frame && shares.find(frame.inviteId)

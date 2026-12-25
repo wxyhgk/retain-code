@@ -23,6 +23,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
+import { ALLOW_PERMISSIONS_TURN } from '../codex/approvals'
 
 const INPUT_CHARS = 4_000
 const OUTPUT_CHARS = 8_000
@@ -68,7 +69,7 @@ export function guestOptions(permission: PendingPermission, entry: ToolEntry): G
   if (questions || elicitation || plan || entry.question !== undefined) return []
   if (entry.planVersion !== undefined || entry.toolKind === 'switch_mode') return []
   return options.flatMap(({ id, name, kind }) =>
-    kind === 'allow_once' || kind === 'reject_once'
+    (kind === 'allow_once' && id !== ALLOW_PERMISSIONS_TURN) || kind === 'reject_once'
       ? [{ id, name: cutText(name, TITLE_CHARS), allows: kind === 'allow_once' }]
       : [],
   )

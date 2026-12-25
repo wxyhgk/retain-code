@@ -472,11 +472,6 @@ export class SessionManager {
     return this.core.live.get(sessionId)?.thread ?? null
   }
 
-  /** Whether the owner allowed everything the session's agent asks from now on. */
-  allowsAlways(sessionId: string): boolean {
-    return this.core.live.get(sessionId)?.sessionAlwaysAllow === true
-  }
-
   title(sessionId: string): string | null | undefined {
     return this.core.title(sessionId)
   }

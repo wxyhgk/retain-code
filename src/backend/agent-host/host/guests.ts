@@ -24,7 +24,6 @@ import type { PortGuest } from '@shared/remote/share'
 import type { PatchBatch } from '@shared/thread'
 import { samePath } from '../../../common/node/paths'
 import { HostError, notFound } from '../errors'
-import { asksForAll } from '../guests/asks'
 import { guestFile, guestFiles } from '../guests/files'
 import { changesOf, entryView, guestOptions, queuedView, statusOf } from '../guests/view'
 import type { HostCore } from './core'
@@ -65,6 +64,8 @@ export class HostGuests {
   private readonly seats = new Map<string, Seat>()
   /** The messages that wait for the owner, oldest first; a restart of the host drops them. */
   private held: HeldGuestMessage[] = []
+  /** The sessions being made for a guest's message, by the message's id. */
+  private readonly starting = new Map<string, Promise<string>>()
   private counter = 0
 
   constructor(
@@ -157,26 +158,14 @@ export class HostGuests {
       const page = await this.core.sessions.page(sessionId, before)
       return { entries: page.entries.flatMap((entry) => entryView(entry) ?? []), older: page.older }
     },
-    'guest.send': async (seat, { sessionId, text, requestId }) => {
-      const waits = !(await this.asksFirst(sessionId))
-      const message: HeldGuestMessage = {
-        id: `${seat.guest.id}:${requestId}`,
-        sessionId,
-        guestId: seat.guest.id,
-        guestName: seat.guest.name,
-        text,
-        at: Date.now(),
+    'guest.send': async ({ guest }, { sessionId, text, requestId }) => {
+      this.core.sessions.assertUserWritable(sessionId)
+      const id = `${guest.id}:${requestId}`
+      if (!this.held.some((item) => item.id === id)) {
+        this.assertRoom(guest)
+        this.hold(guest, id, sessionId, text)
       }
-      if (!waits) {
-        await this.deliver(message)
-        return { state: 'sent' }
-      }
-      if (this.held.some(({ id }) => id === message.id)) return { state: 'held' }
-      if (this.held.filter(({ guestId }) => guestId === seat.guest.id).length >= MAX_HELD) {
-        throw new HostError('busy', 'Too many messages wait for the owner')
-      }
-      this.setHeld([...this.held, message])
-      return { state: 'held' }
+      return null
     },
     'guest.answer': async ({ guest }, { sessionId, requestId, optionId }) => {
       const thread = this.core.sessions.liveThread(sessionId)
@@ -194,9 +183,17 @@ export class HostGuests {
       return null
     },
     'guest.start': async (seat, { text, requestId }) => {
-      const sessionId = await this.start(seat.guest)
-      await this.guestHandlers['guest.send'](seat, { sessionId, text, requestId })
-      return { sessionId }
+      const id = `${seat.guest.id}:${requestId}`
+      const before = this.held.find((item) => item.id === id)
+      if (before) return { sessionId: before.sessionId }
+      let started = this.starting.get(id)
+      if (!started) {
+        // Before a session is made, which a refusal afterwards would leave behind empty.
+        this.assertRoom(seat.guest)
+        started = this.startWith(seat, id, text).finally(() => this.starting.delete(id))
+        this.starting.set(id, started)
+      }
+      return { sessionId: await started }
     },
     'guest.files': ({ guest }, { path }) =>
       guestFiles(this.projectOf(guest), path, this.options.platform),
@@ -204,8 +201,10 @@ export class HostGuests {
       guestFile(this.projectOf(guest), path, this.options.platform),
   }
 
-  private projectOf({ target }: PortGuest): string {
+  private projectOf(guest: PortGuest): string {
+    const { target } = guest
     if (target.kind !== 'project') throw new HostError('forbidden', 'Only a session is shared')
+    if (!this.exists(guest)) throw notFound('There is no such project')
     return target.projectPath
   }
 
@@ -367,19 +366,6 @@ export class HostGuests {
     }, SESSIONS_WAIT_MS)
   }
 
-  /**
-   * Whether the agent asks before it changes anything, so the owner sees what a guest's message
-   * leads to. One that goes on by itself, or whose mode nobody ranked, gets the message only once
-   * the owner let it through.
-   */
-  private async asksFirst(sessionId: string): Promise<boolean> {
-    this.core.sessions.assertUserWritable(sessionId)
-    const { session } = await this.core.sessions.open(sessionId)
-    const { agentId } = this.core.sessions.summary(sessionId)
-    if (this.core.sessions.allowsAlways(sessionId)) return false
-    return asksForAll(agentId, session.config)
-  }
-
   private async deliver({
     id,
     sessionId,
@@ -414,7 +400,6 @@ export class HostGuests {
   /** A session of the project for a guest, at the narrowest its agent has. */
   private async start(guest: PortGuest): Promise<string> {
     const projectPath = this.projectOf(guest)
-    if (!this.exists(guest)) throw notFound('There is no such project')
     // The agent the owner last used there, since a guest knows none of the owner's agents.
     const last = this.core.sessions
       .list()
@@ -433,6 +418,31 @@ export class HostGuests {
       ...(ask !== undefined ? { options: { mode: ask } } : {}),
     })
     return id
+  }
+
+  private async startWith(seat: Seat, id: string, text: string): Promise<string> {
+    const sessionId = await this.start(seat.guest)
+    // Put out, or no longer allowed to write, while the session was made.
+    if (!this.seats.has(seat.id)) throw new HostError('forbidden', 'The guest has left')
+    this.hold(seat.guest, id, sessionId, text)
+    return sessionId
+  }
+
+  private assertRoom({ id }: PortGuest): void {
+    const starting = [...this.starting.keys()].filter((key) => key.startsWith(`${id}:`))
+    const held = this.held.filter(({ guestId }) => guestId === id)
+    if (held.length + starting.length >= MAX_HELD) {
+      throw new HostError('busy', 'Too many messages wait for the owner')
+    }
+  }
+
+  /**
+   * Every message waits until the owner sends it on. The mode an agent runs in says nothing of what
+   * it reads without asking, which may be the owner's other files and sessions.
+   */
+  private hold(guest: PortGuest, id: string, sessionId: string, text: string): void {
+    const { id: guestId, name: guestName } = guest
+    this.setHeld([...this.held, { id, sessionId, guestId, guestName, text, at: Date.now() }])
   }
 
   private dropHeld(guest: string): void {

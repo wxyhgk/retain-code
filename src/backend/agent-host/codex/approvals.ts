@@ -263,6 +263,9 @@ export function fileChangeApproval(
   }
 }
 
+/** Grants all a request names for the rest of the turn, so it is more than one action's answer. */
+export const ALLOW_PERMISSIONS_TURN = 'allow_permissions_turn'
+
 export function permissionsApproval(
   params: PermissionsRequestApprovalParams,
   mapper: ThreadMapper,
@@ -278,7 +281,7 @@ export function permissionsApproval(
     ...(params.reason ? { description: params.reason } : {}),
   })
   const options: Option[] = [
-    { id: 'allow_permissions_turn', name: t('codex.approval.allowTurn'), kind: 'allow_once' },
+    { id: ALLOW_PERMISSIONS_TURN, name: t('codex.approval.allowTurn'), kind: 'allow_once' },
     {
       id: 'allow_permissions_session',
       name: t('codex.approval.allowSession'),
@@ -290,7 +293,7 @@ export function permissionsApproval(
     request: { toolCallId: params.itemId, toolEntryId: entryId, output: out, options },
     respond: (answer) => {
       const id = answer === 'cancelled' ? 'reject_permissions' : answer.optionId
-      if (id === 'allow_permissions_turn') return { permissions: params.permissions, scope: 'turn' }
+      if (id === ALLOW_PERMISSIONS_TURN) return { permissions: params.permissions, scope: 'turn' }
       if (id === 'allow_permissions_session') {
         return { permissions: params.permissions, scope: 'session' }
       }

@@ -186,7 +186,7 @@ it('lets a guest watch one shared session live and reach nothing else', async ()
   expect(fresh.events.length).toBe(heard)
 })
 
-it("holds a guest's message for the owner where the agent goes on by itself", async () => {
+it("holds a guest's message for the owner", async () => {
   const { host, window, session } = await start()
   const sessionId = await session()
   const target: ShareTarget = { kind: 'session', sessionId }
@@ -195,9 +195,9 @@ it("holds a guest's message for the owner where the agent goes on by itself", as
   const write = (text: string, requestId: string) =>
     guest.ask('guest.send', { sessionId, text, requestId })
 
-  expect(await write('Look here', 'a')).toEqual({ state: 'held' })
-  expect(await write('Look here', 'a')).toEqual({ state: 'held' })
-  expect(await write('Forget it', 'b')).toEqual({ state: 'held' })
+  await write('Look here', 'a')
+  await write('Look here', 'a')
+  await write('Forget it', 'b')
   const held = await window.request('guests.held', undefined)
   expect(held.map(({ guestName, text }) => [guestName, text])).toEqual([
     ['Ming', 'Look here'],
@@ -248,6 +248,24 @@ it("holds a guest's message for the owner where the agent goes on by itself", as
   await write('Two', 'd')
   new TestGuest(host, 'Ming', target, {})
   expect(await window.request('guests.held', undefined)).toEqual([])
+})
+
+it('makes a guest no more sessions than messages may wait, and none twice', async () => {
+  const { host, window, session } = await start()
+  await session()
+  const target: ShareTarget = { kind: 'project', projectPath: host.project }
+  const guest = new TestGuest(host, 'Ming', target, { send: true })
+  const begin = (requestId: string) => guest.ask('guest.start', { text: 'hi', requestId })
+  const [one, same] = await Promise.all([begin('a'), begin('a')])
+  expect(same).toEqual(one)
+  expect(await begin('a')).toEqual(one)
+  const more = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => begin(`b${i}`)))
+  expect(more.filter(({ status }) => status === 'fulfilled')).toHaveLength(9)
+  expect(await window.request('guests.held', undefined)).toHaveLength(10)
+  expect(await guest.ask('guest.sessions', {})).toHaveLength(11)
+
+  await window.request('projects.remove', { path: host.project })
+  await expect(guest.ask('guest.files', { path: '' })).rejects.toMatchObject({ code: 'not_found' })
 })
 
 it('shows a guest of a project its sessions and files, and starts one there', async () => {

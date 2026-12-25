@@ -66,7 +66,11 @@ function useAuthor(by: GuestAuthor): string {
   const me = useGuestViewStore((s) => s.welcome?.name)
   if (by.kind === 'owner') return t('guest.owner')
   if (by.kind === 'other') return t('guest.other')
-  return by.name === me ? t('guest.you') : by.name
+  if (by.name === me) return t('guest.you')
+  // A guest who calls themself the owner is not to be taken for them.
+  const taken = [t('guest.owner'), t('guest.other'), t('guest.you')]
+  const same = taken.some((name) => name.toLowerCase() === by.name.toLowerCase())
+  return same ? t('guest.named', { name: by.name }) : by.name
 }
 
 function UserRow({ entry }: { entry: EntryOf<'user'> }) {

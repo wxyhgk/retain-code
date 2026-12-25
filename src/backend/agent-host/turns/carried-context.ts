@@ -2,6 +2,7 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
+import { GUEST_CHANNEL } from '@shared/from-channel'
 import type { AgentId, ThreadEntry, ToolEntry, UserContent, ContentRef } from '@shared/thread'
 import type { HistoryMessage } from '../connection'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
@@ -398,6 +399,13 @@ function toolLine(entry: Extract<ThreadEntry, { kind: 'tool' }>, detail: ToolDet
 }
 
 /** An entry's line in the agent's half of its turn, or null for what the record leaves out. */
+/** Who wrote a message when it was a guest of a shared session, whose words are not the user's. */
+function guestOf(entry: Extract<ThreadEntry, { kind: 'user' }>): string | null {
+  const { channel } = entry
+  if (channel?.channelKey !== GUEST_CHANNEL) return null
+  return `the guest "${channel.senderLabel}" of this shared session, not the user`
+}
+
 function assistantLine(
   entry: ThreadEntry,
   name: (agentId: AgentId) => string,
@@ -413,7 +421,7 @@ function assistantLine(
       return toolLine(entry, detail)
     case 'user':
       // Sent into the running turn.
-      return `[${entry.from?.plugin ? 'a plugin' : 'the user'}, during the turn]\n${sent(entry.content)}`
+      return `[${guestOf(entry) ?? (entry.from?.plugin ? 'a plugin' : 'the user')}, during the turn]\n${sent(entry.content)}`
     case 'session_message':
       return `[a message from another session]\n${sent(entry.content)}`
     case 'git':
@@ -517,10 +525,12 @@ export function threadTurns(
     }
     if (entry.kind === 'user' && !entry.steered) {
       close()
+      const guest = guestOf(entry)
+      const text = forFile ? contentMarkdown(entry.content) : contentText(entry.content)
       turns.push({
         number: turns.length + 1,
         agentId,
-        user: forFile ? contentMarkdown(entry.content) : contentText(entry.content),
+        user: guest === null ? text : `[from ${guest}]\n${text}`,
         assistant: '',
       })
       continue
