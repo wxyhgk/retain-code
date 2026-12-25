@@ -157,6 +157,7 @@
       "start": "下载",
       "fetching": "正在下载 {{done}} / {{total}}",
       "dropped": "连接断了，请再试一次。",
+      "notAllowed": "对方不再让你带走，下载停了。",
       "done": "已下载 {{file}}",
       "doneText": "在 Kettu 里选「打开接力文件…」就能接着做。"
     },

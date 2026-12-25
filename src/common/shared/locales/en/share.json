@@ -165,6 +165,7 @@
       "start": "Download",
       "fetching": "Downloading {{done}} of {{total}}",
       "dropped": "The connection was lost. Try again.",
+      "notAllowed": "You may no longer take this along. The download stopped.",
       "done": "{{file}} is downloaded",
       "doneText": "Choose “Open handoff file…” in Kettu to go on."
     },

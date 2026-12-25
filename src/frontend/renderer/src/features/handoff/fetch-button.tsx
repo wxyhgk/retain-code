@@ -1,14 +1,21 @@
 import { Download04Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
+import { toast } from '@renderer/components/ui/toast'
 import { guestSeat } from '@renderer/lib/guest'
-import { openHandoffDialog } from '@renderer/stores/handoff'
+import { fetchWasCut, openHandoffDialog } from '@renderer/stores/handoff'
 
 /** In a session's top bar on a guest's page, for one who may take it along. */
 export function FetchButton({ sessionId, title }: { sessionId: string; title: string }) {
   const { t } = useTranslation('share')
-  if (!guestSeat()?.rights.take) return null
+  const allowed = guestSeat()?.rights.take === true
+  useEffect(() => {
+    if (fetchWasCut() && !allowed)
+      toast(t('handoff.fetch.notAllowed'), undefined, { tone: 'warning' })
+  }, [allowed, t])
+  if (!allowed) return null
   const label = t('handoff.fetch.button')
   return (
     <Button

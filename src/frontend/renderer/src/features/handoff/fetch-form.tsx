@@ -18,7 +18,7 @@ import {
   dropHandoff,
   fetchHandoff,
   newHandoffId,
-  useHandoffStore,
+  setFetching,
 } from '@renderer/stores/handoff'
 import { Choice, Problem, Progress, Rows, Working } from './parts'
 
@@ -39,6 +39,7 @@ export function FetchForm({ sessionId, name }: { sessionId: string; name: string
     const run = running.current
     if (!run) return
     running.current = null
+    setFetching(false)
     run.stop.abort()
     dropHandoff(run.id)
   }
@@ -49,6 +50,7 @@ export function FetchForm({ sessionId, name }: { sessionId: string; name: string
     running.current = run
     setError(null)
     setStep({ at: 'making', id: run.id })
+    setFetching(true)
     try {
       const made = await host('handoff.make', {
         id: run.id,
@@ -60,7 +62,6 @@ export function FetchForm({ sessionId, name }: { sessionId: string; name: string
       })
       if (running.current !== run) return
       setStep({ at: 'fetching', done: 0, total: made.bytes })
-      useHandoffStore.setState({ busy: true })
       const file = await fetchHandoff(run.id, run.stop.signal, (done, total) => {
         if (running.current === run) setStep({ at: 'fetching', done, total })
       })
@@ -71,8 +72,8 @@ export function FetchForm({ sessionId, name }: { sessionId: string; name: string
       setError(connectionLost(caught) ? t('handoff.fetch.dropped') : errorMessage(caught))
       setStep({ at: 'choose' })
     } finally {
+      // One cancelled may end after the next began.
       if (running.current === run) stop()
-      useHandoffStore.setState({ busy: false })
     }
   }
 

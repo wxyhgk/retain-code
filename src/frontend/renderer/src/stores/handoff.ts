@@ -102,6 +102,30 @@ export function connectionLost(error: unknown): boolean {
   return typeof code === 'string' && PASSING.has(code)
 }
 
+/** A guest's page starts again when their rights change, which cuts a download off without a word. */
+const FETCHING_KEY = 'kettu.handoff.fetching'
+
+export function setFetching(fetching: boolean): void {
+  useHandoffStore.setState({ busy: fetching })
+  try {
+    if (fetching) sessionStorage.setItem(FETCHING_KEY, '1')
+    else sessionStorage.removeItem(FETCHING_KEY)
+  } catch {
+    // Without storage the page only says less.
+  }
+}
+
+/** Whether the page started again in the middle of a download; true once. */
+export function fetchWasCut(): boolean {
+  try {
+    const cut = !useHandoffStore.getState().busy && sessionStorage.getItem(FETCHING_KEY) !== null
+    if (cut) sessionStorage.removeItem(FETCHING_KEY)
+    return cut
+  } catch {
+    return false
+  }
+}
+
 /** Reads a kept file part by part, going on where it was after the connection broke off. */
 export async function fetchHandoff(
   id: string,
