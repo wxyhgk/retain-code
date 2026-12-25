@@ -60,19 +60,32 @@ export interface UsageStoreOptions {
   onStatus(status: UsageDbStatus): void
   /** How long closing waits for the worker to fold the WAL before stopping it. */
   closeTimeoutMs?: number
+  /** How long the worker stays without work before it is stopped until the next request. */
+  restAfterMs?: number
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
 
+const REST_AFTER_MS = 60_000
+
 /** How many times a worker that stopped on its own is started again. */
 const RESTARTS = 2
+const usable = (status: UsageDbStatus): boolean => status === 'ok' || status === 'created'
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 
 export class UsageStore {
   /** How the database opened; `unavailable` when the worker never got that far. */
   readonly ready: Promise<UsageDbStatus>
   private settleReady: (status: UsageDbStatus) => void = () => {}
-  private worker: UsageWorker
+  /** Null while it rests: a thread of its own takes about 9 MB, for a scan every ten minutes. */
+  private worker: UsageWorker | null
+  private restTimer: ReturnType<typeof setTimeout> | null = null
+  /** Whether the worker would forget what spares later scans work, so it does not rest. */
+  private remembers = false
+  /** The worker on its way out to rest, which the next request waits for. */
+  private resting: Promise<void> | null = null
+  /** How the last worker found the database, since one back from its rest is no news. */
+  private usable: boolean | null = null
   private restarts = 0
   private readonly pending = new Map<number, Pending>()
   private nextId = 1
@@ -90,9 +103,13 @@ export class UsageStore {
     const { options } = this
     const worker = options.createWorker(options.file)
     worker.onMessage((reply) => {
+      this.restLater()
       switch (reply.type) {
         case 'ready':
-          if (this.restarts > 0) options.onStatus(reply.status)
+          if (this.restarts > 0 || (this.usable !== null && usable(reply.status) !== this.usable)) {
+            options.onStatus(reply.status)
+          }
+          this.usable = usable(reply.status)
           this.settleReady(reply.status)
           break
         case 'log':
@@ -107,6 +124,9 @@ export class UsageStore {
         case 'changed':
           notifyStorageWrite(options.file, true)
           options.onChanged()
+          break
+        case 'remembers':
+          this.remembers = reply.value
           break
         case 'result':
           this.settle(reply.id)?.resolve(reply.value)
@@ -124,6 +144,7 @@ export class UsageStore {
         this.settleReady('unavailable')
         return
       }
+      if (worker !== this.worker) return
       const reason = error
         ? t('usage.workerStoppedWith', { error: error.message })
         : t('usage.workerStopped')
@@ -142,6 +163,23 @@ export class UsageStore {
       options.onStatus('unavailable')
     })
     return worker
+  }
+
+  /** Counts the rest from now; an answer still due counts it again. */
+  private restLater(): void {
+    if (this.restTimer) clearTimeout(this.restTimer)
+    this.restTimer = setTimeout(() => this.rest(), this.options.restAfterMs ?? REST_AFTER_MS)
+    this.restTimer.unref?.()
+  }
+
+  private rest(): void {
+    const { worker } = this
+    if (!worker || this.resting || this.closing || this.stopped) return
+    if (this.pending.size > 0 || this.remembers) return
+    const ended = this.endWorker(worker).finally(() => {
+      this.resting = null
+    })
+    this.resting = ended
   }
 
   private settle(id: number): Pending | undefined {
@@ -166,7 +204,15 @@ export class UsageStore {
     const promise = new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
     })
-    this.worker.postMessage({ ...request, id } as UsageRequest)
+    // A write made before closing still gets a worker, and what comes later fails with the store.
+    const late = this.closing !== null
+    const send = (): void => {
+      if (!this.pending.has(id) || (late && !this.worker)) return
+      this.worker ??= this.startWorker()
+      this.worker.postMessage({ ...request, id } as UsageRequest)
+    }
+    if (this.resting) void this.resting.then(send)
+    else send()
     return promise
   }
 
@@ -251,23 +297,37 @@ export class UsageStore {
   /** Stops any scan, folds the WAL into the file and stops the worker. */
   close(): Promise<void> {
     this.closing ??= (async () => {
-      if (!this.stopped) {
-        const closed = this.request<null>({ op: 'close' }).catch((error: unknown) => {
-          this.options.log('warn', `Closing the usage database failed: ${(error as Error).message}`)
-        })
-        let timer: ReturnType<typeof setTimeout> | null = null
-        const timeout = new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(() => resolve('timeout'), this.options.closeTimeoutMs ?? 2_000)
-        })
-        const outcome = await Promise.race([closed, timeout])
-        if (timer) clearTimeout(timer)
-        if (outcome === 'timeout') {
-          this.options.log('warn', 'The usage database did not close in time; stopping its worker')
-        }
-      }
+      if (this.restTimer) clearTimeout(this.restTimer)
+      if (this.resting) await this.resting
+      const { worker } = this
+      if (worker) await this.endWorker(worker)
       this.stop('The usage store is closed')
-      await this.worker.terminate()
     })()
     return this.closing
+  }
+
+  /** Has the worker fold the WAL into the file, unless the store stopped, and stops it. */
+  private async endWorker(worker: UsageWorker): Promise<void> {
+    if (!this.stopped) {
+      const id = this.nextId++
+      const closed = new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject })
+      }).catch((error: unknown) => {
+        this.options.log('warn', `Closing the usage database failed: ${(error as Error).message}`)
+      })
+      worker.postMessage({ op: 'close', id })
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), this.options.closeTimeoutMs ?? 2_000)
+      })
+      const outcome = await Promise.race([closed, timeout])
+      if (timer) clearTimeout(timer)
+      if (outcome === 'timeout') {
+        this.pending.delete(id)
+        this.options.log('warn', 'The usage database did not close in time; stopping its worker')
+      }
+    }
+    if (this.worker === worker) this.worker = null
+    await worker.terminate()
   }
 }
