@@ -8,6 +8,7 @@ import { isPermissionAllowed } from '../permissions'
 import { isRevoked, watchSubframes } from '../subframes'
 import {
   FILE_EDITOR_FRAME_CSP,
+  SNAPSHOT_FRAME_CSP,
   filterGenUiRequests,
   frameGenUi,
   GENUI_FRAME_CSP,
@@ -184,6 +185,15 @@ describe('GenUiFrames registry and protocol', () => {
     expect(csp).not.toMatch(/https?:|'unsafe-eval'|data:[^;]*script/)
     // Nothing but the script sources differs from GenUI's policy.
     expect(csp?.replace(' blob:;', ';')).toBe(GENUI_FRAME_CSP)
+  })
+
+  it('serves the preview of a snapshot without scripts', () => {
+    const frames = new GenUiFrames()
+    const url = frames.open(asContents(new FakeContents(1)), '<p>said</p>', 'snapshot')
+    const csp = respondGenUi(new Request(url), frames).headers.get('Content-Security-Policy')
+    expect(csp).toBe(SNAPSHOT_FRAME_CSP)
+    expect(csp).toMatch(/^sandbox; default-src 'none';/)
+    expect(csp).not.toMatch(/allow-|script-src|https?:/)
   })
 
   it('rejects non-GET methods, subpaths, query strings, and unknown hosts', () => {

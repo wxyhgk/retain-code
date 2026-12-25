@@ -6,6 +6,7 @@ import {
   Add01Icon,
   Archive03Icon,
   ArrowMoveDownRightIcon,
+  Camera01Icon,
   Cancel01Icon,
   CancelCircleIcon,
   FolderRemoveIcon,
@@ -195,6 +196,7 @@ import {
   hasLiveWorktree,
   offerWorktreeRemoval,
 } from '@renderer/features/worktrees/remove-worktree-model'
+import { openSnapshotDialog } from '@renderer/stores/snapshots'
 import { terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 
 /** An accelerator as the menu shows it: macOS's symbols, or the key names elsewhere. */
@@ -291,7 +293,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer'])
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'share'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -916,6 +918,13 @@ export function SessionMenuItems({
             {t('row.copySessionId')}
           </DropdownMenuItem>
         )
+      case 'snapshot':
+        return (
+          <DropdownMenuItem {...props} key={name} onClick={() => openSnapshotDialog(summary)}>
+            <MenuGlyph icon={Camera01Icon} />
+            {t('share:snapshot.menu')}
+          </DropdownMenuItem>
+        )
       case 'exportConversation':
         return (
           <Fragment key={name}>
@@ -1102,7 +1111,7 @@ export function SessionMenuItems({
     newInWorktree: context.newInWorktree,
     removeWorktree: context.removeWorktree,
   })
-  const copyItems = rowCopyItems({ resume: context.resume })
+  const copyItems = rowCopyItems({ resume: context.resume, snapshot: !isGuest() })
   const groups = shownMenuGroups(sessionMenuGroups(summary, context))
   return (
     <>

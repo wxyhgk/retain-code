@@ -1,0 +1,339 @@
+/* The look of a snapshot's file. It has no fonts, pictures or scripts of its own to load; the
+   tokens it names are written into the file for light and for dark (style.ts). */
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  color-scheme: light dark;
+  font:
+    15px/1.65 system-ui,
+    -apple-system,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4rem;
+  overflow-wrap: anywhere;
+}
+header {
+  margin-bottom: 2.5rem;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 1.6em 0 0.6em;
+  font-size: 1rem;
+  line-height: 1.35;
+}
+h1 {
+  font-size: 1.3rem;
+}
+h2 {
+  font-size: 1.15rem;
+}
+header h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.6rem;
+}
+.facts,
+footer,
+time,
+.who,
+.note {
+  color: var(--text-tertiary);
+  font-size: 0.8rem;
+}
+.facts {
+  margin: 0;
+}
+footer {
+  margin-top: 3rem;
+  border-top: 1px solid var(--border-default);
+  padding-top: 1rem;
+}
+.turn + .turn {
+  margin-top: 2.5rem;
+}
+.ask {
+  width: fit-content;
+  max-width: 88%;
+  margin: 0 0 1.25rem auto;
+  border-radius: 0.9rem;
+  background: var(--bg-subtle);
+  padding: 0.7rem 1rem;
+}
+.who {
+  display: flex;
+  gap: 0.6rem;
+  margin: 0 0 0.25rem;
+}
+.reply {
+  margin: 1rem 0;
+}
+.ask > :last-child,
+.reply > :last-child {
+  margin-bottom: 0;
+}
+.reply > :first-child {
+  margin-top: 0;
+}
+p,
+ul,
+ol,
+dl,
+blockquote,
+pre,
+.wide,
+figure {
+  margin: 0 0 0.9rem;
+}
+ul,
+ol {
+  padding-left: 1.5rem;
+}
+li > p {
+  margin-bottom: 0.4rem;
+}
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+hr {
+  margin: 1.6rem 0;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+}
+blockquote {
+  border-left: 3px solid var(--border-default);
+  padding-left: 1rem;
+  color: var(--text-secondary);
+}
+code,
+pre,
+kbd,
+samp {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 0.86em;
+}
+pre code {
+  font-size: inherit;
+}
+:not(pre) > code,
+kbd {
+  border-radius: 0.3rem;
+  background: var(--bg-subtle);
+  padding: 0.12em 0.35em;
+}
+.ask :not(pre) > code {
+  background: var(--bg-app);
+}
+pre {
+  overflow-x: auto;
+  border-radius: 0.6rem;
+  background: var(--bg-code-block);
+  padding: 0.8rem 1rem;
+  line-height: 1.55;
+  overflow-wrap: normal;
+  tab-size: 4;
+}
+.plain,
+.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wide {
+  overflow-x: auto;
+}
+table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+th,
+td {
+  min-width: 4rem;
+  border-bottom: 1px solid var(--border-default);
+  padding: 0.45rem 0.8rem 0.45rem 0;
+  text-align: left;
+  vertical-align: top;
+}
+[align='right'] {
+  text-align: right;
+}
+[align='center'] {
+  text-align: center;
+}
+math {
+  font-size: 1.1em;
+}
+.formula {
+  overflow-x: auto;
+  margin: 0 0 0.9rem;
+  text-align: center;
+}
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.night {
+  display: none;
+}
+@media screen and (prefers-color-scheme: dark) {
+  .day {
+    display: none;
+  }
+  .night {
+    display: block;
+  }
+}
+.photo img {
+  max-height: 32rem;
+  border-radius: 0.6rem;
+}
+.note {
+  margin: 0 0 0.6rem;
+}
+details {
+  margin: 0 0 0.6rem;
+}
+summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+summary code,
+.steps > p code {
+  background: none;
+  padding: 0;
+}
+.steps {
+  margin: 1rem 0;
+}
+.steps > p {
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+.steps > details,
+.steps > p,
+.steps details > pre {
+  margin: 0.5rem 0 0.5rem 1rem;
+}
+.changes {
+  margin: 1.25rem 0 0;
+}
+.changes > details {
+  border: 1px solid var(--border-default);
+  border-radius: 0.6rem;
+}
+.changes summary {
+  padding: 0.55rem 0.9rem;
+}
+.changes pre {
+  margin: 0;
+  border-radius: 0 0 0.6rem 0.6rem;
+  padding: 0.6rem 0;
+}
+.changes .note {
+  padding: 0 0.9rem;
+}
+.changes pre span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  min-height: 1.55em;
+  padding: 0 0.9rem;
+}
+.add {
+  background: var(--diff-add);
+}
+.del {
+  background: var(--diff-del);
+}
+.at {
+  color: var(--text-tertiary);
+}
+.plus {
+  color: var(--success);
+}
+.minus,
+.bad {
+  color: var(--danger);
+}
+.k {
+  color: var(--syntax-keyword);
+}
+.s {
+  color: var(--syntax-string);
+}
+.n {
+  color: var(--syntax-number);
+}
+.f {
+  color: var(--syntax-function);
+}
+.t {
+  color: var(--syntax-type);
+}
+.c {
+  color: var(--syntax-comment);
+}
+@media (max-width: 40rem) {
+  main {
+    padding: 1.5rem 1rem 3rem;
+  }
+  .ask {
+    max-width: 100%;
+  }
+}
+@page {
+  margin: 15mm;
+}
+@media print {
+  html {
+    font-size: 11pt;
+  }
+  main {
+    max-width: none;
+    padding: 0;
+  }
+  pre,
+  .changes pre span {
+    width: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .ask,
+  tr,
+  img,
+  .formula {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  summary {
+    break-after: avoid;
+  }
+  .ask,
+  pre,
+  .add,
+  .del {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

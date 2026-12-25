@@ -30,7 +30,8 @@ const PERSON_SENDS: Rule = { right: 'send', person: true }
 /**
  * Everything a guest may ask of the agent host. A method added for windows or devices is refused
  * until someone decides otherwise here. Left out on purpose: what reaches past the session with
- * the owner's own accounts, as reading a link or a pull request by its address does.
+ * the owner's own accounts, as reading a link or a pull request by its address does, and what
+ * publishes it, as a snapshot does.
  */
 const HOST_RULES = {
   'agents.list': READ,

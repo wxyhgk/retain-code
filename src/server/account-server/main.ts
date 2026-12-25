@@ -11,6 +11,7 @@ import { pushFromSettings } from './push-settings'
 import { RelaySigner } from './relay'
 import { RelayHub } from './relay-hub'
 import { accountServer } from './server'
+import { SnapshotStore } from './snapshots'
 import { WebClient } from './web'
 
 const DEFAULT_LISTEN = '127.0.0.1:8799'
@@ -41,8 +42,9 @@ async function main(): Promise<void> {
   const relay = URL.parse(setting('KETTU_ACCOUNT_RELAY') ?? DEFAULT_RELAY)
   if (relay?.protocol !== 'http:') fail('KETTU_ACCOUNT_RELAY is the http address of the relay')
   await mkdir(data, { recursive: true, mode: 0o700 })
+  const database = path.join(data, 'accounts.db')
   const accounts = new Accounts({
-    file: path.join(data, 'accounts.db'),
+    file: database,
     signUp: signUp satisfies SignUp,
     signUpCode: setting('KETTU_ACCOUNT_SIGNUP_CODE'),
   })
@@ -85,6 +87,7 @@ async function main(): Promise<void> {
     else process.stdout.write(line)
   }
   const push = await pushFromSettings(setting, data, accounts, log)
+  const snapshots = new SnapshotStore(database)
   const server = accountServer({
     accounts,
     signer,
@@ -92,6 +95,7 @@ async function main(): Promise<void> {
     web: new WebClient(setting('KETTU_ACCOUNT_WEB') ?? path.join(import.meta.dirname, 'web')),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
     ...(push ? { push } : {}),
+    snapshots,
     log,
   })
   const { host, port } = listenAddress(setting('KETTU_ACCOUNT_LISTEN') ?? DEFAULT_LISTEN)
@@ -103,6 +107,7 @@ async function main(): Promise<void> {
     hub?.close()
     push?.close()
     server.close(() => {
+      snapshots.close()
       accounts.close()
       process.exit(0)
     })

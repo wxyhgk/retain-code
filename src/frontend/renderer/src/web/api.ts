@@ -698,6 +698,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       inspectKeyFile: (filePath) => admin('sshVault.inspectKeyFile', { filePath }),
       onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
+    // A page in the browser is signed in for its devices alone, so it only saves files.
+    snapshots: {
+      links: () => Promise.resolve({ state: 'web' }),
+      publish: () => Promise.resolve({ ok: false, reason: 'web' }),
+      remove: () => Promise.resolve(false),
+    },
     remote: {
       status: async () => {
         const at = remoteRev

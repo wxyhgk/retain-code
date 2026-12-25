@@ -19,7 +19,7 @@ import {
 } from './conversation-markdown'
 import { toolLabel } from './entries/helpers'
 
-function agentName(summary: SessionSummary): string {
+export function agentName(summary: SessionSummary): string {
   const agent = agentsOn(useAgentsStore.getState(), hostOfSession(summary)).byId[summary.agentId]
   if (!agent) return summary.agentId
   const harness = agent.harnessName ?? agent.name

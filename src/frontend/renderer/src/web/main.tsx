@@ -23,6 +23,7 @@ import { channelUrl, claimFeature, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import { PLUGIN_FRAMES_FEATURE } from '@shared/remote/protocol'
 import { SHARE_PATH } from '@shared/remote/share'
+import { SNAPSHOT_PATH } from '@shared/snapshot-link'
 import type { PairingNotice } from './pairing-page'
 import { loadStart, preloadApp } from './locale-catalogs'
 import { readPairingLink } from './pairing-controller'
@@ -57,7 +58,8 @@ const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.plat
 const root = document.getElementById('root')!
 
 // Someone else's session: nothing this browser keeps of its own hosts, nor their lock, matters.
-const invited = location.pathname === SHARE_PATH
+const snapshot = location.pathname === SNAPSHOT_PATH
+const invited = snapshot || location.pathname === SHARE_PATH
 
 window.kettu = {
   platform: devicePlatform(navigator),
@@ -269,6 +271,10 @@ async function start(): Promise<void> {
   })
   // Nothing is rendered before the strings and the styles are there.
   await Promise.all([loadStart(locale), startStyles(), loadPlatformPrimitives()])
+  if (snapshot) {
+    const { startSnapshotPage } = await import('./snapshot/start')
+    return startSnapshotPage(root, locale)
+  }
   if (invited) {
     const { startGuestPage } = await import('./guest/start')
     return startGuestPage(root, locale)

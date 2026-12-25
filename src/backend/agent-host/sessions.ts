@@ -2174,6 +2174,12 @@ export class SessionManager {
     return this.parts.pages.historyTurns(sessionId, forFile, tools)
   }
 
+  historyEntries(
+    sessionId: string,
+  ): Promise<{ record: SessionRecord; entries: readonly ThreadEntry[] }> {
+    return this.parts.pages.historyEntries(sessionId)
+  }
+
   historyTurnPage(
     sessionId: string,
     before: number | undefined,

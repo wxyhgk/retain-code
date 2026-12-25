@@ -12,8 +12,11 @@ import { AttemptLimit } from './limits'
 import type { PushGateway } from './push-gateway'
 import { proxyToRelay, tunnelToRelay, type RelaySigner } from './relay'
 import type { RelayHub } from './relay-hub'
+import { SnapshotStore } from './snapshots'
 import type { SyncStore } from './sync-store'
 import type { WebClient } from './web'
+
+export { SnapshotStore }
 
 const SYNC_PATH = '/api/v1/sync/'
 const RELAY_SYNC_PATH = '/v1/sync/'
@@ -48,6 +51,8 @@ export interface AccountServerOptions {
   computer?: ThisComputer
   /** Sends the hosts' notifications to the user's own build of the phone app. */
   push?: PushGateway
+  /** Keeps the encrypted snapshots behind the links the accounts made. */
+  snapshots?: SnapshotStore
   web: WebClient
   /** Whether a reverse proxy in front names the client in `X-Forwarded-For`. */
   trustProxy: boolean
@@ -56,7 +61,7 @@ export interface AccountServerOptions {
 }
 
 export function accountServer(options: AccountServerOptions): Server {
-  const { accounts, signer, relay, computer, push } = options
+  const { accounts, signer, relay, computer, push, snapshots } = options
   const own = relay instanceof URL ? null : relay
   const store = own && !(own.sync instanceof URL) ? own.sync : null
   /** The relay program beside this service, for all it does or for what the own one leaves it. */
@@ -133,6 +138,7 @@ export function accountServer(options: AccountServerOptions): Server {
       password: true,
       signUp: accounts.signUp(),
       ...(computer ? { computer: computer.key } : {}),
+      ...(snapshots ? { snapshots: true } : {}),
     }),
     'POST /api/oauth/token': token,
     'POST /api/oauth/revoke': async (request) => {
@@ -214,6 +220,9 @@ export function accountServer(options: AccountServerOptions): Server {
     if (computer) sameSite(request)
     if (push && pathname === PUSH_PATH && request.method === 'POST') {
       return sendJson(response, 200, await push.push(request))
+    }
+    if (snapshots?.takes(pathname)) {
+      return snapshots.answer(url, () => callerOf(request).accountId, request, response)
     }
     if (own && store) {
       for (const prefix of [SYNC_PATH, RELAY_SYNC_PATH]) {
