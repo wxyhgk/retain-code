@@ -36,7 +36,14 @@ export interface HandoffManifest {
   leftOut: HandoffLeftOut[]
 }
 
-const LEFT_REASONS: readonly HandoffLeftReason[] = ['secret', 'ignored', 'name', 'link', 'repository', 'size']
+const LEFT_REASONS: readonly HandoffLeftReason[] = [
+  'secret',
+  'ignored',
+  'name',
+  'link',
+  'repository',
+  'size',
+]
 export const LEFT_OUT_SHOWN = 200
 
 function bad(what: string): never {

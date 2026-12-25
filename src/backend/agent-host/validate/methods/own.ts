@@ -74,7 +74,8 @@ function noteAnchor(o: Record<string, unknown>, platform: Platform): NoteAnchor 
 
 export function ownValidators(
   platform: Platform,
-): Pick<Validators, OwnMethod> & ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'handoff' | 'timers'> {
+): Pick<Validators, OwnMethod> &
+  ValidatorsOf<'controlTree' | 'discussion' | 'guests' | 'handoff' | 'timers'> {
   return {
     'settings.pageAnswer': (params) => {
       const o = fields(params)
