@@ -46,6 +46,29 @@ export interface WorktreeFolderRemoved {
   saved?: WorktreeSavedCommits[]
 }
 
+/**
+ * Every worktree on the computer that is there, for the storage page. The other calls name one of
+ * them by its path, and refuse any other folder.
+ */
+export interface WorktreeFoldersContract {
+  'worktrees.list': { params: void; result: WorktreeFolder[] }
+  'worktrees.check': { params: { path: string }; result: WorktreeFolderState }
+  'worktrees.size': { params: { path: string }; result: { bytes: number | null } }
+  // Refused with `conflict` when it changed since `expected` was read, and with `busy` when
+  // something runs in it.
+  'worktrees.clean': {
+    params: { path: string; branch: 'keep' | 'delete'; expected: WorktreeInspection }
+    result: WorktreeFolderRemoved
+  }
+}
+
+export const WORKTREE_FOLDER_METHODS = [
+  'worktrees.list',
+  'worktrees.check',
+  'worktrees.size',
+  'worktrees.clean',
+] as const satisfies readonly (keyof WorktreeFoldersContract)[]
+
 /** How long nothing happened in a worktree until the list calls it unused. */
 export const WORKTREE_UNUSED_DAYS = 14
 
