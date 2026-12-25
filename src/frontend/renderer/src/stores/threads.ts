@@ -33,6 +33,7 @@ import {
   writingStallDelayMs,
   type WritingActivity,
 } from '@shared/turn-phase'
+import { guestSeat, sendsDirectly } from '@renderer/lib/guest'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -1997,6 +1998,8 @@ export function showSending(
   sessionId: string,
   content: UserContent[],
 ): (options?: { restoreSuggestion?: boolean }) => void {
+  // A guest's message that waits for the owner is in the composer's tray, not in the thread.
+  if (!sendsDirectly()) return () => {}
   const replica = useThreadsStore.getState().replicas[sessionId]
   const order = replica?.state?.order ?? []
   const after = replica?.state
@@ -2049,6 +2052,8 @@ export function showSending(
  */
 function isOwnMessage(sessionId: string, entry: ThreadEntry): entry is UserEntry {
   if (entry.kind !== 'user' || entry.from || entry.approval || entry.kettu) return false
+  const guest = guestSeat()
+  if (guest) return entry.channel?.chatId === guest.id
   if (isWebClient()) {
     if (!entry.device) return false
     const ownDeviceId = useWebHostStore.getState().host?.device.id ?? null

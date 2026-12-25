@@ -23,6 +23,11 @@ export function mayWrite(): boolean {
   return guestSeat()?.rights.send ?? true
 }
 
+/** Whether what the reader sends goes to the agent at once, without the owner's word. */
+export function sendsDirectly(): boolean {
+  return guestSeat()?.rights.direct ?? true
+}
+
 /** Whether the reader may answer what an agent asks. */
 export function mayAnswer(): boolean {
   return guestSeat()?.rights.approve ?? true
