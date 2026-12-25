@@ -9,7 +9,6 @@ import {
   INVITE_ID_BYTES,
   INVITE_TTL_MS,
   isShareId,
-  LEAST_RIGHTS,
   LOCK_AFTER,
   LOCK_MS,
   MAX_GUEST_NAME,
@@ -57,6 +56,8 @@ interface StoredInvite {
   key: string
   /** The hash of the pass a relay lets its guests through by. */
   pass: string
+  /** What the people who join by it may do, until the owner changes it for one of them. */
+  rights: GuestRights
   expiresAt: number
   /** False once a guest was removed, who still knows its password. */
   open: boolean
@@ -106,15 +107,16 @@ function parseGuest(value: unknown): StoredGuest | null {
 
 function parseInvite(value: unknown): StoredInvite | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, key, pass, expiresAt, open, row, wrong, lockedUntil } = value as Record<
+  const { id, key, pass, expiresAt, open, row, wrong, lockedUntil, ...rest } = value as Record<
     string,
     unknown
   >
+  const rights = parseGuestRights(rest.rights)
   if (!isShareId(id) || typeof key !== 'string' || !isTime(expiresAt)) return null
   if (typeof pass !== 'string' || decodeRelayBytes(pass)?.length !== PASS_BYTES) return null
-  if (typeof open !== 'boolean' || !isCount(row) || !isCount(wrong)) return null
+  if (!rights || typeof open !== 'boolean' || !isCount(row) || !isCount(wrong)) return null
   if (lockedUntil !== null && !isTime(lockedUntil)) return null
-  return { id, key, pass, expiresAt, open, row, wrong, lockedUntil }
+  return { id, key, pass, rights, expiresAt, open, row, wrong, lockedUntil }
 }
 
 function parseShare(value: unknown): StoredShare | null {
@@ -227,6 +229,7 @@ export class ShareStore {
    */
   async invite(
     target: ShareTarget,
+    rights: GuestRights,
     makeKeys: (inviteId: Uint8Array) => Promise<{ key: Uint8Array; pass: string }>,
   ): Promise<{ shareId: string; inviteId: Uint8Array; expiresAt: number } | null> {
     const inviteId = new Uint8Array(randomBytes(INVITE_ID_BYTES))
@@ -252,6 +255,7 @@ export class ShareStore {
       id,
       key: this.seal(key, id),
       pass,
+      rights: { send: rights.send, approve: rights.approve },
       expiresAt,
       open: true,
       row: 0,
@@ -323,7 +327,7 @@ export class ShareStore {
 
   /**
    * The guest with this key, taken in now if they are new, once their password was right; null
-   * when the share or its invitation ended meanwhile. A new guest only watches.
+   * when the share or its invitation ended meanwhile. A new guest may do what the invitation says.
    */
   admit(attempt: InviteTry, publicKey: Uint8Array, name: string): AdmittedGuest | null {
     const { share, invite } = this.parts(attempt)
@@ -337,7 +341,7 @@ export class ShareStore {
         id: guestIdOf(publicKey),
         publicKey: key,
         name: freeName(name, share.guests),
-        rights: { ...LEAST_RIGHTS },
+        rights: { ...invite.rights },
         joinedAt: this.now(),
         inviteId: invite.id,
       }

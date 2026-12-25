@@ -8,8 +8,8 @@
     "turnOn": "Turn on"
   },
   "intro": {
-    "session": "People with the link and its password see this session in their browser, without an account. They only watch until you allow more.",
-    "project": "People with the link and its password see every session and file of this project in their browser, without an account. They only watch until you allow more."
+    "session": "People with the link and its password see this session in their browser, without an account. They only watch unless you allow more.",
+    "project": "People with the link and its password see every session and file of this project in their browser, without an account. They only watch unless you allow more."
   },
   "invite": "Create invitation",
   "inviteAgain": "New invitation",
@@ -34,6 +34,9 @@
   "removeName": "Remove {{name}}",
   "allow": "Allow",
   "cancel": "Cancel",
+  "joiners": "People who join may",
+  "joinSendMeans": "Everyone who joins will be able to give the agent work, which is close to letting them use this computer. Each message waits until you send it on.",
+  "joinApproveMeans": "Everyone who joins will be able to allow commands and changes on this computer in your place. Give this only to people you trust fully.",
   "sendName": "Let {{name}} write",
   "approveName": "Let {{name}} approve",
   "sendMeans": "{{name}} will be able to give the agent work, which is close to letting them use this computer. Each message waits until you send it on.",

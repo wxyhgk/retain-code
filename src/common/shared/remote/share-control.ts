@@ -14,8 +14,11 @@ import {
 
 export type ShareCall =
   | { do: 'list' }
-  /** A new invitation; what it is to is shared from now on. The password is never kept. */
-  | { do: 'invite'; target: ShareTarget; password: string }
+  /**
+   * A new invitation; what it is to is shared from now on, and who joins by it gets `rights`. The
+   * password is never kept.
+   */
+  | { do: 'invite'; target: ShareTarget; password: string; rights: GuestRights }
   | { do: 'rights'; shareId: string; guestId: string; rights: GuestRights }
   | { do: 'remove'; shareId: string; guestId: string }
   | { do: 'stop'; shareId: string }
@@ -46,8 +49,9 @@ export function parseShareCall(value: unknown): ShareCall | null {
       return { do: 'list' }
     case 'invite': {
       const target = parseShareTarget(call.target)
-      return target && isSharePassword(call.password)
-        ? { do: 'invite', target, password: call.password }
+      const rights = parseGuestRights(call.rights)
+      return target && rights && isSharePassword(call.password)
+        ? { do: 'invite', target, password: call.password, rights }
         : null
     }
     case 'rights': {

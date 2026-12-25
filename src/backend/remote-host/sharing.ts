@@ -15,7 +15,6 @@ import {
   type NewInvite,
   type PortGuest,
   type SharePayload,
-  type ShareTarget,
 } from '@shared/remote/share'
 import type { ShareAnswer, ShareCall, ShareState } from '@shared/remote/share-control'
 import type { Transport } from '@shared/remote/transport'
@@ -87,7 +86,7 @@ export class Sharing {
       case 'list':
         break
       case 'invite': {
-        const invite = await this.invite(call.target, call.password)
+        const invite = await this.invite(call)
         return { ...this.state, ...(invite ? { invite } : { problem: 'full' }) }
       }
       case 'rights':
@@ -120,9 +119,13 @@ export class Sharing {
     await this.shares.flush()
   }
 
-  private async invite(target: ShareTarget, password: string): Promise<NewInvite | null> {
+  private async invite({
+    target,
+    password,
+    rights,
+  }: Extract<ShareCall, { do: 'invite' }>): Promise<NewInvite | null> {
     const secret = new Uint8Array(randomBytes(SECRET_BYTES))
-    const made = await this.shares.invite(target, async (id) => ({
+    const made = await this.shares.invite(target, rights, async (id) => ({
       key: await shareKey(password, id, secret),
       pass: guestPassHash(guestPass(id, secret)),
     }))

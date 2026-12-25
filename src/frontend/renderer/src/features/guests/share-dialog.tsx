@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  LEAST_RIGHTS,
   newSharePassword,
   type GuestRights,
   type Share,
@@ -34,6 +35,8 @@ import {
 } from '@renderer/stores/guest-shares'
 import { useSettingsStore } from '@renderer/stores/settings'
 
+const RIGHTS = ['send', 'approve'] as const
+
 export function ShareDialog() {
   const { sharing, open } = useGuestSharesStore((s) => s)
   if (!sharing) return null
@@ -54,6 +57,7 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
   const on = useGuestSharesStore((s) => s.on)
   const share = useShareOf(target)
   const [made, setMade] = useState<MadeInvite | null>(null)
+  const [rights, setRights] = useState<GuestRights>(LEAST_RIGHTS)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -83,7 +87,7 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
   const invite = () =>
     run(async () => {
       const password = newSharePassword()
-      const answer = await shareCall({ do: 'invite', target, password })
+      const answer = await shareCall({ do: 'invite', target, password, rights })
       if (answer.invite) setMade({ ...answer.invite, password })
       else setError(t(`problem.${answer.problem ?? 'off'}`))
     })
@@ -102,6 +106,7 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-4">
         {on && made && <Invitation made={made} />}
+        {on && !made && <Joiners rights={rights} busy={busy} change={setRights} />}
         {share && <Guests share={share} busy={busy} call={call} />}
         {error && (
           <p role="alert" className="text-small text-danger">
@@ -129,7 +134,8 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
             variant={made ? 'outline' : 'default'}
             size="md"
             disabled={busy}
-            onClick={() => void invite()}
+            // What the next people may do is chosen first, as for the ones before.
+            onClick={() => (made ? setMade(null) : void invite())}
           >
             {t(busy && !made ? 'inviting' : share ? 'inviteAgain' : 'invite')}
           </Button>
@@ -140,6 +146,43 @@ function ShareForm({ sharing }: { sharing: Sharing }) {
         )}
       </DialogFooter>
     </>
+  )
+}
+
+/** What the people who join by the next invitation may do; each can be given other rights later. */
+function Joiners({
+  rights,
+  busy,
+  change,
+}: {
+  rights: GuestRights
+  busy: boolean
+  change: (rights: GuestRights) => void
+}) {
+  const { t } = useTranslation('share')
+  return (
+    <div
+      role="group"
+      aria-label={t('joiners')}
+      className="flex min-w-0 flex-col gap-2 rounded-lg bg-subtle p-3"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-small">
+        <span className="min-w-24 flex-1 font-medium">{t('joiners')}</span>
+        {RIGHTS.map((right) => (
+          <label key={right} className="flex shrink-0 items-center gap-2">
+            {t(right)}
+            <Switch
+              size="sm"
+              checked={rights[right]}
+              disabled={busy}
+              onCheckedChange={(next) => change({ ...rights, [right]: next })}
+            />
+          </label>
+        ))}
+      </div>
+      {rights.send && <p className="text-small text-secondary">{t('joinSendMeans')}</p>}
+      {rights.approve && <p className="text-small text-secondary">{t('joinApproveMeans')}</p>}
+    </div>
   )
 }
 
@@ -223,7 +266,7 @@ function Guests({
                 {t(guest.online ? 'online' : 'offline')}
               </span>
             </span>
-            {(['send', 'approve'] as const).map((right) => (
+            {RIGHTS.map((right) => (
               <label key={right} className="flex shrink-0 items-center gap-2 text-small">
                 {t(right)}
                 <Switch

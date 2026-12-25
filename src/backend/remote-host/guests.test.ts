@@ -14,11 +14,13 @@ import { DIRECT_PAIRING_VERSION } from '@shared/remote/pairing'
 import {
   END_AFTER,
   INVITE_TTL_MS,
+  LEAST_RIGHTS,
   LOCK_AFTER,
   LOCK_MS,
   guestFrame,
   guestPass,
   guestPassHash,
+  type GuestRights,
   type PortGuest,
   type ShareTarget,
 } from '@shared/remote/share'
@@ -38,7 +40,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-async function setUp() {
+async function setUp(rights: GuestRights = LEAST_RIGHTS) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-shares-'))
   dirs.push(dir)
   let now = 1_000_000
@@ -63,7 +65,7 @@ async function setUp() {
     changed: () => {},
     log: () => {},
   })
-  const invited = (await shares.invite(target, () =>
+  const invited = (await shares.invite(target, rights, () =>
     Promise.resolve({ key: right, pass: relayPass }),
   ))!
   const payload = {
@@ -146,6 +148,28 @@ describe('a guest', () => {
     expect(opened[0]!.asked).toHaveLength(1)
     const [share] = shares.list((id, shareId) => desk.online(id, shareId))
     expect(share!.guests).toMatchObject([{ name: 'Ada', online: true }])
+  })
+
+  it('may do what the invitation says, until the owner changes it for them alone', async () => {
+    const given = { send: true, approve: false }
+    const { desk, load, shares, opened, join, invited } = await setUp(given)
+    const key = await generateKeyPair()
+    const { link, last } = await join('Ada', key)
+    expect(last()).toMatchObject({ welcome: { rights: given } })
+    const answer = { sessionId: 's1', requestId: 'r', optionId: 'o' }
+    await expect(link.request('guest.answer', answer)).rejects.toMatchObject({ code: 'forbidden' })
+    const none = { send: false, approve: false }
+    desk.setRights(invited.shareId, opened[0]!.guest.id, none)
+    await vi.waitFor(() => expect(last()).toMatchObject({ welcome: { rights: none } }))
+    // Coming back by the invitation gives nothing back; someone new gets what it says.
+    link.close()
+    expect((await join('Ada', key)).last()).toMatchObject({ welcome: { rights: none } })
+    await shares.flush()
+    const again = await load()
+    const attempt = again.find(invited.inviteId)!
+    const other = await generateKeyPair()
+    expect(again.mayTry(attempt, other.publicKey)).toBeNull()
+    expect(again.admit(attempt, other.publicKey, 'Lin')).toMatchObject({ rights: given })
   })
 
   it('gets a name of its own when another has it', async () => {
