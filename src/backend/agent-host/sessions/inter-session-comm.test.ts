@@ -97,6 +97,7 @@ function createFakeConnection(
   const cancels: string[] = []
   let steerOutcome: 'injected' | 'promptRequired' = 'injected'
   let steerError: Error | null = null
+  let steerHeld: Promise<void> | null = null
 
   const connection = {
     register(acpSessionId: string, target: SessionTarget) {
@@ -166,6 +167,7 @@ function createFakeConnection(
         interSessionKind: options?.interSessionKind,
         options,
       })
+      await steerHeld
       if (steerError) throw steerError
       return steerOutcome
     },
@@ -192,6 +194,9 @@ function createFakeConnection(
     },
     setSteerError(error: Error | null) {
       steerError = error
+    },
+    holdSteers(until: Promise<void>) {
+      steerHeld = until
     },
     capabilities: { steering, listSessions: false, loadSession: false, resumeSession: true },
   }
@@ -306,6 +311,9 @@ function setup(
   managers.push(sessions)
   return { sessions, fake, startedSessions, patchBatches, file, diagnostics }
 }
+
+const blocksOf = (item: { content: readonly { type: string }[] }): string =>
+  blocksText(item.content as readonly PromptBlock[])
 
 const isReport = (entry: ThreadEntry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
   entry.kind === 'user' && entry.from?.ended !== undefined
@@ -1088,6 +1096,116 @@ describe('read-only pendingInterSession exposure & live sync (#5015)', () => {
     })
 
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+})
+
+describe('the user works the messages other sessions queued', () => {
+  async function waiting(
+    steering: boolean,
+    limits?: { working: number | null; reports: number | null; unarchived: number | null },
+  ) {
+    const kit = setup(steering, limits)
+    const { sessions, fake } = kit
+    await sessions.load()
+    const caller = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Main' })
+    const childId = await sessions.startFromTool(caller.id, {
+      prompt: 'Task 0',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const from = { sessionId: caller.id, title: 'Main' }
+    return { ...kit, caller, childId, from }
+  }
+
+  it('sends one now ahead of the others by stopping the turn of an agent that cannot be steered', async () => {
+    const { sessions, fake, childId, from } = await waiting(false)
+    await sessions.sendFromTool(childId, 'Task 1', from, false)
+    await sessions.sendFromTool(childId, 'Task 2', from, false)
+    const second = sessions.pendingInterSessionOf(childId)[1]!
+    await sessions.sendInterSessionNow(childId, second.id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.cancels).toHaveLength(1)
+    expect(fake.prompts[1]!.text).toBe('Task 2')
+    expect(sessions.pendingInterSessionOf(childId).map((item) => blocksOf(item))).toEqual([
+      'Task 1',
+    ])
+    await expect(sessions.sendInterSessionNow(childId, second.id)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  })
+
+  it('hands back the whole text of one and tells the session that waits for its report', async () => {
+    const { sessions, fake, caller, childId, from } = await waiting(false)
+    const long = `Task 1\n${'x'.repeat(400)}`
+    await sessions.sendFromTool(childId, long, from, false)
+    const [item] = sessions.pendingInterSessionOf(childId)
+    expect(await sessions.takeInterSession(childId, item!.id)).toEqual({ text: long })
+    expect((await sessions.open(childId)).session.pendingInterSession).toEqual([])
+    await expect(sessions.takeInterSession(childId, item!.id)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toContain(`took your message to session ${childId}`)
+    expect((await sessions.open(caller.id)).session.status).toBe('running')
+    // Nothing comes back for that notice, or the two would wake each other without end.
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(caller.id)).session.status).not.toBe('running'),
+    )
+    expect(fake.prompts).toHaveLength(2)
+  })
+
+  it('does not take back one that is on its way into the running turn', async () => {
+    const { sessions, fake, childId, from } = await waiting(true)
+    let arrive = () => {}
+    fake.holdSteers(new Promise((resolve) => (arrive = resolve)))
+    const sent = sessions.sendFromTool(childId, 'Task 1', from, false)
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    const [item] = sessions.pendingInterSessionOf(childId)
+    await expect(sessions.takeInterSession(childId, item!.id)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    arrive()
+    await sent
+    await vi.waitFor(() => expect(sessions.pendingInterSessionOf(childId)).toEqual([]))
+    expect(fake.steers).toHaveLength(1)
+  })
+
+  it('never shows or hands out a report, which is no message of a session', async () => {
+    const { sessions, fake, caller, childId, from } = await waiting(false)
+    await sessions.prompt(caller.id, [{ type: 'text', text: 'Keep the caller busy' }])
+    await sessions.sendFromTool(childId, 'Task 1', from, false)
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(1))
+    const [report] = sessions.pendingInterSessionOf(caller.id)
+    for (const act of [
+      sessions.takeInterSession(caller.id, report!.id),
+      sessions.sendInterSessionNow(caller.id, report!.id),
+    ]) {
+      await expect(act).rejects.toMatchObject({ code: 'not_found' })
+    }
+    expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(1)
+  })
+
+  it("counts a started session's questions against the user's limit on reports", async () => {
+    const { sessions, caller, childId } = await waiting(false, {
+      working: null,
+      reports: 1,
+      unarchived: null,
+    })
+    const ask = () =>
+      sessions.sendFromTool(
+        caller.id,
+        'Which one?',
+        { sessionId: childId, title: 'Child', report: false },
+        false,
+      )
+    await ask()
+    await expect(ask()).rejects.toMatchObject({ code: 'restricted' })
   })
 })
 

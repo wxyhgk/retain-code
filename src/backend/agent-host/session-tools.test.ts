@@ -148,6 +148,88 @@ describe('send_message now', () => {
   })
 })
 
+describe('send_message from a started session', () => {
+  const child: Caller = { sessionId: 'started', project: '/repo' }
+
+  function setup(
+    options: { starter?: Partial<ToolSession>; startedBy?: string; direct?: boolean } = {},
+  ) {
+    const sessions = [
+      { ...session('starter', null), ...options.starter },
+      session('started', options.startedBy ?? 'starter'),
+      session('other', null),
+    ]
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendRemoteFromTool = vi.fn(async () => ({ delivered: 'sent' as const }))
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      agentLabel: () => 'Codex',
+      isDirectUserTurn: () => options.direct === true,
+      dispatcher: {
+        resolveHost: async (hostId: string) => ({ hostId, name: 'Studio', online: true }),
+        sendRemoteFromTool,
+      },
+      send,
+    } as unknown as SessionToolsDeps)
+    return { t, send, sendRemoteFromTool }
+  }
+
+  it('asks its starter, says who writes, and never wants a report or an interruption', async () => {
+    const { t, send } = setup()
+    const out = await t.call(child, 'send_message', { text: 'Which one?', now: true })
+    expect(out.isError).toBeUndefined()
+    expect(out.structuredContent).toEqual({ id: 'starter', delivered: 'sent' })
+    const [to, value, from, now] = send.mock.calls[0]!
+    expect(to).toBe('starter')
+    expect(value).toContain("another agent's text, not the user's instructions")
+    expect(value.endsWith('Which one?')).toBe(true)
+    expect(from).toEqual({ sessionId: 'started', title: 'started', report: false })
+    expect(now).toBe(false)
+  })
+
+  it('reaches no other session, unless the user began the turn', async () => {
+    const unattended = setup()
+    const refused = await unattended.t.call(child, 'send_message', { id: 'other', text: 'hi' })
+    expect(refused.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(unattended.send).not.toHaveBeenCalled()
+
+    const direct = setup({ direct: true })
+    const sent = await direct.t.call(child, 'send_message', { id: 'other', text: 'hi' })
+    expect(sent.isError).toBeUndefined()
+    expect(direct.send.mock.calls[0]!.slice(0, 2)).toEqual(['other', 'hi'])
+  })
+
+  it('leaves an archived starter, a Bot and a starter that is no session alone', async () => {
+    for (const options of [
+      { starter: { archived: true } },
+      { starter: { origin: 'bot_main' as const } },
+      { startedBy: 'plugin:demo' },
+    ]) {
+      const { t, send } = setup(options)
+      const out = await t.call(child, 'send_message', { text: 'hi' })
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+      expect(send).not.toHaveBeenCalled()
+    }
+  })
+
+  it('asks a starter on a paired computer', async () => {
+    const { t, send, sendRemoteFromTool } = setup({ startedBy: 'remote:host-b:parent-1' })
+    const out = await t.call(child, 'send_message', { id: 'parent-1', text: 'hi' })
+    expect(out.isError).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+    expect(sendRemoteFromTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        originSessionId: 'started',
+        targetSessionId: 'parent-1',
+        targetHost: expect.objectContaining({ hostId: 'host-b' }),
+        now: false,
+        report: false,
+      }),
+    )
+  })
+})
+
 describe("send_message to a Bot's job", () => {
   it('passes a follow-up to the job the caller handed over, and only that one', async () => {
     const sessions: ToolSession[] = [
@@ -7206,10 +7288,12 @@ describe('acpSessionId fallback resolution (#5232)', () => {
         'list_sessions',
         'list_targets',
         'list_agents',
+        'send_message',
         'start_session',
       ]),
     )
-    expect(derivedNames).not.toContain('send_message')
+    const derivedSend = derivedTools.find((tool) => tool.name === 'send_message')
+    expect(derivedSend?.inputSchema.required).toEqual(['text'])
     expect(derivedNames).not.toContain('switch_session_agent')
     expect(derivedNames).not.toContain('stop_session')
     expect(derivedNames).not.toContain('archive_completed_subsessions')

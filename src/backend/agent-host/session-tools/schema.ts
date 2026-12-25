@@ -984,6 +984,21 @@ const START_DETACHED_ONLY: Tool = (() => {
   }
 })()
 
+/** A started session's own: to the session that started it, and to others in the user's turn. */
+const SEND_FROM_STARTED: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'send_message')!
+  const properties = {
+    ...tool.inputSchema.properties,
+    id: { ...OPTIONAL_ID, description: 'Omit: the session that started this one.' },
+  }
+  return {
+    ...tool,
+    description:
+      'Asks or tells the session that started this one something (omit id), then end your turn: its answer comes as a message. Other sessions only in a turn the user began.',
+    inputSchema: { ...tool.inputSchema, properties, required: ['text'] },
+  }
+})()
+
 /** The self-management tools a non-user leaf derived sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
@@ -995,12 +1010,14 @@ const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * Session tools exposed to a derived user session: self-management plus read-only target/agent
- * lookup and detached-only `start_session` (enforced on direct user-prompt turns only).
+ * lookup, `send_message` to its starter, and detached-only `start_session` (enforced on direct
+ * user-prompt turns only).
  */
 const DERIVED_USER_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...CHILD_SESSION_TOOL_NAMES,
   LIST_TARGETS_TOOL,
   'list_agents',
+  'send_message',
   'start_session',
 ])
 
@@ -1018,10 +1035,16 @@ export function sessionToolsForRole(params: {
 }): Tool[] {
   const { origin, isDerived, isSubsession, routineAllowSubsessions, isBotRoutine } = params
   // Derived user sessions keep depth-1 child dispatch closed, exposing self-management, read-only
-  // target/agent lookup, and detached-only `start_session` (enforced on direct user turns only).
+  // target/agent lookup, `send_message` to the starter, and detached-only `start_session`
+  // (enforced on direct user turns only).
   if (isDerived && origin === 'user') {
     return SESSION_TOOLS.filter((tool) => DERIVED_USER_SESSION_TOOL_NAMES.has(tool.name)).map(
-      (tool) => (tool.name === 'start_session' ? START_DETACHED_ONLY : tool),
+      (tool) =>
+        tool.name === 'start_session'
+          ? START_DETACHED_ONLY
+          : tool.name === 'send_message'
+            ? SEND_FROM_STARTED
+            : tool,
     )
   }
   // Other leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
@@ -1074,9 +1097,11 @@ export function sessionRoleRestrictionNote(params: {
   if (isDerived && origin === 'user') {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
-      'nested child dispatch and coordination tools (`send_message`, `switch_session_agent`, `stop_session`, ' +
+      'nested child dispatch and coordination tools (`switch_session_agent`, `stop_session`, ' +
       '`archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) are ' +
-      'intentionally unavailable here. Only during a direct human user-prompt turn may you call ' +
+      'intentionally unavailable here. When you cannot go on without a decision or a fact of the ' +
+      'session that started this one, ask it with `send_message` (omit `id`) and end your turn; ' +
+      'your last reply reaches it anyway, so send no progress notes. Only during a direct human user-prompt turn may you call ' +
       '`start_session` with `detach: true` to create an independent top-level session with no ' +
       'parent or report link.'
     )

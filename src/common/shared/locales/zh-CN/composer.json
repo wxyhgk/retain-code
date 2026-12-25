@@ -513,6 +513,8 @@
     "screenshotFailed": "没能截取这个会话的浏览器画面",
     "mentionFile": "提及文件",
     "slashCommands": "命令",
+    "messageSession": "发给另一个会话…",
+    "tellSession": "告诉",
     "atMost": "最多 20 个附件",
     "waitForAgent": "等 {{agent}} 启动后再添加",
     "reading": "正在读取…",

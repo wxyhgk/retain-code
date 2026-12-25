@@ -310,6 +310,7 @@ export function ComposerTray(props: TrayProps) {
             open={open === 'inter-session'}
             onOpenChange={onInterSessionOpen}
             maxListHeight={open === 'inter-session' ? listMax : null}
+            readOnly={alone}
           />
         )}
         {!props.alone && props.stash && hasStash && (

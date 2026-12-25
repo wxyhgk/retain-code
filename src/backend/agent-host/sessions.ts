@@ -2227,6 +2227,14 @@ export class SessionManager {
     return this.parts.queue.sendNow(sessionId, itemId)
   }
 
+  sendInterSessionNow(sessionId: string, itemId: string): Promise<void> {
+    return this.parts.interSession.sendPendingNow(sessionId, itemId)
+  }
+
+  takeInterSession(sessionId: string, itemId: string): Promise<{ text: string }> {
+    return this.parts.interSession.takePending(sessionId, itemId)
+  }
+
   resumeQueue(sessionId: string): Promise<void> {
     return this.parts.queue.resumeQueue(sessionId)
   }

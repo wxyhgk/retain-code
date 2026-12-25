@@ -655,7 +655,7 @@ button.ks-row:focus-visible {
   bottom: 7px;
 }
 
-/* ---------- Read-only inter-session waiting queue: restrained strip separate from user queue ---------- */
+/* ---------- Inter-session waiting queue: restrained strip separate from user queue ---------- */
 .ks-isq__mark {
   color: var(--ui-ccc-icon);
 }
@@ -734,27 +734,23 @@ button.ks-row:focus-visible {
   width: 1px;
   background: var(--composer-line-strong);
 }
-.ks-isq__end {
-  display: flex;
+.ks-isq__acts {
+  display: inline-flex;
   flex: none;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-height: calc(20px * var(--ui-scale));
-}
-.ks-isq__end .ks-qnext {
-  margin-top: 0;
-}
-.ks-isq__queued {
-  display: inline-flex;
-  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
   height: calc(20px * var(--ui-scale));
-  padding: 0 7px;
-  border-radius: var(--radius);
-  background: var(--bg-selected);
-  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
-  font-weight: var(--weight-medium);
-  color: var(--ui-ccc-muted);
-  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.ks-isq__item:hover .ks-isq__acts,
+.ks-isq__item:is(:focus-visible, :focus-within) .ks-isq__acts {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  .ks-isq__acts {
+    opacity: 1;
+  }
 }
 .ks-isq__time {
   font-variant-numeric: tabular-nums;

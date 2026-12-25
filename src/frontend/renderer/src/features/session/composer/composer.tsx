@@ -1409,6 +1409,7 @@ function ComposerInner({
     box,
     agentName,
     commands,
+    onMessageSession: box.pickSession,
     ...(canDelegate ? { onDelegate: box.openDelegatePicker, delegateDisabled } : {}),
     ...(crossHostMenu.visible
       ? {

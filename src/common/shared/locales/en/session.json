@@ -1394,8 +1394,6 @@
     "headerIdleNote": "Queued in order from another session",
     "runningNow": "Running now",
     "runningFallback": "Current task in progress",
-    "next": "Next",
-    "queued": "Queued",
     "fromSource": "From {{source}}",
     "emptySummary": "Untitled task",
     "details": "Details",

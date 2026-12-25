@@ -4248,6 +4248,13 @@ export interface HostContract
   }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
+  // The same for a message another session sent, which waits outside the user's queue.
+  'sessions.interSessionSendNow': { params: { sessionId: string; itemId: string }; result: void }
+  // Takes such a message out before it runs and returns its text, to edit or to drop.
+  'sessions.interSessionTake': {
+    params: { sessionId: string; itemId: string }
+    result: { text: string }
+  }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
   // An image or pasted text the thread store keeps for a sent attachment, by its hash.
   'sessions.blob': { params: { sessionId: string; hash: string }; result: AttachmentBytes }
@@ -5714,6 +5721,8 @@ export const HOST_METHODS = [
   'sessions.sendOriginal',
   'sessions.retryEmpty',
   'sessions.sendNow',
+  'sessions.interSessionSendNow',
+  'sessions.interSessionTake',
   'sessions.resumeQueue',
   'sessions.blob',
   'sessions.setConfigOption',

@@ -279,6 +279,8 @@ interface SessionBrowseState {
   scope: SessionBrowseScope
   showArchived: boolean
   visibleLimit: number
+  /** Written before the session picked, which the message then speaks to. */
+  lead?: string
 }
 
 interface ArtifactBrowseState {
@@ -665,6 +667,16 @@ export const PromptBox = memo(function PromptBox({
     if (!hasSessionProject || !projectPath) return null
     return ownerProject?.name ?? hostPath(projectPath).split(/[\\/]/).filter(Boolean).pop() ?? null
   }, [hasSessionProject, ownerProject?.name, projectPath])
+  const browseSessions = (inProject: boolean, lead?: string) => {
+    if (!mention) return
+    setSessionBrowse({
+      start: mention.start,
+      scope: inProject ? 'project' : 'all',
+      showArchived: false,
+      visibleLimit: SESSION_BROWSE_PAGE_SIZE,
+      ...(lead ? { lead } : {}),
+    })
+  }
   if (
     browseScope !== null &&
     (!shown ||
@@ -787,6 +799,11 @@ export const PromptBox = memo(function PromptBox({
   })
   const totalSessionsCount = inBotChat ? grantedSessions.rows.length : regularSessions.all.length
   const projectSessionsCount = inBotChat ? 0 : regularSessions.thisProject.length
+  const [sessionPickSeen, setSessionPickSeen] = useState(box.sessionPick)
+  if (box.sessionPick !== sessionPickSeen && shown && mention?.start === box.sessionPick?.start) {
+    setSessionPickSeen(box.sessionPick)
+    browseSessions(projectSessionsCount > 0, `${t('attachments.tellSession')} `)
+  }
   const {
     projectSessionRows,
     browseSessionsEntry,
@@ -1541,7 +1558,8 @@ export const PromptBox = memo(function PromptBox({
     }
     setSessionLimitNotice(null)
     setSessionBrowse(null)
-    const before = `${liveText.slice(0, mention.start)}${token}`
+    const lead = sessionBrowse?.lead ?? ''
+    const before = `${liveText.slice(0, mention.start)}${lead}${token}`
     const after = liveText.slice(mention.start + 1 + mention.query.length)
     const nextText = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
     update(nextText, before.length + 1)
@@ -1551,12 +1569,7 @@ export const PromptBox = memo(function PromptBox({
     setHighlightTarget(null)
     setBrowseScope(null)
     setSessionLimitNotice(null)
-    setSessionBrowse({
-      start: mention.start,
-      scope: hasSessionProject ? 'project' : 'all',
-      showArchived: false,
-      visibleLimit: SESSION_BROWSE_PAGE_SIZE,
-    })
+    browseSessions(hasSessionProject)
   }
   const chooseBrowseFiles = () => {
     if (!mention || !canBrowseFiles || !projectPath) return

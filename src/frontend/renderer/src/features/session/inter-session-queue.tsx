@@ -1,9 +1,12 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
+  Cancel01Icon,
   Clock01Icon,
   LinkSquare02Icon,
+  PencilEdit02Icon,
+  SentIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -12,13 +15,17 @@ import {
   type SessionView,
 } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { errorMessage } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { editInterSession, sendInterSessionNow, takeInterSession } from './inter-session-actions'
 import { TurnDots } from './turn-dots'
 import { TrayMore } from './tray-more'
 
@@ -55,20 +62,23 @@ function formatSource(task: PendingInterSessionTask, liveTitle: string | null): 
 }
 
 /**
- * Read-only queue strip for incoming inter-session tasks (for example tasks sent from a
- * parent/main session while this sub-session is still running). Kept separate from the user's
- * editable composer queue.
+ * Queue strip for incoming inter-session tasks (for example tasks sent from a parent/main session
+ * while this sub-session is still running). Kept separate from the user's own composer queue; the
+ * user can send one now, take it into the composer or drop it.
  */
 export function InterSessionQueueStack({
   session,
   open,
   onOpenChange,
   maxListHeight = null,
+  readOnly = false,
 }: {
   session: SessionView
-  /** Whether the tray shows this read-only queue expanded. */
+  /** Whether the tray shows this queue expanded. */
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The session takes no message of the user's, so its waiting tasks take no action either. */
+  readOnly?: boolean
   /** Maximum height for the open task list so the tray stays within half the session area. */
   maxListHeight?: number | null
 }) {
@@ -186,17 +196,25 @@ export function InterSessionQueueStack({
             </div>
           </div>
         )}
-        <InterSessionTaskList tasks={tasks} today={today} maxHeight={maxListHeight} />
+        <InterSessionTaskList
+          sessionId={readOnly ? null : session.id}
+          tasks={tasks}
+          today={today}
+          maxHeight={maxListHeight}
+        />
       </div>
     </div>
   )
 }
 
 function InterSessionTaskList({
+  sessionId,
   tasks,
   today,
   maxHeight,
 }: {
+  /** The session the tasks wait in, or null where they take no action. */
+  sessionId: string | null
   tasks: readonly PendingInterSessionTask[]
   today: number
   maxHeight: number | null
@@ -294,6 +312,7 @@ function InterSessionTaskList({
         {tasks.map((task, index) => (
           <InterSessionTaskRow
             key={task.id}
+            sessionId={sessionId}
             task={task}
             index={index}
             today={today}
@@ -332,6 +351,7 @@ function InterSessionTaskList({
 }
 
 function InterSessionTaskRow({
+  sessionId,
   task,
   index,
   today,
@@ -339,6 +359,7 @@ function InterSessionTaskRow({
   tabbable,
   onFocus,
 }: {
+  sessionId: string | null
   task: PendingInterSessionTask
   index: number
   today: number
@@ -358,6 +379,8 @@ function InterSessionTaskRow({
   ]
     .filter(Boolean)
     .join(' \u00b7 ')
+  const act = (request: Promise<unknown>) =>
+    void request.catch((error: unknown) => toast(errorMessage(error)))
 
   return (
     <div
@@ -390,18 +413,54 @@ function InterSessionTaskRow({
           </div>
         )}
       </div>
-      <span className="ks-isq__end">
-        {compact && time && (
-          <time dateTime={time.iso} title={time.title} className="ks-isq__compact-time">
-            {time.label}
-          </time>
-        )}
-        {index === 0 ? (
-          <span className="ks-qnext">{t('interSessionQueue.next')}</span>
-        ) : (
-          <span className="ks-isq__queued">{t('interSessionQueue.queued')}</span>
-        )}
-      </span>
+      {compact && time && (
+        <time dateTime={time.iso} title={time.title} className="ks-isq__compact-time">
+          {time.label}
+        </time>
+      )}
+      {sessionId !== null && (
+        <span className="ks-isq__acts">
+          <TaskAction
+            label={t('queue.sendNow')}
+            onClick={() => act(sendInterSessionNow(sessionId, task.id))}
+          >
+            <Glyph icon={SentIcon} size={13} />
+          </TaskAction>
+          <TaskAction
+            label={t('queue.edit')}
+            onClick={() => act(editInterSession(sessionId, task.id))}
+          >
+            <Glyph icon={PencilEdit02Icon} size={13} />
+          </TaskAction>
+          <TaskAction
+            label={t('queue.remove')}
+            onClick={() => act(takeInterSession(sessionId, task.id))}
+          >
+            <Glyph icon={Cancel01Icon} size={13} />
+          </TaskAction>
+        </span>
+      )}
     </div>
+  )
+}
+
+function TaskAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<button type="button" className="ks-ibtn" aria-label={label} onClick={onClick} />}
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }

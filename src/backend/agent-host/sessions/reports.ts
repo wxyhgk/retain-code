@@ -472,6 +472,16 @@ export class SessionReports {
     return false
   }
 
+  /** Counts a wake against the user's limit on reports; false once that is reached. */
+  countWake(sessionId: string): boolean {
+    const limit = this.deps.settings().startedSessions.reports
+    const sent = this.reportsSent.get(sessionId) ?? 0
+    if (limit === null) return true
+    if (sent === PAUSED || sent >= limit) return false
+    this.reportsSent.set(sessionId, sent + 1)
+    return true
+  }
+
   /** Delivers a structured cross-host completion or failure report to the local origin session. */
   async deliverCrossHostReport(params: {
     originSessionId: string
@@ -532,6 +542,11 @@ export class SessionReports {
    * session over the independent inter-session report channel.
    */
   async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    await this.deliverReport(sessionId, text, from)
+  }
+
+  /** Tells a session that the user took its message out of another session's queue. */
+  async deliverTaken(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.deliverReport(sessionId, text, from)
   }
 

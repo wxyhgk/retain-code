@@ -532,6 +532,8 @@
     "screenshotFailed": "Couldn't take a screenshot of this session's browser",
     "mentionFile": "Mention a file",
     "slashCommands": "Commands",
+    "messageSession": "Message another session…",
+    "tellSession": "Tell",
     "atMost": "20 attachments at most",
     "waitForAgent": "Wait for {{agent}} to start",
     "reading": "Reading…",

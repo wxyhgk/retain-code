@@ -625,7 +625,7 @@ export interface ComputerUseView {
 export const PENDING_INTER_SESSION_SUMMARY_CHARS = 240
 
 /**
- * Read-only view of a task queued on a session's `pendingInterSession` channel (for example, a
+ * View of a task queued on a session's `pendingInterSession` channel (for example, a
  * follow-up task dispatched by a parent/main session while a child session is running).
  */
 export interface PendingInterSessionTask {

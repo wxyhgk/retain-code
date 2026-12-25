@@ -5,6 +5,8 @@
 import { PRODUCT_NAME } from '@shared/product'
 import {
   samePendingInterSessionTasks,
+  stripLegacyBotContext,
+  summarizePendingInterSessionContent,
   toPendingInterSessionTasks,
   type FromSession,
   type PendingInterSessionTask,
@@ -28,13 +30,16 @@ import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { canSend } from './agent-tasks'
 import { knownUsed } from './usage-values'
-import { steerRequeueContent } from './prompt-queue'
+import { notQueued, steerRequeueContent } from './prompt-queue'
 import { busyError } from './notices'
 import { mayShareTurn } from './outside-turns'
 import { droppedNotice } from './bot-turn-plan'
 import { harnessOf } from '@shared/agents'
 
 export class InterSessionMessages {
+  /** The messages on their way into a running turn, which nobody can take back any more. */
+  private readonly steering = new Set<string>()
+
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'agents' | 'attachments' | 'diagnostics'>,
     private readonly core: SessionCore,
@@ -56,11 +61,13 @@ export class InterSessionMessages {
       | 'refresh'
       | 'release'
       | 'removal'
+      | 'reports'
       | 'startTool'
       | 'subagents'
       | 'suggestions'
       | 'summaries'
       | 'switching'
+      | 'toolSessions'
       | 'turns'
       | 'waits'
       | 'worktrees'
@@ -417,6 +424,18 @@ export class InterSessionMessages {
     live: Live,
     batch: readonly QueuedPrompt[],
   ): Promise<'injected' | 'promptRequired'> {
+    for (const { id } of batch) this.steering.add(id)
+    try {
+      return await this.steerBatch(live, batch)
+    } finally {
+      for (const { id } of batch) this.steering.delete(id)
+    }
+  }
+
+  private async steerBatch(
+    live: Live,
+    batch: readonly QueuedPrompt[],
+  ): Promise<'injected' | 'promptRequired'> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
@@ -547,6 +566,104 @@ export class InterSessionMessages {
     return delivery
   }
 
+  /**
+   * Whether the message may go into the turn that runs. A Bot's never joins the user's; it waits
+   * for a turn of its own.
+   */
+  private mayJoinTurn(live: Live, item: QueuedPrompt): boolean {
+    const bot = item.from?.bot
+    const waitsForOwnTurn =
+      bot !== undefined &&
+      this.parts.outsideTurns.levelFor(live, item) === null &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === bot.id &&
+        this.parts.botSessions.isBotWorkReadOnly(live.id)
+      )
+    return !waitsForOwnTurn && this.parts.outsideTurns.mayJoin(live, item)
+  }
+
+  /** The waiting message the user sees as a row, or an error when it has gone. */
+  private waitingTask(live: Live, itemId: string): QueuedPrompt {
+    const item = live.pendingInterSession.find((pending) => pending.id === itemId)
+    if (!item || this.steering.has(itemId) || toPendingInterSessionTasks([item]).length === 0) {
+      throw notQueued()
+    }
+    return item
+  }
+
+  /** The user sends a waiting message ahead of the others: into the running turn, or after it. */
+  async sendPendingNow(sessionId: string, itemId: string): Promise<void> {
+    const live = await this.parts.release.revive(sessionId)
+    const item = this.waitingTask(live, itemId)
+    const waits = (): boolean => live.pendingInterSession.some((pending) => pending.id === itemId)
+    live.pendingInterSession = [
+      item,
+      ...live.pendingInterSession.filter((pending) => pending.id !== itemId),
+    ]
+    this.syncPendingInterSessionView(live)
+    this.core.persist(live)
+    this.core.touch(live.id)
+    if (canSend(live.thread.session.status)) {
+      this.drainInterSessionSync(live)
+      return
+    }
+    let reason: string | undefined
+    if (this.canSteerInterSession(live) && this.mayJoinTurn(live, item)) {
+      live.deliveringInterSession = true
+      try {
+        await this.steerInterSessionBatch(live, [item])
+      } catch (error) {
+        reason = (error as Error).message
+      } finally {
+        live.deliveringInterSession = false
+      }
+      if (!waits()) {
+        if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
+        return
+      }
+    }
+    await this.interruptForInterSession(live, item, "a session's", reason)
+  }
+
+  /**
+   * The user takes a waiting message out, to drop it or to write it anew. The session that sent it
+   * may wait for a report on it, so it is told that none will come.
+   */
+  async takePending(sessionId: string, itemId: string): Promise<{ text: string }> {
+    const live = await this.parts.release.revive(sessionId)
+    const item = this.waitingTask(live, itemId)
+    live.pendingInterSession = live.pendingInterSession.filter(({ id }) => id !== itemId)
+    this.parts.botSessions.noteDroppedCall(live, item)
+    this.syncPendingInterSessionView(live)
+    this.core.persist(live)
+    this.core.touch(live.id)
+    this.tellSenderTaken(live, item)
+    const text = item.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')
+    return { text: stripLegacyBotContext(text).trim() }
+  }
+
+  private tellSenderTaken(live: Live, item: QueuedPrompt): void {
+    const { from } = item
+    // Another computer's sender hears of the session's turns from its own host.
+    if (!from || from.report === false || from.hostId || from.plugin || from.bot) return
+    if (from.sessionId === live.id || !this.core.has(from.sessionId)) return
+    const title = this.parts.toolSessions.toolName(live.id)
+    void this.parts.reports
+      .deliverTaken(
+        from.sessionId,
+        `The user took your message to session ${live.id} out of its queue before it ran, so no ` +
+          `report on it will come. The message was: ${summarizePendingInterSessionContent(item.content)}`,
+        { sessionId: live.id, title, report: false },
+      )
+      .catch((error: unknown) =>
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not tell session ${from.sessionId} its message was taken: ${(error as Error).message}`,
+        ),
+      )
+  }
+
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
   private async flushInterSession(live: Live): Promise<void> {
     if (live.interSessionTimer) {
@@ -576,18 +693,7 @@ export class InterSessionMessages {
     if (this.drainInterSessionSync(live)) return
     if (!this.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
-    // A Bot's message never joins the user's turn; it waits for a turn of its own.
-    const firstBot = batch[0]?.from?.bot
-    const waitsForOwnBotTurn =
-      firstBot !== undefined &&
-      this.parts.outsideTurns.levelFor(live, batch[0]!) === null &&
-      !(
-        live.record.origin === 'bot_work' &&
-        live.record.bot?.botId === firstBot.id &&
-        this.parts.botSessions.isBotWorkReadOnly(live.id)
-      )
-    if (batch.length === 0 || waitsForOwnBotTurn) return
-    if (!this.parts.outsideTurns.mayJoin(live, batch[0]!)) return
+    if (batch.length === 0 || !this.mayJoinTurn(live, batch[0]!)) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -649,6 +755,14 @@ export class InterSessionMessages {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const content: UserContent[] = [{ type: 'text', text }]
+    // A question of a session this one started wakes it as a report does, so it counts as one.
+    const asker = from && !from.hostId ? this.core.records.get(from.sessionId) : undefined
+    if (asker?.startedBy === sessionId && !this.parts.reports.countWake(sessionId)) {
+      throw new HostError(
+        'restricted',
+        'The user limits how often sessions it started may wake that session, and the limit is reached until they write there again.',
+      )
+    }
     await this.parts.removal.unarchive(sessionId)
     const live = await this.parts.release.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {

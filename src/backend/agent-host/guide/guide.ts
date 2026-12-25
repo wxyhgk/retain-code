@@ -253,7 +253,7 @@ export function guidePrompt(
     uses.push(['render an interactive UI card inline in the conversation', ['genui']])
   }
   if (topicVisible('sessions')) {
-    uses.push(['hand work to another session or agent', ['sessions']])
+    uses.push(['message another session or hand work to one', ['sessions']])
   }
   if (flags.suggest && !disabledTools?.has('suggest_workflow') && topicVisible('workflows')) {
     uses.push([
@@ -454,6 +454,14 @@ export function serviceInstructions(
   const tieredText = tiered ? tieredReach(flags) : ''
   const reach = tieredText ? [tieredText] : []
   const onDemandParts = tieredParts(flags)
+  // Claude Code brings messaging tools of its own, which it picked over these unless told.
+  const messages =
+    sessionsOn && !sessionScopeNote && hasTool('send_message') && hasTool('list_sessions')
+      ? [
+          'Messages: to ask or tell another session something, find it with list_sessions and ' +
+            'write to it with send_message; messaging tools of your own are for your subagents.',
+        ]
+      : []
   if (skills) {
     const hasActiveSkills = kettuSkills(flags).length > 0
     return [
@@ -464,6 +472,7 @@ export function serviceInstructions(
       ...(artifactsOn ? [artifacts] : []),
       ...(onDemandParts ? [`Use the tools for ${onDemandParts} only when the user asks.`] : []),
       ...(sessionsOn && sessionScopeNote ? [sessionScopeNote] : []),
+      ...messages,
       ...reach,
       ...(reportsOn ? [problems] : []),
     ].join('\n')

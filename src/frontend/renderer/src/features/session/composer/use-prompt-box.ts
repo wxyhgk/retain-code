@@ -12,6 +12,7 @@ import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { resolveComposerPasteAction } from '@shared/composer-attachments'
 import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import { insertSign } from './mentions'
 import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PendingSend } from '@shared/pending-send'
 import type { PluginMentionRef } from '@shared/plugin-refs'
@@ -267,6 +268,8 @@ export function usePromptBox({
   const [addRequest, setAddRequest] = useState(0)
   const [artifactPickerOpen, setArtifactPickerOpen] = useState(false)
   const [delegatePickerOpen, setDelegatePickerOpen] = useState(false)
+  // Where the plus menu put an `@` that opens on the list of sessions to message.
+  const [sessionPick, setSessionPick] = useState<{ start: number } | null>(null)
   const [remoteFolderPickerOpen, setRemoteFolderPickerOpen] = useState(false)
   const [remoteFolderPickerMounted, setRemoteFolderPickerMounted] = useState(false)
   const [remoteFilePickerOpen, setRemoteFilePickerOpen] = useState(false)
@@ -950,6 +953,15 @@ export function usePromptBox({
     setDelegatePickerOpen(true)
   })
 
+  const pickSession = useStableCallback(() => {
+    if (disabled) return
+    const text = editor.current?.text() ?? source.text
+    const { from, to } = editor.current?.selection() ?? { from: text.length, to: text.length }
+    const next = insertSign(text, from, to, '@')
+    update(next.text, next.caret)
+    setSessionPick({ start: next.caret - 1 })
+  })
+
   const focus = useCallback(() => {
     editor.current?.focus()
   }, [])
@@ -981,6 +993,8 @@ export function usePromptBox({
       delegatePickerOpen,
       setDelegatePickerOpen,
       openDelegatePicker,
+      sessionPick,
+      pickSession,
       remoteFolderPickerOpen,
       remoteFolderPickerMounted,
       setRemoteFolderPickerOpen,
@@ -1033,6 +1047,8 @@ export function usePromptBox({
       openArtifactPicker,
       delegatePickerOpen,
       openDelegatePicker,
+      sessionPick,
+      pickSession,
       remoteFolderPickerOpen,
       remoteFolderPickerMounted,
       openRemoteFolderPicker,

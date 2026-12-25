@@ -65,6 +65,10 @@ export default async function walkComposerParts({ page, step, seed, folder }) {
     await seed('composer', 'running')
     await tray.locator('.ks-isq__trigger, [data-section="inter-session"] button').first().click()
   })
+  await step('composer tray: a waiting task under the pointer', async () => {
+    await tray.locator('.ks-isq__item').first().hover()
+    await tray.locator('.ks-isq__acts button').nth(2).waitFor()
+  })
   await page.keyboard.press('Escape')
   await step('composer tray: stash', () => tray.locator('.ks-row--stash').first().click())
   await page.keyboard.press('Escape')
@@ -99,6 +103,23 @@ export default async function walkComposerParts({ page, step, seed, folder }) {
     await page.keyboard.press('Escape')
     await page.keyboard.press('Backspace')
   }
+
+  await step('composer: message another session', async () => {
+    await composer.locator('button[aria-haspopup]:visible').first().click()
+    await page
+      .getByRole('menuitem', {
+        name: /Message another session|\u53d1\u7ed9\u53e6\u4e00\u4e2a\u4f1a\u8bdd/,
+      })
+      .click()
+    await page.locator('[data-mention-sessions-controls]').waitFor()
+  })
+  await step('composer: another session picked', async () => {
+    await page.locator('[data-mention-project-session]').first().click()
+    await composer.locator('.cm-content', { hasText: /Tell|\u544a\u8bc9/ }).waitFor()
+  })
+  await composer.locator('.cm-content').first().click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
 
   await step('board: floating', async () => {
     await seed('board', 'running')

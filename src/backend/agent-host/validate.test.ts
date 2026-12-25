@@ -4376,6 +4376,14 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: '' }))
     rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
+    for (const method of ['sessions.interSessionSendNow', 'sessions.interSessionTake'] as const) {
+      expect(posix[method]({ sessionId: 's', itemId: 'item-1', extra: 1 })).toEqual({
+        sessionId: 's',
+        itemId: 'item-1',
+      })
+      rejects(() => posix[method]({ sessionId: 's', itemId: '' }))
+      rejects(() => posix[method]({ sessionId: 's' }))
+    }
   })
 
   it("runs only a reply's code block that shows all it runs", () => {

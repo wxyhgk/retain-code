@@ -1706,6 +1706,16 @@ export class HostSessions {
           this.core.sessions.sendNow(sessionId, itemId),
         )
       },
+      'sessions.interSessionSendNow': ({ sessionId, itemId }) => {
+        this.core.sessions.assertUserWritable(sessionId)
+        return this.parts.bots.userSends.run(sessionId, () =>
+          this.core.sessions.sendInterSessionNow(sessionId, itemId),
+        )
+      },
+      'sessions.interSessionTake': ({ sessionId, itemId }) => {
+        this.core.sessions.assertUserWritable(sessionId)
+        return this.core.sessions.takeInterSession(sessionId, itemId)
+      },
       'sessions.resumeQueue': ({ sessionId }) => {
         this.core.sessions.assertUserWritable(sessionId)
         return this.parts.bots.userSends.run(sessionId, () =>

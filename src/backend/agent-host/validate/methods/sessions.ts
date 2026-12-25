@@ -1295,6 +1295,8 @@ export function sessionsValidators(
       }
     },
     'sessions.sendNow': queueItem,
+    'sessions.interSessionSendNow': queueItem,
+    'sessions.interSessionTake': queueItem,
     'sessions.resumeQueue': session,
     'sessions.blob': (params) => {
       const o = fields(params)

@@ -52,6 +52,7 @@ import {
   worktreeText,
   infoOf,
 } from './text'
+import { SessionAsks } from './asks'
 import { followUpReport, botChatRefusal } from './bot-replies'
 import { type StartPick, remotePickedValues } from '../turns/started-options'
 import { isAncestorOf, WORKING } from './status'
@@ -61,6 +62,8 @@ import { callingPlugin, pastCeiling } from './plugin-caller'
 import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 
 export class SessionSends {
+  private readonly asks: SessionAsks
+
   constructor(
     private readonly deps: Pick<
       SessionToolsDeps,
@@ -76,6 +79,7 @@ export class SessionSends {
       | 'dispatcher'
       | 'handoffFollowUp'
       | 'info'
+      | 'isDirectUserTurn'
       | 'mode'
       | 'name'
       | 'rearmBotWork'
@@ -86,9 +90,13 @@ export class SessionSends {
       | 'switchAgent'
     >,
     private readonly parts: Pick<SessionToolParts, 'bots' | 'picks' | 'targets'>,
-  ) {}
+  ) {
+    this.asks = new SessionAsks(deps, parts)
+  }
 
   async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    const asker = this.asks.asker(caller, o)
+    if (asker) return this.asks.ask(caller, asker, o)
     const ownerId = this.parts.targets.ownerId(caller)
     const external = caller.external !== undefined
     const value = text(o, 'text')

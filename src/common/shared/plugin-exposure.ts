@@ -302,6 +302,8 @@ export const HOST_METHODS_OPEN = {
     'sessions.discardUnqueued',
     'sessions.steer',
     'sessions.sendNow',
+    'sessions.interSessionSendNow',
+    'sessions.interSessionTake',
     'sessions.resumeQueue',
     'sessions.setConfigOption',
     'sessions.refreshModels',

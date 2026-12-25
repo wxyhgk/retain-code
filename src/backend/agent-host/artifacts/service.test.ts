@@ -1666,7 +1666,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).toContain('list_agents')
     expect(child.listed).toContain('start_session')
     expect(child.listed).toContain('create_bot')
-    expect(child.listed).not.toContain('send_message')
+    expect(child.listed).toContain('send_message')
     expect(child.listed).not.toContain('switch_session_agent')
     expect(child.listed).not.toContain('stop_session')
     expect(child.listed).not.toContain('archive_completed_subsessions')
@@ -1847,7 +1847,7 @@ describe('MCP tool exposure by session role', () => {
         'start_session',
       ]),
     )
-    expect(derived.listed).not.toContain('send_message')
+    expect(derived.listed).toContain('send_message')
     expect(derived.listed).not.toContain('switch_session_agent')
     expect(derived.listed).not.toContain('stop_session')
     expect(derived.listed).not.toContain('archive_completed_subsessions')
@@ -1884,11 +1884,11 @@ describe('MCP tool exposure by session role', () => {
 
     // 4. Gateway find_tools explains why omitted session tools were not found instead of a bare miss.
     const derivedCore = await inspectSession('codex-derived', 'core')
-    const findSend = await derivedCore.call('find_tools', { query: 'send_message' })
-    const findSendText =
-      findSend.result.content[0]?.type === 'text' ? findSend.result.content[0].text : ''
-    expect(findSendText).toContain('Session scope:')
-    expect(findSendText).toContain('detach: true')
+    const findStop = await derivedCore.call('find_tools', { query: 'stop_session' })
+    const findStopText =
+      findStop.result.content[0]?.type === 'text' ? findStop.result.content[0].text : ''
+    expect(findStopText).toContain('Session scope:')
+    expect(findStopText).toContain('detach: true')
     const derivedTaskCore = await inspectSession('codex-task-derived', 'core')
     const findTargets = await derivedTaskCore.call('find_tools', { query: 'list_targets' })
     const findTargetsText =

@@ -2,6 +2,7 @@ import {
   ArrowMoveDownRightIcon,
   AtIcon,
   Attachment01Icon,
+  BubbleChatOutcomeIcon,
   BubbleChatQuestionIcon,
   Camera01Icon,
   CommandLineIcon,
@@ -42,6 +43,7 @@ export function useAddMenu({
   delegateDisabled,
   onCrossHostDelegate,
   crossHostDelegateDisabled,
+  onMessageSession,
   onSideChat,
 }: {
   box: PromptBoxState
@@ -55,6 +57,8 @@ export function useAddMenu({
   onCrossHostDelegate?: () => void
   /** Why cross-host delegation cannot be used right now (e.g. all paired computers offline). */
   crossHostDelegateDisabled?: string
+  /** Picks a session the message goes on to; absent where there is no agent to pass it on. */
+  onMessageSession?: () => void
   /** Opens the session's side chat; absent where there is none. */
   onSideChat?: () => void
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
@@ -203,10 +207,19 @@ export function useAddMenu({
           : []),
       ],
     },
-    ...(onDelegate || onCrossHostDelegate || onSideChat
+    ...(onMessageSession || onDelegate || onCrossHostDelegate || onSideChat
       ? [
           {
             rows: [
+              ...(onMessageSession
+                ? [
+                    {
+                      id: 'message-session',
+                      label: t('attachments.messageSession'),
+                      icon: <Glyph icon={BubbleChatOutcomeIcon} />,
+                    },
+                  ]
+                : []),
               ...(onDelegate
                 ? [
                     {
@@ -263,9 +276,11 @@ export function useAddMenu({
     else if (id === 'commands') startWord('/')
     else if (id === 'delegate') onDelegate?.()
     else if (id === 'cross-host-delegate') onCrossHostDelegate?.()
+    else if (id === 'message-session') onMessageSession?.()
     else if (id === 'side-chat') onSideChat?.()
     // The menu hands the focus back to its button; the text takes it after that.
-    if (id === 'mention' || id === 'commands') requestAnimationFrame(() => box.focus())
+    if (id === 'mention' || id === 'commands' || id === 'message-session')
+      requestAnimationFrame(() => box.focus())
   }
   return {
     sections,
