@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { asciiChunks } from './tools/build/ascii-chunks'
+import { catalogFiles } from './tools/build/catalog-files'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { LAZY_PACKAGES, lazyChunks, lazyGroups } from './tools/build/lazy-chunks'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
@@ -117,7 +118,15 @@ const PAGES = {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), lazyChunks(), asciiChunks()],
+    plugins: [
+      ssh2PureJs(),
+      csstreeInlineData(),
+      notices(),
+      runtime(),
+      catalogFiles(),
+      lazyChunks(),
+      asciiChunks(),
+    ],
     build: {
       rolldownOptions: {
         // The entries are named, since electron-vite looks for one in src/backend/main by default.
