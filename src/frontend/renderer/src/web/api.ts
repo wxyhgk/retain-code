@@ -979,6 +979,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         askPath('shell', settings.current().terminal.shellPath ?? null, async (path) =>
           settings.takeHost(await admin('settings.setShellPath', { path })),
         ),
+      saveHandoff: async () => null,
+      openHandoff: async () => null,
+      droppedPath: () => null,
       exportConversation: async (title, markdown) => {
         const name = `${safeName(title, 'conversation')}.md`
         downloadFile(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), name)

@@ -5,8 +5,17 @@
 import { open, readdir, rm, mkdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { handoffFileName, type HandoffProgress, type HandoffStage } from '@shared/handoff'
+import type { SessionSummary } from '@shared/agent-host'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import {
+  handoffFileName,
+  type HandoffPlace,
+  type HandoffProgress,
+  type HandoffStage,
+} from '@shared/handoff'
 import type { PortGuest } from '@shared/remote/share'
+import type { AgentId } from '@shared/thread'
 import { isInside, samePath } from '../../../common/node/paths'
 import { HostError, invalidParams, notFound } from '../errors'
 import { HandoffCancelled, handoffHostError } from '../handoff/errors'
@@ -273,10 +282,21 @@ export class HostHandoff {
             if (wrong) return { locked: true, wrong: true }
             throw error
           }
-          const projects = this.core.projects.list().map(({ path, name }) => ({ path, name }))
-          return { locked: false, offer: await job.opened.offer(projects) }
+          const projects = this.core.projects
+            .list()
+            .toSorted((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+          const parent = projects[0]
+            ? path.dirname(projects[0].path)
+            : (this.options.homeDir ?? os.homedir())
+          return {
+            locked: false,
+            offer: await job.opened.offer(
+              projects.map(({ path: root, name }) => ({ path: root, name })),
+              parent,
+            ),
+          }
         }),
-      'handoff.take': async ({ id, place, agentId, model }, { portId }) => {
+      'handoff.take': async ({ id, place, agentId, model, effort }, { portId }) => {
         const job = this.mine(id, portId)
         const { opened } = job
         if (!opened || job.running) throw notFound(t('handoff.gone'))
@@ -287,7 +307,11 @@ export class HostHandoff {
         if (place) this.assertPlace(place)
         job.running = true
         try {
-          return await this.take(job, opened, { place, agentId, model })
+          return await this.take(job, opened, place, {
+            agentId,
+            options: this.optionsOf(agentId, model, effort),
+            addProject: place?.kind === 'folder',
+          })
         } catch (error) {
           throw handoffHostError(job.stop.signal.aborted ? new HandoffCancelled() : error)
         } finally {
@@ -313,34 +337,36 @@ export class HostHandoff {
     }
   }
 
+  /** A choice of the agent menu as the agent's own options, which its last read list names. */
+  private optionsOf(
+    agentId: AgentId,
+    model: string | null,
+    effort: string | null,
+  ): Record<string, string> {
+    const known = this.parts.agents.agentOptions.get(agentId)
+    const id = (category: string): string | undefined =>
+      known?.config.find((option) => option.category === category)?.id
+    const provided = model !== null && decodeProviderModelChoice(model) !== null
+    const effortId =
+      (provided ? providerEffortOptionId(harnessOf(agentId)) : null) ??
+      (model === null ? undefined : known?.levels[model]?.id) ??
+      id('thought_level')
+    return {
+      ...(model === null ? {} : { [id('model') ?? 'model']: model }),
+      ...(effort === null ? {} : { [effortId ?? 'thought_level']: effort }),
+    }
+  }
+
   private async take(
     job: Job,
     opened: OpenedHandoff,
-    {
-      place,
-      agentId,
-      model,
-    }: {
-      place: Parameters<OpenedHandoff['place']>[0]
-      agentId: Parameters<OpenedHandoff['taken']>[1]['agentId']
-      model: string | null
-    },
-  ): ReturnType<HostCore['sessions']['handoffs']['take']> {
-    const option = this.parts.agents.agentOptions
-      .get(agentId)
-      ?.config.find(({ category }) => category === 'model')?.id
+    place: HandoffPlace | null,
+    choice: Parameters<OpenedHandoff['taken']>[1],
+  ): Promise<SessionSummary> {
     const placed = await opened.place(place, job.id, (repository) =>
       this.parts.machine.worktrees.folderFor(repository),
     )
-    const taken = opened.taken(
-      placed,
-      {
-        agentId,
-        model: option !== undefined && model !== null ? { option, value: model } : null,
-        addProject: place?.kind === 'folder',
-      },
-      Date.now(),
-    )
+    const taken = opened.taken(placed, choice, Date.now())
     const summary = await this.core.sessions.handoffs.take(taken).catch(async (error: unknown) => {
       await placed.undo()
       throw error

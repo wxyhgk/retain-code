@@ -132,6 +132,7 @@ it('hands a session with its code to another computer, where it goes on', async 
     place: { kind: 'folder', path: target },
     agentId: 'fake-agent',
     model: null,
+    effort: null,
   })
   expect(taken.id).not.toBe(sessionId)
   expect(git(taken.projectPath, 'status', '--porcelain')).toBe(' M a.ts\n')
@@ -164,6 +165,7 @@ it('hands a session with its code to another computer, where it goes on', async 
       place: { kind: 'folder', path: `${target}-2` },
       agentId: 'fake-agent',
       model: null,
+      effort: null,
     }),
   ).rejects.toMatchObject({ code: 'not_found' })
 })
@@ -196,6 +198,7 @@ it('puts the code beside a project of the same repository, and starts at the def
     place: { kind: 'project', path: there.host.project },
     agentId: 'fake-agent',
     model: null,
+    effort: null,
   })
   expect(taken.projectPath).toBe(there.host.project)
   expect(await readFile(path.join(taken.worktree!.path, 'a.ts'), 'utf8')).toBe('two\n')
@@ -230,7 +233,10 @@ it('gives a guest a file only with the right to take, and only of what is shared
   for (const [method, params] of [
     ['handoff.preview', { id: 'guest-0002', sessionId: shared, secretHistory: true }],
     ['handoff.inspect', { id: 'guest-0002', path: kept, password: null }],
-    ['handoff.take', { id: 'guest-0002', place: null, agentId: 'fake-agent', model: null }],
+    [
+      'handoff.take',
+      { id: 'guest-0002', place: null, agentId: 'fake-agent', model: null, effort: null },
+    ],
   ] as const) {
     await expect(guest.anything(method, params), method).rejects.toMatchObject({
       code: 'forbidden',

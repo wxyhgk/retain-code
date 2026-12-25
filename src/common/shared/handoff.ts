@@ -119,6 +119,8 @@ export interface HandoffOffer {
   bytes: number
   code: HandoffCodeSummary | null
   matches: HandoffMatch[]
+  /** A new folder the code could go to. */
+  folder: string
   leftOut: HandoffLeftOut[]
 }
 
@@ -168,6 +170,7 @@ export interface HandoffContract {
       place: HandoffPlace | null
       agentId: AgentId
       model: string | null
+      effort: string | null
     }
     result: SessionSummary
   }

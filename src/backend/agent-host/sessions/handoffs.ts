@@ -34,8 +34,8 @@ export interface TakenSession {
   /** The agent that had it there. */
   sourceAgent: AgentId
   agentId: AgentId
-  /** The option that picks the agent's model and its value, when one was chosen. */
-  model: { option: string; value: string } | null
+  /** The options chosen for it, by id; a model may name its provider too. */
+  options: Record<string, string>
   /** Null for a session without a project. */
   projectPath: string | null
   addProject: boolean
@@ -50,7 +50,7 @@ export class SessionHandoffs {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'attach' | 'botSessions' | 'importsUnit' | 'pages' | 'prompts' | 'summaries'
+      'attach' | 'importsUnit' | 'pages' | 'prompts' | 'providers' | 'summaries'
     >,
   ) {}
 
@@ -87,6 +87,11 @@ export class SessionHandoffs {
       const takeover = `e:${entries.length + 2}`
       const now = this.core.now()
       const title = sanitizedTitle(taken.title)
+      const { provider, explicitOfficial, options } = this.parts.providers.resolveInitialProvider(
+        agentId,
+        undefined,
+        taken.options,
+      )
       const record: SessionRecord = {
         id: randomUUID(),
         agentId,
@@ -102,11 +107,12 @@ export class SessionHandoffs {
         description: null,
         branch: taken.worktree?.branch ?? null,
         ...(taken.worktree ? { worktree: taken.worktree } : {}),
+        ...(provider ? { provider } : explicitOfficial ? { explicitOfficial: true } : {}),
         earlier: [{ agentId: taken.sourceAgent, acpSessionId: '', endedAt: takeover }],
         carry: {
           entryId: takeover,
           fromTurn: 1,
-          ...(taken.model ? { values: { [taken.model.option]: taken.model.value } } : {}),
+          ...(Object.keys(options).length > 0 ? { values: options } : {}),
         },
         hasMessages: true,
         imported: true,

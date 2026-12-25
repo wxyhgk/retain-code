@@ -76,6 +76,7 @@ export function handoffValidators(platform: Platform): ValidatorsOf<'handoff'> {
         place: placeOf(o.place, platform),
         agentId: agentId(o),
         model: o.model === null ? null : string(o, 'model', ID_CHARS),
+        effort: o.effort === null ? null : string(o, 'effort', ID_CHARS),
       }
     },
   }

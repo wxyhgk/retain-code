@@ -3141,7 +3141,7 @@
   "handoff": {
     "fault": {
       "not_handoff": "This is not a handoff file",
-      "newer": "A newer version of RetainCode made this file. Update the app first",
+      "newer": "A newer version of Kettu made this file. Update the app first",
       "truncated": "The file is incomplete. Download it again or ask for it once more",
       "damaged": "The file is damaged. Download it again or ask for it once more",
       "password": "Wrong password",
@@ -3150,7 +3150,7 @@
     },
     "cancelled": "Cancelled",
     "noSpace": "Not enough disk space",
-    "gone": "The handoff file is no longer open. Open it again",
+    "gone": "The handoff file is no longer there. Start again",
     "busy": "Another handoff file is being worked on",
     "folderNotEmpty": "The folder {{path}} is not empty. Choose an empty or a new one",
     "folderInside": "The new folder cannot be inside the app's own data",

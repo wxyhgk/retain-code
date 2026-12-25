@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { DiscussionNote } from '@shared/discussion'
 import {
@@ -14,7 +14,7 @@ import {
   type HandoffStage,
 } from '@shared/handoff'
 import type { Platform } from '@shared/platform'
-import type { AgentId, ThreadEntry } from '@shared/thread'
+import type { ThreadEntry } from '@shared/thread'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import type { TakenSession } from '../sessions/handoffs'
@@ -41,6 +41,14 @@ export interface OpenOptions {
   folder: string
   signal: AbortSignal
   progress(stage: HandoffStage, done: number, total: number | null): void
+}
+
+async function freeFolder(parent: string, name: string): Promise<string> {
+  for (let i = 1; i < 100; i++) {
+    const folder = path.join(parent, i === 1 ? name : `${name}-${i}`)
+    if ((await lstat(folder).catch(() => null)) === null) return folder
+  }
+  return path.join(parent, `${name}-${Date.now()}`)
 }
 
 /** One opened file, until it is placed or closed. */
@@ -77,6 +85,10 @@ export class OpenedHandoff {
       if ((manifest.pictures.length === 0) !== (parts.pictures === undefined)) {
         throw new HandoffError('damaged', 'pictures')
       }
+      const kept = manifest.pictures.reduce((sum, { bytes }) => sum + bytes, 0)
+      if (parts.pictures && (await stat(parts.pictures)).size !== kept) {
+        throw new HandoffError('damaged', 'pictures')
+      }
       progress('check', 0, null)
       const opened = new OpenedHandoff(
         options,
@@ -98,7 +110,8 @@ export class OpenedHandoff {
     }
   }
 
-  async offer(projects: readonly HandoffMatch[]): Promise<HandoffOffer> {
+  /** What it holds, for the user to decide; a new folder would go beside `parent`'s others. */
+  async offer(projects: readonly HandoffMatch[], parent: string): Promise<HandoffOffer> {
     const { manifest } = this
     return {
       title: manifest.title,
@@ -115,6 +128,7 @@ export class OpenedHandoff {
         history: manifest.code.history,
       },
       matches: await this.matches(projects),
+      folder: await freeFolder(parent, manifest.project || 'session'),
       leftOut: manifest.leftOut,
     }
   }
@@ -177,7 +191,7 @@ export class OpenedHandoff {
   /** The session to make of it. */
   taken(
     placed: { projectPath: string | null; worktree: WorktreeRecord | null },
-    choice: { agentId: AgentId; model: TakenSession['model']; addProject: boolean },
+    choice: Pick<TakenSession, 'agentId' | 'options' | 'addProject'>,
     now: number,
   ): TakenSession {
     const { manifest } = this

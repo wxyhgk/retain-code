@@ -6,6 +6,7 @@ import { HANDOFF_LIMITS, type HandoffLeftOut, type HandoffLeftReason } from '@sh
 import type { AgentId } from '@shared/thread'
 import { codeManifest, type CodeManifest } from './code-types'
 import { HandoffError } from './errors'
+import { isSafePath } from './tree-paths'
 
 /** What someone said beside the session, and what of it, by the entry's place or the file's path. */
 export interface HandoffNote {
@@ -21,6 +22,8 @@ export interface HandoffNote {
 
 export interface HandoffManifest {
   title: string
+  /** The project's folder name, for a new folder of its code; '' when it would not do as one. */
+  project: string
   from: string
   agentId: AgentId
   madeAt: number
@@ -101,6 +104,11 @@ function note(value: unknown): HandoffNote {
   }
 }
 
+/** A name one new folder can have on every system. */
+export function folderName(value: unknown): string {
+  return typeof value === 'string' && !value.includes('/') && isSafePath(value, true) ? value : ''
+}
+
 export function parseManifest(text: string): HandoffManifest {
   let value: unknown
   try {
@@ -119,6 +127,7 @@ export function parseManifest(text: string): HandoffManifest {
   })
   return {
     title: line(o.title, HANDOFF_LIMITS.title, 'title'),
+    project: folderName(o.project),
     from: line(o.from, HANDOFF_LIMITS.name, 'from'),
     agentId: o.agentId,
     madeAt: count(o.madeAt, 8.64e15, 'madeAt'),

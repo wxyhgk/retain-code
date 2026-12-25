@@ -88,6 +88,95 @@
     "sent": "已发到讨论",
     "arrived": "{{name}} 在讨论里写了一条"
   },
+  "handoff": {
+    "comma": "，",
+    "cancel": "取消",
+    "retry": "重试",
+    "password": "密码",
+    "talk": "对话",
+    "size": "大小",
+    "turns_other": "{{count}} 轮",
+    "code": {
+      "title": "代码",
+      "none": "没有带代码",
+      "branch": "{{name}} 分支",
+      "commits_other": "{{count}} 次提交",
+      "changed_other": "{{count}} 个文件没提交",
+      "files_other": "{{count}} 个文件"
+    },
+    "leftOut_other": "{{count}} 个文件没有带上",
+    "why": {
+      "secret": "密钥",
+      "name": "文件名有风险",
+      "link": "链接到项目外",
+      "repository": "另一个仓库",
+      "size": "太大"
+    },
+    "stage": {
+      "conversation": "正在整理对话…",
+      "code": "正在整理代码…",
+      "write": "正在写文件…",
+      "read": "正在读文件…",
+      "check": "正在检查…",
+      "place": "正在放好代码和对话…"
+    },
+    "give": {
+      "menu": "交给别人…",
+      "title": "把「{{name}}」交给别人",
+      "intro": "做成一个文件发给对方，对方在自己的 Kettu 里打开，用自己的账号接着做。发出去就收不回来。",
+      "looking": "正在看有什么要带走…",
+      "hidden_other": "隐藏了 {{count}} 处密钥",
+      "code": "带上代码",
+      "history": {
+        "size": "提交历史太大，只带现在的文件。",
+        "shallow": "本机没有完整的提交历史，只带现在的文件。"
+      },
+      "past": "带上提交历史",
+      "pastText": "以前的提交里有密钥文件：{{files}}。不打开就只带现在的文件。",
+      "notes": "带上讨论",
+      "notesText_other": "{{count}} 条，包括别人写的",
+      "about": "约 {{size}}",
+      "suspicious_other": "{{count}} 个文件里像是写着密钥，会原样带走",
+      "lock": "加密码",
+      "lockText": "没有密码就打不开文件。",
+      "newPassword": "换一个密码",
+      "from": "你的名字",
+      "fromHint": "对方会看到，可以不填",
+      "save": "保存文件…",
+      "saved": "已保存",
+      "savedText": "把文件发给对方，对方选「打开接力文件…」就能接着做。",
+      "apart": "密码请分开发，只在这里显示一次。",
+      "show": "打开所在文件夹"
+    },
+    "fetch": {
+      "button": "接到我的电脑",
+      "title": "把「{{name}}」接到我的电脑",
+      "intro": "下载一个文件，在自己电脑的 Kettu 里打开，用自己的账号接着做。",
+      "codeText": "包括还没提交的改动，密钥文件不带。",
+      "start": "下载",
+      "fetching": "正在下载 {{done}} / {{total}}",
+      "done": "已下载 {{file}}",
+      "doneText": "在 Kettu 里选「打开接力文件…」就能接着做。"
+    },
+    "take": {
+      "menu": "打开接力文件…",
+      "title": "打开接力文件",
+      "another": "换一个文件…",
+      "locked": "文件加了密码，请向对方要。",
+      "wrong": "密码不对",
+      "unlock": "打开",
+      "from": "来自 {{name}}，{{time}}",
+      "someone": "对方",
+      "where": "代码放在",
+      "beside": "{{name}} 旁边的新分支",
+      "besideText": "放进单独的工作树，不动你现在的分支和没提交的改动。",
+      "newFolder": "新文件夹",
+      "change": "更改…",
+      "who": "接着做的智能体",
+      "noAgent": "还没有能用的智能体，请先在设置里装一个。",
+      "start": "接着做"
+    }
+  },
   "guest": {
     "title": "加入分享的会话",
     "intro": "填写你的名字和收到的密码。",

@@ -289,6 +289,7 @@ import {
   receiveNote,
   receiveNoteRemoved,
 } from '@renderer/stores/discussion'
+import { receiveHandoffProgress } from '@renderer/stores/handoff'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
@@ -443,6 +444,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'discussion.removed':
       receiveNoteRemoved(event.sessionId, event.id)
+      return
+    case 'handoff.progress':
+      receiveHandoffProgress(event)
       return
     case 'session.draft':
       receiveSessionDraft(event.draft, hostId)

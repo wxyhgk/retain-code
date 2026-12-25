@@ -22,7 +22,7 @@ import { OutgoingEntries, turnsOf } from './entries'
 import { HandoffCancelled, HandoffError, stopIfCancelled } from './errors'
 import { writeHandoff, type SectionSource } from './format'
 import { GitFailure, type HandoffGit } from './git'
-import { LEFT_OUT_SHOWN, type HandoffManifest, type HandoffNote } from './manifest'
+import { folderName, LEFT_OUT_SHOWN, type HandoffManifest, type HandoffNote } from './manifest'
 
 export interface MakeOptions {
   git: HandoffGit
@@ -136,6 +136,7 @@ async function gather({
     pictures,
     manifest: {
       title: out.text(source.title ?? '').slice(0, HANDOFF_LIMITS.title),
+      project: folderName(path.basename(source.projectPath)),
       agentId: source.agentId,
       turns: turnsOf(kept),
       entries: kept.length,

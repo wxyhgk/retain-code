@@ -111,6 +111,7 @@ import {
   useSessionImportStore,
 } from '@renderer/stores/session-import'
 import { initGuestShares, useGuestSharesStore } from '@renderer/stores/guest-shares'
+import { useHandoffStore } from '@renderer/stores/handoff'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
 import { useProjectFolderStore } from '@renderer/stores/project-folder'
@@ -182,6 +183,9 @@ const ImportSessionsDialog = lazyPart(() =>
 )
 const ShareDialog = lazyPart(() =>
   import('@renderer/features/guests/share-dialog').then((m) => ({ default: m.ShareDialog })),
+)
+const HandoffDialog = lazyPart(() =>
+  import('@renderer/features/handoff/handoff-dialog').then((m) => ({ default: m.HandoffDialog })),
 )
 const MigrationWizardHost = lazyPart(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
@@ -335,6 +339,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const shareMounted = useMountedOnce(useGuestSharesStore((s) => s.open))
+  const handoffMounted = useMountedOnce(useHandoffStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
@@ -546,6 +551,11 @@ export function App() {
         {shareMounted && (
           <PartBoundary>
             <ShareDialog />
+          </PartBoundary>
+        )}
+        {handoffMounted && (
+          <PartBoundary>
+            <HandoffDialog />
           </PartBoundary>
         )}
         {archiveConfirmMounted && (

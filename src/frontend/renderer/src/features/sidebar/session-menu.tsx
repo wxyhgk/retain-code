@@ -1,4 +1,5 @@
 import { ShareMenuItem } from '@renderer/features/guests'
+import { GiveMenuItem } from '@renderer/features/handoff'
 import { ReminderMenu } from '@renderer/features/reminders'
 import { useRemindable } from '@renderer/features/reminders'
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
@@ -706,6 +707,8 @@ export function SessionMenuItems({
             name={sessionTitle(summary)}
           />
         )
+      case 'handOver':
+        return <GiveMenuItem key={name} sessionId={id} name={sessionTitle(summary)} />
       case 'remindMenu':
         return <ReminderMenu key={name} summary={summary} />
       case 'copyMenu':

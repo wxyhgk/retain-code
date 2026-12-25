@@ -586,6 +586,9 @@ export interface IpcInvokeContract
   // `trash`: move the folder Kettu made for the agent to the trash.
   'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
   'dialog:choose-shell': { args: []; result: string | null }
+  // `title`: the session's, which names the file; where the agent host is to write it.
+  'dialog:save-handoff': { args: [title: string]; result: string | null }
+  'dialog:open-handoff': { args: []; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
   // `name`: suggested file stem; `format`: csv or json; the path written, false when cancelled.
@@ -1508,6 +1511,8 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   guest?: GuestSeat & {
     /** Forgets the guest in this browser and shows the invitation again. */
     leave(): void
+    /** Gives the browser a file to save. */
+    save(file: Blob, name: string): void
   }
   /** The web client's own build version, set only by the web build. */
   clientVersion?: string
@@ -2057,6 +2062,11 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
     /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */
     chooseMigrationPackage(mode?: 'auto' | 'file' | 'folder'): Promise<string | null>
     chooseShell(): Promise<string | null>
+    /** Asks where to save a session handed to someone else, named after its title. */
+    saveHandoff(title: string): Promise<string | null>
+    openHandoff(): Promise<string | null>
+    /** Where a dropped file is; null for one that is on no disk. */
+    droppedPath(file: File): string | null
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path
      * written, true where a browser saved it, or false when the user cancelled.
