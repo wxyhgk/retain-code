@@ -213,7 +213,7 @@ function McpCard({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const { hostId, name } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
   // Confirmed here or elsewhere: the card holds until the host says what came of it.

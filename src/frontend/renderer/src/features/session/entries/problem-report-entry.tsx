@@ -73,6 +73,7 @@ export const ProblemReportEntry = memo(function ProblemReportEntry({
   const outcome = entry.outcome
   return (
     <AccessCard
+      ownerOnly
       sessionId={sessionId}
       entryId={entryId}
       agentName={agentName}

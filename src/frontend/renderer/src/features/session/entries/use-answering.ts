@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from '@renderer/components/ui/toast'
-import { mayAnswer } from '@renderer/lib/guest'
+import { isGuest, mayAnswer } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -13,7 +13,12 @@ import { answeredBy } from './helpers'
  * The state of answering a waiting card: what is on its way, what failed, and whether the host is
  * out of reach, since an answer cannot reach a host that is not connected.
  */
-export function useAnswering(sessionId: string, respondSessionId?: string) {
+export function useAnswering(
+  sessionId: string,
+  respondSessionId?: string,
+  /** The answer changes more than this session, so a guest only sees the card. */
+  ownerOnly = false,
+) {
   const { t } = useTranslation('session')
   const targetSessionId = respondSessionId ?? sessionId
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
@@ -24,7 +29,9 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
   const respondOther = useOtherHost(respondHostId)
   // A guest without the right to answer sees the card as it is, with nothing in it to press.
   const away =
-    !mayAnswer() || isAway(other?.connection ?? null) || isAway(respondOther?.connection ?? null)
+    !(ownerOnly ? !isGuest() : mayAnswer()) ||
+    isAway(other?.connection ?? null) ||
+    isAway(respondOther?.connection ?? null)
   const served = useWebHostStore((s) => s.host?.name ?? null)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)

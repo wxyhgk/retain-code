@@ -13,6 +13,7 @@ import {
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
+import { isGuest, mayAnswer } from '@renderer/lib/guest'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -46,6 +47,7 @@ export function AccessCard({
   request,
   trailing,
   title,
+  ownerOnly = false,
 }: {
   sessionId: string
   entryId: string
@@ -79,6 +81,8 @@ export function AccessCard({
     | null
   /** The card's title in place of "wants to", from the agent's name and the action. */
   title?: (agent: string, action: string) => ReactNode
+  /** The answer changes more than this session, so a guest only sees the card. */
+  ownerOnly?: boolean
 }) {
   const { t } = useTranslation('session')
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -89,13 +93,14 @@ export function AccessCard({
   const [error, setError] = useState<string | null>(null)
   const card = useRef<HTMLDivElement>(null)
   const waiting = answer === null
+  const disabled = answering !== null || !(ownerOnly ? !isGuest() : mayAnswer())
 
   useEffect(() => {
     if (waiting) revealWaiting(card.current)
   }, [waiting])
 
   const send = async (decision: AccessDecision) => {
-    if (answering) return
+    if (disabled) return
     setAnswering(decision)
     setError(null)
     try {
@@ -143,14 +148,14 @@ export function AccessCard({
             if (next) void send(next.allow ? 'session' : 'deny')
           }}
           revocable={false}
-          disabled={answering !== null}
+          disabled={disabled}
           trailingActions={
-            trailing === null ? undefined : trailing ? (
+            trailing === null || isGuest() ? undefined : trailing ? (
               <button
                 type="button"
                 className="ui-prc__btn"
                 title={trailing.label}
-                disabled={answering !== null}
+                disabled={disabled}
                 onClick={trailing.onClick}
               >
                 {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
@@ -161,7 +166,7 @@ export function AccessCard({
                 type="button"
                 className="ui-prc__btn ks-permission__always"
                 title={words.allow.always}
-                disabled={answering !== null}
+                disabled={disabled}
                 onClick={() => void send('always')}
               >
                 <Icon icon={TickDouble02Icon} size={14} />

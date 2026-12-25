@@ -225,6 +225,7 @@ function MemoryProposal({
   }
   return (
     <AccessCard
+      ownerOnly
       sessionId={sessionId}
       entryId={entry.id}
       agentName={agentName}

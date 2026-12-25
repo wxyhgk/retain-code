@@ -84,7 +84,7 @@ function BotTargetAccessCard({
   className?: string
 }) {
   const { t } = useTranslation(['bots', 'session'])
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const bot = useBotsStore((s) => s.byId[entry.botId])
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
   const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)

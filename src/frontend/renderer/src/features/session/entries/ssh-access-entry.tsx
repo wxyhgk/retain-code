@@ -69,7 +69,7 @@ function SshAccessCard({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const { name: hostLabel, hostId: summaryHostId } = useSessionHost(sessionId)
   const serverName = useSshServerName(resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId)))
   const card = useRef<HTMLDivElement>(null)

@@ -22,6 +22,7 @@ interface Rule {
 
 const READ: Rule = { right: null }
 const SEND: Rule = { right: 'send' }
+const APPROVE: Rule = { right: 'approve' }
 
 /**
  * Everything a guest may ask of the agent host. A method added for windows or devices is refused
@@ -90,7 +91,15 @@ const HOST_RULES = {
   'sessions.prompt': SEND,
   'sessions.create': { right: 'send', project: true },
   'sessions.cancel': SEND,
-  'permissions.respond': { right: 'approve' },
+  'permissions.respond': APPROVE,
+  // The other cards an agent's turn waits on. Those that change the app itself stay the owner's.
+  'browser.answerOrigin': APPROVE,
+  'computer.answerApp': APPROVE,
+  'control.answerAsk': APPROVE,
+  'decisions.answer': APPROVE,
+  'decisions.undo': APPROVE,
+  'devices.answerAccess': APPROVE,
+  'surfaces.answerAccess': APPROVE,
 } as const satisfies Partial<Record<HostMethod, Rule>>
 
 export type GuestMethod = keyof typeof HOST_RULES

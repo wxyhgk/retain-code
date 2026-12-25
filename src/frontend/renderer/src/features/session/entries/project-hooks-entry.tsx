@@ -67,6 +67,7 @@ export const ProjectHooksEntry = memo(function ProjectHooksEntry({
   const words = env ? 'projectHooks.allow' : 'projectHooks.decision'
   return (
     <AccessCard
+      ownerOnly
       sessionId={sessionId}
       entryId={entryId}
       agentName={agentName}

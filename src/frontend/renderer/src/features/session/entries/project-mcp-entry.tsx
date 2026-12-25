@@ -135,6 +135,7 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
     const trust = t('projectMcp.instructions.trust')
     return (
       <AccessCard
+        ownerOnly
         {...card}
         target={folder}
         action=""
@@ -164,6 +165,7 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
     const trust = t('projectMcp.instructions.trust')
     return (
       <AccessCard
+        ownerOnly
         {...card}
         action={t('access.action.projectInstructions')}
         glyph={File02Icon}
@@ -179,6 +181,7 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
   }
   return (
     <AccessCard
+      ownerOnly
       {...card}
       action={t(whole ? 'access.action.projectSettings' : 'access.action.projectMcp')}
       glyph={PlugSocketIcon}

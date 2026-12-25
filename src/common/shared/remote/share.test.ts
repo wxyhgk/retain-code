@@ -110,6 +110,12 @@ describe('what a guest may ask', () => {
         "attachments.read",
         "attachments.remove",
         "attachments.update",
+        "browser.answerOrigin",
+        "computer.answerApp",
+        "control.answerAsk",
+        "decisions.answer",
+        "decisions.undo",
+        "devices.answerAccess",
         "discussion.list",
         "discussion.post",
         "discussion.remove",
@@ -161,6 +167,7 @@ describe('what a guest may ask', () => {
         "sessions.unwatch",
         "sessions.usages",
         "sessions.watch",
+        "surfaces.answerAccess",
         "timers.list",
       ]
     `)

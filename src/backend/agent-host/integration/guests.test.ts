@@ -172,6 +172,16 @@ it("holds a guest's message for the owner", async () => {
     code: 'forbidden',
   })
   const approver = new TestGuest(host, 'Lin', target, { approve: true })
+  // An allow for good reaches past the session.
+  for (const [method, decision] of [
+    ['browser.answerOrigin', 'project'],
+    ['computer.answerApp', 'always'],
+    ['devices.answerAccess', 'always'],
+  ] as const) {
+    await expect(
+      approver.anything(method, { sessionId, entryId: 'e', decision }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+  }
   await approver.request('permissions.respond', answer)
   await window.untilStatus(sessionId, 'ready')
 

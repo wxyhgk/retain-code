@@ -188,6 +188,14 @@ export class HostGuests {
         const own = this.attached.get(guest.id)
         return pass(method, { ids: ids.filter((item) => own?.has(String(item))) })
       }
+      case 'browser.answerOrigin':
+      case 'computer.answerApp':
+      case 'devices.answerAccess':
+        // An allow that outlasts the session holds for the owner's other work too.
+        if (params.decision !== 'session' && params.decision !== 'deny') {
+          throw new HostError('forbidden', 'Only the owner may allow this for good')
+        }
+        return pass(method, params)
       case 'sessions.queue':
       case 'sessions.prompt': {
         const written = await this.write(guest, params)

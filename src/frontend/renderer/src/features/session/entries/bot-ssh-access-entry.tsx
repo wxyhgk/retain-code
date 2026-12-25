@@ -54,7 +54,7 @@ function BotSshAccessCard({
   className?: string
 }) {
   const { t } = useTranslation(['bots', 'session'])
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const bot = useBotsStore((s) => s.byId[entry.botId])
   const card = useRef<HTMLDivElement>(null)
 

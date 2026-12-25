@@ -506,7 +506,7 @@ function ReadyCard({
   agentName: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const newVersion = entry.listingId !== null
   const look = () => {
@@ -574,7 +574,7 @@ function ManageCard({
   agentName: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const root = useRef<HTMLDivElement>(null)
   const unlist = entry.action === 'unlist'
 

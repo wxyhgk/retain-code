@@ -120,7 +120,7 @@ function SshExecApprovalCard({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const { name: hostLabel } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
 
@@ -437,7 +437,7 @@ function SshCanaryReviewCard({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const card = useRef<HTMLDivElement>(null)
   const canary = entry.canaryResult
   const failed =

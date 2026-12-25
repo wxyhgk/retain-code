@@ -75,7 +75,7 @@ function BotChangeCard({
 }) {
   const effortName = useLevelName()
   const { t } = useTranslation(['bots', 'session'])
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const { hostId, name: sessionHostName } = useSessionHost(sessionId)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const resolveHostName = useResolveHostLabel(hostId)

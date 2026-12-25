@@ -50,7 +50,7 @@ export function ControlChangeCard({
   className,
 }: Props & { agentName: string }) {
   const { t } = useTranslation('session')
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useAnswering(sessionId, undefined, true)
   const { hostId, name } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
   const [working, setWorking] = useState(false)
