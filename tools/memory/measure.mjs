@@ -11,7 +11,7 @@
 // empty     an Electron app with one blank window and one empty host, which is the least there is
 // idle      the app after its start
 // sessions  scripted sessions of the fake agent that ran and were left idle
-// store     a history of many saved sessions, none of them open
+// store     a history of many saved sessions, none of them open, searched once
 // logs      a home folder with many transcripts of Claude Code, whose usage the app reads
 // hosts     a terminal in use and remote access on, with no relay and only this computer's address
 //
@@ -100,6 +100,11 @@ async function start(data, home, options = {}) {
       detached: true,
     },
   )
+  // The app has a process group of its own, so ending this script by hand would leave it running.
+  process.once('SIGINT', () => {
+    if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGKILL')
+    process.exit(130)
+  })
   const log = createWriteStream(join(home, 'app.log'), { flags: 'a' })
   let output = ''
   /** @type {Map<number, string>} */
@@ -490,6 +495,7 @@ try {
       if (values.scenario === 'sessions') {
         await runSessions(app.host, join(root, 'project'), Number(values.sessions))
       }
+      if (values.scenario === 'store') await app.host('sessions.search', { query: 'hello' })
       if (values.scenario === 'hosts') await app.terminal(join(root, 'project'))
       await sleep(Number(values.settle) * 1000)
       const usage = await measure(/** @type {number} */ (app.child.pid), app.hosts)
