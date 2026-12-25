@@ -133,6 +133,8 @@ export interface LogReader {
   ): string[]
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
+  /** Whether it remembers logs it need not read again, for as long as its worker runs. */
+  remembers?(): boolean
   /** Creates an independent reader bound to an added instance of this harness. */
   forAgent?(agentId: AgentId): LogReader
   /** The keys of the rows it stores from a file, for a harness whose files can change owner. */

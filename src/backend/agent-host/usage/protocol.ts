@@ -66,5 +66,7 @@ export type UsageReply =
   | { type: 'progress'; progress: ScanProgress | null }
   /** Rows were added or changed, at most every 200 ms. */
   | { type: 'changed' }
+  /** Whether its readers remember what a new worker would have to read again. */
+  | { type: 'remembers'; value: boolean }
   | { type: 'result'; id: number; value: unknown }
   | { type: 'error'; id: number; message: string }

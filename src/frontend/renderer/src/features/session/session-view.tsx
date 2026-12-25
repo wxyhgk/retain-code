@@ -599,6 +599,8 @@ function SessionBody({
         className="ks-session relative flex h-full min-h-0 flex-col"
         {...drop.handlers}
       >
+        {/* Before the head, so that what follows the head ends the sheet (shell.css). */}
+        <Announcer summary={summary} name={name} />
         {header !== undefined ? (
           header
         ) : embedded ? null : (
@@ -747,7 +749,6 @@ function SessionBody({
             />
           )}
         </AnimatePresence>
-        <Announcer summary={summary} name={name} />
       </div>
     </LinkSessionContext>
   )

@@ -102,6 +102,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Starts the reader with the first read that would wait for the writer, which reads till then. */
   readerOnDemand?: boolean
+  /** How long a reader started on demand stays without a read before it stops. */
+  readerRestMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
 }
@@ -197,6 +199,8 @@ type DomainKind = 'artifact' | 'runtime' | 'routine' | 'task' | 'autofix'
 /** A worker that stops more often than this within a minute is not started again. */
 const MAX_RESTARTS = 3
 const RESTART_WINDOW_MS = 60_000
+/** A reader holds a thread's memory and its own page cache of up to 32 MB. */
+const READER_REST_MS = 5 * 60_000
 
 type SlotKind = 'writer' | 'reader'
 
@@ -239,6 +243,9 @@ export class ThreadStore {
   private readerStarts = 0
   /** Whether the reader was asked for, which starting on demand puts off. */
   private readerWanted = false
+  private readerRest: ReturnType<typeof setTimeout> | null = null
+  /** The reader on its way out to rest, which closing the store waits for. */
+  private readerLeaving: Promise<unknown> | null = null
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
   private readonly inflight = new Set<Promise<unknown>>()
   /** Each session's writes in flight, which a read of the session waits for. */
@@ -344,6 +351,30 @@ export class ThreadStore {
     }
     this.reader = slot
     this.drainReaderQueue()
+    this.restReaderLater()
+  }
+
+  /** Counts a reader's rest from now; the next read that would wait starts another. */
+  private restReaderLater(): void {
+    if (!this.options.readerOnDemand) return
+    if (this.readerRest) clearTimeout(this.readerRest)
+    this.readerRest = setTimeout(
+      () => this.restReader(),
+      this.options.readerRestMs ?? READER_REST_MS,
+    )
+    this.readerRest.unref?.()
+  }
+
+  private restReader(): void {
+    const { reader } = this
+    if (!reader || this.closing || this.stopped) return
+    const queued = this.readerHighQueue.length + this.readerNormalQueue.length
+    // An answer counts the rest again, and so does the end of a rebuild through its queued reads.
+    if (reader.pending.size > 0 || queued > 0) return
+    this.reader = null
+    this.readerWanted = false
+    reader.retired = true
+    this.readerLeaving = this.closeSlot(reader).then(() => reader.worker.terminate())
   }
 
   private restartReader(): void {
@@ -390,7 +421,10 @@ export class ThreadStore {
   private settle(slot: Slot, id: number): Pending | undefined {
     const pending = slot.pending.get(id)
     slot.pending.delete(id)
-    if (slot.kind === 'reader') this.drainReaderQueue()
+    if (slot.kind === 'reader') {
+      this.drainReaderQueue()
+      if (slot === this.reader) this.restReaderLater()
+    }
     return pending
   }
 
@@ -901,6 +935,8 @@ export class ThreadStore {
   /** Waits for the requests in flight, folds the WAL into the file and stops the workers. */
   close(): Promise<void> {
     this.closing ??= (async () => {
+      if (this.readerRest) clearTimeout(this.readerRest)
+      if (this.readerLeaving) await this.readerLeaving
       const reader = this.reader
       this.reader = null
       if (reader) reader.retired = true
