@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { asciiChunks } from './tools/build/ascii-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
@@ -14,6 +15,7 @@ import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
+const DEVELOPMENT = process.env['NODE_ENV_ELECTRON_VITE'] === 'development'
 const sharedAlias = { '@shared': resolve('src/common/shared') }
 const notices = thirdPartyNotices(resolve('.'))
 const runtime = (): ReturnType<typeof pageRuntime> =>
@@ -114,7 +116,7 @@ const PAGES = {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
+    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), lazyChunks(), asciiChunks()],
     build: {
       rolldownOptions: {
         // The entries are named, since electron-vite looks for one in src/backend/main by default.
@@ -129,6 +131,12 @@ export default defineConfig({
           // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
           // ancestor package.json with "type": "module" outside app.asar.
           chunkFileNames: 'chunks/[name]-[hash].cjs',
+          // V8 keeps the source of what it runs in memory, so the bundles leave out comments and
+          // blanks. Names stay, for the stacks in logs and problem reports, and so do the lines in
+          // development.
+          minify: DEVELOPMENT
+            ? false
+            : { compress: false, mangle: false, codegen: { removeWhitespace: true } },
         },
       },
     },
