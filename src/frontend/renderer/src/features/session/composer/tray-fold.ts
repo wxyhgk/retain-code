@@ -18,12 +18,15 @@ interface TrayProfile {
 const profileCache = new Map<string, TrayProfile>()
 let fontListenerAttached = false
 
+// A listener that lives as long as the page. The bundler may move `ensureFontInvalidation` into the
+// effect that calls it, where a function written in place would hold on to the first tray, and
+// through it to the whole view the tray was in.
+const clearProfiles = (): void => profileCache.clear()
+
 function ensureFontInvalidation(): void {
   if (fontListenerAttached || typeof document === 'undefined' || !document.fonts) return
   fontListenerAttached = true
-  document.fonts.addEventListener?.('loadingdone', () => {
-    profileCache.clear()
-  })
+  document.fonts.addEventListener?.('loadingdone', clearProfiles)
 }
 
 function remember<K, V>(cache: Map<K, V>, key: K, value: V): void {

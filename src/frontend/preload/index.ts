@@ -12,6 +12,7 @@ import { HostsClient } from './hosts-client'
 import { hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
 import { openRemoteDesktopBinaryViewer, ownClipboard } from './rd-viewer'
+import { releaseMemoryAtRest } from './release-at-rest'
 
 const agents = new PortClient<HostEvent>({
   label: 'agent host',
@@ -833,3 +834,4 @@ const api: KettuApi = {
 }
 
 contextBridge.exposeInMainWorld('kettu', api)
+releaseMemoryAtRest()

@@ -57,6 +57,7 @@ import {
 import { usePluginRetryHost } from './plugin-hooks'
 import { PublishSheetHost } from './publish-sheet-host'
 import { usePublishedStore } from './published-hooks'
+import { notePagesRead, useReleasePagesAfterClose } from './release-pages'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -195,6 +196,7 @@ function MarketplaceShell({
 
   // A link opened while the catalog is off is asked about first: nothing is read from the network.
   const linkHeld = useLinkHeld(item)
+  useReleasePagesAfterClose()
 
   useEffect(() => {
     if (linkHeld) return
@@ -203,6 +205,7 @@ function MarketplaceShell({
         if (!target.online) continue
         const targetScope = target.id === null ? LOCAL_SCOPE : scopeOfHost(target.id)
         const store = targetScope.useMarketplaceStore.getState()
+        notePagesRead(targetScope.useMarketplaceStore)
         store.visit()
         store.visitAuxiliary({ installed: true, item: isListing })
         if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
@@ -215,6 +218,7 @@ function MarketplaceShell({
     }
     if (chosenOffline) return
     const store = useMarketplaceStore.getState()
+    notePagesRead(useMarketplaceStore)
     store.visit()
     store.visitAuxiliary({ installed: true, item: isListing })
     if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()

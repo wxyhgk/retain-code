@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { asciiChunks } from './tools/build/ascii-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
@@ -174,6 +175,7 @@ export default defineConfig({
       pluginFrame(resolve('src/frontend/renderer/src/lib/plugin-frame/runtime.ts')),
       pdfjsData(),
       noCircularChunks(),
+      asciiChunks(),
     ],
     build: {
       minify: true,
