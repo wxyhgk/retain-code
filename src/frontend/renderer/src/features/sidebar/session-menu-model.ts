@@ -53,6 +53,7 @@ export type SessionMenuItem =
   | 'copyResume'
   | 'copySessionId'
   | 'exportConversation'
+  | 'snapshot'
   | 'showInParent'
   | 'showInProject'
   | 'moveToBotPrivate'
@@ -389,6 +390,7 @@ export function sessionMenuGroups(
             'copySessionId',
             'showInFolder',
             'exportConversation',
+            'snapshot',
             ...restartItem,
           ],
           ending,
@@ -455,8 +457,19 @@ export function rowWorktreeItems({
 }
 
 /** What the Copy and export submenu holds. */
-export function rowCopyItems({ resume }: { resume: boolean }): SessionMenuItem[] {
-  return [...(resume ? (['copyResume'] as const) : []), 'copySessionId', 'exportConversation']
+export function rowCopyItems({
+  resume,
+  snapshot,
+}: {
+  resume: boolean
+  snapshot: boolean
+}): SessionMenuItem[] {
+  return [
+    ...(resume ? (['copyResume'] as const) : []),
+    'copySessionId',
+    'exportConversation',
+    ...(snapshot ? (['snapshot'] as const) : []),
+  ]
 }
 
 export type MultiSessionMenuItem =

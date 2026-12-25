@@ -43,6 +43,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/frontend/renderer/src/features/session/link-open.test.ts',
   'src/frontend/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/frontend/renderer/src/features/session/markdown/mermaid-render.test.ts',
+  'src/frontend/renderer/src/features/session/snapshot/page.test.ts',
   'src/frontend/renderer/src/features/settings/providers/providers-section.test.ts',
   'src/frontend/renderer/src/features/sidebar/use-import-sessions.test.ts',
   'src/frontend/renderer/src/features/usage/plan-limits.test.ts',
