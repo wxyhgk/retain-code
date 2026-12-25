@@ -138,6 +138,7 @@ export class HostMachine {
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
+      keeper: options.keeper ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),

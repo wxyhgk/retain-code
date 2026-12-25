@@ -367,7 +367,7 @@ export class SessionTurns {
     if (effect.phase === 'started' || effect.phase === 'joined') {
       // A prompt that crossed it joins it, and its turn ends the two as one.
       live.agentTurn = effect.phase === 'started'
-      this.followAgentTurn(live)
+      this.followAgentTurn(live, effect.phase === 'started' ? effect : undefined)
       return
     }
     live.agentTurn = false
@@ -381,6 +381,7 @@ export class SessionTurns {
     const { stopReason, tokens, models } = effect.result
     turn.markerSuggestion = effect.result.markerSuggestion ?? null
     turn.providerTurnId = effect.result.turnId ?? null
+    if (effect.at !== undefined) turn.endedAt = effect.at
     this.endTurn(live, turn, stopReason, tokens, models)
   }
 
@@ -388,9 +389,10 @@ export class SessionTurns {
    * Shows the agent's own turn once no other runs: it can start just as the host's turn ends,
    * before the host has heard that turn's answer.
    */
-  private followAgentTurn(live: Live): void {
+  private followAgentTurn(live: Live, from?: { at?: number; goesOn?: true }): void {
     if (!live.agentTurn || live.turn || live.closing) return
-    this.openTurn(live, this.core.now(), [], null, null, true)
+    const turn = this.openTurn(live, from?.at ?? this.core.now(), [], null, null, true)
+    if (from?.goesOn) turn.hadOutput = true
   }
 
   async runTurn(live: Live, turn: Turn): Promise<void> {
@@ -1269,7 +1271,7 @@ export class SessionTurns {
     turn.ended = true
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
-      const durationMs = Math.max(0, this.core.now() - turn.startedAt)
+      const durationMs = Math.max(0, (turn.endedAt ?? this.core.now()) - turn.startedAt)
       const spent = turnUsageOf(live, turn, usage, this.deps.agents)
       queueMicrotask(() => {
         // A turn that ended in an error has no stop reason.
@@ -1300,7 +1302,7 @@ export class SessionTurns {
     this.parts.reports.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
     if (stopReason) {
-      const endedAt = this.core.now()
+      const endedAt = turn.endedAt ?? this.core.now()
       const workedMs = Math.max(0, endedAt - turn.startedAt)
       live.record.lastTurn = { reason: stopReason, endedAt, workedMs }
     }
@@ -1386,7 +1388,8 @@ export class SessionTurns {
     const id = this.core.nextId(live)
     const currentUsage = live.thread.session.usage
     const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
-    const durationMs = turn.settledByWait ? 0 : Math.max(0, this.core.now() - turn.segmentStartedAt)
+    const endedAt = turn.endedAt ?? this.core.now()
+    const durationMs = turn.settledByWait ? 0 : Math.max(0, endedAt - turn.segmentStartedAt)
     this.core.emit(live, [
       {
         op: 'entry.add',

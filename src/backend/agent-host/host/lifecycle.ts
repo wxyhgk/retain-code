@@ -333,7 +333,7 @@ export class HostLifecycle {
    * the process record, from which the next host stops what is left. `QUIT_LIMITS` bounds each
    * stage.
    */
-  shutdown(): Promise<void> {
+  shutdown(keep = false): Promise<void> {
     this.parts.activity.cancelReport()
     this.folderChange.dispose()
     this._stopping ??= (async () => {
@@ -355,7 +355,12 @@ export class HostLifecycle {
       this.parts.files.idleArchiver.stop()
       this.parts.files.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
+      const { keeper } = this.options
+      const working = keep ? this.core.sessions.keptAtWork() : null
       this.core.sessions.shutdown()
+      // At once, so that nothing an agent asks or writes goes to a host that no longer listens.
+      if (working) keeper?.leave(working)
+      else for (const agent of keeper?.waiting ?? []) keeper?.drop(agent.id)
       this.parts.ssh.sshTools.disconnectAll()
       this.parts.plugins.externalQuotas.dispose()
       this.parts.providers.providerLibrary.stop()
@@ -423,7 +428,7 @@ export class HostLifecycle {
         [
           ['stopping commands', () => Promise.all([execStopped, pluginPartsStopped])],
           ['stopping git', () => gitStopped],
-          ['stopping agents', () => this.core.agents.stopAll()],
+          ['stopping agents', () => this.core.agents.stopAll().finally(() => keeper?.close())],
           ['stopping the protocol bridge', () => this.parts.providers.protocolBridge.stop()],
           // Before the trees close, so the reaps of what its servers left are waited for.
           ['stopping MCP servers', () => this.parts.mcpRouter.mcpRouter.close()],

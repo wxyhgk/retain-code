@@ -8,9 +8,11 @@ import {
   type AgentRun,
   type ExitInfo,
   type SpawnedAgent,
+  type SpawnImpl,
 } from '../system/agent-process'
 import type { AgentConnection } from '../connection'
 import type { HostedSpawn } from '../driver'
+import type { KeptChild } from '../keeper/client'
 import { needsShell } from '../../../common/node/find-command'
 import { t } from '../i18n'
 import type { ToolOptions } from '../system/process-tree'
@@ -22,6 +24,8 @@ export interface HostedRunHooks {
   /** A child started, or exited: what the process record and main hold changes. */
   spawned(child: SpawnedAgent): void
   exited(child: SpawnedAgent, info: ExitInfo, aborted?: boolean): void
+  /** A child goes on in the keeper without this host, so nothing of it is stopped. */
+  left?(child: SpawnedAgent): void
   /** Stops a child as a stop of the agent stops its process. */
   stop(child: SpawnedAgent, tools: ToolOptions): Promise<void>
 }
@@ -83,6 +87,8 @@ export class HostedRun implements AgentRun {
   readonly spawn: HostedSpawn = (options) => {
     if (this.closing) throw new Error(t('hostError.agentStopping'))
     const { command, args } = options
+    let kept: KeptChild | null = null
+    const { kept: keep } = options
     const child = spawnAgent(
       {
         command,
@@ -95,15 +101,31 @@ export class HostedRun implements AgentRun {
         platform: this.platform,
         env: options.env,
         cwd: options.cwd ?? os.homedir(),
+        ...(options.startedAt !== undefined ? { startedAt: options.startedAt } : {}),
         onStderr: (text) => this.hooks.stderr(text),
         onEvent: (event, detail) => this.hooks.event(event, detail),
+        ...(keep
+          ? {
+              spawnImpl: ((file: string, args: string[], { cwd }: { cwd: string }) => {
+                kept = keep(file, args, cwd)
+                return kept.process
+              }) as unknown as SpawnImpl,
+            }
+          : {}),
       },
     )
     this.running.add(child)
-    this.hooks.spawned(child)
     const { signal } = options
     const abort = (): void => void this.hooks.stop(child, {})
+    let left = false
+    if (kept) {
+      this.followKept(child, kept, () => {
+        left = true
+        signal?.removeEventListener('abort', abort)
+      })
+    } else this.hooks.spawned(child)
     void child.exited.then((info) => {
+      if (left) return
       signal?.removeEventListener('abort', abort)
       this.running.delete(child)
       const aborted = Boolean(signal?.aborted)
@@ -119,6 +141,18 @@ export class HostedRun implements AgentRun {
     if (signal?.aborted) abort()
     else signal?.addEventListener('abort', abort, { once: true })
     return child.child
+  }
+
+  /** The keeper tells of the process a moment later, and may go on with it once this host goes. */
+  private followKept(child: SpawnedAgent, kept: KeptChild, leave: () => void): void {
+    kept.once('spawn', () => {
+      if (this.running.has(child)) this.hooks.spawned(child)
+    })
+    kept.once('left', () => {
+      leave()
+      this.running.delete(child)
+      this.hooks.left?.(child)
+    })
   }
 
   stop(tools: ToolOptions = {}): Promise<ExitInfo> {

@@ -31,7 +31,7 @@ export interface QuitConfirmViewProps {
   now: number
   keepRef: RefObject<HTMLButtonElement | null>
   waitRef: RefObject<HTMLButtonElement | null>
-  onAnswer: (value: boolean | 'background' | 'when-idle') => void
+  onAnswer: (value: boolean | 'background' | 'keep-agents' | 'when-idle') => void
   onSaveThenAnswer: () => void
 }
 
@@ -59,6 +59,7 @@ export function QuitConfirmView({
   const busy = sessions.length + terminals.length > 0
   const unsaved = request?.unsaved ?? []
   const keepRunning = !!request?.keepRunning
+  const keepAgents = !!request?.keepAgents
   const whenIdle = !!request?.whenIdle && unsaved.length === 0
   // Waiting covers turns and subagents; terminal commands and background tasks still stop.
   const notWaited = terminals.length > 0 || sessions.some((s) => !restartWaitsFor(s))
@@ -91,21 +92,23 @@ export function QuitConfirmView({
       onOpenChange={(next) => !next && !saving && onAnswer(false)}
     >
       <AlertDialogContent
-        initialFocus={keepRunning ? keepRef : whenIdle ? waitRef : true}
+        initialFocus={keepRunning || keepAgents ? keepRef : whenIdle ? waitRef : true}
         className="flex max-h-[min(calc(100%-64px),var(--dialog-room))] flex-col overflow-hidden"
       >
         <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>
-            {keepRunning
-              ? keepRunningDesc
-              : busy
-                ? whenIdle
-                  ? t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
-                  : restarts
-                    ? t('quit.stopsUpdate')
-                    : t('quit.stopsQuit')
-                : t('quit.unsavedFiles')}
+            {keepAgents
+              ? t('quit.agentsGoOn', { count: sessions.length })
+              : keepRunning
+                ? keepRunningDesc
+                : busy
+                  ? whenIdle
+                    ? t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
+                    : restarts
+                      ? t('quit.stopsUpdate')
+                      : t('quit.stopsQuit')
+                  : t('quit.unsavedFiles')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {hasBody && (
@@ -139,7 +142,7 @@ export function QuitConfirmView({
             )}
             {saveFailed ? (
               <DialogNote tone="danger">{t('quit.saveFailed')}</DialogNote>
-            ) : !keepRunning && busy ? (
+            ) : !keepRunning && !keepAgents && busy ? (
               <DialogNote tone="info">
                 {whenIdle || restarts ? t('quit.comeBackUpdate') : t('quit.comeBackQuit')}
               </DialogNote>
@@ -170,7 +173,7 @@ export function QuitConfirmView({
                     : t('quit.saveAndQuit')}
               </AlertDialogAction>
             </>
-          ) : keepRunning ? (
+          ) : keepRunning || keepAgents ? (
             <>
               <Button
                 variant="outline"
@@ -178,13 +181,16 @@ export function QuitConfirmView({
                 className="sm:mr-auto"
                 onClick={() => onAnswer(true)}
               >
-                {t('quit.stopAndQuit')}
+                {keepAgents ? t('quit.stopAll') : t('quit.stopAndQuit')}
               </Button>
               <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
                 {t('common:actions.cancel')}
               </AlertDialogCancel>
-              <AlertDialogAction ref={keepRef} onClick={() => onAnswer('background')}>
-                {t('quit.keepRunningAction')}
+              <AlertDialogAction
+                ref={keepRef}
+                onClick={() => onAnswer(keepAgents ? 'keep-agents' : 'background')}
+              >
+                {keepAgents ? t('quit.keepAgents') : t('quit.keepRunningAction')}
               </AlertDialogAction>
             </>
           ) : whenIdle ? (
@@ -294,7 +300,7 @@ export function QuitConfirm() {
     return () => clearBeat(timer)
   }, [open])
 
-  const answer = (value: boolean | 'background' | 'when-idle') => {
+  const answer = (value: boolean | 'background' | 'keep-agents' | 'when-idle') => {
     if (!request) return
     void window.kettu.app.respondQuit(request.id, value)
     setRequest(null)

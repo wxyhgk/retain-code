@@ -294,6 +294,8 @@ export interface QuitRequest {
   unsavedGuards?: string[]
   /** The work may keep running in the background, with the windows closed, instead of stopping. */
   keepRunning: boolean
+  /** All the work is agents that go on without the app, and the user says whether they do. */
+  keepAgents?: boolean
   /** A restart to update may wait for the working sessions to finish instead of stopping them. */
   whenIdle: boolean
 }
@@ -499,7 +501,7 @@ export interface IpcInvokeContract
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
-    args: [id: number, answer: boolean | 'background' | 'when-idle']
+    args: [id: number, answer: boolean | 'background' | 'keep-agents' | 'when-idle']
     result: void
   }
   'settings:get': { args: []; result: SettingsFile }
@@ -1521,7 +1523,10 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
     bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
-    respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    respondQuit(
+      id: number,
+      answer: boolean | 'background' | 'keep-agents' | 'when-idle',
+    ): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void

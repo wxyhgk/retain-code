@@ -106,6 +106,8 @@ export interface BusySession {
   turnStartedAt: number | null // when its running turn started, for how long it has run
   /** What it runs beside a turn, which quitting stops too; null when nothing. */
   background: BackgroundWork | null
+  /** Its agent runs apart from the app, so quitting may leave it at work. */
+  keeps?: true
 }
 
 /** What a session's agent runs beside a turn, which ending the agent stops with it. */
@@ -170,6 +172,8 @@ export type MainToHost =
       sessionRouterPath: string
       // The bundle of the process that runs Cline's SDK, which runs on `nodeRuntime`.
       clineHostPath: string
+      // The bundle of the process that keeps agents running without the app, on macOS alone.
+      keeperHostPath?: string | null
       // The MCP bridge among the helpers, where the build has one; absent from older mains.
       mcpBridgePath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
@@ -424,7 +428,8 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
-  | { type: 'host:shutdown' }
+  // `keep` leaves the agents that can go on without the app running.
+  | { type: 'host:shutdown'; keep?: boolean }
 
 /**
  * What the settings' owner knows beyond the file, by the row's tool id: an account's email, a

@@ -92,6 +92,7 @@ import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-
 import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
+import keeperHostPath from '../agent-host/keeper/keeper-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import { PRODUCT_NAME } from '@shared/product'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
@@ -656,6 +657,7 @@ export class AgentHost {
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
+        keeperHostPath: process.platform === 'darwin' ? keeperHostPath : null,
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
@@ -1400,8 +1402,9 @@ export class AgentHost {
     })
   }
 
-  stop(): Promise<void> {
-    return this.host.stop()
+  /** Stops the host; `keep` leaves the agents that go on without it at work. */
+  stop(keep = false): Promise<void> {
+    return this.host.stop(undefined, { type: 'host:shutdown', keep })
   }
 
   private receive(message: HostToMain): void {

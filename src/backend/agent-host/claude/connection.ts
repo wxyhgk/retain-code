@@ -28,7 +28,6 @@ import {
   type FolderHooks,
   type ForkPoint,
   type ListedSession,
-  type McpServer,
   type ModelTokens,
   type OpenedSession,
   type OwnTitles,
@@ -126,6 +125,7 @@ import { readSettings } from '../agent-config/settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { ReplayGate } from '../replay-pace'
+import { claudeServers, keptPlace, KeptSession } from './kept'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
@@ -159,8 +159,10 @@ import {
   type TranscriptRecord,
 } from './rewind'
 import { titleGivenByUser } from './title-source'
+import { spentSince, spentSinceResume, tokenTotals } from './spend'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions, toolView } from './tools'
+import type { KeptChild } from '../keeper/client'
 import type {
   AccountInfo,
   AssistantMessage,
@@ -565,6 +567,8 @@ interface Session {
   quiet: boolean
   /** Its Claude Code process, while it runs. */
   process: ChildProcess | null
+  /** Set while that process runs in the keeper. */
+  kept: KeptSession | null
   /** That process's Claude Code version, when it says. */
   version: string | undefined
   /** 回合间隙后台任务自然结束后等待自动唤醒的交接保护定时器。 */
@@ -657,101 +661,6 @@ function resultMessageUuids(result: ResultMessage): string[] {
     uuids.push(result.user_message_uuid)
   }
   return uuids
-}
-
-function tokenTotals(usage: {
-  input_tokens?: number | null
-  output_tokens?: number | null
-  cache_read_input_tokens?: number | null
-  cache_creation_input_tokens?: number | null
-}): TokenTotals {
-  const input = usage.input_tokens ?? 0
-  const output = usage.output_tokens ?? 0
-  const cacheRead = usage.cache_read_input_tokens ?? 0
-  const cacheWrite = usage.cache_creation_input_tokens ?? 0
-  return {
-    total: input + output + cacheRead + cacheWrite,
-    input,
-    output,
-    thought: null,
-    cacheRead,
-    cacheWrite,
-  }
-}
-
-function modelTotals(usage: ModelUsage): TokenTotals {
-  return tokenTotals({
-    input_tokens: usage.inputTokens,
-    output_tokens: usage.outputTokens,
-    cache_read_input_tokens: usage.cacheReadInputTokens,
-    cache_creation_input_tokens: usage.cacheCreationInputTokens,
-  })
-}
-
-/** What each model spent between two readings of the running totals. */
-function spentSince(
-  now: Record<string, ModelUsage>,
-  before: Record<string, ModelUsage>,
-): Map<string, TokenTotals> {
-  const spent = new Map<string, TokenTotals>()
-  for (const [model, usage] of Object.entries(now)) {
-    const was = before[model]
-    const delta = modelTotals(usage)
-    if (was) {
-      const old = modelTotals(was)
-      delta.input -= old.input
-      delta.output -= old.output
-      delta.cacheRead = (delta.cacheRead ?? 0) - (old.cacheRead ?? 0)
-      delta.cacheWrite = (delta.cacheWrite ?? 0) - (old.cacheWrite ?? 0)
-      delta.total -= old.total
-    }
-    if (delta.total > 0) spent.set(model, delta)
-  }
-  return spent
-}
-
-/**
- * What the first result after a resume adds. Its running totals go on from the history's, so what
- * those ended with is taken off, sub-agents and permission checks included. Where the history's
- * are unknown or do not fit, only the main thread's own usage is sure.
- */
-function spentSinceResume(
-  totals: Record<string, ModelUsage>,
-  inherited: Record<string, ModelUsage> | null,
-  usage: ResultMessage['usage'] | undefined,
-  model: string | null,
-): Map<string, TokenTotals> {
-  const own = tokenTotals(usage ?? {})
-  if (inherited) {
-    const spent = spentSince(totals, inherited)
-    const follows = Object.entries(inherited).every(
-      ([name, was]) => totals[name] && modelTotals(totals[name]).total >= modelTotals(was).total,
-    )
-    const total = [...spent.values()].reduce((sum, tokens) => sum + tokens.total, 0)
-    if (follows && total >= own.total) return spent
-  }
-  return new Map([[model ?? 'claude', own]])
-}
-
-/** Servers as the SDK's `mcpServers` record, by name. */
-function claudeServers(servers: readonly McpServer[]): Record<string, McpServerConfig> {
-  return Object.fromEntries(
-    servers.map((server): [string, McpServerConfig] => [
-      server.name,
-      server.type === 'stdio'
-        ? {
-            type: 'stdio',
-            command: server.command,
-            args: [...server.args],
-            env: Object.fromEntries(server.env.map((v) => [v.name, v.value])),
-          }
-        : {
-            type: server.type,
-            url: server.url,
-            headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
-          },
-    ]),
-  )
 }
 
 function toolInputRecord(value: unknown): Record<string, unknown> {
@@ -1289,7 +1198,7 @@ export class ClaudeConnection implements AgentConnection {
         RESOURCE_NOT_FOUND,
       )
     }
-    const session = await this.open(sessionId, cwd, options, { resume: true })
+    const session = await this.open(sessionId, cwd, options, { resume: true, loads: true })
     this.rememberUuids(session, history)
     const host = {
       sessionId,
@@ -1304,6 +1213,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     const pace = { signal: options.signal, check: () => void this.requireSdk() }
     await this.gate.run(sessionId, () => replayHistory(host, history, pace))
+    session.kept?.begin()
     return setupOf(session)
   }
 
@@ -1640,7 +1550,7 @@ export class ClaudeConnection implements AgentConnection {
     sessionId: string,
     cwd: string,
     options: SessionOptions,
-    how: { resume: boolean; from?: string; at?: string; quiet?: boolean },
+    how: { resume: boolean; loads?: true; from?: string; at?: string; quiet?: boolean },
   ): Promise<Session> {
     const sdk = this.requireSdk()
     const previous = this.sessions.get(sessionId)
@@ -1716,6 +1626,7 @@ export class ClaudeConnection implements AgentConnection {
       customEffortLevels: options.providerLaunch?.effortLevels,
       quiet: how.quiet === true,
       process: null,
+      kept: null,
       version: undefined,
       wakeupHandoff: null,
       deferredIdleBackground: null,
@@ -1964,16 +1875,17 @@ export class ClaudeConnection implements AgentConnection {
         cliPlatform,
       ),
     })
+    const place = await keptPlace(this.context.keeper, sessionId, options, how)
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null
     let mcpConfigFile: string | null = null
     try {
-      if (Object.keys(flags).length > 0) {
+      if (!place?.adopt && Object.keys(flags).length > 0) {
         settingsFile = await this.writeFlags(flags)
         launchFiles.push(settingsFile)
       }
-      if (Object.keys(mcpServers).length > 0) {
+      if (!place?.adopt && Object.keys(mcpServers).length > 0) {
         mcpConfigFile = await this.writeMcpConfig(mcpServers)
         launchFiles.push(mcpConfigFile)
       }
@@ -2006,6 +1918,19 @@ export class ClaudeConnection implements AgentConnection {
           ...(spawn.cwd ? { cwd: spawn.cwd } : {}),
           env: spawn.env as Env,
           signal: spawn.signal,
+          ...(place
+            ? {
+                ...(place.adopt ? { startedAt: place.adopt.startedAt } : {}),
+                kept: (command, args, dir) => {
+                  const start = { session: sessionId, command, args: [...args], cwd: dir }
+                  const kept = place.adopt
+                    ? place.keeper.take(place.adopt)
+                    : place.keeper.start({ ...start, env: spawn.env, files: launchFiles })
+                  session.kept = this.keptSession(sessionId, kept)
+                  return kept
+                },
+              }
+            : {}),
         })
         spawned = true
         session.process = child
@@ -2022,7 +1947,7 @@ export class ClaudeConnection implements AgentConnection {
           stderrCleanup.push(() => child.stderr?.off('data', onStderr))
         }
         // Kept while the process runs, which hands the paths on to the processes it starts.
-        if (launchFiles.length > 0) {
+        if (launchFiles.length > 0 && !place) {
           let removed = false
           const remove = (): void => {
             if (removed) return
@@ -2139,6 +2064,8 @@ export class ClaudeConnection implements AgentConnection {
       query.close()
       if (!spawned) for (const file of launchFiles) this.removeFlags(file)
       void reading
+      // One that cannot be taken over ends, and the session starts from its history.
+      if (place?.adopt && !this.done) return this.open(sessionId, cwd, options, how)
       const detail = errorText(error)
       const stderr = stderrTail.trim()
       const message = stderr && !detail.includes(stderr) ? `${detail}\n${stderr}` : detail
@@ -2181,6 +2108,11 @@ export class ClaudeConnection implements AgentConnection {
       session.version = init.claude_code_version
       this.cliVersion = init.claude_code_version
     }
+    if (session.kept?.adopted) {
+      await session.kept.restore(session, query).catch((error: unknown) => {
+        this.context.hooks.log('warn', `Could not restore ${sessionId}: ${errorText(error)}`)
+      })
+    }
     session.commands = init.commands ?? []
     session.terminal = new Set(this.terminalCommands.namesFor(session.version))
     session.config = buildConfig(
@@ -2196,7 +2128,19 @@ export class ClaudeConnection implements AgentConnection {
       this.unregistered.delete(sessionId)
       this.publishCommands(session)
     }
+    session.kept?.note(session)
+    // What the process wrote goes on from the history, so that comes first.
+    if (!how.loads) session.kept?.begin()
     return session
+  }
+
+  private keptSession(sessionId: string, child: KeptChild): KeptSession {
+    return new KeptSession(child, {
+      sessionId,
+      deliver: (delivery) => this.deliver(delivery),
+      hasTarget: (id) => this.targets.has(id),
+      hasPlugins: () => this.targets.get(sessionId)?.hasToolPlugins?.() !== false,
+    })
   }
 
   private reportAccount(
@@ -2332,6 +2276,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
+    if (session.kept && !session.kept.take(message, session.turn !== null)) return
     let turn = session.turn
     if (message.type === 'system') {
       const system = message as SystemMessage
@@ -2405,7 +2350,7 @@ export class ClaudeConnection implements AgentConnection {
           this.children.set(system.task_id, session.id)
         }
       } else if (system.subtype === 'status' && typeof system.permissionMode === 'string') {
-        this.setChoice(session, 'mode', system.permissionMode)
+        if (!session.kept?.wasSeen(message)) this.setChoice(session, 'mode', system.permissionMode)
       } else if (system.subtype === 'model_refusal_fallback') {
         const { scope, direction, fallback_model: fallback } = system as ModelRefusalFallbackMessage
         // Claude Code itself goes on with that model, unless only one answer came from it.
@@ -2814,6 +2759,7 @@ export class ClaudeConnection implements AgentConnection {
         ? spentSinceResume(totals, session.inherited, result.usage, session.model)
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
+    session.kept?.note(session)
     for (const [model, usage] of Object.entries(totals)) {
       const size = positiveContextWindow(usage.contextWindow)
       // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
@@ -3143,8 +3089,11 @@ export class ClaudeConnection implements AgentConnection {
 
   // Routing.
 
-  private deliver(delivery: Delivery, replay = false): void {
-    const { sessionId } = delivery
+  private deliver(given: Delivery, replay = false): void {
+    const { sessionId } = given
+    const { kept } = this.sessions.get(this.rootOf(sessionId)) ?? {}
+    const delivery = kept && !replay ? kept.map(given) : given
+    if (!delivery) return
     const target = this.targets.get(sessionId)
     if (target) {
       const context = target.context()
@@ -3184,6 +3133,7 @@ export class ClaudeConnection implements AgentConnection {
   register(sessionId: string, target: SessionTarget): void {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
+    this.sessions.get(sessionId)?.kept?.shown()
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
@@ -3367,6 +3317,7 @@ export class ClaudeConnection implements AgentConnection {
       blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n'),
     )
     this.noteTitle(session, `\n${text}\n`)
+    session.kept?.note(session)
     // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
     const uuid = randomUUID()
     session.input!.push({
@@ -3828,6 +3779,7 @@ export class ClaudeConnection implements AgentConnection {
   ): Promise<ConfigOption[]> {
     const session = await this.ready(sessionId)
     await this.applyOption(session, optionId, value)
+    session.kept?.note(session)
     return session.config
   }
 
@@ -4025,6 +3977,7 @@ export class ClaudeConnection implements AgentConnection {
     if (session.choices[id] === value) return
     session.choices[id] = value
     if (value !== 'plan') session.buildMode = value as PermissionMode
+    session.kept?.note(session)
     session.config = buildConfig(
       session.models,
       session.choices,

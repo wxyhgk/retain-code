@@ -69,6 +69,7 @@ export class SessionRecovery {
       | 'botAccess'
       | 'compact'
       | 'connection'
+      | 'kept'
       | 'prompts'
       | 'pullRequests'
       | 'release'
@@ -216,6 +217,7 @@ export class SessionRecovery {
                   : (live.turn?.startedAt ?? active?.startedAt ?? null)))
               : null,
             background,
+            ...(this.parts.kept.holds(live.record) ? { keeps: true as const } : {}),
           })
         }
       } catch (error) {
@@ -276,7 +278,8 @@ export class SessionRecovery {
     if (this.core.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
-    const restored = this.parts.runningTurns.restore(previous)
+    const kept = this.parts.kept.find()
+    const restored = this.parts.runningTurns.restore(this.parts.kept.given(previous))
     const now = this.core.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -330,6 +333,7 @@ export class SessionRecovery {
       const record = this.core.records.get(sessionId)
       if (
         !record ||
+        kept.has(sessionId) ||
         !isRecoverableInterruptedOrigin(record.origin) ||
         this.core.isArchived(record) ||
         this.parts.worktrees.isProjectArchived(record)
@@ -368,6 +372,17 @@ export class SessionRecovery {
     }
 
     return marked
+  }
+
+  /** Tells that the session's work was cut off after all. */
+  markInterrupted(sessionId: string, interrupted: SessionInterrupted): void {
+    const record = this.core.records.get(sessionId)
+    if (!record || record.interrupted) return
+    record.interrupted = interrupted
+    const live = this.core.live.get(sessionId)
+    if (live) this.core.update(live, { interrupted: { ...interrupted } })
+    this.core.saveIndex(sessionId)
+    this.core.touch(sessionId)
   }
 
   /** Clears any persisted interrupted-by-restart marker on a session. */

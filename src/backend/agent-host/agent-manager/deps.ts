@@ -1,3 +1,4 @@
+import type { KeeperClient } from '../keeper/client'
 import type { AgentAccount, AgentStatus, LimitsReason, PlanLimit } from '@shared/agent-host'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
@@ -281,6 +282,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   sessionRouterPath?: string | null
   /** The bundle of the process that runs Cline's SDK; null without one. */
   clineHostPath?: string | null
+  /** Runs the user's agents apart from the app; absent where they end with it. */
+  keeper?: KeeperClient | null
   /** Where Claude Code's flag settings are written for its processes. */
   claudeSettingsDir?: string
   /** Where the files of a session on a model provider are written, one folder per run. */

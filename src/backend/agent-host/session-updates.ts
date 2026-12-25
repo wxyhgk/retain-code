@@ -184,10 +184,11 @@ export type MapperEffect =
   // The commands and monitors the agent has running or has ended since, replacing the last list.
   | { kind: 'tasks'; tasks: BackgroundTaskView[] }
   // A turn the agent started between the host's own, as when such a command ended. A prompt that
-  // crossed it joins it, and the prompt's answer ends both.
-  | { kind: 'agentTurn'; phase: 'started' }
+  // crossed it joins it, and the prompt's answer ends both. `at` is when it happened, where that
+  // was while no host was there; `goesOn` for a turn an earlier host showed the start of.
+  | { kind: 'agentTurn'; phase: 'started'; at?: number; goesOn?: true }
   | { kind: 'agentTurn'; phase: 'joined' }
-  | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }
+  | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult; at?: number }
   | { kind: 'agentTurn'; phase: 'failed'; error: unknown }
   // The agent goes on by itself after it gave its reply, which may be within one run of its:
   // because background work ended, or for something else that spoke to it.

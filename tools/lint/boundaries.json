@@ -64,6 +64,7 @@
     "src/backend/agent-host/acp/agy-worker.ts",
     "src/backend/agent-host/bots/storage.ts",
     "src/backend/agent-host/cline/cline-host.ts",
+    "src/backend/agent-host/keeper/keeper-host.ts",
     "src/backend/agent-host/commands/service.ts",
     "src/backend/agent-host/file-access/copy.ts",
     "src/backend/agent-host/file-access/probe.ts",

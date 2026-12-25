@@ -88,6 +88,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       fakeAgentPath: message.fakeAgentPath,
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
+      keeperHostPath: message.keeperHostPath ?? null,
       mcpBridgePath: message.mcpBridgePath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       appImagePath: message.appImagePath ?? null,
@@ -695,7 +696,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           process.exit(0)
         }
         withHost(async (h) => {
-          await h.shutdown()
+          await h.shutdown(message.keep === true)
           // Lets host:stopped leave before the process ends.
           setImmediate(() => process.exit(0))
         })

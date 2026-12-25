@@ -3,7 +3,7 @@
 // the computer can read, and they may hold a key, a token or the address its requests go to.
 
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { FlagSettings, McpServerConfig } from './sdk'
 
@@ -38,7 +38,16 @@ export async function removeFlagSettings(file: string): Promise<void> {
   await rm(file, { force: true })
 }
 
-/** Removes the files a host run left behind, as when it ended before its processes did. */
-export async function clearFlagSettings(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true })
+/**
+ * Removes the files a host run left behind, as when it ended before its processes did, but for
+ * the ones in `used`, whose processes go on.
+ */
+export async function clearFlagSettings(
+  dir: string,
+  used: ReadonlySet<string> = new Set(),
+): Promise<void> {
+  if (used.size === 0) return rm(dir, { recursive: true, force: true })
+  const names = await readdir(dir)
+  const left = names.map((name) => path.join(dir, name)).filter((file) => !used.has(file))
+  await Promise.all(left.map((file) => rm(file, { recursive: true, force: true })))
 }

@@ -25,6 +25,7 @@ import path from 'node:path'
 import { cp, mkdir, rename, rm, stat } from 'node:fs/promises'
 import type { PinnedMigrator } from '@shared/migration-contract'
 import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import type { KeeperClient } from '../keeper/client'
 import type { AgentLauncher, AgentManagerDeps, AgentTimings } from '../agent-manager/deps'
 import type { SessionTimings } from '../sessions/deps'
 
@@ -38,6 +39,10 @@ export interface HostOptions {
   sessionRouterPath?: string | null
   /** The bundle of the process that runs Cline's SDK; without it Cline runs over ACP. */
   clineHostPath?: string | null
+  /** The keeper's bundle; without it every agent ends with the host. */
+  keeperHostPath?: string | null
+  /** The host's end of the keeper, which `AgentHost.start` makes from that. */
+  keeper?: KeeperClient | null
   /**
    * The MCP bridge, which stdio-only agents reach the library's servers by; without it they get
    * commands.

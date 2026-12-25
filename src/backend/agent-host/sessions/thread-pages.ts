@@ -93,6 +93,8 @@ export interface ThreadPagesHost {
   readonly now: () => number
   readonly botTargets: BotTargetCards
   readonly folderQuestions: FolderQuestions
+  /** Whether the session's agent works on without the app, so its calls are not over. */
+  goesOn(record: SessionRecord): boolean
   dropSettledDecisions(sessionId: string): Promise<void>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
@@ -317,6 +319,9 @@ export class ThreadPages {
         : page?.session.usage
     const now = this.host.now()
     const asks = this.host.folderQuestions.entryOf(record.id)
+    const goesOn = this.host.goesOn(record)
+    const shown = (entry: ThreadEntry): ThreadEntry =>
+      goesOn && entry.kind === 'tool' ? entry : settled(entry, now, asks)
     const snapshot: SessionSnapshot = {
       session: page
         ? {
@@ -331,7 +336,7 @@ export class ThreadPages {
             ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
           }
         : view,
-      entries: page ? page.entries.map((entry) => settled(entry, now, asks)) : [],
+      entries: page ? page.entries.map(shown) : [],
       seq: this.host.seqs.get(record.id) ?? 0,
       older: page?.older ?? null,
       plan: page?.plan ?? null,

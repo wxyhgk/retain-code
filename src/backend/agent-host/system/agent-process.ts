@@ -83,8 +83,10 @@ export interface SpawnOptions {
   control?: ProcessControl
   /** Optional fallback encoding for non-UTF-8 Windows stderr bytes; probed automatically on win32. */
   stderrEncoding?: string
-  /** Optional `child_process.spawn` override for tests. */
+  /** Optional `child_process.spawn` override, for the keeper's agents and tests. */
   spawnImpl?: SpawnImpl
+  /** When the process started, for one that runs already. */
+  startedAt?: number
 }
 
 export interface SpawnRetryOptions extends SpawnOptions {
@@ -129,7 +131,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     windowsHide: true,
     windowsVerbatimArguments,
   })
-  const startedAt = Date.now()
+  const startedAt = options.startedAt ?? Date.now()
   let hasExited = false
   const exited = new Promise<ExitInfo>((resolve) => {
     child.once('error', (error) => {

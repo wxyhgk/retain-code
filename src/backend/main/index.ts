@@ -71,7 +71,7 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
-import type { SettingFacts } from '@shared/host-control'
+import type { BusySession, SettingFacts } from '@shared/host-control'
 import {
   marketplaceCatalogEnabled,
   orderedEnabledOwnRelays,
@@ -3104,7 +3104,9 @@ async function start(): Promise<void> {
     clearUpdateResume: () => clearUpdateResume(userDataPath),
     waitableSessions: async (timeoutMs = 2000) => {
       const result = await agentHost.queryBusy(timeoutMs)
-      return result.ok ? result.items.filter(restartWaitsFor).length : null
+      // What goes on across the restart needs no waiting for.
+      const waits = (item: BusySession): boolean => !item.keeps && restartWaitsFor(item)
+      return result.ok ? result.items.filter(waits).length : null
     },
     busyTerminals: async (timeoutMs = 2000) => {
       const result = await terminalHost.queryBusy(timeoutMs)
@@ -3169,7 +3171,7 @@ async function start(): Promise<void> {
       })
     },
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    shutDown: async () => {
+    shutDown: async (keep) => {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
@@ -3185,7 +3187,7 @@ async function start(): Promise<void> {
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
         account.flush(),
-        remoteHost.stop().then(() => agentHost.stop()),
+        remoteHost.stop().then(() => agentHost.stop(keep)),
         terminalHost.stop(),
         deviceHost.stop(),
         remoteDesktop.dispose(),

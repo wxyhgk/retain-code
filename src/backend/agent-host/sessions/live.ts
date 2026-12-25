@@ -136,6 +136,8 @@ export interface Turn {
   /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
   turnId: string
   startedAt: number
+  /** When it ended, for one that ended while no host was there. */
+  endedAt?: number
   /** Start of the active reply segment, reset on wakeup or follow-up after background wait. */
   segmentStartedAt: number
   /** Whether the current reply segment already emitted `turn_end` upon entering background wait. */

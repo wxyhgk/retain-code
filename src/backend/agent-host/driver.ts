@@ -3,6 +3,7 @@
 // and spawns what it needs, such as a CLI per session, through `spawn`, which records each process
 // in the agent's process trees so that an idle stop, a restart, a quit or a crash stops it too.
 
+import type { KeeperClient, KeptChild } from './keeper/client'
 import type { ChildProcess } from 'node:child_process'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
@@ -80,6 +81,10 @@ export interface HostedSpawnOptions {
   env: Env
   /** Stops the process, as a stop of the agent does, once it aborts. */
   signal?: AbortSignal
+  /** When it started, for one that runs already. */
+  startedAt?: number
+  /** Starts it in the keeper, or takes over one that runs there, in place of a spawn here. */
+  kept?(command: string, args: readonly string[], cwd: string): KeptChild
 }
 
 /**
@@ -108,6 +113,8 @@ export interface HostedContext extends DriverContext {
   nodeRuntime?: NodeRuntime
   /** The bundle of the process that runs Cline's SDK; null or absent without one. */
   clineHostPath?: string | null
+  /** Runs the user's sessions apart from the app, so they go on without it; absent without one. */
+  keeper?: KeeperClient | null
   /** Where Claude Code's flag settings are written for its processes; a test may leave it out. */
   claudeSettingsDir?: string
   /** Kettu's folder for the files a session on a model provider reads, one folder per run. */

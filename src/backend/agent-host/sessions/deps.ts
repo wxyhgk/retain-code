@@ -1,3 +1,4 @@
+import type { KeeperClient } from '../keeper/client'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentInboxKind } from '@shared/agent-inbox'
 import type {
@@ -485,6 +486,8 @@ export interface SessionManagerDeps {
   /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
   userDataPath?: string
   agents: AgentManager
+  /** Runs the user's agents apart from the app; absent where they end with it. */
+  keeper?: KeeperClient | null
   /** What the Bots and the workflow tasks know of where a session was started. */
   sessionStart?: (sessionId: string) => SessionStart
   projects: Projects

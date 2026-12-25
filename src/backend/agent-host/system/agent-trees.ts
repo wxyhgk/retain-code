@@ -252,6 +252,24 @@ export class AgentTrees {
     return this.options.control.platform === 'win32' ? Promise.resolve() : run
   }
 
+  /** Forgets an agent that goes on without this host, with all it runs. */
+  release(root: ProcessId): void {
+    const key = keyOf(root)
+    if (!this.running.delete(key)) return
+    this.talking.delete(key)
+    this.save()
+  }
+
+  /** Leaves the agents of these pids, which the last host left running on purpose, as they are. */
+  spareLeftovers(pids: ReadonlySet<number>): void {
+    if (pids.size === 0) return
+    this.stopping.delete(this.leftovers)
+    this.leftovers = this.leftovers.filter(
+      ({ pid, pgid }) => !pids.has(pid) && !(pgid !== undefined && pids.has(pgid)),
+    )
+    if (this.leftovers.length > 0) this.stopping.add(this.leftovers)
+  }
+
   /** Stops what the last host left behind, as `reap` does. */
   async stopLeftovers(): Promise<void> {
     const leftovers = this.leftovers
