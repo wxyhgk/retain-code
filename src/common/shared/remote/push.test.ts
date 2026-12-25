@@ -163,6 +163,27 @@ describe("a device's notifications", () => {
     expect(parseChoices({ muted: Array.from({ length: 501 }, (_, i) => `s${i}`) })).toBeNull()
   })
 
+  it('take a gateway of the device only where a sign-in may go', () => {
+    const apns = { token: 'a1'.repeat(32), environment: 'production' }
+    const pass = 'kpp_0123456789abcdef.mac'
+    const read = (gateway: unknown) => parsePushTarget({ apns, gateway })
+    for (const url of ['https://own.example:8443', 'http://127.0.0.1:8899', 'http://192.168.1.2']) {
+      expect(read({ url, pass })).toEqual({ apns, gateway: { url, pass } })
+    }
+    for (const url of [
+      'http://own.example',
+      'http://127.evil.example',
+      'https://own.example/path',
+      'https://user:secret@own.example',
+      'file:///etc/passwd',
+      7,
+    ]) {
+      expect(read({ url, pass })).toBeNull()
+    }
+    expect(read({ url: 'https://own.example', pass: 'a\nb' })).toBeNull()
+    expect(read(null)).toBeNull()
+  })
+
   it('read an update that clears the target, changes it or leaves it', () => {
     expect(parseNotificationsUpdate({ target: null })).toEqual({ target: null })
     expect(parseNotificationsUpdate({ choices: { routines: true } })).toEqual({

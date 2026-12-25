@@ -5,9 +5,11 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
+import { PUSH_PATH } from '@shared/remote/push'
 import { Accounts, clientFields, Refused, type Caller, type Tokens } from './accounts'
 import { bearer, readForm, readJson, sendJson } from './http'
 import { AttemptLimit } from './limits'
+import type { PushGateway } from './push-gateway'
 import { proxyToRelay, tunnelToRelay, type RelaySigner } from './relay'
 import type { RelayHub } from './relay-hub'
 import type { SyncStore } from './sync-store'
@@ -38,6 +40,8 @@ export interface AccountServerOptions {
   /** Where the relay listens, such as `http://127.0.0.1:8798`, or the one inside this service. */
   relay: URL | OwnRelay
   computer?: ThisComputer
+  /** Sends the hosts' notifications to the user's own build of the phone app. */
+  push?: PushGateway
   web: WebClient
   /** Whether a reverse proxy in front names the client in `X-Forwarded-For`. */
   trustProxy: boolean
@@ -46,7 +50,7 @@ export interface AccountServerOptions {
 }
 
 export function accountServer(options: AccountServerOptions): Server {
-  const { accounts, signer, relay, computer } = options
+  const { accounts, signer, relay, computer, push } = options
   const own = relay instanceof URL ? null : relay
   const now = options.now ?? Date.now
   // Guesses at one account from one address, and all guesses from one address.
@@ -185,6 +189,12 @@ export function accountServer(options: AccountServerOptions): Server {
           },
         }
       : {}),
+    ...(push
+      ? {
+          'GET /api/v1/push/gateway': (request: IncomingMessage) =>
+            push.gatewayFor(callerOf(request)),
+        }
+      : {}),
     'POST /api/v1/relay/token': (request) => signer.token(callerOf(request), now()),
   }
 
@@ -193,6 +203,9 @@ export function accountServer(options: AccountServerOptions): Server {
     if (!url) throw new Refused(400, 'invalid_request', 'Not a path')
     const { pathname, search } = url
     if (computer) sameSite(request)
+    if (push && pathname === PUSH_PATH && request.method === 'POST') {
+      return sendJson(response, 200, await push.push(request))
+    }
     if (own) {
       for (const prefix of [SYNC_PATH, RELAY_SYNC_PATH]) {
         if (!pathname.startsWith(prefix)) continue

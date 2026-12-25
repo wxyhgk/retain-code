@@ -6,6 +6,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { normalizeEmail } from '@shared/account-key'
 import { Accounts, type SignUp } from './accounts'
+import { pushFromSettings } from './push-settings'
 import { RelaySigner } from './relay'
 import { accountServer } from './server'
 import { WebClient } from './web'
@@ -65,17 +66,20 @@ async function main(): Promise<void> {
   }
   if (command !== undefined) fail('usage: kettu-account [accounts | remove <email>]')
 
+  const log = (level: 'info' | 'warn', message: string): void => {
+    const line = `${new Date().toISOString()} ${level} ${message}\n`
+    if (level === 'warn') process.stderr.write(line)
+    else process.stdout.write(line)
+  }
+  const push = await pushFromSettings(setting, data, accounts, log)
   const server = accountServer({
     accounts,
     signer: await RelaySigner.load(data, setting('KETTU_ACCOUNT_RELAY_KEYS') ?? undefined),
     relay,
     web: new WebClient(setting('KETTU_ACCOUNT_WEB') ?? path.join(import.meta.dirname, 'web')),
     trustProxy: setting('KETTU_ACCOUNT_TRUST_PROXY') === '1',
-    log: (level, message) => {
-      const line = `${new Date().toISOString()} ${level} ${message}\n`
-      if (level === 'warn') process.stderr.write(line)
-      else process.stdout.write(line)
-    },
+    ...(push ? { push } : {}),
+    log,
   })
   const { host, port } = listenAddress(setting('KETTU_ACCOUNT_LISTEN') ?? DEFAULT_LISTEN)
   server.on('error', (error) => fail(error.message))
@@ -83,6 +87,7 @@ async function main(): Promise<void> {
     process.stdout.write(`kettu-account listens on ${host}:${port}\n`)
   })
   const stop = (): void => {
+    push?.close()
     server.close(() => {
       accounts.close()
       process.exit(0)

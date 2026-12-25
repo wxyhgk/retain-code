@@ -20,6 +20,7 @@
 // of the host's Ed25519 public key in base32. A device checks S against the key the host gave it
 // over the channel, which hashes to that id.
 
+import { isLocalHost } from './address'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
 import {
@@ -98,9 +99,23 @@ export const LIVE_ACTIVITY_V2 = 2
 
 const MAX_ACTIVITY_VERSION = 100
 
+/**
+ * The push gateway that serves a device's app, when it is not the project's, as for an app signed
+ * by someone else: Apple takes a push only from the app's own developer. The device brings the pass
+ * the gateway gave it, which stands in for the host's access token there, so the host needs no
+ * account with that server and never sends it one of another's.
+ */
+export interface PushGateway {
+  /** The gateway's origin. */
+  url: string
+  pass: string
+}
+
 /** Where the host sends a device's notifications. */
 export interface PushTarget {
   apns: { token: string; environment: ApnsEnvironment }
+  /** Absent for the project's gateway. */
+  gateway?: PushGateway
   /**
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
@@ -181,6 +196,8 @@ export interface NotificationsState {
     activityUpdate: boolean
     activityVersion?: number
     activityKey?: boolean
+    /** Whether they go through a gateway the device named; absent from a host that takes none. */
+    gateway?: boolean
   }
   /**
    * From a host with the `web-push` feature, the endpoint of the browser's subscription it keeps
@@ -188,7 +205,7 @@ export interface NotificationsState {
    * browser closes if it still shows them; null while it keeps none.
    */
   web?: { endpoint: string; withdrawn: string[] } | null
-  /** Whether the host is signed in to a Kettu account, which it needs to send any through APNs. */
+  /** Whether the host can send through APNs: signed in to a Kettu account, or by the device's gateway. */
   signedIn: boolean
   /** The host's id and its Ed25519 public key in base64url, which signs what it sends. */
   host: { id: string; key: string }
@@ -229,15 +246,38 @@ export function decodeActivityKey(value: unknown): Uint8Array | null {
   return bytes
 }
 
+const PUSH_PASS = /^[A-Za-z0-9_.-]{20,300}$/
+
+/**
+ * A gateway as a device names it, or null when it is not one: an origin over https, or over plain
+ * http only on this computer or a network of the user's own.
+ */
+export function parsePushGateway(value: unknown): PushGateway | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { url, pass } = value as Record<string, unknown>
+  if (typeof url !== 'string' || url.length > 2048 || relayOrigin(url) !== url) return null
+  if (typeof pass !== 'string' || !PUSH_PASS.test(pass)) return null
+  const { protocol, hostname } = new URL(url)
+  const host = hostname.replace(/^\[|\]$/g, '')
+  const near = host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
+  if (protocol !== 'https:' && !near && !isLocalHost(host)) return null
+  return { url, pass }
+}
+
 /** A target as a device sends it, or null when it is not one. */
 export function parsePushTarget(value: unknown): PushTarget | null {
   if (typeof value !== 'object' || value === null) return null
-  const { apns, activity } = value as Record<string, unknown>
+  const { apns, activity, gateway } = value as Record<string, unknown>
   if (typeof apns !== 'object' || apns === null) return null
   const { token, environment } = apns as Record<string, unknown>
   if (!isApnsToken(token)) return null
   if (environment !== 'production' && environment !== 'sandbox') return null
   const target: PushTarget = { apns: { token, environment } }
+  if (gateway !== undefined) {
+    const parsed = parsePushGateway(gateway)
+    if (!parsed) return null
+    target.gateway = parsed
+  }
   if (activity === undefined) return target
   if (typeof activity !== 'object' || activity === null) return null
   const { start, update, version, key } = activity as Record<string, unknown>

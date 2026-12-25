@@ -46,8 +46,8 @@ export interface DeviceNotificationsOptions {
   devices: DeviceStore
   key: RelayKey
   hostId: string
-  /** The push gateway's origin. */
-  url: string
+  /** The origin of the push gateway for devices that name none, or null for none. */
+  url: string | null
   hostName(): string
   token(): string | null
   /** Whether the device shows the session in front now. */
@@ -445,11 +445,12 @@ export class DeviceNotifications {
           ? {}
           : { activityVersion: target.activity.version }),
         activityKey: Boolean(target?.activity?.key),
+        gateway: Boolean(target?.gateway),
       },
       web: push?.web
         ? { endpoint: push.web.endpoint, withdrawn: withdrawn ? [...withdrawn.values()] : [] }
         : null,
-      signedIn: this.options.token() !== null,
+      signedIn: Boolean(target?.gateway) || this.options.token() !== null,
       host: { id: this.options.hostId, key: this.publicKey },
     }
   }
@@ -468,6 +469,7 @@ export class DeviceNotifications {
     for (const token of [target?.apns.token, target?.activity?.start, target?.activity?.update]) {
       if (token) addLogSecret(token)
     }
+    if (target?.gateway) addLogSecret(target.gateway.pass)
     let web = before?.web
     if (update.web === null) web = undefined
     else if (update.web) {
@@ -646,14 +648,11 @@ export class DeviceNotifications {
 
 /** A target without the Live Activity tokens that are gone, preserving capability metadata. */
 function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): DevicePush['target'] {
-  const start = target.activity?.start
-  const update = target.activity?.update
-  const version = target.activity?.version
-  const key = target.activity?.key
-  const { apns } = target
-  if (!start && !update && version === undefined && key === undefined) return { apns }
+  const { activity, ...rest } = target
+  const { start, update, version, key } = activity ?? {}
+  if (!start && !update && version === undefined && key === undefined) return rest
   return {
-    apns,
+    ...rest,
     activity: {
       ...(start ? { start } : {}),
       ...(update ? { update } : {}),

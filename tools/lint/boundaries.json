@@ -8,6 +8,7 @@
   ],
   "daemon": [
     "src/server/account-server/accounts.ts",
+    "src/server/account-server/push-settings.ts",
     "src/server/account-server/relay-hub.ts",
     "src/server/account-server/relay.ts",
     "src/server/account-server/server.ts",

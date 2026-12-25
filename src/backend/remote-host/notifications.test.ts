@@ -227,6 +227,29 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     env.notifications.stop()
   })
 
+  it("keeps to the device's own gateway once its Live Activity ended", async () => {
+    const posted: string[] = []
+    const env = await setup(async (input) => {
+      posted.push(new URL(String(input)).origin)
+      return Response.json({ ok: true })
+    })
+    const gateway = { url: 'https://own.example.test', pass: 'kpp_the-pass-of-the-device' }
+    const state = await env.notifications.update(env.paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        gateway,
+        activity: { update: OLD_UPDATE_TOKEN },
+      },
+      choices: { onlyAway: false },
+    })
+    expect(state).toMatchObject({ signedIn: true, target: { gateway: true } })
+    env.notifications.setActivity(EMPTY_ACTIVITY)
+    await expect.poll(() => posted).toEqual([gateway.url])
+    await expect.poll(() => env.devices.push(env.paired.id)?.target?.activity).toBeUndefined()
+    expect(env.devices.push(env.paired.id)?.target?.gateway).toEqual(gateway)
+    env.notifications.stop()
+  })
+
   it('ignores a stale 410 unregistered response for an older activity update token', async () => {
     let releaseEnd: () => void = () => {}
     const endGate = new Promise<void>((resolve) => {

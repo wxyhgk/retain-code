@@ -109,8 +109,8 @@ export function activityStaleSeconds(
 export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
 
 export interface PushSenderOptions {
-  /** The gateway's origin. */
-  url: string
+  /** The origin of the gateway for devices that name none, or null for none. */
+  url: string | null
   key: RelayKey
   /** The host's id, derived from `key`. */
   hostId: string
@@ -235,8 +235,8 @@ export class PushSender {
       notifyStartNotSent()
       return
     }
-    if (!this.options.token()) {
-      if (!this.signedOutLogged) {
+    if (!this.gatewayFor(device.push)) {
+      if (this.options.url && !this.signedOutLogged) {
         this.options.log(
           'info',
           'Not signed in to a Kettu account, so devices get no notifications',
@@ -277,6 +277,18 @@ export class PushSender {
     })
     this.queues.set(job.deviceId, queue)
     void this.run(job.deviceId)
+  }
+
+  /**
+   * The gateway a device's pushes go through and what it is shown there. The account's access token
+   * goes to the host's own gateway alone, and a device's pass to the one that gave it.
+   */
+  private gatewayFor(push: DevicePush): { url: string; token: string } | null {
+    const named = push.target?.gateway
+    if (named) return { url: named.url, token: named.pass }
+    const { url } = this.options
+    const token = url ? this.options.token() : null
+    return url && token ? { url, token } : null
   }
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
@@ -420,8 +432,8 @@ export class PushSender {
     attemptNumber: number,
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
-    const accessToken = this.options.token()
-    if (!device || !accessToken || isUnsupportedRichActivity(entry.job, device.push)) {
+    const gateway = device && this.gatewayFor(device.push)
+    if (!device || !gateway || isUnsupportedRichActivity(entry.job, device.push)) {
       return { retry: false }
     }
     const devicePublicKey = publicKeyBytes(device.publicKey)
@@ -432,14 +444,15 @@ export class PushSender {
       this.options.log('warn', `A notification for device ${deviceId} is too long to send`)
       return { retry: false }
     }
-    const { url, key, hostId } = this.options
+    const { key, hostId } = this.options
+    const { url } = gateway
     const body = JSON.stringify({
       time: this.now(),
       token: entry.token.token,
       environment: entry.token.environment,
       push,
     })
-    const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
+    const headers = await pushRequestHeaders(key, url, hostId, body, gateway.token)
     if (entry.cancelled || this.stopped) return { retry: false }
     const sentAt = this.now()
     entry.uncertainDelivery = true
