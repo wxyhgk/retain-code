@@ -22,6 +22,7 @@ import {
   NewIssue,
   RefreshWebCache,
   ReleaseChannelRow,
+  RemindOfUpdates,
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { useCloudOffHere } from './use-cloud-off-here'
@@ -136,6 +137,12 @@ export function useUpdatesSection(): SectionDef {
               },
             ] satisfies RowDef[])
           : []),
+        {
+          id: 'remind',
+          setting: 'about.remind',
+          group: preferences,
+          render: () => <RemindOfUpdates />,
+        },
         {
           id: 'auto-update-safe-extensions',
           setting: 'about.auto-update-safe-extensions',

@@ -31,6 +31,7 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useSignInNotice } from '@renderer/stores/sign-in-notice'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openUpdateDialog, useUpdatesStore } from '@renderer/stores/updates'
@@ -160,6 +161,8 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       : null,
   )
 
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
+
   const alerts = useMemo<SystemAlertItem[]>(() => {
     const list: SystemAlertItem[] = []
 
@@ -248,7 +251,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       })
     }
 
-    if (readyUpdateVersion && !isWeb) {
+    if (readyUpdateVersion && remind && !isWeb) {
       list.push({
         id: `update:${readyUpdateVersion}`,
         tone: 'warning',
@@ -265,6 +268,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
     offlineHostsWithWork,
     highQuota,
     readyUpdateVersion,
+    remind,
     dismissedAlerts,
     reconnecting,
     now,

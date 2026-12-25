@@ -31,7 +31,12 @@ export function useWorkflowRows(): RowDef[] {
     id: 'workflow-auto',
     label: t('agents.workflow.auto.group'),
     actions: hasAutoSettingsChanges(settings) ? <ResetAuto /> : undefined,
-    note: <GroupNote>{t('agents.workflow.auto.apiKeys')}</GroupNote>,
+    note: (
+      <>
+        <GroupNote>{t('agents.workflow.auto.note')}</GroupNote>
+        <GroupNote>{t('agents.workflow.auto.apiKeys')}</GroupNote>
+      </>
+    ),
   }
   const rows: RowDef[] = [
     {

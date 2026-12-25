@@ -20,7 +20,11 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
+  ComputerIcon,
+  GitBranchIcon,
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -99,6 +103,7 @@ import {
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
 import { useNow } from '@renderer/lib/use-now'
+import { pageIcon } from '@renderer/features/sidebar'
 import { cn } from '@renderer/lib/utils'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
@@ -2000,7 +2005,10 @@ export default function OverviewPage() {
       const isTask = req.source === 'task'
       const summary = isTask ? null : req.summary
       const branch = summary?.branch ?? null
-      const remoteHost = req.hostId !== null ? hostName(req.hostId) : null
+      const remoteHost =
+        (namesHosts && effectiveHostFilter === null) || req.hostId !== null
+          ? hostName(req.hostId)
+          : null
       const botId = summary?.bot?.botId ?? null
       const bot = botId ? botsById[botId] : undefined
       return (
@@ -2053,7 +2061,10 @@ export default function OverviewPage() {
     if (entry.kind === 'bot_delivery') {
       const req = entry.request
       const bot = botsById[req.botId]
-      const remoteHost = req.targetHostId !== null ? hostName(req.targetHostId ?? null) : null
+      const remoteHost =
+        (namesHosts && effectiveHostFilter === null) || req.targetHostId !== null
+          ? hostName(req.targetHostId ?? null)
+          : null
       return (
         <>
           <SourceBar
@@ -2106,13 +2117,20 @@ export default function OverviewPage() {
               summary.scratch ? ts('project.noProject') : basename(hostPath(summary.projectPath))
             }
             branch={summary.branch ?? null}
-            hostLabel={entry.hostId !== null ? hostName(entry.hostId) : null}
+            hostLabel={
+              (namesHosts && effectiveHostFilter === null) || entry.hostId !== null
+                ? hostName(entry.hostId)
+                : null
+            }
             timeText={t('reminder.cameDue', { ago: longAgo(entry.askedAt, now) })}
             openLabel={t('workbench.stage.openSession')}
             onOpen={openSelectedOrigin}
           />
           <div className="k-ov-detail-kicker">
-            <span className="k-ov-pill">{t('reminder.tag')}</span>
+            <span className="k-ov-pill">
+              <Icon icon={Clock01Icon} size={12} />
+              {t('reminder.tag')}
+            </span>
           </div>
           <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
             {title}
@@ -2127,7 +2145,10 @@ export default function OverviewPage() {
     const botId = msg.botId ?? summary?.bot?.botId ?? null
     const bot = botId ? botsById[botId] : undefined
     const resolvedAgentId = msg.agentId ?? summary?.agentId ?? null
-    const remoteHost = entry.hostId !== null ? hostName(entry.hostId) : null
+    const remoteHost =
+      (namesHosts && effectiveHostFilter === null) || entry.hostId !== null
+        ? hostName(entry.hostId)
+        : null
     return (
       <>
         <SourceBar
@@ -2181,6 +2202,9 @@ export default function OverviewPage() {
       >
         <div className="k-ov-topbar__left">
           {cornered && <CornerControlsSpace />}
+          <span className="k-ov-topbar__icon">
+            <Icon icon={pageIcon('overview')} size={16} />
+          </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (
             <div className="k-ov-topbar__host">
@@ -2196,6 +2220,7 @@ export default function OverviewPage() {
                     aria-haspopup="menu"
                     onClick={toggle}
                   >
+                    <Icon icon={ComputerIcon} size={13} />
                     <span className="truncate">{hostFilterLabel}</span>
                     <Icon icon={ArrowDown01Icon} size={12} />
                   </button>
@@ -2222,19 +2247,20 @@ export default function OverviewPage() {
           {canArchiveReports && (
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="sm"
               disabled={archivingReports}
               aria-label={t('workbench.topbar.archiveReports')}
               title={t('workbench.topbar.archiveReportsHint')}
               onClick={() => void handleArchiveReports()}
             >
               <Icon icon={Archive03Icon} size={14} />
+              <span className="k-ov-archive__label">{t('workbench.topbar.archiveReports')}</span>
             </Button>
           )}
           {canToggleContext && (
             <Button
               variant="quiet"
-              size="icon-sm"
+              size="sm"
               aria-pressed={drawerOpen}
               aria-label={t('workbench.topbar.context')}
               aria-keyshortcuts="I"
@@ -2242,6 +2268,7 @@ export default function OverviewPage() {
               onClick={toggleDrawer}
             >
               <Icon icon={SidebarRightIcon} size={14} />
+              <span className="k-ov-context__label">{t('workbench.topbar.context')}</span>
             </Button>
           )}
           {tab === 'panorama' && (
@@ -2334,7 +2361,10 @@ export default function OverviewPage() {
                         {visibleGrouped.blocking.map((entry) => {
                           if (entry.kind !== 'blocking') return null
                           const tag = blockingTagOf(entry.item)
-                          const remoteHost = entry.hostId !== null ? hostName(entry.hostId) : null
+                          const remoteHost =
+                            namesHosts && effectiveHostFilter === null
+                              ? hostName(entry.hostId)
+                              : null
                           const projectLabel =
                             entry.item.source === 'task'
                               ? basename(hostPath(entry.item.task.projectPath))
@@ -2371,7 +2401,10 @@ export default function OverviewPage() {
                         </div>
                         <QueueChunks entries={visibleGrouped.delivery} activeKey={activeKey}>
                           {(entry) => {
-                            const remoteHost = entry.hostId !== null ? hostName(entry.hostId) : null
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
                             if (entry.kind === 'bot_delivery') {
                               return (
                                 <QueueBotDeliveryRow
@@ -2431,7 +2464,10 @@ export default function OverviewPage() {
                           {(entry) => {
                             if (entry.kind !== 'message') return null
                             const tag = messageTagOf(entry.item)
-                            const remoteHost = entry.hostId !== null ? hostName(entry.hostId) : null
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
                             return (
                               <QueueMessageRow
                                 key={entry.key}
@@ -2594,6 +2630,7 @@ export default function OverviewPage() {
                             sessionTitle={answeredHold.item.subtitleSession}
                             branch={answeredHold.item.summary.branch ?? null}
                             hostLabel={
+                              (namesHosts && effectiveHostFilter === null) ||
                               answeredHold.item.hostId !== null
                                 ? hostName(answeredHold.item.hostId)
                                 : null
@@ -2689,6 +2726,7 @@ export default function OverviewPage() {
                         sessionTitle={messageSentHold.item.taskTitle}
                         branch={null}
                         hostLabel={
+                          (namesHosts && effectiveHostFilter === null) ||
                           (agentInboxHosts[messageSentHold.item.id] ?? null) !== null
                             ? hostName(agentInboxHosts[messageSentHold.item.id] ?? null)
                             : null
@@ -2889,6 +2927,7 @@ function SourceBar({
         )}
         {branch && (
           <span className="k-ov-branch-chip k-ov-mono" title={branch}>
+            <Icon icon={GitBranchIcon} size={11} />
             <span className="truncate">{branch}</span>
           </span>
         )}
@@ -2911,7 +2950,9 @@ function SourceBar({
       </div>
       <div className="k-ov-source-bar__actions">
         <Button variant="ghost" size="xs" aria-keyshortcuts="E" onClick={onOpen}>
-          {openLabel}
+          <span>{openLabel}</span>
+          <kbd className="k-ov-kbd">E</kbd>
+          <Icon icon={ArrowUpRight01Icon} size={12} />
         </Button>
       </div>
     </div>

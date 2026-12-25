@@ -119,9 +119,13 @@ export function pairedHostTargets(input: PairedHostFilterInput): PairedHostTarge
     ) {
       continue
     }
-    if (foldedHost(host, currentAccountId)) continue
-    // Require verified same-account ownership so unpaired or non-account hosts are excluded.
-    if (host.account !== currentAccountId) continue
+    // A host sync's own account lists is the user's too, whichever of the two accounts it names;
+    // main leaves out those of neither.
+    if (host.syncRelay === undefined) {
+      if (foldedHost(host, currentAccountId)) continue
+      // Require verified same-account ownership so unpaired or non-account hosts are excluded.
+      if (host.account !== currentAccountId) continue
+    }
 
     const availability = availabilityOf(host.connection)
     targets.push({

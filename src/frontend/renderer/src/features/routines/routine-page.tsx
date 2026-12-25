@@ -1370,7 +1370,7 @@ function RoutineFields({
           {...(onPromptBlur !== undefined ? { onCommit: onPromptBlur } : {})}
           {...(onPromptRevert !== undefined ? { onRevert: onPromptRevert } : {})}
         />
-        <Row title={t('routine.project')}>
+        <Row title={t('routine.project')} note={t('routine.projectDescription')}>
           <span className="k-frame">
             <ProjectMenu
               project={project}
@@ -1381,7 +1381,7 @@ function RoutineFields({
             />
           </span>
         </Row>
-        <Row title={t('routine.agent')}>
+        <Row title={t('routine.agent')} note={t('routine.agentDescription')}>
           <span className="k-frame">
             <AgentMenu
               agentId={agentId}
@@ -1406,7 +1406,7 @@ function RoutineFields({
           <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
         )}
       </div>
-      <Head title={t('routine.schedule')} />
+      <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
       <ScheduleField
         schedule={schedule}
         saved={savedSchedule}
@@ -1442,7 +1442,7 @@ function RoutineFields({
       />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">
-        <Row title={t('routine.timeLimit')}>
+        <Row title={t('routine.timeLimit')} note={t('routine.timeLimitDescription')}>
           <Select
             label={t('routine.timeLimit')}
             value={String(timeLimit) as `${TimeLimitMinutes}`}
@@ -1460,7 +1460,7 @@ function RoutineFields({
             onChange={kept.choose}
           />
         </Row>
-        <Row title={t('routine.quiet')}>
+        <Row title={t('routine.quiet')} note={t('routine.quietDescription')}>
           <Toggle on={quiet} label={t('routine.quiet')} onChange={onQuiet} />
         </Row>
       </div>

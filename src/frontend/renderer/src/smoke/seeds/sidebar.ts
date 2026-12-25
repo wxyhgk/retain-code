@@ -66,6 +66,10 @@ function appUpdate(state: UpdateState, overrides: Partial<UpdateStatus> = {}): U
 /** No update and no notice, whatever the seed before showed. */
 function quiet(): void {
   clearInterval(held)
+  // An update on offer has a card only with reminders on.
+  useSettingsStore.setState((s) => ({
+    settings: { ...s.settings, updates: { ...s.settings.updates, remind: true } },
+  }))
   useAgentsStore.setState((s) => ({
     taskErrors: {},
     byId: Object.fromEntries(

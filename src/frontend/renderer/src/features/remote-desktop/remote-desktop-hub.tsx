@@ -223,7 +223,7 @@ export function RemoteDesktopHub() {
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-hub">
-      <PageHead title={t('title')} />
+      <PageHead page="remoteDesktop" title={t('title')} />
       <div className="k-rd-hub__scroll">
         <div className="k-rd-hub__col">
           <header className="k-rd-hub__header">

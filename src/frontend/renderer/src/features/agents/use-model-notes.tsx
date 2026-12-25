@@ -8,6 +8,7 @@ import type { ModelProvider } from '@shared/providers'
 import { ModelsNeedSession, ModelsNeedUpdate } from '@renderer/features/agents/model-refresh'
 import { MoreModelsFoot } from '@renderer/features/agents/provider-menu'
 import { useModelsNeedSession } from '@renderer/features/agents/use-models-need-session'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 /** The newer version of the agent that may list more models, or null. */
 function versionWithModels(status: AgentStatus | undefined): string | null {
@@ -36,7 +37,8 @@ export function useModelNotes({
   /** Without when they were read, for a menu without More models. */
   newerNote: (className?: string) => ReactNode
 } {
-  const version = versionWithModels(status)
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
+  const version = remind ? versionWithModels(status) : null
   const needSession = useModelsNeedSession(hostId, status)
   const newerNote = useCallback(
     (className?: string) =>

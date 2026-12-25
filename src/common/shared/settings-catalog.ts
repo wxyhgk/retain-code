@@ -4282,6 +4282,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('updates', 'checkAgents', (file) => file.updates.checkAgents !== false),
   },
+  'about.remind': {
+    section: 'updates',
+    row: 'remind',
+    group: 'about.groups.preferences',
+    name: 'about.remind.name',
+    description: 'about.remind.description',
+    keywords: 'about.remind.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('updates', 'remind', (file) => file.updates.remind === true),
+  },
   'about.auto-update-safe-extensions': {
     section: 'updates',
     row: 'auto-update-safe-extensions',

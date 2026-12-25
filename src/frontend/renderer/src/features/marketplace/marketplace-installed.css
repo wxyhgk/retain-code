@@ -1192,11 +1192,6 @@
   column-gap: 16px;
 }
 
-/* A kind with nothing to say between its name and its state */
-.mk5-table[data-two] :where(.mk5-table__head, .mk5-row) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) calc(64px * var(--ui-scale));
-}
-
 .mk5-table__head {
   padding: 0 14px 8px;
   border-bottom: 1px solid var(--border-subtle);
@@ -1370,7 +1365,7 @@
     display: none;
   }
 
-  .mk5-table .mk5-row {
+  .mk5-row {
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 6px;
   }

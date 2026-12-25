@@ -230,6 +230,7 @@
       },
       "bots": {
         "title": "Bots",
+        "enabledCount": "{{count}} active",
         "busy": "Busy",
         "idle": "Idle",
         "needsYou": "Needs you",
@@ -241,6 +242,7 @@
       },
       "routines": {
         "title": "Upcoming routines",
+        "upcomingCount": "Next {{count}}",
         "manage": "Manage",
         "runNow": "Run now",
         "startedToast": "Started \"{{name}}\"",

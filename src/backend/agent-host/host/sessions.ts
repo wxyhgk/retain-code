@@ -395,7 +395,7 @@ export class HostSessions {
           const harness = harnessOf(record.agentId)
           const listing =
             record.provider && harness === 'claude-code'
-              ? 'core'
+              ? 'named'
               : this.core.agents.toolListing(record.agentId)
           const skills = this.parts.market.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
@@ -554,7 +554,7 @@ export class HostSessions {
         guide: (agentId, suggests, plan = true, record, sessionId) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
-              ? 'core'
+              ? 'named'
               : this.core.agents.toolListing(agentId)
           return this.parts.service.artifactService.guidePrompt(
             this.parts.market.marketSkills.loadsSkills(agentId),

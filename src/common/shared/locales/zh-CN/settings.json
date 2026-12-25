@@ -998,6 +998,7 @@
     "updates": {
       "name": "Kettu 更新",
       "description": "新版本下载好了，或者要你动手更新。每个版本只提醒一次。",
+      "remindOff": "「更新」里的「提醒我有更新」关着，所以不会通知。",
       "keywords": "更新 版本 升级 update"
     },
     "planLimits": {
@@ -2530,6 +2531,7 @@
     },
     "bots": {
       "group": "Bots",
+      "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
       "unlimited": "无限制",
       "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
@@ -2841,6 +2843,11 @@
       "autoDetail": "按最快的线路下载，连不上时退回 GitHub。下载服务会记录版本、系统、地区和 IP，用来统计下载量。",
       "githubDetail": "只从 GitHub 检查和下载，不连 Kettu 的下载服务。连不上 GitHub 时收不到更新。",
       "local": "本地模式下只从 GitHub 检查和下载更新，不连 Kettu 的服务。"
+    },
+    "remind": {
+      "name": "提醒我有更新",
+      "description": "有新版本时在侧边栏、总览和通知里告诉你。关掉后不再主动提醒，更新仍可在这里和市场的“已安装”里查看，你点了更新的会照常显示进度。",
+      "keywords": "更新 提醒 提示 通知 角标 红点 打扰 安静 update remind notify badge"
     },
     "autoUpdateSafeExtensions": {
       "name": "自动更新安全扩展",
@@ -3325,6 +3332,7 @@
       "group": "工作区",
       "description": "将多台已配对电脑保存为命名分组（如 Company、Home），在侧边栏一键整组切换。",
       "keywords": "工作区 主机分组 多机 切换 公司 家里 电脑 workspaces",
+      "note": "工作区仅在本机保存用于快速切换视图。删除工作区只移除分组本身，不会解绑电脑，也不会删除任何项目或会话。",
       "newButton": "新建工作区",
       "emptyTitle": "还没有工作区",
       "emptyHint": "把公司或家里的多台电脑保存为工作区，在侧边栏一键切换。",
@@ -3391,6 +3399,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
+    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -4702,6 +4711,7 @@
       "description": "谁连着这台电脑、这台电脑连着谁，每条连接走的哪条路。",
       "description_web": "谁连着 {{host}}、{{host}} 连着谁，每条连接走的哪条路。",
       "keywords": "拓扑, 网络, 连接图, 路径, 中继, 延迟, 连接",
+      "hint": "点任意一台看它怎么连；往上经过中继的是绕了一圈，留在下面的是直连。",
       "expand": "展开",
       "live": "实时",
       "title": "网络拓扑",
@@ -5101,7 +5111,7 @@
     "updateAvailableGeneric": "有新版本",
     "checkUpdates": {
       "name": "检查智能体的更新",
-      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。仍可在 Harness 页手动检查。",
+      "description": "Kettu 每天查一次智能体有没有新版本，查到的列在这一页。关掉后不检查、不显示角标，Kettu 自己装的那几份也停在当前版本。仍可在 Harness 页手动检查。",
       "keywords": "更新 版本 检查 提醒 角标 红点 harness 智能体"
     }
   },
@@ -5297,6 +5307,7 @@
     },
     "upkeep": {
       "group": "值得整理",
+      "note": "根据标题、内容和日期比对得出。在你编辑或删除之前，不会有任何改动。",
       "pair": "{{first}} 和 {{second}}",
       "conflict": "两条记忆标题相同，内容却不同",
       "duplicate": "这两条记忆内容几乎一样",
@@ -6585,6 +6596,7 @@
       "inApp": "应用内"
     },
     "global": {
+      "groupDescription": "在任意应用界面下均生效，默认关闭以避免抢占系统或其他工具热键。",
       "notSet": "未设置",
       "clear": "清除",
       "clearTitle": "关闭全局快捷键",
@@ -7050,6 +7062,7 @@
   "ask": {
     "title": "让 AI 来改：“{{query}}”",
     "line": "打开一个新会话并填好这句话，由你发送。",
+    "lineOff": "AI 改设置要用的工具现在关着。点一下会先打开它，再填好新会话，由你发送。",
     "prompt": "请帮我修改 Kettu 的设置：{{wish}}"
   },
   "changed": {

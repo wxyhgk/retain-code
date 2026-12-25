@@ -385,7 +385,7 @@ describe('what an agent reads before it searches its tools', () => {
   // set_plan 的描述不再携带规则，所以每种列法、每种引导写法都必须带上它们。
   it("gives every agent that lists set_plan the plan rules in the guide, not in the tool's description", async () => {
     const service = await everythingOn()
-    for (const listing of ['all', 'core', 'tiered'] as const) {
+    for (const listing of ['all', 'core', 'named', 'tiered'] as const) {
       for (const skills of [true, false]) {
         expect(service.guidePrompt(skills, listing)).toContain(PLAN_PROMPT)
         expect(service.guidePrompt(skills, listing, false, false)).not.toContain(PLAN_PROMPT)
@@ -924,6 +924,17 @@ describe('an agent that drops tools past a budget of its own', () => {
     for (const tool of tools) {
       if (tool !== gateway) expect(size(gateway)).toBeLessThan(size(tool))
     }
+  })
+
+  it('names the tools behind the gateway for an agent without such a budget, whatever skill is off', async () => {
+    const service = await everythingOn({ disabledBuiltinSkills: () => ['kettu-sessions'] })
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'named', true)
+    const tools = result!.tools
+    expect(tools.map((tool) => tool.name).sort()).toEqual([...CORE_TOOLS, GATEWAY_TOOL].sort())
+    const words = tools.find((tool) => tool.name === GATEWAY_TOOL)!.description
+    for (const name of ['list_sessions', 'browser_click']) expect(words).toContain(name)
+    for (const name of CORE_TOOLS) expect(words).not.toMatch(new RegExp(`\\b${name}\\b`))
+    expect(service.guidePrompt(false, 'named')).toContain(`the description of ${GATEWAY_TOOL}`)
   })
 
   it('declares workflow step tools directly for step sessions on gateway agents within 16800 bytes', async () => {

@@ -28,10 +28,14 @@ export function retryDelay(failures: number): number {
 }
 
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
-export type DiscoveredRelay = { url: string; pin?: string; own?: true }
+export type DiscoveredRelay = { url: string; pin?: string; own?: true; sync?: true }
 
 /** A host of the account that may be paired with, and the relays that listed it. */
-export type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
+export type AccountHost = DiscoveredHost & {
+  relays: DiscoveredRelay[]
+  /** Sync's relay listed it and no Kettu relay did, so it is met by sync's account. */
+  sync?: true
+}
 
 /**
  * The answering address first, then the host's own list, or what was kept while it sends none;

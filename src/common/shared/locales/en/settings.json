@@ -1000,6 +1000,7 @@
     "updates": {
       "name": "Kettu updates",
       "description": "A new version downloaded, or one waiting for a step of yours. Once per version.",
+      "remindOff": "Remind me of updates is off in Updates, so nothing is said here.",
       "keywords": "update version upgrade"
     },
     "planLimits": {
@@ -2548,6 +2549,7 @@
     },
     "bots": {
       "group": "Bots",
+      "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
       "unlimited": "No limit",
       "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
@@ -2864,6 +2866,11 @@
       "autoDetail": "Downloads from the fastest source and falls back to GitHub. Kettu’s download service records the version, system, region and IP address to count downloads.",
       "githubDetail": "Checks and downloads from GitHub only, without Kettu’s download service. Updates stop if GitHub can’t be reached.",
       "local": "In Local mode, updates come only from GitHub and Kettu’s services are never contacted."
+    },
+    "remind": {
+      "name": "Remind me of updates",
+      "description": "Says in the sidebar, on Overview and in notifications that a new version is out. Turned off, updates wait here and under Installed in Marketplace, and those you start still show their progress.",
+      "keywords": "update remind reminder notify notification badge dot quiet"
     },
     "autoUpdateSafeExtensions": {
       "name": "Auto-update safe extensions",
@@ -3359,6 +3366,7 @@
       "group": "Workspaces",
       "description": "Save named groups of paired computers (such as Company or Home) for one-click switching in the sidebar.",
       "keywords": "workspaces host groups switch company home multi-host computers",
+      "note": "Workspaces group paired computers for quick switching on this computer. Deleting a workspace only removes the group and keeps all computers, projects, and sessions.",
       "newButton": "New workspace",
       "emptyTitle": "No workspaces yet",
       "emptyHint": "Group paired computers such as Company or Home to switch between them in one click.",
@@ -3427,6 +3435,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
+    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -4769,6 +4778,7 @@
       "description": "Who connects to this computer, which computers it connects to, and the path each connection takes.",
       "description_web": "Who connects to {{host}}, which computers it connects to, and the path each connection takes.",
       "keywords": "topology, network, graph, path, relay, latency, connections, map",
+      "hint": "Click any one to see how it connects. A line that goes up through a relay is relayed; one that stays below is direct.",
       "expand": "Expand",
       "live": "Live",
       "title": "Network topology",
@@ -5188,7 +5198,7 @@
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
+      "description": "Kettu looks for new versions of your agents once a day and lists them on this page. Turned off, it does not check or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },
@@ -5394,6 +5404,7 @@
     },
     "upkeep": {
       "group": "Worth tidying",
+      "note": "Found by comparing titles, text and dates. Nothing changes until you edit or delete an entry.",
       "pair": "{{first}} and {{second}}",
       "conflict": "Two entries share this title but say different things",
       "duplicate": "These two entries say almost the same",
@@ -6719,6 +6730,7 @@
       "inApp": "In app"
     },
     "global": {
+      "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
       "notSet": "Not set",
       "clear": "Clear",
       "clearTitle": "Disable global shortcut",
@@ -7188,6 +7200,7 @@
   "ask": {
     "title": "Let an agent do it: “{{query}}”",
     "line": "Opens a new session with this request, for you to send.",
+    "lineOff": "The tools an agent changes settings with are off. This turns them on, then opens a new session for you to send.",
     "prompt": "Please change Kettu’s settings for me: {{wish}}"
   },
   "changed": {

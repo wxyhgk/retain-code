@@ -3,9 +3,16 @@
 // reads it in the card's top line.
 
 import { useMemo, useState, type PointerEvent, type ReactNode } from 'react'
+import {
+  Activity01Icon,
+  ArrowUpRight01Icon,
+  Coins01Icon,
+  DatabaseIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { TokenParts, UsageScope } from '@shared/usage'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { known, plain } from '@renderer/components/theme-components/data'
 import { ThemePart } from '@renderer/components/theme-components/theme-part'
@@ -326,6 +333,7 @@ export function FigureCards({
         aria-label={t('figures.label')}
       >
         <BarFigure
+          icon={Activity01Icon}
           label={t('figures.tokens')}
           selected={metric === 'tokens'}
           onSelect={() => onMetricChange('tokens')}
@@ -334,8 +342,25 @@ export function FigureCards({
           labels={labels}
           format={formatCount}
           versus={tokenChange}
+          detail={
+            average === null ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey={`figures.tokensPer.${per}`}
+                values={{
+                  value: formatCount(average),
+                  active: span.activePeriods,
+                  count: span.periods,
+                }}
+                components={{ b: <b /> }}
+              />
+            )
+          }
         />
         <BarFigure
+          icon={ArrowUpRight01Icon}
           label={t(`metrics.${requestKind}`)}
           selected={metric === 'requests'}
           onSelect={() => onMetricChange('requests')}
@@ -344,8 +369,26 @@ export function FigureCards({
           labels={labels}
           format={formatCount}
           versus={requestChange}
+          detail={
+            requestAverage === null || requests <= 0 ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey={`figures.requestsPer.${requestKind}.${per}`}
+                values={{
+                  value: formatCount(
+                    requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                  ),
+                  tokens: formatCount(facts.tokens / requests),
+                }}
+                components={{ b: <b /> }}
+              />
+            )
+          }
         />
         <BarFigure
+          icon={Coins01Icon}
           label={t('figures.cost')}
           selected={metric === 'cost'}
           onSelect={() => onMetricChange('cost')}
@@ -364,21 +407,41 @@ export function FigureCards({
           format={usd}
           versus={costChange}
           detail={
-            cost === null
-              ? used && t('figures.noPrice')
-              : unpriced > 0 && (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="k-u-fig__hint" />}>
-                      {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-72">
-                      {t('figures.unpriced', { tokens: formatCount(unpriced) })}
-                    </TooltipContent>
-                  </Tooltip>
-                )
+            cost === null ? (
+              used ? (
+                t('figures.noPrice')
+              ) : (
+                t('figures.none')
+              )
+            ) : (
+              <>
+                {requests > 0 && (
+                  <Trans
+                    t={t}
+                    i18nKey={`figures.costPer.${requestKind}`}
+                    values={{ value: usd(cost / requests) }}
+                    components={{ b: <b /> }}
+                  />
+                )}
+                {unpriced > 0 && (
+                  <>
+                    {requests > 0 && ' · '}
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                        {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {t('figures.unpriced', { tokens: formatCount(unpriced) })}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+              </>
+            )
           }
         />
         <CompositionFigure
+          icon={DatabaseIcon}
           label={t('figures.cache')}
           value={cache.share === null ? null : percent(cache.share)}
           parts={facts.parts}
@@ -392,6 +455,21 @@ export function FigureCards({
                     when: t('figures.savedAt'),
                   }
                 : { text: cacheText, line: cacheText, when: null }
+          }
+          detail={
+            cache.share === null ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey="figures.cacheParts"
+                values={{
+                  read: formatCount(facts.parts.cacheRead),
+                  written: formatCount(facts.parts.cacheWrite),
+                }}
+                components={{ b: <b /> }}
+              />
+            )
           }
         />
       </section>
@@ -425,17 +503,18 @@ interface Reading {
 }
 
 interface FigureProps {
+  icon: Parameters<typeof Icon>[0]['icon']
   label: string
   value: ReactNode
   versus: Versus | null
-  /** What the figure leaves out. */
-  detail?: ReactNode
+  detail: ReactNode
   selected?: boolean
   onSelect?: () => void
 }
 
-/** A figure's card: its name and the comparison, the value, a chart across the card. */
+/** A figure's card: its name and the comparison, the value, a chart across the card, one line. */
 function Figure({
+  icon,
   label,
   value,
   versus,
@@ -454,7 +533,10 @@ function Figure({
   const inner = (
     <>
       <span className="k-u-fig__top">
-        <span className="k-u-fig__name">{label}</span>
+        <span className="k-u-fig__name">
+          <Icon icon={icon} size={13} />
+          {label}
+        </span>
         <span className="k-u-fig__cap" data-reading={reading !== null || undefined}>
           {versus?.when ? (
             <Tooltip>
@@ -478,7 +560,7 @@ function Figure({
         {value ?? '—'}
       </strong>
       <span className="k-u-fig__chart">{chart}</span>
-      {detail && <span className="k-u-fig__line">{detail}</span>}
+      <span className="k-u-fig__line">{detail}</span>
     </>
   )
   if (onSelect) {

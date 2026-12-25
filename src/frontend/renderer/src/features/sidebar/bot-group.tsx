@@ -17,6 +17,7 @@ import {
   ArrowRight01Icon,
   Home01Icon,
   MoreHorizontalIcon,
+  SquareLock01Icon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -41,6 +42,7 @@ import {
   botRequestChatSession,
   isBotDefaultChat,
   isBotPrivate,
+  type BotChannelView,
   type BotChat,
   type BotRequest,
   type BotView,
@@ -59,6 +61,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { useOpenWork } from '@renderer/features/bots'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -139,7 +142,7 @@ import { SubagentBadge } from './subagent-badge'
 import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
-import { RowLead, SessionIndicator } from './session-indicator'
+import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
 import { SidebarFold } from './sidebar-fold'
 import { TreeLine } from './tree-line'
@@ -494,6 +497,7 @@ const BotRow = memo(function BotRow({
   const workflowTasks = useTasksStore(
     useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries, botIdOfSession)),
   )
+  const channels = useBotChannels(bot.id)
 
   const { providers: hostProviders } = useHostModelProviders(home)
   const modelChoices = useAgentOptionsStore(
@@ -714,8 +718,6 @@ const BotRow = memo(function BotRow({
       onOpenNeedsYou={!away ? openNeedsYou : undefined}
     />
   )
-  // The row leads with how the Bot stands, as a session's does.
-  const waits = !away && status.waiting > 0
   const rowButton = (
     <button
       ref={handleRef}
@@ -723,15 +725,7 @@ const BotRow = memo(function BotRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
-      title={[
-        bot.name,
-        isBotPrivate(bot) && t('bots:collab.privateMark'),
-        bot.paused && t('bots:sidebar.line.paused'),
-        modelShort,
-      ]
-        .filter(Boolean)
-        .join(' \u00b7 ')}
-      aria-expanded={expandable ? expanded : undefined}
+      title={bot.name}
       aria-current={current && !childSelected ? 'page' : undefined}
       onClick={(event) => {
         // 拖拽结束在行上时会触发一次带 defaultPrevented 的点击，交由 SortableList 判定。
@@ -753,56 +747,54 @@ const BotRow = memo(function BotRow({
       }}
       className="ui-as-side__item ui-as-chat-folder kettu-bot-row__item"
     >
-      <RowLead>
-        {waits ? (
-          <span
-            role="button"
-            tabIndex={-1}
-            data-bot-needs-dot=""
-            aria-label={t('bots:sidebar.openNeedsYou')}
-            title={t('bots:sidebar.openNeedsYou')}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              openNeedsYou()
-            }}
-            className="inline-flex cursor-pointer items-center justify-center rounded-full"
-          >
-            <SessionIndicator status={status} expiring={null} />
+      <span className="kettu-bot-row__avatar-wrap">{avatar}</span>
+      <span className="kettu-bot-row__text">
+        <span className="kettu-bot-row__head">
+          <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          <RowHostName hostId={home} />
+          <span className="kettu-bot-row__agent" title={modelShort}>
+            <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
           </span>
-        ) : (
-          hasSessionIndicator(headerIndicatorStatus, null) && (
-            <SessionIndicator status={headerIndicatorStatus} expiring={null} />
-          )
-        )}
-      </RowLead>
-      <span className="kettu-bot-row__head">
-        <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
-        <RowHostName hostId={home} />
-        {expandable && (
-          <span
-            role="button"
-            tabIndex={-1}
-            aria-label={toggleLabel}
-            title={toggleLabel}
-            data-open={expanded || undefined}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              toggleBotExpanded(bot.id)
-            }}
-            className="kettu-bot-row__expand"
-          >
-            <Glyph icon={ArrowRight01Icon} size={12} />
+          {isBotPrivate(bot) && (
+            <span className="kettu-bot-row__lock" title={t('bots:collab.privateMark')}>
+              <Glyph icon={SquareLock01Icon} size={12} />
+            </span>
+          )}
+          {subagents.length > 0 && (
+            <SubagentBadge subagents={subagents} onOpen={noop} onPopupOpenChange={setBadgeOpen} />
+          )}
+          <span className="kettu-bot-row__top-end">
+            {hasDraft && <DraftTag selected={current && !childSelected} />}
+            {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
+            {!headerRunning.hideTimeText && (
+              <BotRowTime away={away} lastActivityAt={lastActivityAt} />
+            )}
+            {!away && status.waiting > 0 ? (
+              <RowEnd empty={false}>
+                <span
+                  role="button"
+                  tabIndex={-1}
+                  data-bot-needs-dot=""
+                  aria-label={t('bots:sidebar.openNeedsYou')}
+                  title={t('bots:sidebar.openNeedsYou')}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    openNeedsYou()
+                  }}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full"
+                >
+                  <SessionIndicator status={status} expiring={null} />
+                </span>
+              </RowEnd>
+            ) : (
+              <RowEnd empty={!hasSessionIndicator(headerIndicatorStatus, null)}>
+                <SessionIndicator status={headerIndicatorStatus} expiring={null} />
+              </RowEnd>
+            )}
           </span>
-        )}
-        {subagents.length > 0 && (
-          <SubagentBadge subagents={subagents} onOpen={noop} onPopupOpenChange={setBadgeOpen} />
-        )}
-        <span className="kettu-bot-row__top-end">
-          {hasDraft && <DraftTag selected={current && !childSelected} />}
-          {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         </span>
+        {line2}
       </span>
     </button>
   )
@@ -873,10 +865,11 @@ const BotRow = memo(function BotRow({
         data-bot-id={bot.id}
         data-has-tools=""
         data-menu={moreOpen || menuOpen || undefined}
-        data-away={away || bot.paused || undefined}
+        data-away={away || undefined}
         data-has-badges={subagents.length > 0 ? '' : undefined}
         data-badge-open={badgeOpen || undefined}
         data-draft={hasDraft ? '' : undefined}
+        data-expandable={expandable ? (chatCount > 999 ? 'wide' : '') : undefined}
       >
         <ContextMenu
           onOpenChange={(next) => {
@@ -890,6 +883,25 @@ const BotRow = memo(function BotRow({
           <ContextMenuTrigger render={drawn ?? rowButton} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
+
+        {expandable && !drawn && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-expanded={expanded}
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              toggleBotExpanded(bot.id)
+            }}
+            className="kettu-bot-row__expand"
+          >
+            <span>{countLabel}</span>
+            <Glyph icon={ArrowRight01Icon} size={11} />
+          </button>
+        )}
 
         {drawn ? (
           <ThemedRowMenu
@@ -947,6 +959,7 @@ const BotRow = memo(function BotRow({
       <SidebarFold open={showSubchats}>
         <BotSubChats
           bot={bot}
+          home={home}
           away={away}
           openChats={openChats}
           ordered={orderedChats}
@@ -955,6 +968,7 @@ const BotRow = memo(function BotRow({
           activeChatId={activeChatId}
           chatSummaries={chatSummaries}
           requests={requests}
+          channels={channels}
           viewing={viewing}
           unreadChatIds={unreadState.unreadChatIds}
           work={openWork}
@@ -1152,11 +1166,12 @@ function BotRowSub({
 }
 
 /**
- * A Bot's chats on a tree line from its mark, the main chat first: each shows its own status,
+ * A Bot's chats on a tree line from its avatar, the main chat first: each shows its own status,
  * and has the same context and hover `...` menu.
  */
 function BotSubChats({
   bot,
+  home,
   away,
   openChats,
   ordered,
@@ -1165,11 +1180,13 @@ function BotSubChats({
   activeChatId,
   chatSummaries,
   requests,
+  channels,
   viewing,
   unreadChatIds,
   work,
 }: {
   bot: BotView
+  home: string | null
   away: boolean
   openChats: readonly BotChat[]
   ordered: readonly BotChat[]
@@ -1178,6 +1195,7 @@ function BotSubChats({
   activeChatId: string | null
   chatSummaries: Record<string, SessionSummary>
   requests: readonly BotRequest[]
+  channels: readonly BotChannelView[]
   viewing: boolean
   unreadChatIds: ReadonlySet<string>
   /** The Bot's work sessions under way, listed below its chats. */
@@ -1313,10 +1331,16 @@ function BotSubChats({
       chatReqState.waiting.has(chat.id)
     const isPending =
       Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
+    const at = Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
+    const channelView = chat.channel
+      ? channels.find((item) => item.channelKey === chat.channel!.channelKey)
+      : undefined
 
     return (
       <BotSubChatRow
         botId={bot.id}
+        agentId={summary?.agentId ?? bot.agentId}
+        hostId={home}
         chat={chat}
         summary={summary}
         title={title}
@@ -1330,6 +1354,8 @@ function BotSubChats({
         isWaiting={isWaiting}
         isWorking={isPending || chatReqState.working.has(chat.id)}
         isUnread={!selected && unreadChatIds.has(chat.id)}
+        at={at}
+        channelView={channelView}
         onRename={setRenameTarget}
         onSetDefault={handleSetDefault}
         onArchive={handleArchive}

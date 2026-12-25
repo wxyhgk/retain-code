@@ -97,6 +97,15 @@ export interface ClientRegions {
   }[]
 }
 
+/** The relay of the account sync goes by, where that is not this computer's account. */
+export interface SyncRelayClient {
+  url: string
+  account: string
+  /** The account's pairing key, null for an account without one. */
+  key: Uint8Array | null
+  token: string
+}
+
 /** The Kettu relay, as this computer reaches hosts through it. */
 export interface RelayClient {
   /** The main relay's origin, tried for every host on the relay. */
@@ -134,6 +143,8 @@ export interface RelayClient {
     pin: string | null
     key: string
   }[]
+  /** The relay of the account sync goes by, while signed in to one of its own. */
+  syncRelay?(): SyncRelayClient | null
 }
 
 export interface HostClientOptions {

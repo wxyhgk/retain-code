@@ -83,7 +83,15 @@ export function useSidebarNavModel(): SidebarNavModel {
   const routines = useRoutinesRow()
   const overviewBadge = useOverviewBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
-  const marketplaceSummary = useLocalMarketplaceSummary()
+  const market = useLocalMarketplaceSummary()
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
+  // Held updates only wait for a look at what they ask for, so they are reminders too.
+  const marketplaceSummary = remind
+    ? market
+    : {
+        attentionCount: market.attentionCount - market.pluginsHeld - market.workflowsHeld,
+        updateCount: 0,
+      }
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
   const focusedPaneId = useViewStore((s) => s.layout.focus)
   const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))

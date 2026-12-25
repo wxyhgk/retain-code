@@ -757,6 +757,7 @@ export function buildView(
   update: UpdateStatus | null = null,
   limitView: LimitView = 'used',
   lines: readonly PlacedEntry[] = [],
+  remindOfUpdates = true,
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
@@ -848,7 +849,7 @@ export function buildView(
   }
   // The oldest request first, as the island answers them in turn.
   requests.sort((a, b) => (a.askedAt ?? Infinity) - (b.askedAt ?? Infinity))
-  const notices = buildNotices(update, hosts, now, limitView, lines)
+  const notices = buildNotices(update, hosts, now, limitView, lines, remindOfUpdates)
   return {
     view: {
       rows,

@@ -92,6 +92,7 @@ import {
   gatewayHasHidden,
   gatewayInput,
   gatewayList,
+  isCoreListing,
   tieredList,
   type ToolListing,
   topicTools,
@@ -644,6 +645,8 @@ interface SessionGrant {
   connected: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
+  /** The gateway names the tools behind it, for an agent without a budget for its list. */
+  named: boolean
   /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
   tiered: boolean
   /** Its agent loads Kettu's skills, which say what the server's instructions would. */
@@ -681,6 +684,7 @@ interface FolderGrant {
   own: boolean
   connected: boolean
   gateway: boolean
+  named: boolean
   tiered: boolean
   skills: boolean
   suggests: boolean
@@ -1587,14 +1591,13 @@ export class ArtifactService {
     const tools = this.allTools(grant, resolvedSessionId)
     const hasGated = (grant?.gated.size ?? 0) > 0
     const hasTools = !this.noBuiltins(tools)
-    const hasGatewayTools =
-      listing === 'core'
-        ? gatewayHasHidden(tools, hasGated)
-        : listing === 'tiered'
-          ? grant
-            ? tools.some((tool) => this.heldBack(grant, tool.name, resolvedSessionId))
-            : tools.some((tool) => TIERED_TOOLS.has(tool.name))
-          : false
+    const hasGatewayTools = isCoreListing(listing)
+      ? gatewayHasHidden(tools, hasGated)
+      : listing === 'tiered'
+        ? grant
+          ? tools.some((tool) => this.heldBack(grant, tool.name, resolvedSessionId))
+          : tools.some((tool) => TIERED_TOOLS.has(tool.name))
+        : false
     const hasSkillsTool =
       !skills &&
       (resolvedSessionId !== null
@@ -1621,7 +1624,7 @@ export class ArtifactService {
    */
   private listedTools(grant?: Grant): Tool[] {
     const tools = this.allTools(grant)
-    if (grant?.gateway) return gatewayList(tools, grant.gated.size > 0)
+    if (grant?.gateway) return gatewayList(tools, grant.gated.size > 0, grant.named)
     if (grant?.tiered) return tieredList(tools, (tool) => this.heldBack(grant, tool.name))
     return tools
   }
@@ -1939,7 +1942,8 @@ export class ArtifactService {
     geminiSchema = false,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
-    grant.gateway = listing === 'core'
+    grant.gateway = isCoreListing(listing)
+    grant.named = listing === 'named'
     grant.tiered = listing === 'tiered'
     grant.skills = skills
     grant.suggests = mode === 'tool'
@@ -2039,6 +2043,7 @@ export class ArtifactService {
         own,
         connected: false,
         gateway: false,
+        named: false,
         tiered: false,
         skills: false,
         suggests: false,
@@ -2104,6 +2109,7 @@ export class ArtifactService {
         own,
         connected: false,
         gateway: false,
+        named: false,
         tiered: false,
         skills: false,
         suggests: false,

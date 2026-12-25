@@ -225,8 +225,8 @@ jobs:
   # Type checks and unit tests never render the interface, so a page that crashes as it opens
   # passes them. This builds the app as it is run from source and clicks through it under Xvfb:
   # the first run, every page of the sidebar, the composer's menus and every Settings section, in
-  # English with the classic sidebar and in Chinese with the activity bar. The release run does
-  # the same with the packaged app. GitHub's runner, since it needs Xvfb and Electron's libraries.
+  # English and in Chinese with the dark theme. The release run does the same with the packaged
+  # app. GitHub's runner, since it needs Xvfb and Electron's libraries.
   gui:
     name: GUI smoke
     needs: prepare
@@ -255,8 +255,8 @@ jobs:
               --app "$electron" --arg "$PWD" --no-sandbox "$@"
           }
           status=0
-          run --locale en --sidebar classic --out "$RUNNER_TEMP/gui-smoke/en-classic" || status=1
-          run --locale zh-CN --sidebar activity --out "$RUNNER_TEMP/gui-smoke/zh-CN-activity" || status=1
+          run --locale en --out "$RUNNER_TEMP/gui-smoke/en" || status=1
+          run --locale zh-CN --theme dark --out "$RUNNER_TEMP/gui-smoke/zh-CN-dark" || status=1
           exit "$status"
       - name: Keep the screenshots
         if: always()

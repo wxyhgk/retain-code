@@ -8,7 +8,6 @@ import type { ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import { type DeviceChannel, startDeviceChannel } from '@shared/remote/device-channel'
 import {
-  foldedHost,
   type HostConnection,
   type KnownHost,
   mergeHostAliases,
@@ -239,12 +238,12 @@ export class HostLink {
   /** Whether the host is folded away as another account's, which the list leaves out. */
   private folded(): boolean {
     const host = this.host
-    return host !== null && foldedHost(host, this.client.account())
+    return host !== null && this.client.folded(host)
   }
 
   /** Whether the host's account, from its last welcome, is another than this computer's. */
   private anotherAccount(): boolean {
-    const current = this.client.account()
+    const current = this.host && this.client.accountFor(this.host)
     const account = this.host?.account
     return current !== null && account !== undefined && account !== null && account !== current
   }
@@ -665,7 +664,7 @@ export class HostLink {
     const resume = this.resumeToken
       ? { token: this.resumeToken, received: this.acks.received }
       : null
-    const hello = { ...this.client.hello(), ...(resume ? { resume } : {}) }
+    const hello = { ...this.client.hello(undefined, host), ...(resume ? { resume } : {}) }
     const route = host.ssh ?? null
     const wslRoute = !route ? (host.wsl ?? null) : null
     if (wslRoute) {
@@ -1193,7 +1192,7 @@ export class HostLink {
     this.taking = session
     session.start(this.handlersFor(session, true), WELCOME_TIMEOUT_MS)
     session.send({
-      ...this.client.hello(),
+      ...this.client.hello(undefined, this.host),
       resume: { token, received: this.acks.received },
       ...(keep ? { standby: 'keep' as const } : {}),
     } satisfies Hello)
@@ -1293,7 +1292,7 @@ export class HostLink {
       start: (transport) =>
         startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       hello: {
-        ...this.client.hello(),
+        ...this.client.hello(undefined, this.host),
         resume: { token, received: this.acks.received },
         standby: 'join',
       } satisfies Hello,
@@ -1763,7 +1762,7 @@ export class HostLink {
     }
     if (reason === 'update_client') return this.set({ state: 'stopped', reason })
     if (reason === 'other_account') {
-      const current = this.client.account()
+      const current = this.host && this.client.accountFor(this.host)
       if (current !== null) hosts.update(this.id, { otherAccount: current })
       this.lose()
       this.set({ state: 'stopped', reason })

@@ -4,6 +4,7 @@ import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
@@ -28,6 +29,7 @@ export function useNotificationsSection(): SectionDef {
   const islandDescription = useIslandDescription()
   const channelRows = usePluginChannelRows()
   const noticeRows = usePluginNoticeRows()
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
   const rows: RowDef[] = [
     {
       id: 'preview',
@@ -89,9 +91,15 @@ export function useNotificationsSection(): SectionDef {
           {
             id: 'updates',
             setting: 'notifications.updates' as const,
+            // Without reminders in Updates, no notification says one either.
+            ...(remind ? {} : { description: t('notifications.updates.remindOff') }),
             group: when,
             render: () => (
-              <NotificationSwitch field="updates" label={t('notifications.updates.name')} />
+              <NotificationSwitch
+                field="updates"
+                label={t('notifications.updates.name')}
+                disabled={!remind}
+              />
             ),
           },
           {

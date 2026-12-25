@@ -1,6 +1,6 @@
 // The self-hosted relays the hosts report, and the routing policy each host asks for.
 
-import { foldedHost, normalizeHostRelayRoute } from '@shared/remote/hosts'
+import { normalizeHostRelayRoute } from '@shared/remote/hosts'
 import {
   hostOwnRelays,
   type HostRelay,
@@ -37,7 +37,7 @@ export class ClientOwnRelays {
 
   constructor(
     private readonly options: Pick<HostClientOptions, 'changed' | 'hosts' | 'relay'>,
-    private readonly parts: Pick<ClientParts, 'account'>,
+    private readonly parts: Pick<ClientParts, 'syncRelay'>,
   ) {}
 
   /** Records or clears live own-relay/policy metadata pushed by `relay.own` for a host. */
@@ -104,9 +104,8 @@ export class ClientOwnRelays {
   knownOwnRelays(): (RelayRegion & { id: string; name?: string })[] {
     const main = this.options.relay?.main
     const byUrl = new Map<string, RelayRegion & { id: string; name?: string }>()
-    const currentAccount = this.parts.account.account()
     for (const host of this.options.hosts.list()) {
-      if (host.removed || foldedHost(host, currentAccount)) continue
+      if (host.removed || this.parts.syncRelay.folded(host)) continue
       const candidates: OwnRelayEndpoint[] = []
       const live = this.ownRelays.get(host.id)
       if (live) {
@@ -159,6 +158,7 @@ export class ClientOwnRelays {
       if (out.some((existing) => existing.url === entry.url)) return
       out.push(entry)
     }
+    const sync = this.parts.syncRelay.urlFor(hostId)
     if (live && live.owns.length > 0) {
       for (const entry of live.owns) {
         add({
@@ -172,9 +172,11 @@ export class ClientOwnRelays {
       if (!live.policy) {
         for (const entry of declared) add(entry)
       }
+      if (sync) add({ url: sync })
       return out
     }
     for (const entry of declared) add(entry)
+    if (sync) add({ url: sync })
     return out
   }
 
@@ -199,7 +201,11 @@ export class ClientOwnRelays {
       }
       for (const own of owns) {
         const slot = `own:${own.url}`
-        if (!slots.includes(slot)) slots.push(slot)
+        if (slots.includes(slot)) continue
+        // A host names no relay of sync's in its order; it goes ahead of the Kettu ones.
+        const cloud = slots.findIndex((it) => it === 'official' || it === 'community')
+        if (cloud >= 0 && this.parts.syncRelay.isRelay(own.url)) slots.splice(cloud, 0, slot)
+        else slots.push(slot)
       }
       if (!slots.includes('official')) slots.push('official')
       if (!slots.includes('community')) slots.push('community')
@@ -237,6 +243,10 @@ export class ClientOwnRelays {
       const rest = defaultOrder().filter((slot) => slot !== 'official' && slot !== 'community')
       return { mode: 'priority', order: [...cloudSlots, ...rest], hasHostPolicy: true }
     }
+    if (hostPolicy?.mode !== 'priority' && this.parts.syncRelay.prefersOwn(hostId)) {
+      const order = [...owns.map((own) => `own:${own.url}`), 'official', 'community']
+      return { mode: 'priority', order, hasHostPolicy: true }
+    }
     // `follow` (default): honor host policy when declared; legacy hosts without policy default to auto.
     if (hostPolicy) {
       return { mode: hostPolicy.mode, order: defaultOrder(), hasHostPolicy: true }
@@ -258,6 +268,7 @@ export class ClientOwnRelays {
   ownRelayUrl(url: string): boolean {
     const relay = this.options.relay
     if (!relay || this.isOfficialRelayUrl(url)) return false
+    if (this.parts.syncRelay.isRelay(url)) return true
     for (const state of this.ownRelays.values()) {
       if (state.owns.some((entry) => entry.url === url)) return true
     }

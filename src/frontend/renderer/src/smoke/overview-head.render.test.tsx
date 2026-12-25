@@ -36,20 +36,17 @@ describe("Overview's title row", () => {
   it.each([
     { room: 400, folds: false },
     { room: 100, folds: true },
-  ])(
-    "folds the page's name ($folds) with $room px for the row (#9741)",
-    async ({ room, folds }) => {
-      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(120)
-      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(room)
-      render(
-        <TooltipProvider>
-          <OverviewPage />
-        </TooltipProvider>,
-      )
-      await settle()
-      // An icon alone keeps the button's name.
-      const archive = screen.getByRole('button', { name: 'Archive notices' })
-      expect(archive.closest('header')!.matches('[data-fold~="name"]')).toBe(folds)
-    },
-  )
+  ])('folds Archive notices ($folds) with $room px for it (#9741)', async ({ room, folds }) => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(120)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(room)
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    // The icon alone keeps the button's name.
+    const archive = screen.getByRole('button', { name: 'Archive notices' })
+    expect(archive.closest('header')!.matches('[data-fold~="archive"]')).toBe(folds)
+  })
 })

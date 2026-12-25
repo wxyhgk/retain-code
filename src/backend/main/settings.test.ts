@@ -2649,34 +2649,34 @@ describe('auto-following the active session in the sidebar', () => {
 })
 
 describe('showing compact activity time on sidebar session rows', () => {
-  it('defaults to false and keeps a stored boolean on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
+  it('defaults to true and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
     await save({ version: 1, appearance: { sidebarActivityTime: false } })
     expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
     await save({ version: 1, appearance: { sidebarActivityTime: true } })
     expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
     for (const bad of ['yes', 1, null, {}]) {
       await save({ version: 1, appearance: { sidebarActivityTime: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
     }
   })
 
   it('validates, merges, persists, catalogs and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarActivityTime: true } })
-    expect(patch).toEqual({ appearance: { sidebarActivityTime: true } })
+    const patch = validateSettingsPatch({ appearance: { sidebarActivityTime: false } })
+    expect(patch).toEqual({ appearance: { sidebarActivityTime: false } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarActivityTime).toBe(true)
+    expect(next.appearance.sidebarActivityTime).toBe(false)
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
     expect(
       withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarActivityTime,
-    ).toBe(true)
-    expect(CATALOG['appearance.sidebar-activity-time'].get?.(DEFAULT_SETTINGS, null)).toBe(false)
-    expect(CATALOG['appearance.sidebar-activity-time'].get?.(next, null)).toBe(true)
+    ).toBe(false)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(next, null)).toBe(false)
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { sidebarActivityTime: bad } })).toThrow()

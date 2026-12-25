@@ -511,6 +511,8 @@ export interface SettingsFile {
     autoUpdateSafeExtensions: boolean
     /** Look for the agents' newer versions and offer them; off leaves only a check by hand. */
     checkAgents: boolean
+    /** Say by itself that an update waits; off, updates wait in Settings and in Marketplace. */
+    remind: boolean
   }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
   // Detailed records are on until this time (ms since the epoch); null when off.
@@ -1388,7 +1390,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
-    sidebarActivityTime: false,
+    sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',
@@ -1452,6 +1454,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     channel: 'stable',
     autoUpdateSafeExtensions: true,
     checkAgents: true,
+    remind: false,
   },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },

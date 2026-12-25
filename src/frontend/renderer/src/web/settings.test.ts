@@ -182,20 +182,20 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
   it('persists and falls back appearance.sidebarActivityTime in browser storage', async () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)
-    expect(first.current().appearance.sidebarActivityTime).toBe(false)
+    expect(first.current().appearance.sidebarActivityTime).toBe(true)
 
-    const updated = await first.update({ appearance: { sidebarActivityTime: true } })
-    expect(updated.appearance.sidebarActivityTime).toBe(true)
+    const updated = await first.update({ appearance: { sidebarActivityTime: false } })
+    expect(updated.appearance.sidebarActivityTime).toBe(false)
 
     const reloaded = new WebSettings(storage, 10)
-    expect(reloaded.current().appearance.sidebarActivityTime).toBe(true)
+    expect(reloaded.current().appearance.sidebarActivityTime).toBe(false)
 
     storage.setItem(
       'kettu.settings',
       JSON.stringify({ appearance: { sidebarActivityTime: 'invalid' } }),
     )
     const fallback = new WebSettings(storage, 10)
-    expect(fallback.current().appearance.sidebarActivityTime).toBe(false)
+    expect(fallback.current().appearance.sidebarActivityTime).toBe(true)
   })
 
   it('persists and falls back appearance.codeBlockExpand in browser storage', async () => {

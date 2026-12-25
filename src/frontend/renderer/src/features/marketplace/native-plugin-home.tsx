@@ -85,6 +85,7 @@ function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
   const { t } = useTranslation('marketplace')
   const islandStyle = useSettingsStore((s) => s.settings.notifications.islandStyle)
   const updatesOn = useSettingsStore((s) => s.settings.notifications.updates)
+  const remind = useSettingsStore((s) => s.settings.updates.remind === true)
   const planLimitsOn = useSettingsStore((s) => s.settings.notifications.planLimits)
   const [saving, setSaving] = useState<'islandStyle' | 'updates' | 'planLimits' | null>(null)
 
@@ -164,20 +165,22 @@ function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
           </span>
         </div>
 
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.islandSettings.updateAlerts')}</b>
-            <small>{t('nativePlugins.islandSettings.updateAlertsDesc')}</small>
+        {remind && (
+          <div className="k-native-row">
+            <div className="k-native-row__text">
+              <b>{t('nativePlugins.islandSettings.updateAlerts')}</b>
+              <small>{t('nativePlugins.islandSettings.updateAlertsDesc')}</small>
+            </div>
+            <span className="k-native-row__end">
+              <SettingSwitch
+                label={t('nativePlugins.islandSettings.updateAlerts')}
+                checked={updatesOn}
+                disabled={!installed || saving === 'updates'}
+                onChange={(next) => void toggleNotice('updates', next)}
+              />
+            </span>
           </div>
-          <span className="k-native-row__end">
-            <SettingSwitch
-              label={t('nativePlugins.islandSettings.updateAlerts')}
-              checked={updatesOn}
-              disabled={!installed || saving === 'updates'}
-              onChange={(next) => void toggleNotice('updates', next)}
-            />
-          </span>
-        </div>
+        )}
 
         <div className="k-native-row">
           <div className="k-native-row__text">

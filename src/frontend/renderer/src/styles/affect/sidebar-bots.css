@@ -153,12 +153,27 @@
 .kettu-bot-fold__more[role='button']:hover {
   color: var(--ink);
 }
-/* Bots in the sidebar: one line each, drawn like the session rows under them. */
+/*
+ * Bots in the sidebar: flat two-line rows drawn like session rows, in one size. The avatar (sized
+ * in bot-group.tsx) is exactly as tall as the name line, the gap and the status line: 38 = 19 + 2 +
+ * 17.
+ */
 .kettu-bot-list {
   container: kettu-bots / inline-size;
   font-size: var(--ui-size);
-  /* The centre of a row's mark, where the chats' tree line hangs. */
-  --bot-tree-x: 14px;
+  --bot-pad-y: 8px;
+  --bot-avatar-col: calc(38px * var(--ui-scale));
+  /* The avatar's centre: 6 px row padding and half the avatar, where the chats' tree line hangs. */
+  --bot-tree-x: calc(6px + var(--bot-avatar-col) / 2);
+  --bot-line-gap: 2px;
+  --bot-name-size: calc(13.5px * var(--ui-scale));
+  --bot-name-lh: calc(19px * var(--ui-scale));
+  --bot-msg-size: calc(12px * var(--ui-scale));
+  --bot-msg-lh: calc(17px * var(--ui-scale));
+  --bot-expand-h: calc(17px * var(--ui-scale));
+}
+.kettu-bot-list .kettu-bot-card__avatar {
+  --bot-avatar-size: var(--bot-avatar-col);
 }
 .kettu-bot-rows {
   gap: calc(2px * var(--spacing-scale));
@@ -170,13 +185,44 @@
 .kettu-bot-row {
   position: relative;
 }
+/* The sidebar's own row geometry: 6 px sides put the avatar on the nav icons' column. */
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
+  height: auto;
+  min-height: calc(44px * var(--ui-scale));
+  align-items: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  padding: var(--bot-pad-y) 6px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  transition: background-color var(--duration-fast) ease;
+}
+/* Hover and selected match session rows: hover uses --hover, active page uses --select. */
+.ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+  > .ui-as-chat-folder.kettu-bot-row__item {
+  padding-right: 6px;
+  background: var(--hover);
+  color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  padding-right: 6px;
+  background: var(--select);
+  color: var(--ink);
+}
+/* The hover tools sit over the time and status at the top right without moving the text. */
+.kettu-bot-row > .ui-as-chat-row__tools {
+  top: calc(var(--bot-pad-y) - 3px);
+  right: 4px;
+  translate: none;
+}
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
 }
-/* Fade the name's end under the hover tools on fine-pointer desktops. */
+/* Fade the name line's end under the hover tools on fine-pointer desktops. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
   .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
     mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
+  }
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
   }
   .kettu-bot-row > .ui-as-chat-row__tools {
     transition: none;
@@ -211,8 +257,10 @@
   display: none;
 }
 /* Too narrow for all of a row's marks (in em, so the interface text size counts): with a badge the
-   draft tag is its pencil and the badge its count. */
+   draft tag is its pencil and the badge its count, and the Bot's agent makes room for its name. */
 @container kettu-bots (max-width: 17.5em) {
+  .kettu-bot-row[data-has-badges] .kettu-bot-row__agent,
+  .kettu-bot-row[data-draft] .kettu-bot-row__agent,
   [data-has-badges] .kettu-subagent-badge__icon,
   [data-has-badges] .kettu-draft-tag__text,
   .kettu-bot-subchat__from {
@@ -228,20 +276,45 @@
     display: block;
   }
 }
+.kettu-bot-row__avatar-wrap {
+  display: inline-flex;
+  flex: none;
+}
 .kettu-bot-card__avatar {
   transition:
     width var(--duration-fast) ease,
     height var(--duration-fast) ease;
 }
-.kettu-bot-row__head {
+.kettu-bot-row__text {
   display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--bot-line-gap);
+  min-width: 0;
+}
+.kettu-bot-row__head {
+  display: flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   min-width: 0;
+  height: var(--bot-name-lh);
 }
 .kettu-bot-row__name {
   flex: 0 1 auto;
+  font-size: var(--bot-name-size);
+  font-weight: var(--weight-semibold);
+  line-height: var(--bot-name-lh);
+  letter-spacing: calc(var(--letter-spacing-heading) * 1em);
+  color: var(--ink);
+}
+.kettu-bot-row__agent,
+.kettu-bot-row__lock {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.kettu-bot-row__lock {
+  color: var(--faint);
 }
 .kettu-bot-row__top-end {
   display: inline-flex;
@@ -251,6 +324,13 @@
   margin-left: auto;
   transition: opacity var(--duration-fast) ease;
 }
+.kettu-bot-row[data-has-tools] .kettu-bot-row__top-end > .kettu-row-end {
+  min-width: 0;
+  margin-left: 0;
+}
+.kettu-bot-row__top-end > .kettu-row-end[data-empty] {
+  display: none;
+}
 .kettu-bot-row__time {
   font-size: var(--text-caption);
   line-height: 1.2;
@@ -258,17 +338,23 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* What a Bot last said or does, on one line: for a theme that draws the row itself. */
+/* Line 2: the status, the latest message or the role's first sentence, always one line. */
 .kettu-bot-row__sub {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--text-caption);
-  line-height: 1.4;
+  font-size: var(--bot-msg-size);
+  line-height: var(--bot-msg-lh);
   color: var(--muted);
   word-break: break-word;
+}
+.kettu-bot-row[data-expandable] .kettu-bot-row__sub {
+  padding-right: 60px;
+}
+.kettu-bot-row[data-expandable='wide'] .kettu-bot-row__sub {
+  padding-right: 80px;
 }
 /* A fixed hint after the handle: what does not fit wraps onto a second line that stays hidden,
    so it drops as a whole instead of clipping mid-word; only the first part ever truncates. */
@@ -276,7 +362,7 @@
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.3em;
-  max-height: 1.4em;
+  max-height: var(--bot-msg-lh);
 }
 .kettu-bot-row__sub[data-fit] > * {
   white-space: nowrap;
@@ -317,35 +403,39 @@
   color: var(--faint);
   vertical-align: -1px;
 }
-/* The arrow that opens a Bot's chats, right after its name; there once the row is pointed at. */
+/* "N chats >" closes line 2 in its faint text, with a fill only under the pointer. A sibling of
+   the row button, so no button is nested. */
 .kettu-bot-row__expand {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: calc(var(--radius) * 2 / 3);
+  position: absolute;
+  right: 6px;
+  bottom: var(--bot-pad-y);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: var(--bot-expand-h);
+  padding: 0 2px 0 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
   color: var(--faint);
-  opacity: 0;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
 }
 .kettu-bot-row__expand:hover {
+  background: var(--select);
   color: var(--ink);
+}
+.kettu-bot-row__expand[aria-expanded='true'] {
+  color: var(--muted);
 }
 .kettu-bot-row__expand svg {
   transition: transform var(--duration-fast) ease;
 }
-.kettu-bot-row__expand[data-open] svg {
+.kettu-bot-row__expand[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
-.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__expand {
-  opacity: 1;
-}
-@media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-bot-row__expand {
-    opacity: 1;
-  }
-}
-/* A Bot's chats span the row on a tree line from its mark, as a session's sub-sessions do. */
+/* A Bot's chats span the row on a tree line from its avatar, as a session's sub-sessions do. */
 .kettu-bot-subchats {
   display: flex;
   flex-direction: column;
@@ -433,6 +523,15 @@
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--faint);
 }
+.kettu-bot-subchat__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--faint);
+}
+.kettu-bot-subchat[aria-current='page'] .kettu-bot-subchat__icon {
+  color: var(--ink);
+}
 /* The Bot a work session came from; it gives way before the title does. */
 .kettu-bot-subchat__from {
   flex: 0 100 auto;
@@ -474,6 +573,14 @@
 .kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
   color: var(--faint);
 }
-.ui-as-app[data-collapsed] .kettu-bot-row__head {
+/* The collapsed rail keeps only a 28 px avatar per Bot. */
+.ui-as-app[data-collapsed] .ui-as-side__item.kettu-bot-row__item {
+  min-height: calc(36px * var(--ui-scale));
+  padding: 4px;
+}
+.ui-as-app[data-collapsed] .kettu-bot-row__text {
   display: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-card__avatar {
+  --bot-avatar-size: calc(28px * var(--ui-scale));
 }

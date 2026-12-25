@@ -265,6 +265,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
   'updates.checkAgents',
+  'updates.remind',
   'memory.providers',
 ] as const
 

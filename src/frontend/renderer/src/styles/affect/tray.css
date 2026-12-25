@@ -61,7 +61,16 @@
   font-size: var(--text-small);
   line-height: var(--text-hint--line-height);
 }
+/* It gives way last, keeping its icons; the names are still read out. */
 @container kettu-tray (inline-size < 400px) {
+  .kettu-mode-switch__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .kettu-mode-switch > [data-slot='toggle-group-item'] {
     padding-inline: 8px;
   }
@@ -145,24 +154,6 @@
 .kettu-tray--fold[data-squeeze] :is(.kettu-tray-link--project, .kettu-branch) {
   flex-shrink: 1;
   min-width: 28px;
-}
-/* What only informs shows while the row is pointed at or focused: the branch, the context and a
-   plan or cache running out always do. */
-@media (hover: hover) and (pointer: fine) {
-  .kettu-tray--fold
-    :is(
-      .kettu-tray-link--speed,
-      .kettu-tray-link--cache:not([data-tone='warn']),
-      .kettu-tray-hit,
-      .kettu-tray-quota:not([data-alert])
-    ) {
-    opacity: 0;
-    transition: opacity var(--duration-fast) ease;
-  }
-  .kettu-tray--fold:is(:hover, :has(:focus-visible), :has([aria-expanded='true']))
-    :is(.kettu-tray-link--speed, .kettu-tray-link--cache, .kettu-tray-hit, .kettu-tray-quota) {
-    opacity: 1;
-  }
 }
 .kettu-tray__group:empty {
   display: none;

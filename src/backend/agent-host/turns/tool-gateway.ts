@@ -9,9 +9,15 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 /**
  * How Kettu's server lists its tools to an agent: `all` for one that declares MCP tools only as
  * it needs them; `core` and the gateway to the rest for one that drops tools past a budget;
- * `tiered`, all but the tools that act only when the user asks, for one that declares every tool.
+ * `named`, the same with a gateway that names the rest, for one that declares every tool;
+ * `tiered`, all but the tools that act only when the user asks.
  */
-export type ToolListing = 'all' | 'core' | 'tiered'
+export type ToolListing = 'all' | 'core' | 'named' | 'tiered'
+
+/** Whether the list holds only the core tools, and the gateway to the rest. */
+export function isCoreListing(listing: ToolListing): boolean {
+  return listing === 'core' || listing === 'named'
+}
 
 export const GATEWAY_TOOL = 'call_kettu_tool'
 /** Finds a tool by words, among Kettu's and the servers behind the gateway. */
@@ -136,15 +142,22 @@ export function gatewayHasHidden(tools: readonly Tool[], servers = false): boole
  * The list such an agent gets from the full one: its core tools there, and the gateway when any
  * tool or server sits behind it; with servers behind the gateway, the gateway that names them and
  * the search. Every returned tool is marked `antigravity/alwaysLoad` so agy 1.5.26+ loads Kettu's
- * curated core tools eagerly instead of hiding them behind `call_mcp_tool`.
+ * curated core tools eagerly instead of hiding them behind `call_mcp_tool`. With `named`, the
+ * gateway names the tools behind it: nothing else says they exist once the user turns off the
+ * skill of their group, which takes its guide topic along.
  */
-export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
+export function gatewayList(tools: readonly Tool[], servers = false, named = false): Tool[] {
   const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
   const core = tools.filter((tool) => allowed.has(tool.name))
+  const held = named ? tools.filter((tool) => !allowed.has(tool.name)).map((tool) => tool.name) : []
+  const naming = (gateway: Tool): Tool =>
+    held.length === 0
+      ? gateway
+      : { ...gateway, description: `${gateway.description} Kettu's: ${held.join(', ')}.` }
   const list = servers
-    ? [...core, GATEWAY_WITH_SERVERS, FIND]
+    ? [...core, naming(GATEWAY_WITH_SERVERS), FIND]
     : core.length < tools.length
-      ? [...core, GATEWAY]
+      ? [...core, naming(GATEWAY)]
       : core
   return list.map(markAgyAlwaysLoad)
 }

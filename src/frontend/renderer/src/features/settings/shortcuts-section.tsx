@@ -164,6 +164,7 @@ export function useShortcutsSection(): SectionDef {
   const globalGroup: GroupDef = {
     id: 'global',
     label: t('shortcuts.groups.global'),
+    description: t('shortcuts.global.groupDescription'),
     note:
       globalStatus?.wayland && !toggleWindow ? (
         <GroupNote>{t('shortcuts.global.waylandHint')}</GroupNote>

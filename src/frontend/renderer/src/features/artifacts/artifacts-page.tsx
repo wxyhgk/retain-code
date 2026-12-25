@@ -1104,7 +1104,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   return (
     <div data-kettu-region="artifacts" className="k-arts-shell">
-      <PageHead title={t('page.title')} />
+      <PageHead page="artifacts" title={t('page.title')} />
       <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
         <div
           ref={pageContent}
@@ -1707,7 +1707,8 @@ function ArrangeMenu({ arrange }: { arrange: ArtifactArrange }) {
 function MakeRow() {
   const { t } = useTranslation('artifacts')
   return (
-    <div className="k-arts__make" role="group" aria-label={t('page.askLabel')}>
+    <div className="k-arts__make">
+      <span className="k-arts__make-label">{t('page.askLabel')}</span>
       <div className="k-arts__make-row">
         {ARTIFACT_KINDS.map((kind) => (
           <button
@@ -1720,7 +1721,10 @@ function MakeRow() {
             <span className="k-arts__make-mark">
               <Icon icon={KIND_ICON[kind]} size={15} />
             </span>
-            <b>{t(`page.askKinds.${kind}.name`)}</b>
+            <span className="k-arts__make-text">
+              <b>{t(`page.askKinds.${kind}.name`)}</b>
+              <small>{t(`page.askKinds.${kind}.line`)}</small>
+            </span>
           </button>
         ))}
       </div>

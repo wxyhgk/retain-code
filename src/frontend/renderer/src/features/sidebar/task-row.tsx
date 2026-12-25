@@ -16,9 +16,11 @@ import {
   Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  BubbleChatIcon,
   Copy01Icon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
+  UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -28,6 +30,7 @@ import { isGloballyPinned } from '@shared/session-pin'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -89,13 +92,13 @@ import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
 import { SessionRow } from './session-row'
-import { useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
-import { RowBody, RowEnd, RowLead, SessionIndicator } from './session-indicator'
+import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
+import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
-import { NESTED_STEP, ROW_PAD, TREE_LINE_OFFSET } from '@shared/sidebar-tree'
+import { INDENT_PAD, NESTED_STEP, ROW_PAD, TREE_LINE_OFFSET } from '@shared/sidebar-tree'
 import { TreeLine } from './tree-line'
 import { PullRequestsBadge } from './pr-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
@@ -224,7 +227,7 @@ export const TaskRow = memo(function TaskRow({
   const sortState = useSidebarRowSortState(reorderGroup, task.id, drag.draggableId)
   const reduceMotion = useReducedMotionConfig()
   const ownHints = useRenameHints(rename.renaming)
-  const base = ROW_PAD
+  const base = indent ? INDENT_PAD : ROW_PAD
   const status = withOrigin(
     taskRowStatus(task, sessions, !expanded, view),
     origin && !flat && !expanded ? rowStatus(origin, true) : null,
@@ -241,9 +244,8 @@ export const TaskRow = memo(function TaskRow({
         allTaskStepSessionIds(task).some((id) => ids.has(id))),
     false,
   )
-  const hasEndContent = hasDraft || Boolean(remoteHostPill)
-  // The ring is the task's state while it goes on; what wants the user takes its place.
-  const speaks = !away && !status.running && hasSessionIndicator(status, null)
+  const hasEndContent =
+    hasDraft || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -253,14 +255,33 @@ export const TaskRow = memo(function TaskRow({
   // Archive is the second tool where the menu offers it, never on a computer that is away.
   const archiveTool = task.status !== 'running' && task.archivedAt == null && !away && !selecting
 
+  // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
+  // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
+  const inlineStepsToggle = !indent && hasSteps
   const themed = useThemeComponent('sidebar.task')
   const { t: tr } = useTranslation('sidebar')
   const moreRef = useRef<HTMLElement>(null)
+  const caret = hasSteps && !inlineStepsToggle && (
+    <span
+      role="button"
+      tabIndex={-1}
+      aria-label={expanded ? t('row.collapse') : t('row.expand')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation()
+        setExpanded(!expanded)
+      }}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="kettu-row-fold-toggle -mr-1.5 -ml-4 grid size-3.5 shrink-0 place-items-center rounded-sm text-(--faint) outline-none hover:text-(--ink)"
+    >
+      <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+    </span>
+  )
   // The ring takes the agent's mark's place as the session becomes the task.
   const [fresh] = useState(() => Date.now() - task.createdAt < FRESH_MS)
   const mark = (
     <span className={cn('ui-as-chat-row__logo relative', fresh && 'kettu-ring-in')}>
-      {speaks ? <SessionIndicator status={status} expiring={null} /> : <TaskRing task={task} />}
+      <TaskRing task={task} />
     </span>
   )
 
@@ -282,7 +303,7 @@ export const TaskRow = memo(function TaskRow({
       </span>
       <RowHostName hostId={hostId} />
       {pullsMark}
-      {hasSteps && (
+      {inlineStepsToggle ? (
         <span
           role="button"
           tabIndex={-1}
@@ -306,6 +327,15 @@ export const TaskRow = memo(function TaskRow({
           <span>{progress ? t('progress', progress) : stepCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
+      ) : (
+        progress && (
+          <span
+            aria-label={t('row.stepOf', progress)}
+            className="shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
+          >
+            {t('progress', progress)}
+          </span>
+        )
       )}
       <RowEnd empty={!hasEndContent}>
         {hasDraft && (
@@ -337,6 +367,7 @@ export const TaskRow = memo(function TaskRow({
 
   const renameLine = rename.renaming ? (
     <>
+      {caret}
       {mark}
       <TaskTitleField
         task={task}
@@ -399,11 +430,17 @@ export const TaskRow = memo(function TaskRow({
     >
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2">{rowBody}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            {caret}
+            {rowBody}
+          </span>
           {contextLine}
         </span>
       ) : (
-        <>{rowBody}</>
+        <>
+          {caret}
+          {rowBody}
+        </>
       )}
       {completedPicked && <CompletedPickMark />}
     </button>
@@ -444,7 +481,7 @@ export const TaskRow = memo(function TaskRow({
         canArchive: archiveTool,
         steps: stepCount,
         expanded: hasSteps && expanded,
-        gutter: false,
+        gutter: Boolean(indent),
         step: progress ?? undefined,
         branch: task.branch ?? undefined,
         context,
@@ -517,7 +554,7 @@ export const TaskRow = memo(function TaskRow({
         data-menu={menuOpen || moreOpen || undefined}
         data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={!rename.renaming && !selecting ? (archiveTool ? '2' : '1') : undefined}
-        data-has-badges={hasBadges || hasSteps ? '' : undefined}
+        data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
         {rename.renaming ? (
@@ -734,7 +771,7 @@ const OriginRowItem = memo(function OriginRowItem({
   const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = rowStatus(node, false)
   const hasDraft = useHasSessionDraft(summary.id)
-  const hasEndContent = hasDraft
+  const hasEndContent = hasDraft || (!away && hasSessionIndicator(status, expiring))
   const open = () => openSession(summary.id, summary.projectPath)
 
   return (
@@ -776,11 +813,14 @@ const OriginRowItem = memo(function OriginRowItem({
             style={{ paddingLeft: base + NESTED_STEP }}
           >
             <RowBody>
-              <RowLead>
-                {!away && hasSessionIndicator(status, expiring) && (
-                  <SessionIndicator status={status} expiring={expiring} />
+              <span
+                className={cn(
+                  'ui-as-chat-row__logo relative text-(--faint) transition-[filter,opacity] duration-(--duration-base)',
+                  cacheGone(cache) && 'opacity-40 grayscale',
                 )}
-              </RowLead>
+              >
+                <Glyph icon={BubbleChatIcon} size={14} />
+              </span>
               <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
               {gone && <span className="sr-only">{gone}</span>}
               <SessionClock sessionId={summary.id} />
@@ -795,6 +835,7 @@ const OriginRowItem = memo(function OriginRowItem({
                     {t('sidebar:row.draft')}
                   </span>
                 )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>
@@ -870,6 +911,7 @@ const StepRowItem = memo(function StepRowItem({
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
   const { step } = row
+  const hostId = row.hostId ?? step.hostId ?? hostOfPath(task.projectPath)
   const hostName = row.hostName ?? (row.isLatestRound ? step.hostName : undefined)
   const rowProjectPath = row.projectPath ?? step.projectPath
   const sessionId = summary?.id ?? row.sessionId ?? null
@@ -902,7 +944,8 @@ const StepRowItem = memo(function StepRowItem({
   })
   const name = titleParts.full
   const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
-  const hasEndContent = hasDraft || Boolean(hostName)
+  const hasEndContent =
+    hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
@@ -956,11 +999,25 @@ const StepRowItem = memo(function StepRowItem({
             style={{ paddingLeft: base + NESTED_STEP }}
           >
             <RowBody>
-              <RowLead>
-                {!away && hasSessionIndicator(status, expiring) && (
-                  <SessionIndicator status={status} expiring={expiring} />
-                )}
-              </RowLead>
+              <span className="ui-as-chat-row__logo relative">
+                {(() => {
+                  // 优先读取实时会话的 agentId，确保步骤切换 Agent 接手后侧栏图标即时同步。
+                  const agentId = summary?.agentId ?? row.agentId ?? step.agentId
+                  return agentId ? (
+                    <AgentMark
+                      agent={agentId}
+                      size={14}
+                      hostId={hostId}
+                      className={cn(
+                        'transition-[filter,opacity] duration-(--duration-base)',
+                        cacheGone(cache) && 'opacity-40 grayscale',
+                      )}
+                    />
+                  ) : (
+                    <Glyph icon={UserIcon} size={14} />
+                  )
+                })()}
+              </span>
               <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
                 <StepTitleDisplay
                   parts={titleParts}
@@ -985,6 +1042,7 @@ const StepRowItem = memo(function StepRowItem({
                     {hostName}
                   </span>
                 )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>

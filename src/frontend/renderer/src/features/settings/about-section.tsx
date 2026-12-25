@@ -594,6 +594,23 @@ export function CheckAgentUpdates() {
   )
 }
 
+/** Whether Kettu says by itself that an update waits, in the window and in notifications. */
+export function RemindOfUpdates() {
+  const { t } = useTranslation('settings')
+  const checked = useSettingsStore((s) => s.settings.updates.remind === true)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={t('about.remind.name')}
+        checked={checked}
+        onChange={(next) => apply({ updates: { remind: next } })}
+      />
+    </>
+  )
+}
+
 export function AutoUpdateSafeExtensions() {
   const { t } = useTranslation('settings')
   const checked = useSettingsStore((s) => s.settings.updates.autoUpdateSafeExtensions !== false)

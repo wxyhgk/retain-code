@@ -518,6 +518,7 @@
   "row": {
     "collapse": "收起子会话",
     "expand": "展开子会话",
+    "subSessions_other": "{{count}} 个子会话",
     "rename": "重命名…",
     "renameTitle": "重命名会话",
     "regenerateTitle": "用 AI 重新生成标题",

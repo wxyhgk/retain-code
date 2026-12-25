@@ -794,13 +794,6 @@ export class SettingsTools {
       : undefined
   }
 
-  /** Where a card and its line put a row: its section and the item's page, without its group. */
-  private section(row: Row, ctx: CatalogContext, words: Words): string {
-    const item = this.itemName(row, ctx)
-    const section = sectionWords(row.entry.section, words)
-    return item ? `${section} › ${item}` : section
-  }
-
   /** Where a row is, its section, the item's page and its group, in `words`. */
   private place(row: Row, ctx: CatalogContext, words: Words): string {
     const parts = [sectionWords(row.entry.section, words)]
@@ -1157,7 +1150,7 @@ export class SettingsTools {
           secret: { value: secret.value },
           item: {
             id,
-            place: this.section(row, ctx, this.deps.words),
+            place: this.place(row, ctx, this.deps.words),
             name,
             from: { value: was, text: this.valueText(row, was, ctx, this.deps.words) },
             to: { value: secret.value !== null, text: this.mask(secret.value) },
@@ -1216,7 +1209,7 @@ export class SettingsTools {
         to: coerced.value,
         item: {
           id,
-          place: this.section(row, ctx, this.deps.words),
+          place: this.place(row, ctx, this.deps.words),
           name,
           from: { value: from, text: this.valueText(row, from, ctx, this.deps.words) },
           to: {
@@ -1366,7 +1359,7 @@ export class SettingsTools {
     if (shown === null) return notSet
     const item: SettingChangeItem = {
       id,
-      place: this.section(row, ctx, words),
+      place: this.place(row, ctx, words),
       name: this.nameOf(row, ctx, words),
       from: { value: true, text: this.mask(shown) },
       to: { value: true, text: this.mask(shown) },

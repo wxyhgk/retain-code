@@ -48,7 +48,7 @@ export default function AppsPage() {
   return (
     <div className="k-apps-shell">
       <SettingsStyles />
-      <PageHead title={t('page.title')} />
+      <PageHead page="apps" title={t('page.title')} />
       <div className="k-scroll">
         <div className="ui-as-page k-apps">
           <h1 className={PAGE_TITLE}>{t('page.title')}</h1>

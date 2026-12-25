@@ -1015,6 +1015,7 @@ const SECTION_FIELDS = {
     channel: oneOf(...UPDATE_CHANNELS),
     autoUpdateSafeExtensions: isBoolean,
     checkAgents: isBoolean,
+    remind: isBoolean,
   },
   privacy: { hideAccount: isBoolean },
   diagnostics: { verboseUntil: isVerboseUntil },

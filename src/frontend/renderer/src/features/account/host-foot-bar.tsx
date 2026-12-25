@@ -89,9 +89,13 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
 
   const status = state.selectedWorkspace
     ? t('hostBar.count', { count: state.workspaceMemberNames.length })
-    : state.isAllSelected || state.isOnlineSelected || state.selectedRemote
-      ? null
-      : self.line
+    : state.isAllSelected
+      ? t('hostBar.count', { count: hosts.length + 1 })
+      : state.isOnlineSelected
+        ? null
+        : state.selectedRemote
+          ? null
+          : self.line
   const label = aggregate
     ? t('hostBar.labelAll', { name: state.name })
     : t('hostBar.labelOne', { name: state.name })

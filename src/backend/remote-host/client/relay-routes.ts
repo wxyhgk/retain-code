@@ -42,7 +42,7 @@ export class ClientRelayRoutes {
       'changed' | 'hosts' | 'relay' | 'relayPreference'
     >,
     private readonly core: ClientCore,
-    private readonly parts: Pick<ClientParts, 'accountHosts' | 'ownRelays'>,
+    private readonly parts: Pick<ClientParts, 'accountHosts' | 'ownRelays' | 'syncRelay'>,
   ) {
     this.relayPreference =
       this.options.relayPreference !== undefined
@@ -242,7 +242,10 @@ export class ClientRelayRoutes {
     if (!client.token()) return null
     const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
-    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    // A host of sync's account alone is on no Kettu relay, whatever it calls its own.
+    const cloudAllowedByGroups =
+      !this.parts.syncRelay.ownsId(hostId) &&
+      (activeGroups === undefined || activeGroups.length > 0)
     const hasCloud =
       cloudAllowedByGroups &&
       (relay.urls.some((url) => trustedRelay(url, client.main)) ||
@@ -501,7 +504,10 @@ export class ClientRelayRoutes {
     const token = client.token()
     const live = hostId ? this.parts.ownRelays.liveState(hostId) : undefined
     const activeGroups = live?.groups ?? relay.groups
-    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    // A host of sync's account alone is on no Kettu relay, whatever it calls its own.
+    const cloudAllowedByGroups =
+      !this.parts.syncRelay.ownsId(hostId) &&
+      (activeGroups === undefined || activeGroups.length > 0)
     const hasOfficial =
       cloudAllowedByGroups &&
       (relay.urls.some((url) => trustedRelay(url, client.main)) ||
@@ -650,7 +656,10 @@ export class ClientRelayRoutes {
     const token = client.token()
     const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
-    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    // A host of sync's account alone is on no Kettu relay, whatever it calls its own.
+    const cloudAllowedByGroups =
+      !this.parts.syncRelay.ownsId(hostId) &&
+      (activeGroups === undefined || activeGroups.length > 0)
     const hasOfficial =
       cloudAllowedByGroups &&
       (relay.urls.some((url) => trustedRelay(url, client.main)) ||
@@ -809,8 +818,14 @@ export class ClientRelayRoutes {
       const matched = relays.find((endpoint) => endpoint.url === url)
       return matched ? isOwnEndpoint(matched) : this.parts.ownRelays.ownRelayUrl(url)
     }
+    const sync = this.parts.syncRelay.relay()
     // Enforce zero token leakage: sanitize every endpoint before dialing.
     const safeRelays: RelayEndpoint[] = relays.map((endpoint) => {
+      // The relay of sync's account takes that account's token, which no other relay gets. A pin
+      // comes from the host, whose word does not change how the user's own server is checked.
+      if (sync && endpoint.url === sync.url) {
+        return { ...endpoint, pin: undefined, own: false, token: sync.token }
+      }
       const own = isOwnEndpoint(endpoint) || !this.parts.ownRelays.isOfficialRelayUrl(endpoint.url)
       return own ? { ...endpoint, own: true, token: null } : { ...endpoint, own: false }
     })
@@ -859,6 +874,14 @@ export class ClientRelayRoutes {
           ) {
             client.unauthorized?.(token)
           }
+          if (
+            sync &&
+            result.kind === 'refused' &&
+            result.reason === 'unauthorized' &&
+            safeRelays.some((endpoint) => endpoint.url === sync.url)
+          ) {
+            client.unauthorized?.(sync.token)
+          }
           throw new RelayMissed('unreachable')
       }
     }
@@ -885,7 +908,10 @@ export class ClientRelayRoutes {
     const token = client.token()
     const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
-    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    // A host of sync's account alone is on no Kettu relay, whatever it calls its own.
+    const cloudAllowedByGroups =
+      !this.parts.syncRelay.ownsId(hostId) &&
+      (activeGroups === undefined || activeGroups.length > 0)
     const hasOfficial =
       cloudAllowedByGroups &&
       (relay.urls.some((url) => trustedRelay(url, client.main)) ||

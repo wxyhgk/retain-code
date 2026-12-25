@@ -6,7 +6,7 @@ import type { DelegateDaemonAnswer } from '@shared/host-control'
 import { PRODUCT_NAME } from '@shared/product'
 import { deviceId, isDeviceModel, normalizeDeviceName } from '@shared/remote/device'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
-import { foldedHost } from '@shared/remote/hosts'
+import type { KnownHost } from '@shared/remote/hosts'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
@@ -90,7 +90,10 @@ export class ClientAccount {
       | 'relay'
     >,
     private readonly core: ClientCore,
-    private readonly parts: Pick<ClientParts, 'accountHosts' | 'dataLanes' | 'pairings'>,
+    private readonly parts: Pick<
+      ClientParts,
+      'accountHosts' | 'dataLanes' | 'pairings' | 'syncRelay'
+    >,
   ) {}
 
   /** The Kettu account this computer is signed in to now, null for none. */
@@ -125,9 +128,8 @@ export class ClientAccount {
   /** This computer signed in to another account, or out: each host is kept or folded for it. */
   accountChanged(): void {
     if (this.core.stopped) return
-    const currentAccount = this.account()
     for (const host of this.options.hosts.list()) {
-      if (foldedHost(host, currentAccount)) this.parts.dataLanes.closeDataLane(host.id)
+      if (this.parts.syncRelay.folded(host)) this.parts.dataLanes.closeDataLane(host.id)
     }
     for (const link of this.core.links.values()) link.accountChanged()
     this.unproven.clear()
@@ -137,11 +139,14 @@ export class ClientAccount {
   /**
    * Adds this computer to each host of the account the relay lists that it is not on yet, by the
    * account's pairing key alone: both sides prove they hold it, and nobody is asked. A host the
-   * user forgot here, or that removed this computer, is left for them to add again.
+   * user forgot here, or that removed this computer, is left for them to add again. The hosts of
+   * the account sync goes by are added in the same way, by that account's key.
    */
   async pairAccount(): Promise<void> {
     if (this.core.stopped || this.accountPairing) return
-    if (!this.options.accountKey?.() || !this.options.relay?.token()) return
+    const mine = (): boolean => !!this.options.accountKey?.() && !!this.options.relay?.token()
+    const syncs = (): boolean => !!this.parts.syncRelay.relay()?.key
+    if (!mine() && !syncs()) return
     this.accountPairing = true
     try {
       const ownKey = (await this.options.ownKey?.().catch(() => null)) ?? null
@@ -149,9 +154,10 @@ export class ClientAccount {
       if (listed.state !== 'ok') return
       const known = new Set(this.options.hosts.list().map((host) => host.publicKey))
       for (const found of listed.hosts) {
-        if (this.core.stopped || !this.options.accountKey?.()) return
+        if (this.core.stopped) return
+        if (!(found.sync ? syncs() : mine())) continue
         // A relay of the user's own lists hosts by its key, whatever account they are on.
-        if (found.ownRelay || known.has(found.publicKey)) continue
+        if ((found.ownRelay && !found.sync) || known.has(found.publicKey)) continue
         const refusedAt = this.unproven.get(found.relayId)
         if (refusedAt !== undefined && this.now() - refusedAt < UNPROVEN_MS) continue
         const id = await deviceId(new Uint8Array(Buffer.from(found.publicKey, 'base64')))
@@ -273,7 +279,8 @@ export class ClientAccount {
     return { kind: 'unsupported' }
   }
 
-  hello(model?: string): Hello {
+  /** `host`: the one it is for, which hears of the account it is on. */
+  hello(model?: string, host?: Pick<KnownHost, 'account'> | null): Hello {
     const hello: Hello = {
       type: 'hello',
       protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
@@ -292,7 +299,7 @@ export class ClientAccount {
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
       ],
     }
-    const account = this.account()
+    const account = this.parts.syncRelay.accountFor(host)
     if (account !== null) hello.account = account
     if (model === undefined) return hello
     const name = normalizeDeviceName(this.options.name()) ?? PRODUCT_NAME

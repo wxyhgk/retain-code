@@ -2,7 +2,7 @@
 // the route of a known host that went offline when it shows up on another relay.
 
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
-import { foldedHost, type KnownHost } from '@shared/remote/hosts'
+import type { KnownHost } from '@shared/remote/hosts'
 import {
   decodeRelayBytes,
   hostOwnRelays,
@@ -41,7 +41,7 @@ export class ClientAccountHosts {
       'autoHealMs' | 'changed' | 'hosts' | 'log' | 'now' | 'ownKey' | 'relay'
     >,
     private readonly core: ClientCore,
-    private readonly parts: Pick<ClientParts, 'account' | 'ownRelays'>,
+    private readonly parts: Pick<ClientParts, 'ownRelays' | 'syncRelay'>,
   ) {}
 
   /** The client stops: a heal asked for while one runs is not run after it. */
@@ -81,7 +81,8 @@ export class ClientAccountHosts {
     }
     const hasOwn = configuredOwns.length > 0
     const initialToken = client.token()
-    if (!initialToken && !hasOwn) return { state: 'signed_out' }
+    const sync = this.parts.syncRelay.relay()
+    if (!initialToken && !hasOwn && !sync) return { state: 'signed_out' }
 
     const officialTargets: DiscoveredRelay[] = []
     let officialToken: string | null = null
@@ -127,6 +128,10 @@ export class ClientAccountHosts {
         bearer: own.key,
       })
     }
+    // Its account's token goes to that relay alone.
+    if (sync && !configuredOwns.some((own) => own.url === sync.url)) {
+      targets.push({ target: { url: sync.url, own: true, sync: true }, bearer: sync.token })
+    }
     if (targets.length === 0) {
       return initialToken ? { state: 'unavailable' } : { state: 'signed_out' }
     }
@@ -138,8 +143,9 @@ export class ClientAccountHosts {
             `${target.url}${hostsPath()}`,
             bearer,
             target.pin,
-            target.own,
+            target.own && !target.sync,
           )
+          if (status === 401 && target.sync) client.unauthorized?.(bearer)
           if (status === 401)
             return target.own ? ('own_unauthorized' as const) : ('unauthorized' as const)
           return status === 200 ? parseRelayHosts(body) : null
@@ -151,7 +157,7 @@ export class ClientAccountHosts {
     if (!answers.some(Array.isArray)) {
       if (officialToken && answers.includes('unauthorized')) {
         client.unauthorized?.(officialToken)
-        if (!hasOwn) return { state: 'signed_out' }
+        if (!hasOwn && !sync) return { state: 'signed_out' }
       }
       return { state: 'unavailable' }
     }
@@ -168,6 +174,8 @@ export class ClientAccountHosts {
       string,
       { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
     >()
+    /** The paired hosts sync's relay lists, with the id they have there. */
+    const listedBySync = new Map<string, string>()
     answers.forEach((answer, i) => {
       if (!Array.isArray(answer)) return
       const { target } = targets[i]!
@@ -176,7 +184,9 @@ export class ClientAccountHosts {
         if (publicKey === ownKey) continue
         const existing = pairedByKey.get(publicKey)
         if (existing) {
-          if (target.own) {
+          if (target.sync) {
+            listedBySync.set(existing.id, entry.id)
+          } else if (target.own) {
             const healedOwn = seenPairedOwn.get(existing.id)
             if (healedOwn) {
               if (!healedOwn.relays.some((item) => item.url === target.url)) {
@@ -209,6 +219,9 @@ export class ClientAccountHosts {
           if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
           // 若同时经官方中继发现，则保留官方优先语义，清空仅自建中继标记。
           if (!target.own && kept.ownRelay) delete kept.ownRelay
+          // A self-hosted relay does not say whose a host is, and sync's, asked last, does. One
+          // the Kettu relays listed is of this computer's own account and is met by that.
+          if (target.sync && kept.ownRelay) kept.sync = true
           continue
         }
         byId.set(entry.id, {
@@ -217,14 +230,36 @@ export class ClientAccountHosts {
           name: entry.name,
           platform: entry.platform as DiscoveredHost['platform'],
           ...(entry.clientId ? { clientId: entry.clientId } : {}),
-          ...(target.own ? { ownRelay: target.url } : {}),
+          ...(target.sync ? { sync: true as const } : target.own ? { ownRelay: target.url } : {}),
           relays: [target],
         })
       }
     })
     this.healOfflineHosts(seenPairedOfficial.values(), client.main)
     this.healOfflineOwnHosts(seenPairedOwn.values(), client.main)
+    if (sync) this.noteSyncRelay(listedBySync, sync.url)
     return { state: 'ok', hosts: [...byId.values()] }
+  }
+
+  /** Keeps which known hosts sync's relay lists, and tries again those that were not reached. */
+  private noteSyncRelay(listed: ReadonlyMap<string, string>, url: string): void {
+    let updatedAny = false
+    for (const [hostId, relayId] of listed) {
+      const known = this.options.hosts.get(hostId)
+      if (!known || known.removed || known.ssh || known.wsl) continue
+      const link = this.core.links.get(hostId)
+      if (known.syncRelay !== url || !known.relay) {
+        this.options.hosts.update(hostId, {
+          syncRelay: url,
+          ...(known.relay ? {} : { relay: { id: relayId, urls: [] } }),
+        })
+        updatedAny = true
+        // One connected through a Kettu relay moves here, as this is the first it hears of it.
+        link?.regionsChanged(false)
+      }
+      if (link?.connection.state === 'offline') link.retry()
+    }
+    if (updatedAny) this.options.changed()
   }
 
   /**
@@ -390,16 +425,15 @@ export class ClientAccountHosts {
   private hasDiscoverySource(): boolean {
     const relay = this.options.relay
     if (!relay?.fetchJson) return false
-    if (relay.token() !== null) return true
+    if (relay.token() !== null || this.parts.syncRelay.relay()) return true
     if (relay.ownRelays) return relay.ownRelays().length > 0
     return relay.ownRelay?.() != null
   }
 
   /** Whether any non-SSH, non-removed, non-folded paired host is currently offline. */
   private hasOfflineNonSshHost(): boolean {
-    const currentAccount = this.parts.account.account()
     for (const host of this.options.hosts.list()) {
-      if (host.removed || host.ssh || host.wsl || foldedHost(host, currentAccount)) continue
+      if (host.removed || host.ssh || host.wsl || this.parts.syncRelay.folded(host)) continue
       const link = this.core.links.get(host.id)
       if (link?.connection.state === 'offline') return true
     }
@@ -458,14 +492,16 @@ export class ClientAccountHosts {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
-        relayId,
-        publicKey,
-        name,
-        platform,
-        ...(clientId ? { clientId } : {}),
-        ...(ownRelay ? { ownRelay } : {}),
-      })),
+      hosts: listed.hosts.map(
+        ({ relayId, publicKey, name, platform, clientId, ownRelay, sync, relays }) => ({
+          relayId,
+          publicKey,
+          name,
+          platform,
+          ...(clientId ? { clientId } : {}),
+          ...(ownRelay || sync ? { ownRelay: ownRelay ?? relays[0]!.url } : {}),
+        }),
+      ),
     }
   }
 }
