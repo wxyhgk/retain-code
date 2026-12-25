@@ -23,6 +23,7 @@ export const INTEGRATION_TESTS = [
   'src/backend/agent-host/worktrees/copy.test.ts',
   'src/backend/agent-host/mini-apps/runner.test.ts',
   'src/backend/agent-host/git/no-push.test.ts',
+  'src/backend/agent-host/handoff/code.test.ts',
   'src/backend/agent-host/mini-apps/page-calls.test.ts',
   'src/backend/agent-host/mini-apps/programs.test.ts',
   'src/backend/agent-host/worktrees/git.test.ts',

@@ -3115,5 +3115,32 @@
     "past": "这个时间已经过了",
     "tooFar": "这个时间太远了",
     "archived": "先恢复会话，再设提醒"
+  },
+  "handoff": {
+    "fault": {
+      "not_handoff": "这不是接力文件",
+      "newer": "这个文件是更新版本的 RetainCode 做的，请先更新应用",
+      "truncated": "文件不完整，请重新下载或让对方再发一次",
+      "damaged": "文件已损坏，请重新下载或让对方再发一次",
+      "password": "密码不对",
+      "too_big": "内容太大，放不进接力文件",
+      "unsafe": "文件里有不安全的内容，没有打开"
+    },
+    "cancelled": "已取消",
+    "noSpace": "磁盘空间不够",
+    "gone": "接力文件已不在，请重新打开",
+    "busy": "正在处理另一个接力文件",
+    "folderNotEmpty": "文件夹 {{path}} 里已有内容，请选一个空的或新的文件夹",
+    "folderInside": "新文件夹不能放在应用自己的数据里",
+    "otherProject": "这个项目和文件里的代码不是同一个仓库",
+    "emptySession": "会话里还没有内容可以交出去",
+    "noGit": "没有找到 git，代码带不走",
+    "codeUnread": "代码读不出来：{{reason}}",
+    "from": "由 {{name}} 交接",
+    "fromDescription": "以上对话来自对方。继续发消息，就由你自己的智能体和账号接着做。",
+    "placeNeeded": "请选择代码放在哪里",
+    "someone": "对方",
+    "noFolder": "会话的文件夹已不在，代码带不走",
+    "codeTooBig": "项目太大，代码放不进接力文件"
   }
 }
