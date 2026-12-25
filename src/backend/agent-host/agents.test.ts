@@ -773,9 +773,9 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(agents.toolListing('codex')).toBe('all')
       expect(agents.toolListing('pi')).toBe('all')
       expect(agents.toolListing('antigravity')).toBe('core')
-      expect(agents.toolListing('opencode')).toBe('core')
-      expect(agents.toolListing('cline')).toBe('core')
-      expect(agents.toolListing('kimi')).toBe('core')
+      expect(agents.toolListing('opencode')).toBe('named')
+      expect(agents.toolListing('cline')).toBe('named')
+      expect(agents.toolListing('kimi')).toBe('named')
     } finally {
       await agents.stopAll()
     }

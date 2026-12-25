@@ -158,7 +158,7 @@ export class AgentRoster {
   toolListing(agentId: AgentId): ToolListing {
     const def = this.core.slots.get(agentId)?.def
     if (def?.toolGateway) return 'core'
-    return def?.defersMcpTools ? 'all' : 'core'
+    return def?.defersMcpTools ? 'all' : 'named'
   }
 
   async list(): Promise<AgentStatus[]> {

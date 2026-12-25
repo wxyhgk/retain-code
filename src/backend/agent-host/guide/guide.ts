@@ -14,7 +14,7 @@ import { PLAN_TOOL } from '../turns/plan-tool'
 import { REPORT_TOOL } from '../turns/report-tool'
 import { SERVICE_NAME } from '../service-name'
 import { LIST_SKILLS } from '../marketplace/skill-tools'
-import { GATEWAY_TOOL, type ToolListing } from '../turns/tool-gateway'
+import { GATEWAY_TOOL, isCoreListing, type ToolListing } from '../turns/tool-gateway'
 import {
   GUIDE_TOPICS,
   parts,
@@ -325,6 +325,9 @@ export function guidePrompt(
     'diagram with one of them, never as ASCII art or box-drawing characters.'
   const tieredText = hasGatewayTools && listing === 'tiered' ? tieredReach(flags) : ''
   const coreReach = (): string => {
+    if (listing === 'named') {
+      return `Only some of Kettu's tools are in your function list: the description of ${GATEWAY_TOOL} names the others. Call one with it, its name as tool and its arguments as arguments.`
+    }
     const hasTopics = guideTopics(flags).length > 0
     const hasMemory = isGuideGroupEnabled('memory', flags)
     const sample =
@@ -337,7 +340,7 @@ export function guidePrompt(
             : ''
     return `Only some of Kettu's tools are in your function list: call any other${sample} with ${GATEWAY_TOOL}, its name as tool and its arguments as arguments.`
   }
-  const reach = !hasGatewayTools ? '' : listing === 'core' ? coreReach() : tieredText
+  const reach = !hasGatewayTools ? '' : isCoreListing(listing) ? coreReach() : tieredText
   const skillsHint = hasSkillsTool
     ? ` ${LIST_SKILLS} lists the skills the user installed for you.`
     : ''

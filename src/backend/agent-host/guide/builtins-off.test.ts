@@ -71,7 +71,7 @@ async function instructionsOf(service: ArtifactService): Promise<string | undefi
 describe('what an agent is told with every built-in tool off', () => {
   it('is the diagram hint alone, however the agent takes tools, skills and suggestions', async () => {
     const service = await hostWith(KETTU_BUILTIN_GROUPS)
-    for (const listing of ['all', 'core', 'tiered'] as const) {
+    for (const listing of ['all', 'core', 'named', 'tiered'] as const) {
       for (const skills of [true, false]) {
         for (const suggests of ['none', 'tool', 'marker'] as const) {
           for (const plan of [true, false]) {
