@@ -496,6 +496,7 @@ import type {
   StashEntry,
   WorktreeInspection,
 } from './git'
+import type { WorktreeFolder, WorktreeFolderRemoved, WorktreeFolderState } from './worktree-cleanup'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
@@ -4030,6 +4031,17 @@ export interface HostContract
     params: { sessionId: string; branchId: string }
     result: SessionBranchesResult
   }
+  // Every worktree on the computer that is there, for the storage page. The next three name one of
+  // them by its path, and refuse any other folder.
+  'worktrees.list': { params: void; result: WorktreeFolder[] }
+  'worktrees.check': { params: { path: string }; result: WorktreeFolderState }
+  'worktrees.size': { params: { path: string }; result: { bytes: number | null } }
+  // Refused with `conflict` when it changed since `expected` was read, and with `busy` when
+  // something runs in it.
+  'worktrees.clean': {
+    params: { path: string; branch: 'keep' | 'delete'; expected: WorktreeInspection }
+    result: WorktreeFolderRemoved
+  }
   // What removing the session's worktree would lose, and the other sessions still in it.
   'worktrees.inspect': {
     params: { sessionId: string }
@@ -5697,6 +5709,10 @@ export const HOST_METHODS = [
   'sessions.fork',
   'sessions.branches',
   'sessions.switchBranch',
+  'worktrees.list',
+  'worktrees.check',
+  'worktrees.size',
+  'worktrees.clean',
   'worktrees.inspect',
   'worktrees.remove',
   'worktrees.retrySetup',

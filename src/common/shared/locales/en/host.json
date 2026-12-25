@@ -1014,6 +1014,8 @@
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",
+    "busy": "Something still runs in this worktree",
+    "notOurs": "This worktree is managed elsewhere, so it is not removed here",
     "unsavedCommits": "The worktree has commits on no branch or on another one, which removing it could lose. Look at it again, with a current version of Kettu.",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",

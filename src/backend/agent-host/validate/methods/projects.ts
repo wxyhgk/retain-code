@@ -470,6 +470,20 @@ export function projectsValidators(
       if (problem !== null) throw invalidParams(folderNameErrorMessage(problem))
       return { parent, name }
     },
+    'worktrees.list': none,
+    'worktrees.check': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'worktrees.size': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'worktrees.clean': (params) => {
+      const o = fields(params)
+      if (o.branch !== 'keep' && o.branch !== 'delete') {
+        throw invalidParams('branch must be "keep" or "delete"')
+      }
+      return {
+        path: absolutePath(o, 'path', platform),
+        branch: o.branch,
+        expected: inspection(o.expected, platform),
+      }
+    },
     'worktrees.inspect': session,
     'worktrees.remove': (params) => {
       const o = fields(params)

@@ -2,7 +2,7 @@
 // what removing it would lose, and removing or recreating it. Nothing here fetches, removes
 // changes the user was not shown, or changes the repository's config.
 
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import {
   access,
   constants,
@@ -62,6 +62,7 @@ import {
   nameWithSuffix,
   slugOf,
 } from './names'
+import { defaultWorktreeRoots } from './roots'
 import { SavedCommits, type LeavingCommit } from './saved-commits'
 import { runSetup } from './setup'
 import {
@@ -744,8 +745,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       await mkdir(root, { recursive: true })
       return canonical(root)
     }
-    const name = folderName(projectPath, platform)
-    const beside = p.join(p.dirname(projectPath), `${name}-worktrees`)
+    const { beside, fallback } = defaultWorktreeRoots(projectPath, homeDir, platform)
     try {
       await mkdir(beside, { recursive: true })
       await access(beside, constants.W_OK)
@@ -754,11 +754,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'EACCES' && code !== 'EPERM' && code !== 'EROFS') throw error
     }
-    const hash = createHash('sha256')
-      .update(pathKey(projectPath, platform))
-      .digest('hex')
-      .slice(0, 8)
-    const fallback = p.join(homeDir, '.kettu', 'worktrees', `${name}-${hash}`)
     await mkdir(fallback, { recursive: true })
     return canonical(fallback)
   }

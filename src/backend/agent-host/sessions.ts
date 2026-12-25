@@ -267,6 +267,7 @@ export class SessionManager {
   readonly pluginMessages: SessionParts['pluginMessages']
   readonly emptyRetry: SessionParts['emptyRetry']
   readonly worktrees: SessionParts['worktreesUnit']
+  readonly worktreeFolders: SessionParts['worktreeFolders']
   readonly movedChats: SessionParts['movedChats']
   readonly pluginSessions: SessionParts['pluginSessions']
   /** Unsubscribe callbacks for direct JsonFile write observers owned by SessionManager. */
@@ -285,6 +286,7 @@ export class SessionManager {
     this.pluginMessages = parts.pluginMessages
     this.emptyRetry = parts.emptyRetry
     this.worktrees = parts.worktreesUnit
+    this.worktreeFolders = parts.worktreeFolders
     this.movedChats = parts.movedChats
     this.pluginSessions = parts.pluginSessions
     deps.agents.hooks = {

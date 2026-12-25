@@ -132,6 +132,7 @@ export const SETTINGS_PARTS = {
   sync: 'account',
   sharing: 'artifacts',
   archived: 'storage',
+  worktrees: 'storage',
   git: 'devtools',
   terminal: 'devtools',
   'computer-use': 'permissions',
@@ -142,7 +143,7 @@ export const SETTINGS_PARTS = {
 export type SettingsPart = SettingsSection | keyof typeof SETTINGS_PARTS
 
 /** Parts that are a page of their own inside their section, opened from a row there. */
-const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
+const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived', 'worktrees'])
 
 /** First row to focus when opening a former top-level section by its legacy alias. */
 const PART_DEFAULT_ROWS: Partial<Record<SettingsPart, string>> = {
@@ -3507,6 +3508,26 @@ const ENTRIES = {
     name: 'sections.archived',
     description: 'pages.archived',
     keywords: 'archived.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'worktrees.folders': {
+    section: 'worktrees',
+    row: 'worktrees',
+    group: 'worktrees.group',
+    name: 'sections.worktrees',
+    description: 'pages.worktrees',
+    keywords: 'worktrees.keywords',
+    part: 'host',
+    kind: 'list',
+  },
+  'storage.worktrees': {
+    section: 'storage',
+    row: 'worktrees-list',
+    group: 'storage.groups.space',
+    name: 'sections.worktrees',
+    description: 'pages.worktrees',
+    keywords: 'worktrees.keywords',
     part: 'host',
     kind: 'action',
   },

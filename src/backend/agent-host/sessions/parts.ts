@@ -99,6 +99,7 @@ import { SessionTurns } from './turns'
 import { SessionUpstreamTitles } from './upstream-titles'
 import { SessionViewers } from './viewers'
 import { SessionWaits } from './waits'
+import { SessionWorktreeFolders } from './worktree-folders'
 import { SessionWorktrees } from './worktrees'
 import path from 'node:path'
 import { canSend } from './agent-tasks'
@@ -202,6 +203,7 @@ export interface SessionParts {
   readonly upstreamTitles: SessionUpstreamTitles
   readonly viewers: SessionViewers
   readonly waits: SessionWaits
+  readonly worktreeFolders: SessionWorktreeFolders
   readonly worktrees: SessionWorktrees
 }
 
@@ -311,6 +313,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     upstreamTitles: new SessionUpstreamTitles(deps, core, parts),
     viewers: new SessionViewers(deps, core, parts),
     waits: new SessionWaits(deps, core, parts),
+    worktreeFolders: new SessionWorktreeFolders(deps, core, parts),
     worktrees: new SessionWorktrees(deps, core, parts),
   }
   Object.assign(parts, built)

@@ -289,17 +289,9 @@ export async function offerWorktreeRemoval(
   }
 }
 
-/**
- * Ends the terminals of the sessions in the worktree and those open in its folder, then removes
- * it with what the user was shown, and takes the host's new summary.
- */
-export async function removeWorktree(
-  summary: SessionSummary,
-  branch: 'keep' | 'delete',
-  inspected: Inspected,
-): Promise<SessionSummary> {
-  const path = summary.worktree?.path ?? ''
-  const users = new Set([summary.id, ...inspected.others])
+/** Ends the terminals of the sessions in a worktree and those open in its folder. */
+export async function endTerminalsIn(path: string, sessionIds: readonly string[]): Promise<void> {
+  const users = new Set(sessionIds)
   const all = Object.values(useSessionsStore.getState().byId)
   // Sub-sessions share their parent's worktree, at any depth.
   for (let grew = true; grew;) {
@@ -319,6 +311,15 @@ export async function removeWorktree(
       (t.projectPath === path || (t.sessionId !== null && users.has(t.sessionId))),
   )
   await Promise.all(ending.map((t) => killTerminal(t.id)))
+}
+
+/** Removes a session's worktree with what the user was shown, and takes the host's new summary. */
+export async function removeWorktree(
+  summary: SessionSummary,
+  branch: 'keep' | 'delete',
+  inspected: Inspected,
+): Promise<SessionSummary> {
+  await endTerminalsIn(summary.worktree?.path ?? '', [summary.id, ...inspected.others])
   const expected = shownState(inspected)
   const next = await host('worktrees.remove', { sessionId: summary.id, branch, expected })
   useSessionsStore.getState().upsert(next)

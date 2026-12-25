@@ -36,6 +36,7 @@ import { useAccountSection, useUsageSection } from './account-section-def'
 import { useAgentsSection, useHarnessesSection } from './agents-section-def'
 import { useAppearanceSection } from './appearance-section-def'
 import { useArchivedSection } from './archived-section-def'
+import { useWorktreesSection } from './worktrees-section-def'
 import { useArtifactsSection } from './artifacts-section-def'
 import { useBrowserSection } from './browser-section-def'
 import { useConversationSection } from './conversation-section-def'
@@ -284,6 +285,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const systemPermissions = useSystemPermissionsSection()
   const projectConfig = useProjectConfigSection()
   const archived = useArchivedSection()
+  const worktreeFolders = useWorktreesSection()
   const artifacts = useArtifactsSection()
   const controlTree = useControlTreeSection()
   const sharing = useSharingSection()
@@ -747,6 +749,14 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...usage.rows.filter((r) => r.id.startsWith('logs-')),
         // The space Kettu takes heads itself; the data folder and migrator cache sit under it.
         ...take(advanced, ['storage']),
+        linkRow(
+          'worktrees-list',
+          'storage.worktrees',
+          'storage',
+          worktreeFolders,
+          group('space', t('storage.groups.space'), { unlabeled: true }),
+        ),
+        ...pageRows('storage', worktreeFolders),
         ...under(group('space', t('storage.groups.space'), { unlabeled: true }), [
           ...take(advanced, ['data-folder']),
           ...take(migration, ['migration-cache']),
@@ -756,8 +766,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           ...take(advanced, ['remove-sessions']),
         ]),
       ],
-      [archived],
-      [archived],
+      [archived, worktreeFolders],
+      [archived, worktreeFolders],
     )
 
     const advancedPage: SectionDef = {
@@ -844,6 +854,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     systemPermissions,
     projectConfig,
     archived,
+    worktreeFolders,
     artifacts,
     controlTree,
     sharing,

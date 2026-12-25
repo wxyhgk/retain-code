@@ -2,6 +2,7 @@
 /* global window */
 // Settings beyond its sections, which the built-in walk opens: the pages of an agent, a provider,
 // a server, a computer, a role and a memory, their dialogs, the search and the archive.
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -54,7 +55,10 @@ export default async function walkSettingsPages({ page, step, seed, folder }) {
     }
   }
 
-  await step('settings pages: fill', () => fill(request, folder))
+  await step('settings pages: fill', async () => {
+    await fill(request, folder)
+    await fillWorktrees(request, `${folder}-git`)
+  })
 
   await open('agents', 'agents')
   await open('agent', 'agents', 'codex~work')
@@ -91,6 +95,12 @@ export default async function walkSettingsPages({ page, step, seed, folder }) {
   await open('memory', 'memory')
   await open('new memory', 'memory', 'g/+')
   await open('archived', 'archived')
+  await open('worktrees', 'worktrees')
+  await over('delete worktrees', async () => {
+    for (const row of await body.locator('.k-ar-hit').all()) await row.click()
+    await body.locator('.k-ar-selbar__del').click()
+    await dialog.first().waitFor()
+  })
   await open('sync', 'sync')
 
   await open('search from', 'general')
@@ -149,6 +159,26 @@ async function fill(request, folder) {
     }).catch(() => null)
     if (made) await request('sessions.archive', { sessionId: made.id }).catch(() => {})
   }
+}
+
+/**
+ * A repository with worktrees no session has: long names, files not committed, commits not pushed.
+ * @param {(method: string, params: unknown) => Promise<any>} request @param {string} folder
+ */
+async function fillWorktrees(request, folder) {
+  mkdirSync(folder, { recursive: true })
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd })
+  git(folder, 'init', '-q', '-b', 'main')
+  git(folder, 'commit', '-q', '--allow-empty', '-m', 'first')
+  for (let i = 0; i < 9; i++) {
+    const name = `${i}-${i % 2 === 0 ? LONG.slice(0, 80) : 'tidy'}`
+    const at = join(`${folder}-worktrees`, name)
+    git(folder, 'worktree', 'add', '-q', '-b', name, at)
+    if (i % 3 === 1) writeFileSync(join(at, `${LONG.slice(0, 60)}.txt`), WORDS)
+    if (i % 3 === 2) git(at, 'commit', '-q', '--allow-empty', '-m', WORDS)
+  }
+  await request('projects.add', { path: folder })
 }
 
 /** An offline plan of another tool with more than fits. @param {string} folder */
