@@ -1,4 +1,4 @@
-import { Exchange01Icon, FolderFileStorageIcon } from '@hugeicons/core-free-icons'
+import { PackageSentIcon, PackageOpenIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DropdownMenuItem } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
@@ -11,7 +11,7 @@ export function GiveMenuItem({ sessionId, name }: { sessionId: string; name: str
   const { t } = useTranslation('share')
   return (
     <DropdownMenuItem onClick={() => openHandoffDialog({ kind: 'give', sessionId, name })}>
-      <MenuGlyph icon={Exchange01Icon} />
+      <MenuGlyph icon={PackageSentIcon} />
       {t('handoff.give.menu')}
     </DropdownMenuItem>
   )
@@ -24,7 +24,7 @@ export function OpenHandoffMenuItem() {
     <DropdownMenuItem
       onClick={() => void chooseHandoff().catch((error: unknown) => toast(errorMessage(error)))}
     >
-      <MenuGlyph icon={FolderFileStorageIcon} />
+      <MenuGlyph icon={PackageOpenIcon} />
       {t('handoff.take.menu')}
     </DropdownMenuItem>
   )

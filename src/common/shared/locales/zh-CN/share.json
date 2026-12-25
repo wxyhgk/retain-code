@@ -104,9 +104,10 @@
       "changed_other": "{{count}} 个文件没提交",
       "files_other": "{{count}} 个文件"
     },
-    "leftOut_other": "{{count}} 个文件没有带上",
+    "leftOut_other": "{{count}} 项没有带上",
     "why": {
       "secret": "密钥",
+      "ignored": "被忽略",
       "name": "文件名有风险",
       "link": "链接到项目外",
       "repository": "另一个仓库",

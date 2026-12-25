@@ -130,7 +130,7 @@ describe('the code of a handoff', () => {
     const before = [status(sender), git(sender, 'count-objects', '-v')]
     const state = await read()
     expect(state.manifest).toMatchObject({ kind: 'git', branch: 'feat/thing', history: 'whole' })
-    expect(state.leftOut.size).toBe(0)
+    expect([...state.leftOut]).toEqual([['dist/', 'ignored']])
     const code = await check(state)
     const target = path.join(base, 'fresh')
     const placed = await placeInFolder(quietGit, code, target, 'x1', signal)

@@ -21,7 +21,7 @@ import {
 } from '@renderer/components/ui/input-group'
 import { Input } from '@renderer/components/ui/input'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { storageBytes } from '@renderer/lib/format'
+import { basename, storageBytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { closeHandoffDialog, dropHandoff, newHandoffId } from '@renderer/stores/handoff'
 import { useCodeText } from './code-text'
@@ -350,8 +350,8 @@ function Saved({
           <Fact
             title={t('handoff.give.saved')}
             text={
-              <span dir="ltr" className="font-mono">
-                {path}
+              <span dir="ltr" title={path}>
+                {basename(path)}
               </span>
             }
             end={<span className="shrink-0 text-small text-tertiary">{storageBytes(bytes)}</span>}

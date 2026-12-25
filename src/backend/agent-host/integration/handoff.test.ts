@@ -176,6 +176,8 @@ it('puts the code beside a project of the same repository, and starts at the def
   const file = path.join(host.project, '..', 'y.rchandoff')
   await window.request('handoff.make', {
     ...make,
+    // Who hands it over may say nothing of who they are.
+    from: '',
     password: null,
     id: 'make-0002',
     sessionId,
@@ -192,7 +194,7 @@ it('puts the code beside a project of the same repository, and starts at the def
     path: file,
     password: null,
   })
-  expect(opened).toMatchObject({ offer: { matches: [{ path: there.host.project }] } })
+  expect(opened).toMatchObject({ offer: { from: '', matches: [{ path: there.host.project }] } })
   const taken = await there.window.request('handoff.take', {
     id: 'open-0002',
     place: { kind: 'project', path: there.host.project },

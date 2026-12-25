@@ -101,6 +101,9 @@ export async function readCode(
     : folderState(git, top ? path.resolve(top) : projectPath, projectPath, options)
 }
 
+/** As many ignored files are told as anyone would read. */
+const MAX_IGNORED = 200
+
 async function repositoryState(
   git: HandoffGit,
   projectPath: string,
@@ -201,6 +204,12 @@ async function repositoryState(
         env: { ...env, ...NO_ONE },
       })
     ).trim()
+  }
+
+  // Folders ignored as a whole, such as installed packages, are one name.
+  const ignored = ['ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z']
+  for (const name of records((await git.ask(ignored, plain)) ?? '').slice(0, MAX_IGNORED)) {
+    if (!leftOut.has(name)) leftOut.set(name, isSecretFile(name) ? 'secret' : 'ignored')
   }
 
   const changed = records(

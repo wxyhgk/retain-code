@@ -34,7 +34,7 @@ export const HANDOFF_LIMITS = {
 } as const
 
 /** Why a file of the project stays behind. */
-export type HandoffLeftReason = 'secret' | 'name' | 'link' | 'repository' | 'size'
+export type HandoffLeftReason = 'secret' | 'ignored' | 'name' | 'link' | 'repository' | 'size'
 
 export interface HandoffLeftOut {
   path: string

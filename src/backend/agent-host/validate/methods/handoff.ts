@@ -12,7 +12,6 @@ import {
   flag,
   ID_CHARS,
   nonNegInt,
-  optionalString,
   sessionId,
   string,
 } from '../fields'
@@ -53,7 +52,7 @@ export function handoffValidators(platform: Platform): ValidatorsOf<'handoff'> {
           secretHistory: flag(choice, 'secretHistory'),
           notes: flag(choice, 'notes'),
         },
-        from: o.from === null ? null : (optionalString(o, 'from', HANDOFF_LIMITS.name) ?? ''),
+        from: o.from === null || o.from === '' ? o.from : string(o, 'from', HANDOFF_LIMITS.name),
         password: password(o),
         target: o.target === null ? null : absolutePath(o, 'target', platform),
       }
