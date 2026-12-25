@@ -24,7 +24,7 @@ const TEXT_LENGTH = 120
 
 const textOf = (block: Element): string => (block.textContent ?? '').trim().slice(0, TEXT_LENGTH)
 
-function blocksOf(item: HTMLElement): HTMLElement[] {
+export function blocksOf(item: HTMLElement): HTMLElement[] {
   return [...item.querySelectorAll<HTMLElement>(BLOCKS)]
 }
 

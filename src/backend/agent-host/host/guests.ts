@@ -75,7 +75,7 @@ export class HostGuests {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'files'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'files' | 'presence'>,
   ) {}
 
   connect(port: PortChannel, guest: PortGuest): void {
@@ -115,12 +115,18 @@ export class HostGuests {
     if (!this.exists(guest)) this.gone(seat)
     // The owner took the right to write back from them.
     if (!guest.rights.send) this.dropHeld(guest.id)
+    this.parts.presence.joined()
   }
 
   /** The guest a port serves; null for the owner's windows and devices. */
   at(portId: string): PortGuest | null {
     for (const seat of this.seats) if (seat.portId === portId) return seat.guest
     return null
+  }
+
+  /** Every guest who is here now, once for each port. */
+  here(): { portId: string; guest: PortGuest }[] {
+    return [...this.seats].map(({ portId, guest }) => ({ portId, guest }))
   }
 
   private receive(seat: Seat, message: unknown): void {
@@ -314,7 +320,8 @@ export class HostGuests {
     return summary !== null && summary.origin === 'user' && summary.parentId === null
   }
 
-  private reaches(guest: PortGuest, sessionId: string): boolean {
+  /** Whether the session is within what is shared with the guest. */
+  reaches(guest: PortGuest, sessionId: string): boolean {
     const summary = this.summary(sessionId)
     return summary !== null && this.within(guest, summary)
   }

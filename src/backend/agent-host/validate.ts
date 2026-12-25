@@ -14,6 +14,7 @@ import { tasksValidators } from './validate/methods/tasks'
 import { artifactsValidators } from './validate/methods/artifacts'
 import { appsValidators } from './validate/methods/apps'
 import { ownValidators } from './validate/methods/own'
+import { presenceValidators } from './validate/methods/presence'
 import type { Validators } from './validate/methods/types'
 
 export function createValidators(platform: Platform): Validators {
@@ -30,5 +31,6 @@ export function createValidators(platform: Platform): Validators {
     ...artifactsValidators(platform),
     ...appsValidators(platform),
     ...ownValidators(platform),
+    ...presenceValidators(platform),
   }
 }

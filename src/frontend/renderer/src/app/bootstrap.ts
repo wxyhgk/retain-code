@@ -289,6 +289,8 @@ import {
   receiveNote,
   receiveNoteRemoved,
 } from '@renderer/stores/discussion'
+import { initPresence, presenceHostClosed, presenceHostOpened } from '@renderer/features/presence'
+import { receivePeople } from '@renderer/stores/presence'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
@@ -443,6 +445,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'discussion.removed':
       receiveNoteRemoved(event.sessionId, event.id)
+      return
+    case 'presence.changed':
+      receivePeople(hostId, event.people)
       return
     case 'session.draft':
       receiveSessionDraft(event.draft, hostId)
@@ -701,6 +706,7 @@ function loadSessionState(): Promise<unknown> {
     void draftSyncHostOpened(null)
     elsewhereHostOpened(null)
     guestMessagesHostOpened(null)
+    presenceHostOpened(null)
     discussionsHostChanged()
     return settled
   })
@@ -1123,6 +1129,7 @@ export function bootstrap(): Promise<unknown> {
       draftSyncHostClosed(null)
       elsewhereHostClosed(null)
       guestMessagesHostClosed(null)
+      presenceHostClosed(null)
       clearHostPluginProjectAdds(null)
       return
     }
@@ -1217,6 +1224,7 @@ export function bootstrap(): Promise<unknown> {
     if (launched && state.projects !== previous.projects) finishLaunch()
   })
 
+  initPresence()
   const settingsReady = initSettings()
   const themesReady = initThemes()
   followUninstalledPluginThemes()
@@ -1251,6 +1259,7 @@ export function bootstrap(): Promise<unknown> {
         void draftSyncHostOpened(hostId)
         elsewhereHostOpened(hostId)
         guestMessagesHostOpened(hostId)
+        presenceHostOpened(hostId)
         discussionsHostChanged()
         artifactsHostOpened(hostId)
         appsChanged(hostId)
@@ -1286,6 +1295,7 @@ export function bootstrap(): Promise<unknown> {
         draftSyncHostClosed(hostId)
         elsewhereHostClosed(hostId)
         guestMessagesHostClosed(hostId)
+        presenceHostClosed(hostId)
         clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)

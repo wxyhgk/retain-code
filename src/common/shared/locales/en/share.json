@@ -88,6 +88,34 @@
     "sent": "Added to the discussion",
     "arrived": "{{name}} wrote in the discussion"
   },
+  "presence": {
+    "people": "People here",
+    "label": "People here: {{names}}",
+    "follow": "Follow",
+    "followName": "Follow {{name}}",
+    "stop": "Stop",
+    "stopName": "Stop following {{name}}",
+    "following": "Following {{name}}",
+    "waiting": "Waiting for {{name}}…",
+    "gone": "{{name}} left, so you no longer follow them",
+    "unseen": "{{name}}’s place cannot be seen now, so you no longer follow them",
+    "hide": "Hide what I am looking at",
+    "reads": "{{name}} reads here",
+    "away": "Away",
+    "at": {
+      "none": "Place not shown",
+      "session": "In this session",
+      "elsewhere": "In “{{title}}”",
+      "other": "another session",
+      "latest": "At the latest message",
+      "earlier": "At an earlier message",
+      "file": "Reading {{path}}",
+      "line": "Reading {{path}}, line {{line}}",
+      "diff": "At the changes of {{path}}",
+      "changes": "At the changes",
+      "discussion": "In the discussion"
+    }
+  },
   "guest": {
     "title": "Join a shared session",
     "intro": "Enter your name and the password you were given.",

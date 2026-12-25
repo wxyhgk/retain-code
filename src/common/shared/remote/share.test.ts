@@ -142,6 +142,8 @@ describe('what a guest may ask', () => {
         "guests.held",
         "media.authorize",
         "permissions.respond",
+        "presence.list",
+        "presence.report",
         "projects.list",
         "sessions.blob",
         "sessions.cancel",

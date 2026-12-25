@@ -96,6 +96,8 @@ export interface GuestLinkOptions {
   event(event: unknown): void
   /** Milliseconds before each try after a drop, the last one repeated. */
   delays?: readonly number[]
+  /** Milliseconds the host has to let the guest in, when not the usual ones. */
+  openWithinMs?: number
 }
 
 const RETRY_DELAYS_MS = [300, 1000, 2000, 5000, 10_000] as const
@@ -136,6 +138,8 @@ export class GuestLink {
   private failures = 0
   private closed = false
   private timer: ReturnType<typeof setTimeout> | undefined
+  /** Gives a connection up that brings no welcome. */
+  private opening: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: GuestLinkOptions) {
     options.changed({ state: 'connecting' })
@@ -207,7 +211,9 @@ export class GuestLink {
 
   private async connect(): Promise<void> {
     let transport: Transport | null = null
-    const timeout = setTimeout(() => transport?.close(), OPEN_TIMEOUT_MS)
+    clearTimeout(this.opening)
+    const { openWithinMs = OPEN_TIMEOUT_MS } = this.options
+    this.opening = setTimeout(() => transport?.close(), openWithinMs)
     try {
       transport = await this.options.dial()
       if (this.closed) return transport.close()
@@ -217,11 +223,9 @@ export class GuestLink {
       channel.onBytes((stream, data) => this.receiveBytes(channel, stream, data))
       channel.onMessage((value) => this.receive(channel, value))
       void channel.closed.then(() => {
-        clearTimeout(timeout)
         if (this.channel === channel) this.retry()
       })
     } catch (error) {
-      clearTimeout(timeout)
       transport?.close()
       if (error instanceof GuestRefused && error.reason !== 'invalid') this.end(error.reason)
       else this.retry()
@@ -246,6 +250,7 @@ export class GuestLink {
         const rights = parseGuestRights(message.rights)
         const { id, name, host } = message as Partial<GuestWelcome>
         if (!rights || typeof name !== 'string' || !id || !host) return this.end('invalid')
+        clearTimeout(this.opening)
         this.wasOpen = true
         this.failures = 0
         this.keepalive = new Keepalive({
@@ -346,6 +351,7 @@ export class GuestLink {
 
   private drop(): void {
     const { channel } = this
+    clearTimeout(this.opening)
     this.channel = null
     this.keepalive?.stop()
     this.keepalive = null

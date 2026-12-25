@@ -594,6 +594,8 @@ export const HOST_METHODS_CLOSED = {
     'discussion.remove',
     'snapshots.turns',
     'snapshots.read',
+    'presence.list',
+    'presence.report',
     'guests.held',
     'guests.release',
     'files.readBytes',

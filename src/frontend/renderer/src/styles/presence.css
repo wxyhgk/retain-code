@@ -1,0 +1,92 @@
+/* People in a shared session. --person is the color of the one an element is about; words on it take
+   some of the text's own color, which keeps them readable in both themes. */
+.person-avatar__face {
+  background: color-mix(in srgb, var(--person) 18%, var(--bg-app));
+  font-size: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  color: color-mix(in srgb, var(--person) 55%, var(--text-primary));
+}
+.person-avatar[data-owner] .person-avatar__face {
+  background: var(--person);
+  color: var(--bg-app);
+}
+.person-avatar[data-away] .person-avatar__face {
+  opacity: 0.5;
+}
+.person-avatar[data-away] {
+  background: var(--bg-app);
+}
+.person-avatar__more {
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
+}
+
+.person-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  text-align: start;
+}
+.person-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Where someone else reads, at the left edge of the thread's column or the page. */
+.person-marks {
+  position: absolute;
+  inset: 0 auto auto 6px;
+  width: 0;
+  pointer-events: none;
+}
+.person-mark {
+  position: absolute;
+  top: 0;
+  left: 16px;
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  pointer-events: auto;
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+
+/* Over the thread while there is one beside the panel, else over all of the main area. */
+[data-kettu-region='thread'] {
+  anchor-name: --thread;
+}
+.follow-bar {
+  position: absolute;
+  z-index: 40;
+  top: calc(var(--head-height) + 8px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(360px, calc(100% - 24px));
+  height: 32px;
+  padding: 0 4px 0 12px;
+  border-radius: 999px;
+  background: var(--popover);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  translate: -50% 0;
+}
+.follow-bar__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--person);
+}
+@supports (left: anchor(center)) {
+  .follow-bar {
+    position-anchor: --thread;
+    left: anchor(center, 50%);
+  }
+}

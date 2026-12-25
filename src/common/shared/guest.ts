@@ -65,6 +65,8 @@ const HOST_RULES = {
   'discussion.post': READ,
   'discussion.settle': { right: null, person: true },
   'discussion.remove': { right: null, person: true },
+  'presence.list': READ,
+  'presence.report': READ,
   'files.list': READ,
   'files.watch': READ,
   'files.unwatch': READ,
@@ -160,6 +162,7 @@ export const GUEST_EVENTS = [
   'guests.held',
   'discussion.note',
   'discussion.removed',
+  'presence.changed',
 ] as const satisfies readonly HostEvent['type'][]
 
 /** The agent host's word to the remote host that what was shared is gone, which ends the share. */
