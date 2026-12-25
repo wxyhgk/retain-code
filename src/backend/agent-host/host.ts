@@ -39,6 +39,7 @@ import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import type { PortGuest } from '@shared/remote/share'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
@@ -520,6 +521,10 @@ export class AgentHost {
     windowId: number | null = null,
   ): string {
     return this.parts.clients.connect(channel, device, events, windowId)
+  }
+
+  connectGuest(port: PortChannel, guest: PortGuest): void {
+    this.parts.guests.connect(port, guest)
   }
 
   setWindowPace(windowId: number, paceMs: number): void {

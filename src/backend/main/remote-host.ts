@@ -83,6 +83,13 @@ import type {
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
 import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import { parsePortGuest, type PortGuest } from '@shared/remote/share'
+import {
+  SHARING_OFF,
+  type ShareAnswer,
+  type ShareCall,
+  type ShareState,
+} from '@shared/remote/share-control'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
 import { electronNodeRuntime } from '@shared/node-runtime'
@@ -106,6 +113,8 @@ const MAX_HOSTS = 100
 const MAX_ACTIVITY = 500
 /** How long a request to the remote host may take before it answers with nothing. */
 const REQUEST_TIMEOUT_MS = 10_000
+/** Longer, since a new invitation's password is made slow to guess, and so slow to seal. */
+const SHARE_TIMEOUT_MS = 30_000
 /** How long an action on a host added over SSH may take: two logins and an install's download. */
 const MANAGE_SSH_TIMEOUT_MS = 13 * 60_000
 
@@ -233,6 +242,10 @@ export interface RemoteHostDeps {
   }): void
   /** A port to the agent host for a device's session, or null while it is not running. */
   openPort(device: PortDevice): MessagePortMain | null
+  /** The same for a guest of something shared, whose port serves that alone. */
+  openGuestPort?(guest: PortGuest): MessagePortMain | null
+  /** What is shared with guests, or who of them is in, changed. */
+  sharesChanged?(state: ShareState): void
   /**
    * A port to the terminal host for a device's terminals, or null while devices may not use it or
    * it cannot run.
@@ -1137,6 +1150,16 @@ export class RemoteHost {
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
   resume(): void {
     this.host?.post({ type: 'remote-host:resume' })
+  }
+
+  /** The owner's call about what is shared with guests, which the host runs while it serves. */
+  async share(call: ShareCall): Promise<ShareAnswer> {
+    if (!this.serving) return SHARING_OFF
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:share', requestId, call }),
+      SHARE_TIMEOUT_MS,
+    )
+    return answer?.type === 'remote-host:share-answer' ? answer.answer : SHARING_OFF
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */
@@ -2205,6 +2228,20 @@ export class RemoteHost {
         if (!host.post(answer, port ? [port] : [])) port?.close()
         break
       }
+      case 'remote-host:open-guest-port': {
+        const guest = parsePortGuest(message.guest)
+        if (!Number.isSafeInteger(message.requestId) || !guest) {
+          log.warn('Ignored a port request that names no guest')
+          return
+        }
+        const port = this.deps.openGuestPort?.(guest) ?? null
+        const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }
+        if (!host.post(answer, port ? [port] : [])) port?.close()
+        break
+      }
+      case 'remote-host:shares':
+        if (this.host === host && this.serving) this.deps.sharesChanged?.(message.state)
+        break
       case 'remote-host:open-terminal-port': {
         const device = parsePortDevice(message.device)
         if (!Number.isSafeInteger(message.requestId) || !device) {
@@ -2394,6 +2431,7 @@ export class RemoteHost {
         }
         break
       case 'remote-host:activity':
+      case 'remote-host:share-answer':
       case 'remote-host:discovery-answer':
       case 'remote-host:device-renamed':
       case 'remote-host:reverse-host':

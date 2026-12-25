@@ -2605,6 +2605,8 @@ async function start(): Promise<void> {
       agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
     },
     openPort: (device) => agentHost.connectDevice(device),
+    openGuestPort: (guest) => agentHost.connectGuest(guest),
+    sharesChanged: (state) => broadcast('remote:shares', state),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
     openRemoteDesktopPort: (device, via) => {
@@ -3628,9 +3630,11 @@ async function start(): Promise<void> {
       remoteHost.userForwardsChanged()
       remoteHost.inboxChanged()
       relayToken.update()
-      syncRelay.update()
       agentHost.setLiveActivityEnabled(next.remote.enabled)
-      void remoteHost.setEnabled(next.remote.enabled)
+      const switched = remoteHost.setEnabled(next.remote.enabled)
+      // Guests who came through that relay hear that sharing ended before it goes.
+      if (next.remote.enabled) syncRelay.update()
+      else void switched.finally(() => syncRelay.update())
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       void account.syncClientName()

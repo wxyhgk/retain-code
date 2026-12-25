@@ -48,7 +48,10 @@ export interface MarketplaceScopeValue {
 const DEFAULT_LOCAL_HOST: MarketplaceTargetHost = {
   id: null,
   name: '',
-  platform: hostPlatform(),
+  // Asked as it is read: the web client loads this module before it knows its host.
+  get platform() {
+    return hostPlatform()
+  },
   remote: false,
   online: true,
   connecting: false,

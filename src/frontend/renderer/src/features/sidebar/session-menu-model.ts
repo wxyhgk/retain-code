@@ -41,6 +41,7 @@ export type SessionMenuItem =
   | 'pinMenu'
   | 'worktreeMenu'
   | 'copyMenu'
+  | 'share'
   | 'referenceInConversation'
   | 'openInSplit'
   | 'pullRequest'
@@ -159,6 +160,8 @@ export interface SessionMenuContext {
   scripts?: boolean
   /** Its computer keeps reminders. */
   remind?: boolean
+  /** It is on the computer this window is on, which may share it with guests. */
+  share?: boolean
 }
 
 /**
@@ -196,6 +199,7 @@ export function sessionMenuGroups(
     restart = false,
     scripts = false,
     remind = false,
+    share = false,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
@@ -278,6 +282,8 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
+  const shareItem: SessionMenuItem[] =
+    share && topLevel && summary.origin === 'user' ? ['share'] : []
   const pinItems = sessionPinItems(summary)
   const canArchive = canArchiveSession(summary)
   const { status } = summary
@@ -325,6 +331,7 @@ export function sessionMenuGroups(
         ...newSubSession,
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
+        ...shareItem,
         'copyMenu',
         ...restartItem,
       ],
@@ -358,7 +365,7 @@ export function sessionMenuGroups(
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
           ],
-          ['copyMenu', ...restartItem],
+          [...shareItem, 'copyMenu', ...restartItem],
           ending,
         ]
       : [

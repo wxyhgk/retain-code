@@ -9,6 +9,7 @@ import { newAccountKey, sealAccountKey } from '@shared/account-key'
 import path from 'node:path'
 import { Accounts } from './accounts'
 import { RelaySigner } from './relay'
+import { RelayHub } from './relay-hub'
 import { accountServer } from './server'
 import type { WebClient } from './web'
 
@@ -111,6 +112,52 @@ describe('the account service over HTTP', () => {
       body: 'grant_type=password',
     })
     expect(answer.status).toBe(415)
+  })
+
+  describe('with the relay for guests inside it', () => {
+    let hub: RelayHub
+    beforeEach(async () => {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+      const signer = await RelaySigner.load(folder)
+      hub = new RelayHub({
+        verify: (token) => signer.caller(token, Date.now()) ?? accounts.caller(token),
+        alive: (familyId) => accounts.alive(familyId),
+        features: ['webhooks'],
+      })
+      const { port } = relay.address() as AddressInfo
+      server = accountServer({
+        accounts,
+        signer,
+        relay: { hub, sync: new URL(`http://127.0.0.1:${port}`) },
+        web: {} as never as WebClient,
+        trustProxy: false,
+        log: () => {},
+      })
+      base = `http://127.0.0.1:${await listen(server)}`
+    })
+    afterEach(() => hub.close())
+
+    it('leaves the relay program the items and the webhooks alone', async () => {
+      const { access_token } = await register()
+      const headers = { authorization: `Bearer ${access_token}` }
+      const info = (await (await fetch(`${base}/v1`)).json()) as { features: string[] }
+      expect(info.features).toEqual(expect.arrayContaining(['guests', 'webhooks', 'sync']))
+      expect((await fetch(`${base}/v1/hosts`)).status).toBe(401)
+      expect((await fetch(`${base}/v1/hosts`, { headers })).status).toBe(200)
+      expect(seen).toEqual([])
+
+      expect((await fetch(`${base}/api/v1/sync/items`)).status).toBe(401)
+      expect(seen).toEqual([])
+      await fetch(`${base}/api/v1/sync/items`, { headers })
+      await fetch(`${base}/v1/sync/items`, { headers: { authorization: 'Bearer kr1.a.b' } })
+      await fetch(`${base}/hooks/entry`, { method: 'POST', body: '{}' })
+      new WebSocket(`${base.replace('http', 'ws')}/v1/host?hostId=a`).onerror = () => {}
+      await expect
+        .poll(() => seen.map(({ url }) => url))
+        .toEqual(['/v1/sync/items', '/v1/sync/items', '/hooks/entry', '/v1/host?hostId=a'])
+      expect(seen[0]!.headers.authorization).toMatch(/^Bearer kr1\./)
+    })
   })
 
   describe('with the computer it runs on', () => {

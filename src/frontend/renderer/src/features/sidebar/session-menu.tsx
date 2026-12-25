@@ -1,3 +1,4 @@
+import { ShareMenuItem } from '@renderer/features/guests'
 import { ReminderMenu } from '@renderer/features/reminders'
 import { useRemindable } from '@renderer/features/reminders'
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
@@ -678,6 +679,14 @@ export function SessionMenuItems({
             <DropdownMenuSubContent>{worktreeItems.map(item)}</DropdownMenuSubContent>
           </DropdownMenuSub>
         )
+      case 'share':
+        return (
+          <ShareMenuItem
+            key={name}
+            target={{ kind: 'session', sessionId: id }}
+            name={sessionTitle(summary)}
+          />
+        )
       case 'remindMenu':
         return <ReminderMenu key={name} summary={summary} />
       case 'copyMenu':
@@ -1065,6 +1074,7 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    share: !isWeb && hostId === null,
   }
   const worktreeItems = rowWorktreeItems({
     topLevel: summary.parentId === null && summary.origin !== 'task',

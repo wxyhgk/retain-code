@@ -27,6 +27,7 @@ import { fileAnswer } from '@shared/byte-range'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
 import { MAX_NOISE_MESSAGE } from '@shared/remote/noise'
+import { SHARE_PATH } from '@shared/remote/share'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import { FRAME_PATH } from './frames'
@@ -177,6 +178,8 @@ export interface WebServerOptions {
   limits: HandshakeLimits
   log: LogFn
   requestTimeoutMs?: number
+  /** Whether only guests of what is shared are served, who get their page and nothing else. */
+  guestsOnly?(): boolean
 }
 
 /** The web client's files and channel on the direct port. */
@@ -288,6 +291,9 @@ export class WebServer {
     const pathname = pathOf(request.url)
     if (pathname === null) return plain(response, 400, 'The path is not valid.')
     const file = files.get(pathname)
+    if (this.options.guestsOnly?.() && pathname !== SHARE_PATH && !file) {
+      return plain(response, 404, notFound(request))
+    }
     if (pathname.startsWith('/assets/')) {
       if (!file) return plain(response, 404, notFound(request))
       // It answers the page's media URLs, so it takes the whole site from its folder.

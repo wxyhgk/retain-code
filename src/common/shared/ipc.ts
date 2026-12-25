@@ -91,6 +91,7 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
+import type { ShareAnswer, ShareCall, ShareState } from './remote/share-control'
 import type { RemoteStatus } from './remote/status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus, InboxAsk } from './remote/inbox'
@@ -850,6 +851,8 @@ export interface IpcInvokeContract
   'ssh-vault:choose-key-file': { args: [defaultPath?: string]; result: string | null }
   'ssh-vault:inspect-key-file': { args: [filePath: string]; result: SshKeyFileInspection }
   'remote:status': { args: []; result: RemoteStatus }
+  // The owner's call about what is shared with guests, which changes come of as `remote:shares`.
+  'remote:share': { args: [call: ShareCall]; result: ShareAnswer }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
@@ -1328,6 +1331,7 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   'sharing:changed': SharingStatus
   'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
+  'remote:shares': ShareState
   /** 本机活跃回环端口隧道列表或开关状态实时更新。 */
   'remote:user-forwards-changed': UserForwardsStatus
   /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
@@ -1743,6 +1747,9 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   /** Remote access: devices paired with this computer, and pairing more. */
   remote: {
     status(): Promise<RemoteStatus>
+    /** Shares a session or project with guests, changes what they may do, or ends it. */
+    share(call: ShareCall): Promise<ShareAnswer>
+    onShares(listener: (state: ShareState) => void): () => void
     /** Opens a pairing code for this page; null while remote access is not on. */
     pair(): Promise<number | null>
     /** Add device closed, which voids its code. */

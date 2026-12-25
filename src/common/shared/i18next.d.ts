@@ -27,6 +27,7 @@ import type routines from './locales/en/routines.json'
 import type session from './locales/en/session.json'
 import type settings from './locales/en/settings.json'
 import type requests from './locales/en/requests.json'
+import type share from './locales/en/share.json'
 import type shell from './locales/en/shell.json'
 import type sidebar from './locales/en/sidebar.json'
 import type ssh from './locales/en/ssh.json'
@@ -70,6 +71,7 @@ declare module 'i18next' {
       session: typeof session
       settings: typeof settings
       requests: typeof requests
+      share: typeof share
       shell: typeof shell
       sidebar: typeof sidebar
       ssh: typeof ssh

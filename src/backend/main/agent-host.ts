@@ -79,6 +79,7 @@ import type {
 import type { PluginRecallList } from '@shared/plugin-recalls'
 import type { Platform } from '@shared/platform'
 import type { PortDevice } from '@shared/remote/device'
+import type { PortGuest } from '@shared/remote/share'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
 import type {
@@ -758,6 +759,16 @@ export class AgentHost {
     if (this.host.state !== 'ready') return null
     const { port1, port2 } = new MessageChannelMain()
     if (this.host.post({ type: 'host:connect', device }, [port1])) return port2
+    port1.close()
+    port2.close()
+    return null
+  }
+
+  /** A port for a guest of something shared, which the agent host serves that alone on. */
+  connectGuest(guest: PortGuest): MessagePortMain | null {
+    if (this.host.state !== 'ready') return null
+    const { port1, port2 } = new MessageChannelMain()
+    if (this.host.post({ type: 'host:connect-guest', guest }, [port1])) return port2
     port1.close()
     port2.close()
     return null

@@ -873,6 +873,16 @@ export interface SessionSummaryResult {
   related?: SessionSummary[]
 }
 
+/** A message a guest of a shared session wrote, which waits for the owner to let it go. */
+export interface HeldGuestMessage {
+  id: string
+  sessionId: string
+  guestId: string
+  guestName: string
+  text: string
+  at: number
+}
+
 /** A message of one session that holds every word of a search in it. */
 export interface SessionFindMatch {
   pos: number
@@ -3883,6 +3893,9 @@ export interface HostContract
   // shows reminders itself, so opening a session does not handle its due one.
   // What the host's own windows and the other paired devices have in front, never the asker's own.
   'sessions.elsewhere': { params: void; result: ShownElsewhere[] }
+  // Messages of guests that wait for the owner, oldest first, and the owner's word on one.
+  'guests.held': { params: void; result: HeldGuestMessage[] }
+  'guests.release': { params: { id: string; send: boolean }; result: void }
   // The unsent text of each session's composer, those sent or cleared lately as empty ones.
   'sessions.drafts': { params: void; result: { drafts: SessionDraft[] } }
   // `ageMs` is how long ago the text was edited. Answers with the draft the host keeps, which is
@@ -5650,6 +5663,8 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.elsewhere',
+  'guests.held',
+  'guests.release',
   'sessions.drafts',
   'sessions.setDraft',
   'sessions.prompt',
@@ -6232,6 +6247,8 @@ export type HostEvent =
   | { type: 'session.viewers'; sessionId: string; viewers: SessionViewer[] }
   // To each port, when it changes: what `sessions.elsewhere` answers it.
   | { type: 'sessions.elsewhere'; elsewhere: ShownElsewhere[] }
+  // Every message of a guest that waits for the owner.
+  | { type: 'guests.held'; held: HeldGuestMessage[] }
   // To every port but the one that wrote it: a session's unsent text, empty once sent or cleared.
   | { type: 'session.draft'; draft: SessionDraft }
   | { type: 'agent.status'; status: AgentStatus }

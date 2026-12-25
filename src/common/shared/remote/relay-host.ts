@@ -7,8 +7,10 @@
 
 import {
   ACCEPT_TIMEOUT_MS,
+  GUESTS_FEATURE,
   HOSTS_FEATURE,
   RELAY_TOKENS_FEATURE,
+  MAX_GUEST_PASSES,
   MAX_REGIONS,
   PING,
   PONG,
@@ -129,6 +131,8 @@ export interface RelayHostOptions {
    * that has HOSTS_FEATURE once signed in. Without it the host sends no profile.
    */
   profile?(): RelayHostProfile | null
+  /** The hashes of the passes guests connect with, for a relay that has GUESTS_FEATURE. */
+  guests?(): readonly string[]
   /** A relay's state or the list changed. */
   changed(): void
   /** A region said it drains: the host reads the list again and signs in elsewhere. */
@@ -173,10 +177,12 @@ class Control {
   private closed = false
   /** The device sockets this relay handed on, closed with it. */
   private readonly accepted = new Set<WebSocket>()
-  /** Whether this relay has HOSTS_FEATURE, once its `GET /v1` was read. */
-  private listsHosts: boolean | null = null
+  /** What this relay offers, once its `GET /v1` was read. */
+  private features: readonly string[] | null = null
   /** The profile the relay holds from this socket, as JSON; null for none. */
   private sentProfile: string | null = null
+  /** The guests' passes the relay holds from this socket, as JSON; null for none. */
+  private sentGuests: string | null = null
   /** Whether the socket now open has signed in. */
   private ready = false
   /** The credential last sent on the current socket (sign-in or token renewal). */
@@ -330,8 +336,9 @@ class Control {
     this.stopPings()
     const socket = this.socket
     this.socket = null
-    this.listsHosts = null
+    this.features = null
     this.sentProfile = null
+    this.sentGuests = null
     this.sentToken = null
     this.ready = false
     if (socket) closeSocket(socket, 1000)
@@ -383,7 +390,7 @@ class Control {
           // The first round trip at once, for the host's leg; then as the keepalive goes.
           this.sendPing()
           this.schedulePing()
-          return void this.sendProfile()
+          return void this.sendProfile().then(() => this.sendGuests())
         case 'incoming':
           if (this.ready && !this.leaving) this.acceptDevice(message.token)
           return
@@ -398,8 +405,9 @@ class Control {
       if (this.socket !== socket) return
       const refusedToken = this.sentToken ?? this.host.token
       this.socket = null
-      this.listsHosts = null
+      this.features = null
       this.sentProfile = null
+      this.sentGuests = null
       this.sentToken = null
       this.clearTimer()
       this.stopPings()
@@ -440,24 +448,53 @@ class Control {
     const { profile } = this.options
     if (!socket || !profile || this.connection.state !== 'connected') return
     if (profile() === null && this.sentProfile === null) return
-    if (this.listsHosts === null) {
-      try {
-        const url = `${this.region.url}${relayInfoPath()}`
-        const info = parseRelayInfo(await this.options.fetchInfo(url, this.region.pin))
-        // Ignore a probe that resolved after the socket changed or closed.
-        if (this.socket !== socket) return
-        // Read again on the next change when the relay could not say.
-        if (info) this.listsHosts = info.features.includes(HOSTS_FEATURE)
-      } catch {
-        return
-      }
-    }
-    if (!this.listsHosts || this.socket !== socket || this.connection.state !== 'connected') return
+    if (!(await this.offers(socket, HOSTS_FEATURE))) return
     const current = profile()
     const sent = current && JSON.stringify(current)
     if (sent === this.sentProfile) return
     this.sentProfile = sent
     this.sendJson({ type: 'profile', profile: current })
+  }
+
+  /** Tells a relay that takes guests which passes to let through, when they changed. */
+  async sendGuests(): Promise<void> {
+    const socket = this.socket
+    const { guests } = this.options
+    if (!socket || !guests || this.connection.state !== 'connected') return
+    if (!(await this.offers(socket, GUESTS_FEATURE))) return
+    const passes = guests().slice(-MAX_GUEST_PASSES)
+    const sent = passes.length > 0 ? JSON.stringify(passes) : null
+    if (sent === this.sentGuests) return
+    this.sentGuests = sent
+    this.sendJson({ type: 'guests', passes })
+  }
+
+  /** Whether the relay `socket` is signed in to has a feature, read from it once. */
+  private async offers(socket: WebSocket, feature: string): Promise<boolean> {
+    if (this.features === null) {
+      try {
+        const url = `${this.region.url}${relayInfoPath()}`
+        const info = parseRelayInfo(await this.options.fetchInfo(url, this.region.pin))
+        // Ignore a probe that resolved after the socket changed or closed.
+        if (this.socket !== socket) return false
+        // Read again on the next change when the relay could not say.
+        if (info && this.features === null) {
+          this.features = info.features
+          if (this.takesGuests) this.options.changed()
+        }
+      } catch {
+        return false
+      }
+    }
+    if (this.socket !== socket || this.connection.state !== 'connected') return false
+    return this.features?.includes(feature) ?? false
+  }
+
+  /** Signed in to a relay that joins guests. */
+  get takesGuests(): boolean {
+    return (
+      this.connection.state === 'connected' && (this.features?.includes(GUESTS_FEATURE) ?? false)
+    )
   }
 
   private async signIn(socket: WebSocket, nonce: string): Promise<void> {
@@ -573,8 +610,9 @@ class Control {
     if (this.socket !== socket) return
     const wasReady = this.ready
     this.socket = null
-    this.listsHosts = null
+    this.features = null
     this.sentProfile = null
+    this.sentGuests = null
     this.sentToken = null
     this.ready = false
     this.clearTimer()
@@ -744,6 +782,16 @@ export class RelayHost {
   /** The profile changed, as when the host was renamed or no longer lets devices find it. */
   profileChanged(): void {
     for (const control of this.controls) void control.sendProfile()
+  }
+
+  /** Guests may come by other passes now, as after an invitation was made or ended. */
+  guestsChanged(): void {
+    for (const control of this.controls) void control.sendGuests()
+  }
+
+  /** The first relay signed in to that joins guests. */
+  get guestRelay(): string | null {
+    return this.controls.find((control) => control.takesGuests)?.region.url ?? null
   }
 
   /** Tries every relay now, as Retry does after a conflict or an error. */

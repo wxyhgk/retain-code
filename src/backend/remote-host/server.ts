@@ -195,6 +195,7 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
+import type { Sharing } from './sharing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
@@ -293,6 +294,8 @@ export interface RemoteServerOptions {
   daemon?(): WelcomeDaemon | null
   /** A device that was not paired was added, by any path. */
   joined?(device: PairedDevice, via: JoinedVia): void
+  /** The people let into what is shared, who are no devices: their first message says so. */
+  guests?(): Pick<Sharing, 'takes' | 'accept'> | null
   /** The relay regions, which devices that read them hear of; none without the relay. */
   regions?: ServerRegions
   /** The devices' notifications, which a host without its signing key has none of. */
@@ -1075,11 +1078,21 @@ class DeviceConnection {
       if (this.state === 'closed') return
       this.keepalive?.heard()
       this.received++
-      if (this.received === 1) void this.answer(message)
+      const guests = this.received === 1 ? (options.guests?.() ?? null) : null
+      if (guests?.takes(message)) this.handOver(guests, message)
+      else if (this.received === 1) void this.answer(message)
       // The device can write a frame only after the host's answer, which follows the channel.
       else if (this.channel) void this.channel.receive(message)
       else this.end()
     })
+  }
+
+  /** A guest's connection is no device's: from here on the guests' own part alone has it. */
+  private handOver(guests: Pick<Sharing, 'takes' | 'accept'>, first: Uint8Array): void {
+    clearTimeout(this.timer)
+    this.state = 'closed'
+    this.server.connectionEnded(this)
+    guests.accept(this.transport, first)
   }
 
   /** Ends the connection, after telling the device why once the channel is up. */

@@ -140,6 +140,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 
 - **统一单行侧边面板**：文件树、Diff、Git 状态、每会话终端、任务面板、旁路问答与 Artifacts 全部收纳于右侧一排清爽标签页。
 - **实时 Artifacts 与内置工具**：预览网页、文档、幻灯片、PDF 与 Office 文件，支持圈选批注、导出 Word / PowerPoint 或一键发布到 `kettu.page`；内置浏览器、iOS / Android 设备与桌面操控随时可一键接管。
+- **用链接和密码分享**：右键会话或项目，选「分享…」，别人不用账号就能在浏览器里加入。默认只能看，能否发消息和批准由你在邀请时选定，之后也可逐人更改，随时可以移除或停止。同一网络内直接可用，跨网络经过你自己的 `kettu serve` 或账号服务器。
 
 ### 工作流与插件市场
 

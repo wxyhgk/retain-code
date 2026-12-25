@@ -86,6 +86,8 @@ const started = startRemoteHost(
   {
     openAgentPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-port', requestId, device })),
+    openGuestPort: (guest) =>
+      askPort((requestId) => ({ type: 'remote-host:open-guest-port', requestId, guest })),
     openTerminalPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-terminal-port', requestId, device })),
     openDevicePort: (device) =>

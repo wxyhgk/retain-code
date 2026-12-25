@@ -51,6 +51,7 @@ import type { PortConnectionState } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
 import { randomId } from '@shared/random-id'
 import { normalizeDeviceName } from '@shared/remote/device'
+import { SHARING_OFF } from '@shared/remote/share-control'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
@@ -704,6 +705,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (remoteRev === at) lastRemoteStatus = status
         return status
       },
+      // Sharing is set up on the computer itself.
+      share: () => Promise.resolve(SHARING_OFF),
+      onShares: never,
       pair: () => admin('remote.pair'),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>

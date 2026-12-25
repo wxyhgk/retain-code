@@ -43,6 +43,7 @@ export type ProjectMenuItem =
   | 'importSessions'
   | 'archiveFinished'
   | 'showArchived'
+  | 'share'
   | 'settings'
   | 'changeFolder'
   | 'archive'
@@ -61,6 +62,8 @@ export interface ProjectMenuContext {
   canPin: boolean
   /** Whether the project's host supports named sidebar project groups. */
   canGroup?: boolean
+  /** Whether it is on the computer this window is on, which may share it with guests. */
+  canShare?: boolean
   /** Count of finished, archivable sessions in this project (enables one-click Archive finished). */
   finishedCount?: number
   /** Whether the project's host supports archiving projects. */
@@ -81,7 +84,7 @@ export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] 
   const groups: ProjectMenuItem[][] = [
     ['newSession', 'newRoutine'],
     [...(ctx.canPin ? (['pin'] as const) : []), ...(ctx.canGroup ? (['group'] as const) : [])],
-    ['openWith', 'importSessions'],
+    ['openWith', 'importSessions', ...(ctx.canShare ? (['share'] as const) : [])],
     [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
     ['settings', 'changeFolder', ...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
   ]
@@ -120,6 +123,7 @@ export function isProjectMenuItemDisabled(
     case 'newSession':
     case 'newRoutine':
     case 'importSessions':
+    case 'share':
     case 'openInTerminal':
     case 'showInFileManager':
     case 'openInEditor':

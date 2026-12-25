@@ -16,6 +16,7 @@ import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import type { PortGuest } from '@shared/remote/share'
 import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
@@ -34,6 +35,8 @@ export interface StartedAgentHost {
     events?: readonly string[] | null,
     windowId?: number | null,
   ): void
+  /** A port for a guest of something shared, or null for one that names none, which is closed. */
+  connectGuest(port: PortChannel, guest: PortGuest | null): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
 }
@@ -703,6 +706,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   return {
     connect: (port, device, events = null, windowId = null) => {
       if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
+    },
+    connectGuest: (port, guest) => {
+      if (!guest || !withHost((h) => h.connectGuest(port, guest))) port.close()
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()

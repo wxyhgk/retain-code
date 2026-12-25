@@ -51,6 +51,7 @@ import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
+import { ShareMark } from '@renderer/features/guests'
 import { RemoteHostPill } from '@renderer/features/sidebar'
 import { type RemoteHostPillData } from '@renderer/features/sidebar'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
@@ -72,7 +73,7 @@ import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { backToSession } from '@renderer/features/bots/open-bot-chat'
-import { platform } from '@renderer/lib/platform'
+import { isWeb, platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
 
@@ -593,6 +594,7 @@ export const SessionHeader = memo(function SessionHeader({
           anchor={titleButtonRef}
         />
       )}
+      {!isWeb && <ShareMark session={summary} title={title} />}
       <HeaderTools
         projectPath={summary.projectPath}
         panel={summary.id}

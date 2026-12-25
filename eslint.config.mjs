@@ -17,6 +17,11 @@ const HOST_MESSAGE =
 const TRANS_MESSAGE =
   "Import Trans from '@renderer/components/trans' instead of 'react-i18next' so TypeScript and tsgo do not expand every locale namespace."
 
+// The web client's page loads its modules before it knows the host.
+const HOST_AS_LOADED = {
+  selector: "CallExpression[callee.name='hostPlatform']:not(:function *)",
+  message: 'The web client knows its host only later: ask in a function or a getter.',
+}
 const RANDOM_ID = {
   selector: "MemberExpression[property.name='randomUUID']",
   message: 'Use randomId from @shared/random-id: a page over plain http has no crypto.randomUUID.',
@@ -128,6 +133,7 @@ export default defineConfig([
           message: LAZY_MESSAGE,
         },
         RANDOM_ID,
+        HOST_AS_LOADED,
       ],
     },
   },

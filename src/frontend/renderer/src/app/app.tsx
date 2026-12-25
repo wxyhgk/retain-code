@@ -109,6 +109,7 @@ import {
   installSessionImportEventBridge,
   useSessionImportStore,
 } from '@renderer/stores/session-import'
+import { initGuestShares, useGuestSharesStore } from '@renderer/stores/guest-shares'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
 import { useProjectFolderStore } from '@renderer/stores/project-folder'
@@ -177,6 +178,9 @@ const ImportSessionsDialog = lazyPart(() =>
   import('@renderer/features/sidebar/import-sessions').then((m) => ({
     default: m.ImportSessionsDialog,
   })),
+)
+const ShareDialog = lazyPart(() =>
+  import('@renderer/features/guests/share-dialog').then((m) => ({ default: m.ShareDialog })),
 )
 const MigrationWizardHost = lazyPart(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
@@ -329,6 +333,7 @@ export function App() {
   const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
+  const shareMounted = useMountedOnce(useGuestSharesStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
@@ -382,6 +387,7 @@ export function App() {
   )
   useEffect(loadSiteIcons, [])
   useEffect(installSessionImportEventBridge, [])
+  useEffect(initGuestShares, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
@@ -534,6 +540,11 @@ export function App() {
         {sessionImportMounted && (
           <PartBoundary>
             <ImportSessionsDialog />
+          </PartBoundary>
+        )}
+        {shareMounted && (
+          <PartBoundary>
+            <ShareDialog />
           </PartBoundary>
         )}
         {archiveConfirmMounted && (

@@ -588,6 +588,8 @@ export const HOST_METHODS_CLOSED = {
     'apps.send',
     'apps.start',
     'apps.stop',
+    'guests.held',
+    'guests.release',
     'files.readBytes',
     'files.replace',
     'files.versionText',

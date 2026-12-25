@@ -17,6 +17,7 @@ import { HostExternalMcp } from '../host/external-mcp'
 import { HostFileAccess } from '../host/file-access'
 import { HostFiles } from '../host/files'
 import { HostGit } from '../host/git'
+import { HostGuests } from '../host/guests'
 import { HostLifecycle } from '../host/lifecycle'
 import { HostLightTasks } from '../host/light-tasks'
 import { HostMachine } from '../host/machine'
@@ -54,6 +55,7 @@ const PARTS: Record<keyof HostParts, object> = {
   fileAccess: HostFileAccess.prototype,
   files: HostFiles.prototype,
   git: HostGit.prototype,
+  guests: HostGuests.prototype,
   lifecycle: HostLifecycle.prototype,
   lightTasks: HostLightTasks.prototype,
   machine: HostMachine.prototype,

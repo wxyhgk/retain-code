@@ -204,6 +204,7 @@ async function createHarness(options?: {
   startRemoteHost(control, {
     openAgentPort: async () => null,
     openTerminalPort: async () => null,
+    openGuestPort: async () => null,
   })
 
   let initialized = false

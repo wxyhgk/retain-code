@@ -21,6 +21,8 @@ services:
     restart: unless-stopped
     environment:
       KETTU_ACCOUNT_RELAY: http://relay:8798
+      # Lets people without an account into what is shared with them by a link and a password.
+      KETTU_ACCOUNT_GUESTS: '1'
       # Only Caddy reaches this service, and it names the client.
       KETTU_ACCOUNT_TRUST_PROXY: '1'
       KETTU_ACCOUNT_SIGNUP: ${KETTU_ACCOUNT_SIGNUP:-first}

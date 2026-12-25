@@ -22,6 +22,7 @@ import { followKeyboard } from './keyboard-inset'
 import { channelUrl, claimFeature, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import { PLUGIN_FRAMES_FEATURE } from '@shared/remote/protocol'
+import { SHARE_PATH } from '@shared/remote/share'
 import type { PairingNotice } from './pairing-page'
 import { loadStart, preloadApp } from './locale-catalogs'
 import { readPairingLink } from './pairing-controller'
@@ -265,6 +266,11 @@ async function start(): Promise<void> {
   })
   // Nothing is rendered before the strings and the styles are there.
   await Promise.all([loadStart(locale), startStyles(), loadPlatformPrimitives()])
+  // Someone else's session: nothing this browser keeps of its own hosts, nor their lock, matters.
+  if (location.pathname === SHARE_PATH) {
+    const { startGuestPage } = await import('./guest/start')
+    return startGuestPage(root, locale)
+  }
   lockManager.onChanged((next) => {
     lockEnabled = next.enabled
     lockAutoMinutes = next.autoLockMinutes

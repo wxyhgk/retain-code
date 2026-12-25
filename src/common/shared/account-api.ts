@@ -22,6 +22,7 @@ export const ACCOUNT_URL = 'https://www.kettu.sh'
 export const DESKTOP_CLIENT = 'kettu-desktop'
 export const DAEMON_CLIENT = 'kettu-daemon'
 export const WEB_CLIENT = 'kettu-web'
+export const IOS_CLIENT = 'kettu-ios'
 
 /** What `GET /api/v1/server` names a self-hosted account service by. */
 const PASSWORD_SERVICE = 'kettu-account'

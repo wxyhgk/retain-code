@@ -59,6 +59,8 @@ export interface RelayDialOptions {
    * relay the host's owner runs, which takes none.
    */
   token: string | null
+  /** A guest's pass, for a relay that joins guests; no token is sent with it. */
+  guest?: string
   /** `own` for a relay its owner runs, which is reached without a proxy. */
   openSocket(url: string, pin?: string, own?: boolean): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
@@ -159,7 +161,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         // Enforce zero token leakage: self-hosted endpoints NEVER receive Kettu tokens.
         const endpointToken =
           endpoint.own === true ? null : endpoint.token !== undefined ? endpoint.token : token
-        socket.send(JSON.stringify(connectMessage(endpointToken)))
+        socket.send(JSON.stringify(connectMessage(endpointToken, options.guest)))
       }
       const onClose = (event: CloseEvent): void => {
         cleanup()

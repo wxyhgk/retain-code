@@ -3,6 +3,7 @@ import { parseKnownHost } from './hosts'
 import { parseWelcome } from './protocol'
 import vectors from './relay-vectors.json'
 import {
+  connectMessage,
   acceptSocketPath,
   base32,
   connectSocketPath,
@@ -95,6 +96,23 @@ describe('the relay protocol', () => {
     for (const text of vectors.deviceMessages.invalid) expect(parseDeviceToRelay(text)).toBeNull()
     expect(isJoined('{"type":"joined"}')).toBe(true)
     expect(isJoined('pong')).toBe(false)
+  })
+
+  it('reads the passes of guests, and no pass beside a sign-in', () => {
+    const pass = 'A'.repeat(43)
+    const guests = (passes: unknown): string => JSON.stringify({ type: 'guests', passes })
+    expect(parseHostToRelay(guests([]))).toEqual({ type: 'guests', passes: [] })
+    expect(parseHostToRelay(guests([pass]))).toEqual({ type: 'guests', passes: [pass] })
+    for (const bad of [null, 'x', [1], ['short'], Array(1025).fill(pass)]) {
+      expect(parseHostToRelay(guests(bad))).toBeNull()
+    }
+    expect(parseDeviceToRelay(JSON.stringify(connectMessage(null, pass)))).toEqual({
+      type: 'connect',
+      guest: pass,
+    })
+    for (const bad of [{ guest: 'short' }, { guest: 1 }, { guest: pass, token: 'a' }]) {
+      expect(parseDeviceToRelay(JSON.stringify({ type: 'connect', ...bad }))).toBeNull()
+    }
   })
 
   it("reads the account's hosts as a relay lists them, and nothing of a list with one wrong", () => {

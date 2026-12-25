@@ -8,6 +8,7 @@ import type { MessagePortMain } from 'electron'
 import type { MainToHost } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { parsePortDevice } from '@shared/remote/device'
+import { parsePortGuest } from '@shared/remote/share'
 import { startAgentHost } from './start'
 
 startHostLog('agent-host')
@@ -43,6 +44,10 @@ const host = startAgentHost({
       const message = data as MainToHost
       if (message.type === 'host:plugin-port') {
         if (ports[0]) host.connectPluginHost(channel(ports[0]))
+        return
+      }
+      if (message.type === 'host:connect-guest') {
+        if (ports[0]) host.connectGuest(channel(ports[0]), parsePortGuest(message.guest))
         return
       }
       if (message.type !== 'host:connect') return listener(message)

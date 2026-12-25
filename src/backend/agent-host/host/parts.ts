@@ -16,6 +16,7 @@ import { HostExternalMcp } from './external-mcp'
 import { HostFileAccess } from './file-access'
 import { HostFiles } from './files'
 import { HostGit } from './git'
+import { HostGuests } from './guests'
 import { HostLifecycle } from './lifecycle'
 import { HostLightTasks } from './light-tasks'
 import { HostMachine } from './machine'
@@ -54,6 +55,7 @@ export interface HostParts {
   readonly fileAccess: HostFileAccess
   readonly files: HostFiles
   readonly git: HostGit
+  readonly guests: HostGuests
   readonly lifecycle: HostLifecycle
   readonly lightTasks: HostLightTasks
   readonly machine: HostMachine
@@ -106,6 +108,7 @@ export function createHostParts(
     fileAccess: new HostFileAccess(options, core, parts),
     files: new HostFiles(options, core, parts),
     git: new HostGit(options, core, parts),
+    guests: new HostGuests(options, core, parts),
     lifecycle: new HostLifecycle(options, core, parts, lastFolderChange),
     lightTasks: new HostLightTasks(options, core, parts),
     machine: new HostMachine(options, core, parts),

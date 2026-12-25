@@ -50,6 +50,7 @@ import {
   type HarnessId,
   type SlashCommand,
   type ApprovedWorkflowNotice,
+  type ThreadState,
 } from '@shared/thread'
 import { isSuspiciousAgyModelShrink } from './acp/agy-model'
 import type {
@@ -464,6 +465,11 @@ export class SessionManager {
 
   has(sessionId: string): boolean {
     return this.core.has(sessionId)
+  }
+
+  /** The thread of a session held in memory, as its patches left it; null for one at rest. */
+  liveThread(sessionId: string): ThreadState | null {
+    return this.core.live.get(sessionId)?.thread ?? null
   }
 
   title(sessionId: string): string | null | undefined {

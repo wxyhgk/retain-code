@@ -777,6 +777,7 @@ function batchOf(value: unknown): Batch | null {
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
   'sessions.elsewhere',
+  'guests.held',
   'projects.folderChangeChanged',
   'environment.changed',
   'proxy.healthChanged',
