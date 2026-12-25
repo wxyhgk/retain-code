@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { asciiChunks } from './tools/build/ascii-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
+import { LAZY_PACKAGES, lazyChunks, lazyGroups } from './tools/build/lazy-chunks'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
@@ -137,6 +138,7 @@ export default defineConfig({
           minify: DEVELOPMENT
             ? false
             : { compress: false, mangle: false, codegen: { removeWhitespace: true } },
+          codeSplitting: { groups: lazyGroups(LAZY_PACKAGES) },
         },
       },
     },

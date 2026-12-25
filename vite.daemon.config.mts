@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import { asciiChunks } from './tools/build/ascii-chunks'
-import { lazyChunks, lazyGroups } from './tools/build/lazy-chunks'
+import { LAZY_PACKAGES, lazyChunks, lazyGroups } from './tools/build/lazy-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -42,19 +42,6 @@ function pluginEngine(): Plugin {
       this.emitFile({ type: 'asset', fileName: 'quickjs.wasm', source: readFileSync(file) })
     },
   }
-}
-
-// Large packages that a daemon may run for days without.
-const LAZY = {
-  zod: ['zod', 'zod-to-json-schema'],
-  ssh2: ['ssh2', 'asn1', 'bcrypt-pbkdf', 'tweetnacl', 'safer-buffer'],
-  'css-tree': ['css-tree', 'mdn-data', 'source-map-js'],
-  tldts: ['tldts', 'tldts-core'],
-  yaml: ['yaml'],
-  toml: ['@decimalturn/toml-patch'],
-  jszip: ['jszip', 'pako', 'readable-stream'],
-  mcp: ['@modelcontextprotocol/sdk'],
-  acp: ['@agentclientprotocol/sdk'],
 }
 
 export default defineConfig({
@@ -100,7 +87,7 @@ export default defineConfig({
         // V8 keeps the source of what it runs in memory, so the bundles leave out comments and
         // blanks. Names stay, for the stacks in logs and problem reports.
         minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
-        codeSplitting: { groups: lazyGroups(LAZY) },
+        codeSplitting: { groups: lazyGroups(LAZY_PACKAGES) },
         entryFileNames: '[name].cjs',
         chunkFileNames: 'chunks/[name]-[hash].cjs',
       },

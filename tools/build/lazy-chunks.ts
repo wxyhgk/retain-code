@@ -16,6 +16,19 @@ interface Edit {
 /** Each key names a chunk, and its value the packages it holds, with what only they depend on. */
 export type LazyPackages = Record<string, readonly string[]>
 
+/** Large packages that a host may run for days without. */
+export const LAZY_PACKAGES: LazyPackages = {
+  zod: ['zod', 'zod-to-json-schema'],
+  ssh2: ['ssh2', 'asn1', 'bcrypt-pbkdf', 'tweetnacl', 'safer-buffer'],
+  'css-tree': ['css-tree', 'mdn-data', 'source-map-js'],
+  tldts: ['tldts', 'tldts-core'],
+  yaml: ['yaml'],
+  toml: ['@decimalturn/toml-patch'],
+  jszip: ['jszip', 'pako', 'readable-stream'],
+  mcp: ['@modelcontextprotocol/sdk'],
+  acp: ['@agentclientprotocol/sdk'],
+}
+
 /** The bundler's groups for `lazyChunks`; a package listed earlier is kept out of later chunks. */
 export function lazyGroups(packages: LazyPackages): {
   name: string
