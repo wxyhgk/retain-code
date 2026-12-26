@@ -80,7 +80,7 @@ import {
   githubReferenceOf,
   GITHUB_LOGIN,
 } from '@shared/git'
-import { ATTACHMENT_BYTES } from '@shared/attachments'
+import { ATTACHMENT_BYTES, SENT_FILE_BYTES } from '@shared/attachments'
 import { thumbnail } from '../sessions'
 import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
@@ -845,7 +845,7 @@ export function projectsValidators(
                 : source.filePath !== undefined
                   ? { filePath: absolutePath(source, 'filePath', platform) }
                   : {
-                      bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                      bytes: bytes(source, 'bytes', SENT_FILE_BYTES),
                       mimeType: string(source, 'mimeType', ID_CHARS),
                       name: string(source, 'name', TEXT_CHARS),
                     },
@@ -1025,7 +1025,7 @@ export function projectsValidators(
         source:
           source.grantId !== undefined
             ? { grantId: string(source, 'grantId', ID_CHARS) }
-            : { bytes: bytes(source, 'bytes', ATTACHMENT_BYTES, true) },
+            : { bytes: bytes(source, 'bytes', SENT_FILE_BYTES, true) },
         ...(replace === undefined ? {} : { replace }),
       }
     },

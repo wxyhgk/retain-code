@@ -195,8 +195,8 @@ import {
   type OutboxTrace,
   type OutboxWriteTiming,
 } from './outbox'
+import { Turns } from '@shared/remote/turns'
 import type { PairingCode, PairingCodes } from './pairing'
-import { ReadTurns } from './read-turns'
 import type { Sharing } from './sharing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -1744,8 +1744,8 @@ class DeviceSession {
   >()
   private asked = 0
   /** Media reads being authorized or streamed, and those of other files. */
-  private readonly mediaTurns = new ReadTurns(MAX_MEDIA_STREAMS)
-  private readonly fileTurns = new ReadTurns(MAX_FILE_STREAMS)
+  private readonly mediaTurns = new Turns(MAX_MEDIA_STREAMS)
+  private readonly fileTurns = new Turns(MAX_FILE_STREAMS)
   /** Whether uploads stopped reading the device until the disk catches up, on any connection. */
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */

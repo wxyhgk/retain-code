@@ -165,7 +165,9 @@ export class Uploads {
     } else if (size > this.maxBytes) {
       this.refuse(
         stream,
-        loggedPortError('invalid_params', 'remote.uploadTooLarge', { max: this.maxBytes }),
+        loggedPortError('invalid_params', 'remote.uploadTooLarge', {
+          max: Math.floor(this.maxBytes / 1024 / 1024),
+        }),
       )
     } else if (!counts.take(deviceId)) {
       this.refuse(stream, loggedPortError('busy', 'remote.uploadsBusy', { max: counts.max }))

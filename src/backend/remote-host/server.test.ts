@@ -32,10 +32,12 @@ import { DeviceNotifications } from './notifications'
 import { PairingCodes } from './pairing'
 import { dial } from './dial'
 import { RemoteServer, type RemoteServerOptions } from './server'
-import { MAX_MEDIA_STREAMS } from '@shared/remote/streams'
+import { hello, HostLink } from '@shared/remote/link'
+import { MAX_MEDIA_STREAMS, UPLOADS_AT_ONCE } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
+import { clearUploads, UploadCounts } from './uploads'
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 
@@ -152,6 +154,7 @@ async function setup(
         log,
       })
     : null
+  const uploads = path.join(dir, 'remote', 'uploads')
   const server = new RemoteServer({
     notifications: () => notifications,
     staticKey: hostKey,
@@ -165,7 +168,7 @@ async function setup(
       version: '0.0.0-test',
       ...(options.systemName ? { systemName: options.systemName } : {}),
     },
-    uploads: path.join(dir, 'remote', 'uploads'),
+    uploads,
     openAgentPort: async (device) => {
       if (options.agentDown) return null
       const [remoteEnd, agentEnd] = memoryPorts()
@@ -309,6 +312,7 @@ async function setup(
     return heard.get(codeId)!.at(-1)!
   }
   return {
+    uploads,
     get agent(): TestHost {
       if (!agent) throw new Error('Test accessed t.agent without setup({ withAgent: true })')
       return agent
@@ -2689,6 +2693,61 @@ describe('a device of another account', () => {
     if (!('code' in next)) throw new Error('The host refused the exchange')
     await next.channel.send({ ...LAPTOP_HELLO, account: 'account-a' })
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
+  })
+})
+
+describe('many files uploaded at once', () => {
+  const source = { mimeType: 'text/plain', name: 'note.txt' }
+  const notes = Array.from({ length: 20 }, (_, i) => Buffer.from(`note ${i}`))
+
+  it('takes a full message of files from a device that sends them all together', async () => {
+    const t = await setup({ withAgent: true })
+    await clearUploads(t.uploads)
+    const device = await t.connect()
+    await device.first
+    const streams = await Promise.all(notes.map((note) => device.upload(note)))
+    const request = device.port.request.bind(device.port) as (m: string, p: unknown) => unknown
+    const added = await Promise.all(
+      streams.map(($stream) =>
+        request('attachments.add', { source: { ...source, bytes: { $stream } }, thumb: null }),
+      ),
+    )
+    expect(added).toHaveLength(notes.length)
+    expect(device.cancels).toEqual([])
+  })
+
+  it('gets them from the web client a few at a time, as older hosts refuse more', async () => {
+    const t = await setup({ withAgent: true })
+    await clearUploads(t.uploads)
+    let most = 0
+    const { take } = UploadCounts.prototype
+    const counted = vi.spyOn(UploadCounts.prototype, 'take')
+    counted.mockImplementation(function (this: UploadCounts, deviceId) {
+      const taken = take.call(this, deviceId)
+      most = Math.max(most, this.of(deviceId))
+      return taken
+    })
+    cleanups.push(async () => counted.mockRestore())
+    const link = new HostLink({
+      dial: async () => {
+        const [deviceEnd, hostEnd] = memoryTransports()
+        t.server.accept(hostEnd, 'direct')
+        return deviceEnd
+      },
+      hostKey: t.hostKey.publicKey,
+      key: t.phoneKey,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(async () => link.stop())
+    link.start()
+    const added = await Promise.all(
+      notes.map((bytes) =>
+        link.request('attachments.add', { source: { ...source, bytes }, thumb: null }),
+      ),
+    )
+    expect(added).toHaveLength(notes.length)
+    expect(most).toBeGreaterThan(1)
+    expect(most).toBeLessThanOrEqual(UPLOADS_AT_ONCE)
   })
 })
 

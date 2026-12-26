@@ -2,7 +2,7 @@
 // `retriggerStep`. Keeps runtime-agnostic types so tests run cleanly without DOM or Node globals.
 
 import type { HostParams } from './agent-host'
-import { ATTACHMENT_BYTES, type GrantedAttachment } from './attachments'
+import { SENT_FILE_BYTES, type GrantedAttachment } from './attachments'
 import type { Attachment } from './thread'
 import {
   MAX_STEP_INPUT_ATTACHMENTS,
@@ -171,10 +171,10 @@ async function uploadOneStepFile<F extends StepAttachmentFileLike>(
   const mimeType = inferStepAttachmentMimeType(file)
   const isImage = mimeType.startsWith('image/')
   const name = sanitizeAttachmentName(file.name, isImage)
-  const limitMb = Math.round(ATTACHMENT_BYTES / (1024 * 1024))
+  const limitMb = Math.round(SENT_FILE_BYTES / (1024 * 1024))
   let uploaded: Attachment | null
 
-  if (file.size > ATTACHMENT_BYTES) {
+  if (file.size > SENT_FILE_BYTES) {
     uploaded = await tryLocalFileGrant(file, deps)
     if (!uploaded) {
       const reason = deps.messages?.tooLarge
@@ -192,7 +192,7 @@ async function uploadOneStepFile<F extends StepAttachmentFileLike>(
           : 'file is empty and cannot be uploaded'
         throw new Error(reason)
       }
-    } else if (bytes.byteLength > ATTACHMENT_BYTES) {
+    } else if (bytes.byteLength > SENT_FILE_BYTES) {
       uploaded = await tryLocalFileGrant(file, deps)
       if (!uploaded) {
         const reason = deps.messages?.tooLarge

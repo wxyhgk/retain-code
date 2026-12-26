@@ -34,7 +34,7 @@
     "browseLanOff": "{{host}} lets port tunnels reach only itself. To open addresses on its local network, turn on Allow forwarding LAN addresses in Settings › Remote access on {{host}}.",
     "browseFailed": "{{host}} could not connect to {{target}}: {{reason}}",
     "uploadsBusy": "A device may have at most {{max}} uploads at once",
-    "uploadTooLarge": "An upload is at most {{max}} bytes",
+    "uploadTooLarge": "An upload is at most {{max}} MB",
     "noFiles": "This host takes no files; update Kettu on it",
     "streamShort": "A stream from the host ended short",
     "streamGivenUp": "The host gave up a stream",

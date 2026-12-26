@@ -5,7 +5,7 @@
 
 import { useRef, useState, type DragEvent } from 'react'
 import { create } from 'zustand'
-import { ATTACHMENT_BYTES } from '@shared/attachments'
+import { SENT_FILE_BYTES } from '@shared/attachments'
 import { lastingToast, toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -98,8 +98,8 @@ async function send(
     if (grant) return host('files.upload', { ...params, source: { grantId: grant.grantId } })
   }
   if (item.folder) throw new Error(i18n.t('files:upload.noFolders'))
-  if (item.file.size > ATTACHMENT_BYTES) {
-    throw new Error(i18n.t('files:upload.tooLarge', { limit: `${ATTACHMENT_BYTES / MEGABYTE} MB` }))
+  if (item.file.size > SENT_FILE_BYTES) {
+    throw new Error(i18n.t('files:upload.tooLarge', { limit: `${SENT_FILE_BYTES / MEGABYTE} MB` }))
   }
   const bytes = await item.file.arrayBuffer().catch(() => {
     throw new Error(i18n.t('files:upload.unreadable'))

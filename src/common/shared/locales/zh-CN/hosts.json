@@ -34,7 +34,7 @@
     "browseLanOff": "{{host}} 的端口隧道只能访问它自己。要打开它所在局域网里的地址，请在 {{host}} 的「设置 › 远程访问」里打开「允许转发局域网地址」。",
     "browseFailed": "{{host}} 没能连上 {{target}}：{{reason}}",
     "uploadsBusy": "一台设备同时最多上传 {{max}} 个文件",
-    "uploadTooLarge": "上传的文件最大 {{max}} 字节",
+    "uploadTooLarge": "上传的文件最大 {{max}} MB",
     "noFiles": "这台电脑不接收文件，请先更新它上面的 Kettu",
     "streamShort": "那台电脑发来的数据没传完就中断了",
     "streamGivenUp": "那台电脑中止了这次传输",

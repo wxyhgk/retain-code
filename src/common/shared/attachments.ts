@@ -27,6 +27,9 @@ export const IMAGE_BYTES = 3.75 * 1024 * 1024
 /** The most bytes the host takes for one attachment it is handed. */
 export const ATTACHMENT_BYTES = 20 * 1024 * 1024
 
+/** The largest file sent to another computer as its bytes, which each step holds in memory. */
+export const SENT_FILE_BYTES = 200 * 1024 * 1024
+
 /** Thumbnails are displayed up to this many CSS pixels on their longer side. */
 export const THUMB_SIDE = 224
 

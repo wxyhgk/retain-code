@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SENT_FILE_BYTES } from '@shared/attachments'
 import {
   HOST_METHODS,
   REMOVED_PLUGIN_METHODS,
@@ -2407,7 +2408,7 @@ describe('createValidators', () => {
       upload({
         projectPath: '/p',
         path: 'a',
-        source: { bytes: new ArrayBuffer(20 * 1024 * 1024 + 1) },
+        source: { bytes: new ArrayBuffer(SENT_FILE_BYTES + 1) },
       }),
     )
 
@@ -2753,7 +2754,7 @@ describe('attachments', () => {
     rejects(() => posix['attachments.add']({ source: { ...source, bytes: new ArrayBuffer(0) } }))
     rejects(() =>
       posix['attachments.add']({
-        source: { ...source, bytes: new ArrayBuffer(20 * 1024 * 1024 + 1) },
+        source: { ...source, bytes: new ArrayBuffer(SENT_FILE_BYTES + 1) },
         thumb,
       }),
     )

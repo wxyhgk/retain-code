@@ -9,7 +9,8 @@ import { inflateRawSync } from 'node:zlib'
 import type { LogFn } from '../agent-host/storage'
 import { BYTES_PER_FRAME, MAX_MESSAGE } from '@shared/remote/channel'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
-import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
+import { MAX_UPLOAD_BYTES, UPLOADS_AT_ONCE } from '@shared/remote/streams'
+import { Turns } from '@shared/remote/turns'
 import { portError } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
 
@@ -37,6 +38,8 @@ interface Outgoing {
   wire: number | null
   /** Counts its posts, so an upload for one that was posted again stops. */
   attempt: number
+  /** Gives back the turns its uploads have, once the host read them. */
+  leaveTurns?: () => void
 }
 
 interface Upload {
@@ -87,6 +90,8 @@ export class LinkRequests {
   /** Uploads under way, for the host to give one up. */
   private readonly uploads = new Map<number, Outgoing>()
   private wire: RequestWire | null = null
+  /** The uploads on `wire`, of which a host refuses those past its limit. */
+  private turns = new Turns(UPLOADS_AT_ONCE)
   private nextWire = 1
   private lastWaiting = false
   /** The link's own requests, under negative ids main never uses, by id. */
@@ -139,6 +144,8 @@ export class LinkRequests {
    */
   attach(wire: RequestWire, read: number): void {
     this.wire = wire
+    this.turns.close()
+    this.turns = new Turns(UPLOADS_AT_ONCE)
     this.syncWaiting()
     for (const outgoing of this.outgoing.values()) {
       if (outgoing.wire !== null && outgoing.wire <= read) continue
@@ -155,6 +162,7 @@ export class LinkRequests {
   /** The host's session is gone: nothing more is answered here. */
   lose(): void {
     this.wire = null
+    this.turns.close()
     for (const [id, own] of [...this.own]) {
       this.own.delete(id)
       own({ type: 'error', id, error: internal('The host is gone') })
@@ -206,7 +214,9 @@ export class LinkRequests {
     if (uploads.some((upload) => upload.bytes.length > MAX_UPLOAD_BYTES)) {
       return this.reject(
         outgoing,
-        portError('invalid_params', 'remote.uploadTooLarge', { max: MAX_UPLOAD_BYTES }),
+        portError('invalid_params', 'remote.uploadTooLarge', {
+          max: MAX_UPLOAD_BYTES / 1024 / 1024,
+        }),
       )
     }
     void this.upload(wire, outgoing, attempt, message, uploads)
@@ -223,6 +233,13 @@ export class LinkRequests {
       this.wire === wire &&
       outgoing.attempt === attempt &&
       this.outgoing.get(outgoing.id) === outgoing
+    const { turns } = this
+    if (!(await turns.take(uploads.length))) {
+      if (current()) this.reject(outgoing, internal('Too many files wait to be sent'))
+      return
+    }
+    if (!current()) return turns.leave(uploads.length)
+    outgoing.leaveTurns = () => turns.leave(uploads.length)
     const streams: number[] = []
     try {
       for (const { ref, bytes } of uploads) {
@@ -255,18 +272,24 @@ export class LinkRequests {
 
   /** Main hears a request failed here, before or without the host answering it. */
   private reject(outgoing: Outgoing, error: PortError): void {
-    this.outgoing.delete(outgoing.id)
+    this.forget(outgoing)
     if (outgoing.wire !== null) this.byWire.delete(outgoing.wire)
     outgoing.attempt++
     this.syncWaiting()
     this.toMain({ type: 'error', id: outgoing.id, error })
   }
 
+  private forget(outgoing: Outgoing): void {
+    this.outgoing.delete(outgoing.id)
+    outgoing.leaveTurns?.()
+    outgoing.leaveTurns = undefined
+  }
+
   private answered(value: Record<string, unknown>): void {
     const outgoing = typeof value.id === 'number' ? this.byWire.get(value.id) : undefined
     if (!outgoing) return
     this.byWire.delete(outgoing.wire!)
-    this.outgoing.delete(outgoing.id)
+    this.forget(outgoing)
     const message = { ...value, id: outgoing.id }
     const places = value.type === 'response' ? findPlaces(message, 'result', isStreamRef) : []
     if (places.length === 0) {
@@ -288,7 +311,7 @@ export class LinkRequests {
     const outgoing = typeof value.id === 'number' ? this.byWire.get(value.id) : undefined
     if (!outgoing) return
     this.byWire.delete(outgoing.wire!)
-    this.outgoing.delete(outgoing.id)
+    this.forget(outgoing)
     const { stream, size, encoding } = value
     const validEncoding = encoding === undefined || encoding === 'deflate'
     if (

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HostParams } from './agent-host'
-import { ATTACHMENT_BYTES } from './attachments'
+import { SENT_FILE_BYTES } from './attachments'
 import type { Attachment } from './thread'
 import {
   ensureStepAttachmentsUploaded,
@@ -124,18 +124,18 @@ describe('workflow step attachments (#7074)', () => {
   it('falls back to local grantFiles for oversized local files and fails cleanly on remote hosts', async () => {
     const hugeLocal = makeFile('huge.log', 'x', {
       type: 'text/plain',
-      size: ATTACHMENT_BYTES + 1,
+      size: SENT_FILE_BYTES + 1,
     })
     const uploadedSources: HostParams<'attachments.add'>['source'][] = []
 
     const localResult = await uploadStepAttachments([hugeLocal], 0, {
       hostId: null,
       grantFiles: async () => [
-        { grantId: 'grant-big', kind: 'file', name: 'huge.log', size: ATTACHMENT_BYTES + 1 },
+        { grantId: 'grant-big', kind: 'file', name: 'huge.log', size: SENT_FILE_BYTES + 1 },
       ],
       upload: async (_hostId, params) => {
         uploadedSources.push(params.source)
-        return makeUploadedAttachment('att-big-1', 'huge.log', 'text/plain', ATTACHMENT_BYTES + 1)
+        return makeUploadedAttachment('att-big-1', 'huge.log', 'text/plain', SENT_FILE_BYTES + 1)
       },
     })
 

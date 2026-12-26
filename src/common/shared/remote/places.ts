@@ -57,6 +57,11 @@ export async function withoutBinary(
   return copy
 }
 
+/** How many binary values `value` holds. */
+export function countBinary(value: unknown): number {
+  return findPlaces({ value }, 'value', isBinary).length
+}
+
 /** A binary value's bytes, without copying them. */
 export function bytesOf(value: ArrayBuffer | ArrayBufferView): Uint8Array {
   return value instanceof ArrayBuffer

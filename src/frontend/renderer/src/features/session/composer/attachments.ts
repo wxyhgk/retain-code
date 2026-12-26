@@ -5,7 +5,7 @@
 // client sends it, since that host reads nothing on this disk.
 
 import {
-  ATTACHMENT_BYTES,
+  SENT_FILE_BYTES,
   ATTACHMENT_LIMIT,
   PASTED_TEXT_CHARS,
   PROMPT_BYTES,
@@ -469,9 +469,9 @@ export async function attachFiles(
       // An image dragged out of a page has no file on disk; it is added as a pasted one is.
       patchDraftAttachment(latestDraft, item.key, { kind: 'image' })
       void addImage(latestDraft, item, file, hostId)
-    } else if (hostId !== null && file.size > ATTACHMENT_BYTES) {
+    } else if (hostId !== null && file.size > SENT_FILE_BYTES) {
       const error = i18n.t('composer:attachments.tooLargeOtherHost', {
-        limit: `${ATTACHMENT_BYTES / 1024 / 1024} MB`,
+        limit: `${SENT_FILE_BYTES / 1024 / 1024} MB`,
       })
       patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     } else if (onWeb() || hostId !== null) {

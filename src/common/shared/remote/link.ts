@@ -44,7 +44,7 @@ import {
   shouldMove,
   type PathRef,
 } from './paths'
-import { withoutBinary } from './places'
+import { countBinary, withoutBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   PAGE_SETTINGS_FEATURE,
@@ -66,7 +66,9 @@ import {
   type Welcome,
 } from './protocol'
 import { AsideConnection } from './standby'
+import { UPLOADS_AT_ONCE } from './streams'
 import type { Transport } from './transport'
+import { Turns } from './turns'
 import { webSocketTransport } from './websocket-transport'
 
 /** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
@@ -189,6 +191,8 @@ interface Outgoing {
   aborted: boolean
   /** The byte streams its answer brings, while they come. */
   streams: number[]
+  /** Gives back the turns its uploads have, once the host read them. */
+  leaveTurns?: () => void
 }
 
 interface Download {
@@ -209,6 +213,8 @@ interface Session {
   keepalive: Keepalive | null
   /** When the last ping went, until its pong times the route. */
   pingedAt: number | null
+  /** The uploads on it, of which a host refuses those past its limit. */
+  uploads: Turns
 }
 
 /** A connection kept aside of the session, and how it reaches the host. */
@@ -921,6 +927,7 @@ export class HostLink {
       closing: null,
       keepalive: null,
       pingedAt: null,
+      uploads: new Turns(UPLOADS_AT_ONCE),
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
       const timings =
@@ -989,6 +996,7 @@ export class HostLink {
 
   private ended(session: Session): void {
     session.keepalive?.stop()
+    session.uploads.close()
     if (this.session !== session) return
     this.session = null
     this.options.onRoute?.(null)
@@ -1362,12 +1370,23 @@ export class HostLink {
   private settle(outgoing: Outgoing): Pending {
     this.outgoing.delete(outgoing)
     if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
+    outgoing.leaveTurns?.()
+    outgoing.leaveTurns = undefined
     this.syncKeepaliveWaiting()
     return outgoing.pending
   }
 
   private async post(session: Session, outgoing: Outgoing): Promise<void> {
     try {
+      const files = countBinary(outgoing.params)
+      if (files > 0) {
+        const { uploads } = session
+        if (!(await uploads.take(files))) {
+          throw linkError('internal', 'Too many files wait to be sent')
+        }
+        if (this.session !== session || !this.outgoing.has(outgoing)) return uploads.leave(files)
+        outgoing.leaveTurns = () => uploads.leave(files)
+      }
       const params = await withoutBinary(outgoing.params, async (bytes) => ({
         $stream: await this.upload(session, bytes),
       }))

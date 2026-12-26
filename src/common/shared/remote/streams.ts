@@ -2,7 +2,7 @@
 // device's request names a stream it uploaded and the host's result names one it sends. Media
 // reads, which a window gets from main's media scheme, are answered the same way.
 
-import { ATTACHMENT_BYTES } from '../attachments'
+import { SENT_FILE_BYTES } from '../attachments'
 import type { BrowserForward } from '../browser'
 import type { MediaFile } from '../media'
 import type { PortError } from '../port-rpc'
@@ -19,11 +19,14 @@ export const HOST_FS_FEATURE = 'host-fs'
 /** 超过该 UTF-8 字节数的纯 JSON RPC 回答在客户端支持 `response-stream` 时改走字节流分块发送。 */
 export const STREAMED_RESPONSE_BYTES = 64 * 1024
 
-/** The largest upload, as large as the agent host takes an attachment's bytes. */
-export const MAX_UPLOAD_BYTES = ATTACHMENT_BYTES
+/** The largest upload, as large as the agent host takes a file's bytes. */
+export const MAX_UPLOAD_BYTES = SENT_FILE_BYTES
 
 /** Uploads a device may have open or waiting for a request at once, over all its connections. */
-export const MAX_UPLOADS = 8
+export const MAX_UPLOADS = 64
+
+/** Uploads a client has under way at once; the rest wait. Hosts before 2026.12.27 take eight. */
+export const UPLOADS_AT_ONCE = 6
 
 /** How long an upload may go without bytes, or wait for a request to name it, before it goes. */
 export const UPLOAD_IDLE_MS = 60_000
