@@ -35,6 +35,7 @@ import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { EachVisit } from '@renderer/features/split/each-visit'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
@@ -604,7 +605,9 @@ function SessionBody({
         {...drop.handlers}
       >
         {/* Before the head, so that what follows the head ends the sheet (shell.css). */}
-        <Announcer summary={summary} name={name} />
+        <EachVisit>
+          <Announcer summary={summary} name={name} />
+        </EachVisit>
         {header !== undefined ? (
           header
         ) : embedded ? null : (
@@ -712,18 +715,20 @@ function SessionBody({
                       // Its menus and its tray, grown upward, open over the thread above it.
                       <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
-                        <Composer
-                          key={sessionId}
-                          sessionId={sessionId}
-                          agentName={name}
-                          mustSwitch={agentRemoved || agentOff}
-                          swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                          trayState={stateRow}
-                          trayAgentId={summary.agentId}
-                          trayHostId={hostId}
-                          trayShowComputer={computer}
-                          trayShowBackground={!showFloatingBoard && !swarmDirect}
-                        />
+                        <EachVisit>
+                          <Composer
+                            key={sessionId}
+                            sessionId={sessionId}
+                            agentName={name}
+                            mustSwitch={agentRemoved || agentOff}
+                            swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
+                            trayState={stateRow}
+                            trayAgentId={summary.agentId}
+                            trayHostId={hostId}
+                            trayShowComputer={computer}
+                            trayShowBackground={!showFloatingBoard && !swarmDirect}
+                          />
+                        </EachVisit>
                       </div>
                     ) : (
                       <ComposerPlaceholder agentId={summary.agentId} hostId={hostId} />

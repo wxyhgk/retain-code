@@ -142,7 +142,7 @@ export async function checkRest(app, page) {
     console.log(`     ${frames.toFixed(1)} frames a second with a Bot at rest`)
     if (frames > MOST_AT_REST) {
       throw new Error(
-        `the window is drawn ${frames.toFixed(1)} times a second with nothing running, not ${MOST_AT_REST} at most: something moves without end, as an avatar that never rests would (src/renderer/src/features/bots/rest-turns.ts)`,
+        `the window is drawn ${frames.toFixed(1)} times a second with nothing running, not ${MOST_AT_REST} at most: something moves without end, as an avatar that never rests would (src/frontend/renderer/src/features/bots/rest-turns.ts)`,
       )
     }
   } finally {
