@@ -252,7 +252,7 @@ export async function evaluateZCodePreToolUse(
     return null
   }
 
-  // Kettu `autoAllow` MCP tools (e.g. `read_kettu_guide`, `list_targets`, `get_session`) are
+  // Kettu `autoAllow` MCP tools (e.g. `read_retaincode_guide`, `list_targets`, `get_session`) are
   // allowed without prompting across build, edit, and plan modes.
   if (!blockedByStepPaths && ctx.autoAllowedTools.has(input.toolName)) {
     const pluginDenied = await runPluginPrecheck()

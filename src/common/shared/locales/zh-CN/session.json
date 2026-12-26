@@ -113,8 +113,8 @@
     "hookOrigin": "这个 Hook 来自智能体自己的设置，不是 Kettu 的。"
   },
   "kettuTool": {
-    "read_kettu_guide": "读取 Kettu 指南",
-    "call_kettu_tool": "查看 Kettu 工具",
+    "read_retaincode_guide": "读取 Kettu 指南",
+    "call_retaincode_tool": "查看 Kettu 工具",
     "create_artifact": "创建产物",
     "read_artifact": "读取产物",
     "update_artifact": "更新产物",

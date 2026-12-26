@@ -38,7 +38,6 @@ import {
   EXTERNAL_MCP_CLIENT_HEADER,
   EXTERNAL_MCP_CONN_PREFIX,
   EXTERNAL_MCP_PROJECT_HEADER,
-  EXTERNAL_MCP_SERVER_NAME,
   EXTERNAL_MCP_STARTER,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
@@ -81,7 +80,7 @@ import {
   type MarketTools,
 } from '../marketplace/publish-tools'
 import { isGeminiSchemaClient, toGeminiCompatibleTool } from '../mcp-schema'
-import { SERVICE_NAME } from '../service-name'
+import { isKettuServer, kettuToolName, SERVICE_NAME } from '../service-name'
 import {
   CORE_TOOLS,
   declared,
@@ -474,7 +473,7 @@ function externalInstructions(flags: GuideFlags): string {
     )
   }
   if (guideTopics(flags).length > 0) {
-    notes.push('Call read_kettu_guide with a topic name before using specialized tools.')
+    notes.push('Call read_retaincode_guide with a topic name before using specialized tools.')
   }
   if (!flags.memory && !flags.disabledGroups?.includes('memory')) {
     notes.push(`Memory is currently turned off in ${PRODUCT_NAME} settings.`)
@@ -2370,8 +2369,8 @@ export class ArtifactService {
           return null
         }
       }
-      // 保留名 `kettu`：直连对外开放的 Kettu 内置 MCP，不再经第三方 MCP router 转发。
-      if (name === EXTERNAL_MCP_SERVER_NAME) {
+      // 保留名（含旧名 `kettu`）：直连对外开放的 Kettu 内置 MCP，不再经第三方 MCP router 转发。
+      if (isKettuServer(name)) {
         if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
           if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, name)
           return deny(403, `${PRODUCT_NAME} is already provided inside ${PRODUCT_NAME} sessions`)
@@ -2760,7 +2759,8 @@ export class ArtifactService {
         )
       }
       const flags = this.guideFlags
-      const { name, arguments: input } = request.params
+      const { arguments: input } = request.params
+      const name = kettuToolName(request.params.name)
       const allowed = new Set(this.externalTools().map((tool) => tool.name))
       if (!allowed.has(name)) {
         throw new McpError(
@@ -3043,7 +3043,8 @@ export class ArtifactService {
       tools: await this.answeredTools(grant),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      const { name, arguments: input, _meta: meta } = request.params
+      const { arguments: input, _meta: meta } = request.params
+      const name = kettuToolName(request.params.name)
       const caller = this.callerOf(grant, meta)
       if (!caller) {
         throw new McpError(

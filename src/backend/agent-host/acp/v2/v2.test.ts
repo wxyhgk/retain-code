@@ -460,13 +460,13 @@ describe('ACP v2 mapper', () => {
         { type: 'stdio', name: 'rel', command: 'relative-bin', args: [], env: [] },
         { type: 'stdio', name: 'fs', command: '/usr/bin/dup', args: [], env: [] },
         { type: 'sse', name: 'old', url: 'http://127.0.0.1/sse', headers: [] },
-        { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp', headers: [] },
+        { type: 'http', name: 'retaincode', url: 'http://127.0.0.1/mcp', headers: [] },
       ],
       { stdio: true, http: true },
     )
     expect(servers).toEqual([
       { type: 'stdio', name: 'fs', command: '/usr/bin/mcp-fs', args: ['--ro'] },
-      { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp' },
+      { type: 'http', name: 'retaincode', url: 'http://127.0.0.1/mcp' },
     ])
   })
 

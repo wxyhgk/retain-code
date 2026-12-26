@@ -85,7 +85,7 @@ describe('PluginRequests', () => {
       { nonBlocking: true },
       { risk: 'destructive' },
       { mcpTool: null },
-      { mcpTool: { server: 'kettu', tool: 'install_extension', rawInput: {} } },
+      { mcpTool: { server: 'retaincode', tool: 'install_extension', rawInput: {} } },
       { options: REQUEST.options.filter(({ kind }) => kind !== 'allow_once') },
     ]
     for (const part of mine) {
@@ -105,7 +105,7 @@ describe('PluginRequests', () => {
       expect(await ask({ ...REQUEST, ...part })).toBeNull()
       expect(plugins.check).not.toHaveBeenCalled()
     }
-    const named = setup({ ...TOOL, toolKind: 'other', title: 'kettu: install_extension' })
+    const named = setup({ ...TOOL, toolKind: 'other', title: 'retaincode: install_extension' })
     expect(await named.ask(REQUEST)).toBeNull()
   })
 

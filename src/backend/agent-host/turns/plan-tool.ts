@@ -10,7 +10,7 @@ import type { Caller } from '../artifacts/tools'
 import { FORGET_MEMORY_TOOL, REMEMBER_TOOL, UPDATE_MEMORY_TOOL } from '../memory/tools'
 import { SUGGEST_TOOL } from './next-message'
 import { REPORT_TOOL } from './report-tool'
-import { SERVICE_NAME } from '../service-name'
+import { isKettuServer, ownToolOf, SERVICE_NAME } from '../service-name'
 import { versionAtLeast } from '../../../common/node/versions'
 
 export const PLAN_TOOL = 'set_plan'
@@ -126,26 +126,24 @@ const ROWLESS_TOOLS: ReadonlySet<string> = new Set([
   ...MEMORY_WRITE_TOOLS,
 ])
 
-const CLAUDE_PREFIX = `mcp__${SERVICE_NAME}__`
-
 /** A call of one of those tools, by Claude Code's name for it. */
 export function isClaudeRowlessCall(name: string): boolean {
-  return name.startsWith(CLAUDE_PREFIX) && ROWLESS_TOOLS.has(name.slice(CLAUDE_PREFIX.length))
+  return ROWLESS_TOOLS.has(ownToolOf(name) ?? '')
 }
 
 /** A call of one of those tools, by its server and tool, as Codex and ACP agents' calls are read. */
 export function isRowlessCall(server: string, tool: string): boolean {
-  return server === SERVICE_NAME && ROWLESS_TOOLS.has(tool)
+  return isKettuServer(server) && ROWLESS_TOOLS.has(tool)
 }
 
 /** Of those calls, by Claude Code's name, one that shows as a failed row when it fails. */
 export function isClaudeRowWhenFailed(name: string): boolean {
-  return name.startsWith(CLAUDE_PREFIX) && MEMORY_WRITE_TOOLS.has(name.slice(CLAUDE_PREFIX.length))
+  return MEMORY_WRITE_TOOLS.has(ownToolOf(name) ?? '')
 }
 
 /** Of those calls, by its server and tool, one that shows as a failed row when it fails. */
 export function isRowWhenFailed(server: string, tool: string): boolean {
-  return server === SERVICE_NAME && MEMORY_WRITE_TOOLS.has(tool)
+  return isKettuServer(server) && MEMORY_WRITE_TOOLS.has(tool)
 }
 
 export interface PlanToolsDeps {

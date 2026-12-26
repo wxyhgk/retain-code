@@ -25,6 +25,7 @@ import {
   UserCheck01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isKettuServer } from '@shared/mcp-call'
 import {
   LEGACY_OFFICIAL,
   outcomeName,
@@ -1626,7 +1627,7 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
         )}
         {mcp.map((toolName) => {
           const hasIt =
-            toolName.toLowerCase() === 'kettu' || installedMcpNames.has(toolName.toLowerCase())
+            isKettuServer(toolName.toLowerCase()) || installedMcpNames.has(toolName.toLowerCase())
           return (
             <div key={`mcp:${toolName}`} className="k-mkt-item k-plug-line">
               <Icon icon={PlugSocketIcon} size={15} />

@@ -131,8 +131,8 @@
     "hookOrigin": "This hook comes from the agent’s own settings, not from Kettu."
   },
   "kettuTool": {
-    "read_kettu_guide": "Read Kettu guide",
-    "call_kettu_tool": "Look up Kettu tool",
+    "read_retaincode_guide": "Read Kettu guide",
+    "call_retaincode_tool": "Look up Kettu tool",
     "create_artifact": "Create artifact",
     "read_artifact": "Read artifact",
     "update_artifact": "Update artifact",

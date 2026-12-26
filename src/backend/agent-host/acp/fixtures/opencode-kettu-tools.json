@@ -64,7 +64,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "return await tools.kettu.set_plan({ steps: [{ content: \"Check memory\", status: \"in_progress\" }] });"
+      "code": "return await tools.retaincode.set_plan({ steps: [{ content: \"Check memory\", status: \"in_progress\" }] });"
     }
   },
   {
@@ -119,7 +119,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "return await tools.kettu.remember({ title: \"fail\", text: \"x\" });"
+      "code": "return await tools.retaincode.remember({ title: \"fail\", text: \"x\" });"
     }
   },
   {
@@ -171,7 +171,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "return await tools.kettu.remember({ title: \"ok\", text: \"y\" });"
+      "code": "return await tools.retaincode.remember({ title: \"ok\", text: \"y\" });"
     }
   },
   {
@@ -222,7 +222,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "const plan = await tools.kettu.set_plan({\n  steps: [\n    { content: \"Read README\", status: \"in_progress\" },\n    { content: \"Reply\", status: \"pending\" },\n  ],\n});\nconst sessions = await tools.kettu.list_sessions();\nconst memory = await tools.kettu.remember({ title: \"probe\", text: \"probe memory\" });\nreturn { plan, sessions, memory };"
+      "code": "const plan = await tools.retaincode.set_plan({\n  steps: [\n    { content: \"Read README\", status: \"in_progress\" },\n    { content: \"Reply\", status: \"pending\" },\n  ],\n});\nconst sessions = await tools.retaincode.list_sessions();\nconst memory = await tools.retaincode.remember({ title: \"probe\", text: \"probe memory\" });\nreturn { plan, sessions, memory };"
     }
   },
   {

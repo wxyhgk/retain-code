@@ -48,7 +48,7 @@ describe('ZCode MCP version gating and tool naming', () => {
 
   it('normalizes and parses ZCode mcp__<server>__<tool> names accurately', () => {
     expect(sanitizeZCodeMcpName('my.server__v2')).toBe('my_server_v2')
-    expect(zcodeMcpToolName('kettu', 'start_session')).toBe('mcp__kettu__start_session')
+    expect(zcodeMcpToolName('retaincode', 'start_session')).toBe('mcp__retaincode__start_session')
     expect(zcodeMcpToolName('acme.docs', 'search_pages')).toBe('mcp__acme_docs__search_pages')
 
     const map = new Map([[sanitizeZCodeMcpName('acme.docs'), 'acme.docs']])
@@ -56,8 +56,8 @@ describe('ZCode MCP version gating and tool naming', () => {
       server: 'acme.docs',
       tool: 'search_pages',
     })
-    expect(parseZCodeMcpToolName('mcp__kettu__list_targets')).toEqual({
-      server: 'kettu',
+    expect(parseZCodeMcpToolName('mcp__retaincode__list_targets')).toEqual({
+      server: 'retaincode',
       tool: 'list_targets',
     })
     expect(parseZCodeMcpToolName('Bash')).toBeNull()
@@ -69,7 +69,7 @@ describe('ZCode MCP config schema conversion and session config merge', () => {
   it('emits only strict canonical fields for http, sse, and stdio servers', () => {
     const httpServer: McpServer = {
       type: 'http',
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:43210/mcp',
       headers: [{ name: 'Authorization', value: 'Bearer secret-token-123' }],
       autoAllow: ['list_targets', 'get_session'],
@@ -109,8 +109,8 @@ describe('ZCode MCP config schema conversion and session config merge', () => {
       enabled: true,
     })
     expect(zcodeAutoAllowedMcpTools([httpServer, sseServer, stdioServer])).toEqual([
-      'mcp__kettu__list_targets',
-      'mcp__kettu__get_session',
+      'mcp__retaincode__list_targets',
+      'mcp__retaincode__get_session',
     ])
   })
 
@@ -141,10 +141,10 @@ describe('ZCode MCP config schema conversion and session config merge', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9999/mcp',
           headers: [{ name: 'Authorization', value: 'Bearer tok-xyz' }],
-          autoAllow: ['read_kettu_guide', 'list_targets'],
+          autoAllow: ['read_retaincode_guide', 'list_targets'],
           replaces: ['replaced-one'],
           secret: true,
         },
@@ -179,7 +179,7 @@ describe('ZCode MCP config schema conversion and session config merge', () => {
       url: 'http://127.0.0.1/disabled',
       enabled: false,
     })
-    expect(servers.kettu).toEqual({
+    expect(servers.retaincode).toEqual({
       type: 'http',
       url: 'http://127.0.0.1:9999/mcp',
       headers: { Authorization: 'Bearer tok-xyz' },
@@ -187,7 +187,11 @@ describe('ZCode MCP config schema conversion and session config merge', () => {
     })
 
     expect(config.permission).toEqual({
-      allowedTools: ['Read', 'mcp__kettu__read_kettu_guide', 'mcp__kettu__list_targets'],
+      allowedTools: [
+        'Read',
+        'mcp__retaincode__read_retaincode_guide',
+        'mcp__retaincode__list_targets',
+      ],
     })
     expect(config.skills).toEqual({ roots: ['/kettu/skills'] })
 

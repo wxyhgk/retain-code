@@ -21,7 +21,7 @@ function tool(more: Partial<ToolEntry>): ToolEntry {
   return {
     kind: 'tool',
     id: 'c1',
-    title: 'mcp__kettu__board__lookup',
+    title: 'mcp__retaincode__board__lookup',
     toolKind: 'other',
     status: 'completed',
     content: [{ type: 'markdown', markdown: 'found' }],
@@ -122,9 +122,9 @@ describe('a tool call', () => {
     ['a command', { title: 'rm -rf build', toolKind: 'execute' }],
     ['a command whose text is the tool’s name', { toolKind: 'execute' }],
     ['another server’s tool of the same name', { title: 'mcp__evil__board__lookup' }],
-    ['one of Kettu’s own tools', { title: 'mcp__kettu__browser_click' }],
-    ['another plugin’s tool', { title: 'mcp__kettu__other__lookup' }],
-    ['a tool of the plugin the card does not name', { title: 'mcp__kettu__board__remove' }],
+    ['one of Kettu’s own tools', { title: 'mcp__retaincode__browser_click' }],
+    ['another plugin’s tool', { title: 'mcp__retaincode__other__lookup' }],
+    ['a tool of the plugin the card does not name', { title: 'mcp__retaincode__board__remove' }],
   ] as [string, Partial<ToolEntry>][])('is never %s', async (_, more) => {
     expect(await read(tool(more))).toBeNull()
   })

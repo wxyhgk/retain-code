@@ -376,7 +376,7 @@ describe('Code Mode scripts', () => {
 
   it('shows no row for a script that only sets the plan, which the thread shows itself', () => {
     const { root } = play(
-      call('return await tools.kettu.set_plan({ steps: [] })', {
+      call('return await tools.retaincode.set_plan({ steps: [] })', {
         toolCalls: [{ tool: 'kettu.set_plan', status: 'completed' }],
       }),
     )
@@ -385,13 +385,13 @@ describe('Code Mode scripts', () => {
 
   it('shows a script that threw as failed', () => {
     const { root } = play(
-      call('return await tools.kettu.create_artifact({})', { error: true, toolCalls: [] }),
+      call('return await tools.retaincode.create_artifact({})', { error: true, toolCalls: [] }),
     )
-    expect(root.lines).toEqual(['tool failed other kettu.create_artifact'])
+    expect(root.lines).toEqual(['tool failed other retaincode.create_artifact'])
   })
 
   it('shows the row of a held script once it asks for permission', () => {
-    const [named, called] = call('return await tools.kettu.set_plan({ steps: [] })', {})
+    const [named, called] = call('return await tools.retaincode.set_plan({ steps: [] })', {})
     const { root, mapper } = play([named!, called!])
     expect(root.lines).toEqual([])
     const asked = mapper.asked(
@@ -406,7 +406,7 @@ describe('Code Mode scripts', () => {
     )
     root.apply(asked.output)
     expect(asked.callId).toBe('call_1')
-    expect(root.lines).toEqual(['tool in_progress other kettu.set_plan'])
+    expect(root.lines).toEqual(['tool in_progress other retaincode.set_plan'])
   })
 })
 

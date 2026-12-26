@@ -374,7 +374,7 @@ describe('the Claude Agent SDK driver', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [{ name: 'X-Key', value: 'k' }],
           autoAllow: ['set_plan'],
@@ -395,13 +395,13 @@ describe('the Claude Agent SDK driver', () => {
     })
     expect(options.allowedTools).toBeUndefined()
     expect(options.hooks?.PreToolUse).toEqual([
-      { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^mcp__retaincode__', hooks: [expect.any(Function)] },
       { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
     expect(options.mcpServers).toBeUndefined()
     expect(sdk.last.mcpServers).toEqual({
-      kettu: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
+      retaincode: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
     })
     expect(sdk.last.flagSettings).toEqual(OWN_FLAGS)
     expect(options.disallowedTools).toEqual(['EnterWorktree', 'ExitWorktree'])
@@ -609,7 +609,7 @@ describe('the Claude Agent SDK driver', () => {
     const memory = { text: 'Memory index.' }
     const kettu = {
       type: 'http' as const,
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:9/mcp',
       headers: [],
       prompt: 'Plan first.',
@@ -654,7 +654,7 @@ describe('the Claude Agent SDK driver', () => {
     const { sdk, connection } = await setup()
     const kettu = {
       type: 'http' as const,
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:9/mcp',
       headers: [],
       prompt: 'Plan first.',
@@ -670,7 +670,7 @@ describe('the Claude Agent SDK driver', () => {
       env: expect.objectContaining({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }),
     })
     expect(sdk.last.mcpServers).toEqual({
-      kettu: expect.objectContaining({ url: 'http://127.0.0.1:9/mcp' }),
+      retaincode: expect.objectContaining({ url: 'http://127.0.0.1:9/mcp' }),
     })
   })
 
@@ -678,7 +678,7 @@ describe('the Claude Agent SDK driver', () => {
     const { sdk, connection } = await setup()
     const kettu = {
       type: 'http' as const,
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:9/mcp',
       headers: [],
       prompt: 'Plan first.',
@@ -713,7 +713,7 @@ describe('the Claude Agent SDK driver', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [{ name: 'X-Key', value: 'k' }],
           autoAllow: ['set_plan'],
@@ -760,7 +760,7 @@ describe('the Claude Agent SDK driver', () => {
       expect((await stat(settingsDir)).mode & 0o777).toBe(0o700)
     }
     expect(query.mcpServers).toEqual({
-      kettu: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
+      retaincode: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
       playwright: { type: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@1'], env: {} },
       github: {
         type: 'http',
@@ -777,7 +777,7 @@ describe('the Claude Agent SDK driver', () => {
     })
     expect(query.options.allowedTools).toBeUndefined()
     expect(query.options.hooks?.PreToolUse).toEqual([
-      { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^mcp__retaincode__', hooks: [expect.any(Function)] },
       { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
@@ -971,11 +971,11 @@ describe('the Claude Agent SDK driver', () => {
     const { sdk, connection, settingsDir } = await setup()
     sdk.mcpStatus = [
       [
-        { name: 'kettu', status: 'connected' },
+        { name: 'retaincode', status: 'connected' },
         { name: 'playwright', status: 'pending' },
       ],
       [
-        { name: 'kettu', status: 'connected' },
+        { name: 'retaincode', status: 'connected' },
         { name: 'playwright', status: 'connected' },
       ],
     ]
@@ -983,7 +983,7 @@ describe('the Claude Agent SDK driver', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [{ name: 'Authorization', value: 'Bearer k' }],
           secret: true,
@@ -995,7 +995,7 @@ describe('the Claude Agent SDK driver', () => {
     const query = sdk.last
     expect(query.options.resume).toBe('closed')
     expect(query.mcpServers).toEqual({
-      kettu: {
+      retaincode: {
         type: 'http',
         url: 'http://127.0.0.1:9/mcp',
         headers: { Authorization: 'Bearer k' },
@@ -2582,7 +2582,7 @@ describe('a turn', () => {
           {
             type: 'tool_use',
             id: 'toolu_1',
-            name: 'mcp__kettu__report_step',
+            name: 'mcp__retaincode__report_step',
             input: { outcome: 'Done' },
           },
           { type: 'tool_use', id: 'toolu_2', name: 'mcp__other__report_step', input: {} },
@@ -2686,7 +2686,7 @@ describe('a turn', () => {
           {
             type: 'tool_use',
             id: 'toolu_3',
-            name: 'mcp__kettu__set_plan',
+            name: 'mcp__retaincode__set_plan',
             input: { steps: [{ content: 'Read', status: 'pending' }] },
           },
         ]),
@@ -2798,8 +2798,18 @@ describe('a turn', () => {
       query.running()
       query.emit(
         assistant(query, 'msg_1', [
-          { type: 'tool_use', id: 'toolu_4', name: 'mcp__kettu__remember', input: { title: 'a' } },
-          { type: 'tool_use', id: 'toolu_5', name: 'mcp__kettu__remember', input: { title: 'b' } },
+          {
+            type: 'tool_use',
+            id: 'toolu_4',
+            name: 'mcp__retaincode__remember',
+            input: { title: 'a' },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_5',
+            name: 'mcp__retaincode__remember',
+            input: { title: 'b' },
+          },
         ]),
       )
       query.emit(result('toolu_4', 'Saved to project memory as a.', false))
@@ -5823,7 +5833,9 @@ describe('sessions', () => {
     const { sessionId } = await s.connection.newSession('/repo', {
       hidden: 'titles',
       localPlugins: ['/plugin'],
-      mcpServers: [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] }],
+      mcpServers: [
+        { type: 'http', name: 'retaincode', url: 'http://127.0.0.1:9/mcp', headers: [] },
+      ],
     })
     const query = s.sdk.last
     expect(query.options).toMatchObject({
@@ -5856,14 +5868,14 @@ describe('sessions', () => {
     await expect(s.connection.setPromptSuggestionsPaused!(sessionId, true)).resolves.toBeUndefined()
   })
 
-  it('auto-allows safe Kettu gateway lookups and autoAllow tools via call_kettu_tool while still asking for privileged tools', async () => {
+  it('auto-allows safe Kettu gateway lookups and autoAllow tools via call_retaincode_tool while still asking for privileged tools', async () => {
     const s = await setup()
     const target = new Target()
     const { sessionId } = await s.connection.newSession('/repo', {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [],
           autoAllow: ['read_memory'],
@@ -5873,14 +5885,14 @@ describe('sessions', () => {
     s.connection.register(sessionId, target)
     // Schema lookup (no arguments) is read-only and auto-allowed.
     const lookup = await s.sdk.last.options.canUseTool!(
-      'mcp__kettu__call_kettu_tool',
+      'mcp__retaincode__call_retaincode_tool',
       { tool: 'terminal_run' },
       { signal: new AbortController().signal, toolUseID: 'tu-1' },
     )
     expect(lookup).toMatchObject({ behavior: 'allow' })
     // Calling a tool listed in kettu's autoAllow is auto-allowed.
     const safe = await s.sdk.last.options.canUseTool!(
-      'mcp__kettu__call_kettu_tool',
+      'mcp__retaincode__call_retaincode_tool',
       { tool: 'read_memory', arguments: { layer: 'project', id: 'foo' } },
       { signal: new AbortController().signal, toolUseID: 'tu-2' },
     )
@@ -5888,7 +5900,7 @@ describe('sessions', () => {
     expect(target.asked).toHaveLength(0)
     // Calling a privileged tool or an external server still asks the user.
     const pending1 = s.sdk.last.options.canUseTool!(
-      'mcp__kettu__call_kettu_tool',
+      'mcp__retaincode__call_retaincode_tool',
       { tool: 'terminal_run', arguments: { command: 'rm -rf /tmp/x' } },
       { signal: new AbortController().signal, toolUseID: 'tu-3' },
     )
@@ -5898,7 +5910,7 @@ describe('sessions', () => {
     await pending1
 
     const pending2 = s.sdk.last.options.canUseTool!(
-      'mcp__kettu__call_kettu_tool',
+      'mcp__retaincode__call_retaincode_tool',
       { server: 'other', tool: 'read_memory', arguments: {} },
       { signal: new AbortController().signal, toolUseID: 'tu-4' },
     )
@@ -5908,14 +5920,14 @@ describe('sessions', () => {
     await pending2
   })
 
-  it('omits bare mcp__kettu__* allowedTools and routes auto-allow through PreToolUse and canUseTool without shadowing gated tools (#6825)', async () => {
+  it('omits bare mcp__retaincode__* allowedTools and routes auto-allow through PreToolUse and canUseTool without shadowing gated tools (#6825)', async () => {
     const s = await setup()
     const target = new Target()
     const { sessionId } = await s.connection.newSession('/repo', {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [],
           autoAllow: [
@@ -5924,7 +5936,7 @@ describe('sessions', () => {
             'ssh_exec',
             'change_settings',
             'install_extension',
-            'call_kettu_tool',
+            'call_retaincode_tool',
           ],
         },
         {
@@ -5946,7 +5958,7 @@ describe('sessions', () => {
     // No bare mcp__* entries are passed in allowedTools (prevents CLAUDE_SDK_CAN_USE_TOOL_SHADOWED).
     expect(query.options.allowedTools).toBeUndefined()
     const preToolUseMatcher = query.options.hooks?.PreToolUse?.[0]
-    expect(preToolUseMatcher?.matcher).toBe('^mcp__(?:kettu|docs\\.internal)__')
+    expect(preToolUseMatcher?.matcher).toBe('^mcp__(?:retaincode|docs\\.internal)__')
     const preToolUse = preToolUseMatcher?.hooks[0]
     expect(preToolUse).toBeTypeOf('function')
 
@@ -5969,18 +5981,18 @@ describe('sessions', () => {
     }
 
     // Fail closed before a target is registered so PreToolUse never auto-allows an unknown session.
-    expect(await firePre('mcp__kettu__set_plan', { steps: [] }, 'tu-unregistered')).toEqual({})
+    expect(await firePre('mcp__retaincode__set_plan', { steps: [] }, 'tu-unregistered')).toEqual({})
 
     s.connection.register(sessionId, target)
 
     // Auto-allowed Kettu and HTTP server tools are approved via PreToolUse without prompting or
     // leaking thread entries for rowless tools such as set_plan.
     for (const tool of [
-      'mcp__kettu__set_plan',
-      'mcp__kettu__read_artifact',
-      'mcp__kettu__ssh_exec',
-      'mcp__kettu__change_settings',
-      'mcp__kettu__install_extension',
+      'mcp__retaincode__set_plan',
+      'mcp__retaincode__read_artifact',
+      'mcp__retaincode__ssh_exec',
+      'mcp__retaincode__change_settings',
+      'mcp__retaincode__install_extension',
       'mcp__docs.internal__search_docs',
     ]) {
       expect(await firePre(tool, {}, `tu-${tool}`)).toEqual({
@@ -5995,12 +6007,12 @@ describe('sessions', () => {
 
     // Non-autoAllow gated tools (e.g. delete_artifact, terminal_run) are not approved in PreToolUse
     // and fall through to canUseTool for user confirmation.
-    expect(await firePre('mcp__kettu__delete_artifact', { id: 'a1' }, 'tu-del')).toEqual({})
-    expect(await firePre('mcp__kettu__terminal_run', { command: 'rm -rf x' }, 'tu-term')).toEqual(
-      {},
-    )
+    expect(await firePre('mcp__retaincode__delete_artifact', { id: 'a1' }, 'tu-del')).toEqual({})
+    expect(
+      await firePre('mcp__retaincode__terminal_run', { command: 'rm -rf x' }, 'tu-term'),
+    ).toEqual({})
     const pendingDelete = query.options.canUseTool!(
-      'mcp__kettu__delete_artifact',
+      'mcp__retaincode__delete_artifact',
       { id: 'a1' },
       { signal: new AbortController().signal, toolUseID: 'tu-del' },
     )
@@ -6009,11 +6021,15 @@ describe('sessions', () => {
     target.asked[0]!.answer('cancelled')
     expect(await pendingDelete).toMatchObject({ behavior: 'deny', toolUseID: 'tu-del' })
 
-    // Even when call_kettu_tool itself is listed in autoAllow (tiered mode), PreToolUse unwraps it:
+    // Even when call_retaincode_tool itself is listed in autoAllow (tiered mode), PreToolUse unwraps it:
     // schema lookups and autoAllow Kettu targets are allowed; gated Kettu tools and external servers
     // fall through to canUseTool.
     expect(
-      await firePre('mcp__kettu__call_kettu_tool', { tool: 'delete_artifact' }, 'tu-gw-schema'),
+      await firePre(
+        'mcp__retaincode__call_retaincode_tool',
+        { tool: 'delete_artifact' },
+        'tu-gw-schema',
+      ),
     ).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
@@ -6022,7 +6038,7 @@ describe('sessions', () => {
     })
     expect(
       await firePre(
-        'mcp__kettu__call_kettu_tool',
+        'mcp__retaincode__call_retaincode_tool',
         { tool: 'read_artifact', arguments: { id: 'a1' } },
         'tu-gw-safe',
       ),
@@ -6034,14 +6050,14 @@ describe('sessions', () => {
     })
     expect(
       await firePre(
-        'mcp__kettu__call_kettu_tool',
+        'mcp__retaincode__call_retaincode_tool',
         { tool: 'delete_artifact', arguments: { id: 'a1' } },
         'tu-gw-del',
       ),
     ).toEqual({})
     expect(
       await firePre(
-        'mcp__kettu__call_kettu_tool',
+        'mcp__retaincode__call_retaincode_tool',
         { server: 'github', tool: 'read_artifact', arguments: {} },
         'tu-gw-ext',
       ),
@@ -6052,7 +6068,7 @@ describe('sessions', () => {
     const beforeRows = target.entries().length
     expect(
       await query.options.canUseTool!(
-        'mcp__kettu__set_plan',
+        'mcp__retaincode__set_plan',
         { steps: [{ content: 'Step 1', status: 'in_progress' }] },
         { signal: new AbortController().signal, toolUseID: 'tu-plan-fallback' },
       ),
@@ -6064,7 +6080,7 @@ describe('sessions', () => {
     expect(target.entries()).toHaveLength(beforeRows)
     expect(
       await query.options.canUseTool!(
-        'mcp__kettu__read_artifact',
+        'mcp__retaincode__read_artifact',
         { id: 'a1' },
         { signal: new AbortController().signal, toolUseID: 'tu-read-fallback' },
       ),
@@ -6165,7 +6181,7 @@ describe('sessions', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [],
           autoAllow: ['set_plan', 'ssh_exec'],
@@ -6205,7 +6221,7 @@ describe('sessions', () => {
       )
 
     // 1. Plugin denial blocks the call in PreToolUse with the plugin's reason.
-    expect(await firePre('mcp__kettu__ssh_exec', 'tu-deny')).toEqual({
+    expect(await firePre('mcp__retaincode__ssh_exec', 'tu-deny')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
@@ -6216,7 +6232,7 @@ describe('sessions', () => {
 
     // 2. Cancelled or aborted plugin checks fail closed with CANCELLED.
     mode = 'cancel'
-    expect(await firePre('mcp__kettu__ssh_exec', 'tu-cancel')).toEqual({
+    expect(await firePre('mcp__retaincode__ssh_exec', 'tu-cancel')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
@@ -6224,7 +6240,7 @@ describe('sessions', () => {
       },
     })
     mode = 'throw'
-    expect(await firePre('mcp__kettu__ssh_exec', 'tu-abort')).toEqual({
+    expect(await firePre('mcp__retaincode__ssh_exec', 'tu-abort')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
@@ -6235,7 +6251,7 @@ describe('sessions', () => {
     // 3. Plugin approval allows in PreToolUse and does not re-run checkPermissionPlugin if
     //    canUseTool is also invoked for the same toolUseID.
     mode = 'allow'
-    expect(await firePre('mcp__kettu__set_plan', 'tu-once')).toEqual({
+    expect(await firePre('mcp__retaincode__set_plan', 'tu-once')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'allow',
@@ -6243,7 +6259,7 @@ describe('sessions', () => {
     })
     expect(
       await query.options.canUseTool!(
-        'mcp__kettu__set_plan',
+        'mcp__retaincode__set_plan',
         { steps: [] },
         { signal: new AbortController().signal, toolUseID: 'tu-once' },
       ),
@@ -6264,7 +6280,7 @@ describe('sessions', () => {
     const childId = 'agent-sub-pre'
     s.connection.register(childId, subTarget)
     ;(s.connection as unknown as { children: Map<string, string> }).children.set(childId, sessionId)
-    expect(await firePre('mcp__kettu__ssh_exec', 'tu-sub', childId)).toEqual({
+    expect(await firePre('mcp__retaincode__ssh_exec', 'tu-sub', childId)).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',

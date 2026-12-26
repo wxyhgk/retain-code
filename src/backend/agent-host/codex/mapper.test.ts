@@ -691,7 +691,7 @@ describe('other items', () => {
       completed({
         type: 'mcpToolCall',
         id: 'mcp',
-        server: 'kettu',
+        server: 'retaincode',
         tool: 'create_artifact',
         status: 'completed',
         arguments: { title: 'Notes' },
@@ -720,7 +720,7 @@ describe('other items', () => {
     expect(entries[2]).toMatchObject({ toolKind: 'fetch', title: 'Open https://example.com' })
     expect(entries[3]).toMatchObject({
       toolKind: 'other',
-      title: 'kettu: create_artifact',
+      title: 'retaincode: create_artifact',
       content: [{ type: 'markdown', markdown: 'Created' }],
     })
     expect(entries[4]).toMatchObject({ kind: 'compaction', status: 'completed' })
@@ -852,7 +852,7 @@ describe('other items', () => {
     const nonSleepMcp = {
       type: 'mcpToolCall',
       id: 'mcp-other',
-      server: 'kettu',
+      server: 'retaincode',
       tool: 'report_step',
       status: 'inProgress',
       arguments: {},

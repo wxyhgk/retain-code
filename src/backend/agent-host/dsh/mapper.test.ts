@@ -293,7 +293,7 @@ describe('dsh mapper', () => {
       call('toolu_1', 'todo_write', { todos }),
       ['todo/write', { todos }],
       result('toolu_1', 'Updated todo list'),
-      call('toolu_9', 'mcp__kettu__set_plan', { steps: [] }),
+      call('toolu_9', 'mcp__retaincode__set_plan', { steps: [] }),
       ['todo/write', { todos: [{ ...todos[0], status: 'completed' }, todos[1]] }],
     ])
     expect(entries).toHaveLength(1)
@@ -308,9 +308,9 @@ describe('dsh mapper', () => {
 
   it('shows no row for a memory write, unless it failed and so wrote nothing', () => {
     const { entries } = run([
-      call('toolu_1', 'mcp__kettu__remember', { title: 'a' }),
+      call('toolu_1', 'mcp__retaincode__remember', { title: 'a' }),
       result('toolu_1', 'Saved to project memory as a.'),
-      call('toolu_2', 'mcp__kettu__forget_memory', { layer: 'project', id: 'b' }),
+      call('toolu_2', 'mcp__retaincode__forget_memory', { layer: 'project', id: 'b' }),
       result('toolu_2', 'No project memory entry has the id b.', { isError: true }),
     ])
     expect(entries.map((entry) => entry.id)).toEqual(['t:toolu_2'])

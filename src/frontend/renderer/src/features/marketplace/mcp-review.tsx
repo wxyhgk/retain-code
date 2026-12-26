@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { isKettuServer } from '@shared/mcp-call'
 import type { McpDiscovery, McpDiscoveryRow, McpImportChoice } from '@shared/mcp-discovery'
 import { MARKET_NAME } from '@shared/marketplace'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -209,7 +210,7 @@ function ReviewChoices({
   const valid =
     selected.length > 0 &&
     selected.every(({ name }) => {
-      const ok = MARKET_NAME.test(name) && name !== 'kettu' && !names.has(name)
+      const ok = MARKET_NAME.test(name) && !isKettuServer(name) && !names.has(name)
       names.add(name)
       return ok
     })

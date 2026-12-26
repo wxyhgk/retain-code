@@ -10266,7 +10266,7 @@ describe('SessionManager.usages', () => {
           servers: () => [
             {
               type: 'http',
-              name: 'kettu',
+              name: 'retaincode',
               url: 'http://127.0.0.1:4100/mcp',
               headers: [{ name: 'Authorization', value: 'Bearer t' }],
               secret: true,
@@ -10305,7 +10305,7 @@ describe('SessionManager.usages', () => {
     )
     await sessions.load()
     await sessions.create({ agentId: 'pi', projectPath: '/repo' })
-    const kettu = captured?.mcpServers?.find((s) => s.type === 'http' && s.name === 'kettu')
+    const kettu = captured?.mcpServers?.find((s) => s.type === 'http' && s.name === 'retaincode')
     expect(kettu?.type === 'http' ? kettu.directTools : undefined).toEqual([
       'set_plan',
       'create_artifact',
@@ -13475,7 +13475,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         return [
           {
             type: 'http' as const,
-            name: 'kettu',
+            name: 'retaincode',
             url: 'http://127.0.0.1:9999/mcp',
             headers: [],
             prompt: `prompt:${String(suggests)}:${String(plan)}`,
@@ -13927,7 +13927,12 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       servers: (_sid: string, _rec: SessionRecord, _conn: unknown, suggests: unknown) => {
         mcpCalls.push({ kind: 'servers', suggests })
         return [
-          { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9999/mcp', headers: [] },
+          {
+            type: 'http' as const,
+            name: 'retaincode',
+            url: 'http://127.0.0.1:9999/mcp',
+            headers: [],
+          },
         ]
       },
       library: async () => [],
@@ -14814,7 +14819,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
           return [
             {
               type: 'http' as const,
-              name: 'kettu',
+              name: 'retaincode',
               url: 'http://127.0.0.1:9999/mcp',
               headers: [],
               prompt: `prompt:${String(suggests)}:${String(plan)}`,
@@ -29206,7 +29211,7 @@ describe('mid-message Bot @handle mention guidance (#4433)', () => {
         settings: { bots: { maxConcurrent: null, allowAgentHandoff: true } },
         botMentionTargets: lookup,
         mcp: {
-          servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+          servers: () => [{ type: 'http', name: 'retaincode', url: 'http://127.0.0.1:1/mcp' }],
           library: () => [],
           detached: () => {},
           turnEnded: () => {},
@@ -29668,7 +29673,7 @@ describe('frozen system prompt prefix snapshot & non-claude cache TTL release (#
           } as unknown as SessionManagerDeps['memory'],
           botMainContext: async () => botContextText,
           mcp: {
-            servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+            servers: () => [{ type: 'http', name: 'retaincode', url: 'http://127.0.0.1:1/mcp' }],
             library: () => [],
             detached: () => {},
             turnEnded: () => {},
@@ -29959,7 +29964,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
                 entry: {
                   kind: 'tool',
                   id: 't:wf-1',
-                  title: 'mcp__kettu__suggest_workflow',
+                  title: 'mcp__retaincode__suggest_workflow',
                   toolKind: 'other',
                   status: 'completed',
                   content: [],
@@ -29973,7 +29978,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
                 entry: {
                   kind: 'tool',
                   id: 't:wf-2',
-                  title: 'mcp__kettu__suggest_workflow',
+                  title: 'mcp__retaincode__suggest_workflow',
                   toolKind: 'other',
                   status: 'completed',
                   content: [],
@@ -30086,7 +30091,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
               entry: {
                 kind: 'tool',
                 id,
-                title: 'mcp__kettu__suggest_workflow',
+                title: 'mcp__retaincode__suggest_workflow',
                 toolKind: 'other',
                 status: 'in_progress',
                 content: [],
@@ -30121,7 +30126,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
         })
       }
 
-      // 2. 模拟 report_problem：因 call_mcp_tool -> call_kettu_tool -> report_problem 已在 kettu-calls 层隐藏行，
+      // 2. 模拟 report_problem：因 call_mcp_tool -> call_retaincode_tool -> report_problem 已在 kettu-calls 层隐藏行，
       //    reportDrafted 写入的 ProblemReportEntry 应锚定在已有真实条目后并立即可见。
       expect(
         sessions.reportDrafted(created.id, {
@@ -46060,7 +46065,7 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
         mcp: {
           servers: () =>
             attachKettuMcp
-              ? [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] }]
+              ? [{ type: 'http', name: 'retaincode', url: 'http://127.0.0.1:9/mcp', headers: [] }]
               : [],
           library: () => [],
           detached: () => {},
@@ -51262,7 +51267,7 @@ describe('内置 MCP 关闭 memory 能力组与单工具裁剪对会话注入的
           servers: () => [
             {
               type: 'http',
-              name: 'kettu',
+              name: 'retaincode',
               url: 'http://127.0.0.1:1/mcp',
               headers: [],
             },

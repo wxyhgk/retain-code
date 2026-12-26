@@ -63,7 +63,7 @@ async function written() {
 
 const KETTU: McpServer = {
   type: 'http',
-  name: 'kettu',
+  name: 'retaincode',
   url: 'http://127.0.0.1:4100/mcp',
   headers: [{ name: 'Authorization', value: 'Bearer session-token' }],
   secret: true,
@@ -73,7 +73,7 @@ describe("the servers a session hands Pi's extension", () => {
   it('declares only the shrunken upfront entry tools by default and defers non-entry tools (#5390)', () => {
     const [server] = piServers([KETTU])
     expect(server).toEqual({
-      name: 'kettu',
+      name: 'retaincode',
       config: {
         url: 'http://127.0.0.1:4100/mcp',
         headers: { Authorization: 'Bearer session-token' },
@@ -93,7 +93,7 @@ describe("the servers a session hands Pi's extension", () => {
       'update_artifact',
       'read_artifact',
       'list_artifacts',
-      'read_kettu_guide',
+      'read_retaincode_guide',
       'list_memories',
       'browser_navigate',
     ]) {
@@ -109,7 +109,7 @@ describe("the servers a session hands Pi's extension", () => {
       },
     ])
     expect(emptyMem).toEqual({
-      name: 'kettu',
+      name: 'retaincode',
       config: {
         url: 'http://127.0.0.1:4100/mcp',
         headers: { Authorization: 'Bearer session-token' },
@@ -328,9 +328,9 @@ describe("Kettu's extension for Pi", () => {
       { type: 'stdio', name: 'local', command: 'npx', args: [], env: [] },
     ])
     expect(allowed).toContain('tool_search')
-    expect(allowed).toContain('mcp__kettu__set_plan')
-    expect(allowed).toContain('mcp__kettu__report_step')
-    expect(allowed).toContain(piMcpToolName('kettu', 'a'.repeat(70)))
+    expect(allowed).toContain('mcp__retaincode__set_plan')
+    expect(allowed).toContain('mcp__retaincode__report_step')
+    expect(allowed).toContain(piMcpToolName('retaincode', 'a'.repeat(70)))
     expect(allowed.some((name) => name.includes('third_party'))).toBe(false)
     expect(allowed.some((name) => name.includes('delete_everything'))).toBe(false)
   })
@@ -341,7 +341,7 @@ describe("Kettu's extension for Pi", () => {
     process.env[PERMISSION_NONCE_VARIABLE] = nonce
     process.env[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify([
       'tool_search',
-      'mcp__kettu__report_step',
+      'mcp__retaincode__report_step',
     ])
     const extension = await written()
     const toolHandlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = []
@@ -374,7 +374,7 @@ describe("Kettu's extension for Pi", () => {
     // Top-level auto-allowed Kettu MCP tool and tool_search pass without prompting.
     expect(
       await toolHandlers[0]!(
-        { toolCallId: 'c1', toolName: 'mcp__kettu__report_step', input: {} },
+        { toolCallId: 'c1', toolName: 'mcp__retaincode__report_step', input: {} },
         ctx,
       ),
     ).toBeUndefined()
@@ -390,7 +390,7 @@ describe("Kettu's extension for Pi", () => {
       await toolHandlers[0]!(
         {
           toolCallId: 'c3-auto',
-          toolName: 'mcp__kettu__report_step',
+          toolName: 'mcp__retaincode__report_step',
           input: {},
           parentToolCallId: 'codemode-1',
         },
@@ -404,7 +404,7 @@ describe("Kettu's extension for Pi", () => {
     const nestedBlocked = await toolHandlers[0]!(
       {
         toolCallId: 'c3',
-        toolName: 'mcp__kettu__delete_artifact',
+        toolName: 'mcp__retaincode__delete_artifact',
         input: { id: 'art-1' },
         parentToolCallId: 'parent-1',
       },
@@ -419,7 +419,7 @@ describe("Kettu's extension for Pi", () => {
     expect(JSON.parse(confirms[0]![1])).toEqual({
       nonce,
       toolCallId: 'c3',
-      toolName: 'mcp__kettu__delete_artifact',
+      toolName: 'mcp__retaincode__delete_artifact',
       input: { id: 'art-1' },
       parentToolCallId: 'parent-1',
     })

@@ -164,7 +164,7 @@ describe('evaluatePiPermission', () => {
       },
     })
     expect(
-      await evaluate('mcp__kettu__delete_artifact', { id: 'a1' }, { mode: 'auto' }),
+      await evaluate('mcp__retaincode__delete_artifact', { id: 'a1' }, { mode: 'auto' }),
     ).toMatchObject({
       action: 'ask',
       risk: 'destructive',
@@ -939,13 +939,13 @@ describe('evaluatePiPermission', () => {
   it('honors session autoAllow for nested codemode Kettu MCP calls without weakening non-autoAllow gates (#6389)', async () => {
     const autoAllow = new Set([
       'tool_search',
-      'mcp__kettu__list_agents',
-      'mcp__kettu__start_session',
+      'mcp__retaincode__list_agents',
+      'mcp__retaincode__start_session',
     ])
     for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
       expect(
         await evaluate(
-          'mcp__kettu__list_agents',
+          'mcp__retaincode__list_agents',
           {},
           { mode, enforced: true, parentToolCallId: 'codemode-call-1', autoAllow },
         ),
@@ -956,13 +956,13 @@ describe('evaluatePiPermission', () => {
     expect(
       await evaluate(
         'codemode',
-        { code: 'await mcp__kettu__list_agents()' },
+        { code: 'await mcp__retaincode__list_agents()' },
         { mode: 'auto', autoAllow },
       ),
     ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
     expect(
       await evaluate(
-        'mcp__kettu__delete_artifact',
+        'mcp__retaincode__delete_artifact',
         { id: 'a1' },
         { mode: 'auto', parentToolCallId: 'codemode-call-1', autoAllow },
       ),

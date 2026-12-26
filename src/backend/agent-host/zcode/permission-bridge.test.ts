@@ -120,7 +120,7 @@ describe('evaluateZCodePreToolUse', () => {
     })
     const mapper = new ZCodeTurnMapper()
     const alwaysAllowed = new Set<string>()
-    const autoAllowed = new Set(['mcp__kettu__list_targets'])
+    const autoAllowed = new Set(['mcp__retaincode__list_targets'])
     const serverNames = new Map([
       ['kettu', 'kettu'],
       ['acme_api', 'acme.api'],
@@ -139,7 +139,7 @@ describe('evaluateZCodePreToolUse', () => {
     expect(
       await evaluateZCodePreToolUse(
         {
-          toolName: 'mcp__kettu__list_targets',
+          toolName: 'mcp__retaincode__list_targets',
           toolCallId: 'c1',
           toolInput: {},
           mode: 'build',
@@ -158,7 +158,7 @@ describe('evaluateZCodePreToolUse', () => {
     expect(
       await evaluateZCodePreToolUse(
         {
-          toolName: 'mcp__kettu__list_targets',
+          toolName: 'mcp__retaincode__list_targets',
           toolCallId: 'c1b',
           toolInput: {},
           mode: 'plan',
@@ -191,7 +191,7 @@ describe('evaluateZCodePreToolUse', () => {
     // 3. Non-autoAllow MCP tool prompts with mcpTool metadata; allow_once is single-use only.
     const firstCall = await evaluateZCodePreToolUse(
       {
-        toolName: 'mcp__kettu__start_session',
+        toolName: 'mcp__retaincode__start_session',
         toolCallId: 'c3',
         toolInput: { prompt: 'hi' },
         mode: 'build',
@@ -204,7 +204,7 @@ describe('evaluateZCodePreToolUse', () => {
       hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
     })
     expect(requests[0]?.mcpTool).toEqual({
-      server: 'kettu',
+      server: 'retaincode',
       tool: 'start_session',
       rawInput: { prompt: 'hi' },
     })
@@ -212,7 +212,7 @@ describe('evaluateZCodePreToolUse', () => {
     // Second invocation of the same tool prompts again and denies when rejected.
     const secondCall = await evaluateZCodePreToolUse(
       {
-        toolName: 'mcp__kettu__start_session',
+        toolName: 'mcp__retaincode__start_session',
         toolCallId: 'c4',
         toolInput: { prompt: 'again' },
         mode: 'build',
@@ -289,7 +289,7 @@ describe('evaluateZCodePreToolUse', () => {
       target,
       announceTool: (id: string, name: string, rawInput: unknown, ctx: MapperContext) =>
         mapper.announceTool(id, name, rawInput, ctx),
-      autoAllowedTools: new Set(['mcp__kettu__blocked_by_plugin']),
+      autoAllowedTools: new Set(['mcp__retaincode__blocked_by_plugin']),
       alwaysAllowedTools: new Set<string>(),
       serverNames: new Map([['kettu', 'kettu']]),
       signal: new AbortController().signal,
@@ -299,7 +299,7 @@ describe('evaluateZCodePreToolUse', () => {
     expect(
       await evaluateZCodePreToolUse(
         {
-          toolName: 'mcp__kettu__blocked_by_plugin',
+          toolName: 'mcp__retaincode__blocked_by_plugin',
           toolCallId: 'p1',
           toolInput: {},
           mode: 'build',
@@ -346,7 +346,7 @@ describe('evaluateZCodePreToolUse', () => {
     ).toEqual({})
     await evaluateZCodePreToolUse(
       {
-        toolName: 'mcp__kettu__remember',
+        toolName: 'mcp__retaincode__remember',
         toolCallId: 'p4',
         toolInput: {},
         mode: 'plan',
@@ -660,7 +660,8 @@ describe('startZCodePermissionBridge', () => {
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          permissionDecision: input.toolName === 'mcp__kettu__start_session' ? 'allow' : 'deny',
+          permissionDecision:
+            input.toolName === 'mcp__retaincode__start_session' ? 'allow' : 'deny',
           permissionDecisionReason: 'Verified by test bridge',
         },
       }
@@ -693,7 +694,7 @@ describe('startZCodePermissionBridge', () => {
       const result = await runHookProcess(hookSpec.command, hookSpec.args ?? [], {
         hookEventName: 'PreToolUse',
         mode: 'build',
-        toolName: 'mcp__kettu__start_session',
+        toolName: 'mcp__retaincode__start_session',
         toolCallId: 'call-live-1',
         toolInput: { prompt: 'hello' },
         riskLevel: 'medium',

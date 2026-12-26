@@ -124,7 +124,7 @@ function call(id: string, tool: string, end: 'completed' | 'failed' = 'completed
     {
       sessionUpdate: 'tool_call',
       toolCallId: id,
-      title: `mcp__kettu__${tool}`,
+      title: `mcp__retaincode__${tool}`,
       kind: 'other',
       status: 'in_progress',
       rawInput: { title: 'Run tests with pnpm test' },
@@ -196,7 +196,7 @@ describe("Kettu's calls named as Claude Code names them", () => {
       ['t:c2', 'failed'],
       ['t:c3', 'completed'],
     ])
-    expect(entries[0]).toMatchObject({ title: 'mcp__kettu__update_memory', content: [{}] })
+    expect(entries[0]).toMatchObject({ title: 'mcp__retaincode__update_memory', content: [{}] })
   })
 
   it('keep the row of a call that asked for permission, through to its end', async () => {
@@ -207,7 +207,7 @@ describe("Kettu's calls named as Claude Code names them", () => {
       end,
     ])
     expect(tools(entries)).toEqual([
-      { id: 't:c1', title: 'mcp__kettu__remember', status: 'completed' },
+      { id: 't:c1', title: 'mcp__retaincode__remember', status: 'completed' },
     ])
   })
 
@@ -217,8 +217,8 @@ describe("Kettu's calls named as Claude Code names them", () => {
       ...call('c2', 'set_plan'),
     ])
     expect(tools(entries).map((row) => row.title)).toEqual([
-      'mcp__kettu__remember',
-      'mcp__kettu__set_plan',
+      'mcp__retaincode__remember',
+      'mcp__retaincode__set_plan',
     ])
   })
 })

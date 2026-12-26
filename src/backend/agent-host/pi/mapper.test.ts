@@ -313,11 +313,14 @@ describe('what a call shows before its result', () => {
   })
 
   it('names an MCP tool by its server and tool, and any other tool by its name', () => {
-    expect(mcpTool('mcp__kettu__read_artifact')).toEqual({ server: 'kettu', tool: 'read_artifact' })
+    expect(mcpTool('mcp__retaincode__read_artifact')).toEqual({
+      server: 'retaincode',
+      tool: 'read_artifact',
+    })
     expect(mcpTool('mcp__my_server__do__it')).toEqual({ server: 'my_server', tool: 'do__it' })
     expect(mcpTool('bash')).toBeNull()
-    expect(toolFacts('mcp__kettu__read_artifact', { id: 'a1' }, CWD)).toMatchObject({
-      title: 'kettu: read_artifact',
+    expect(toolFacts('mcp__retaincode__read_artifact', { id: 'a1' }, CWD)).toMatchObject({
+      title: 'retaincode: read_artifact',
       toolKind: 'other',
     })
     expect(toolFacts('ask_question', {}, CWD)).toMatchObject({ title: 'ask_question', content: [] })
@@ -338,14 +341,14 @@ describe("Kettu's own tools", () => {
 
   it('show no row for the plan and memory writes, unless a write fails', () => {
     const { entries } = run([
-      ...call('c1', 'mcp__kettu__set_plan'),
-      ...call('c2', 'mcp__kettu__remember'),
-      ...call('c3', 'mcp__kettu__update_memory', true),
-      ...call('c4', 'mcp__kettu__read_memory'),
+      ...call('c1', 'mcp__retaincode__set_plan'),
+      ...call('c2', 'mcp__retaincode__remember'),
+      ...call('c3', 'mcp__retaincode__update_memory', true),
+      ...call('c4', 'mcp__retaincode__read_memory'),
     ])
     expect(rows(entries)).toEqual([
-      ['tool', 'failed', 'kettu: update_memory'],
-      ['tool', 'completed', 'kettu: read_memory'],
+      ['tool', 'failed', 'retaincode: update_memory'],
+      ['tool', 'completed', 'retaincode: read_memory'],
     ])
   })
 })

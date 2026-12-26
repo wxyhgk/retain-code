@@ -1581,7 +1581,7 @@
           {
             "type": "content_start",
             "contentType": "tool",
-            "toolName": "kettu__set_plan",
+            "toolName": "retaincode__set_plan",
             "toolCallId": "call_17",
             "input": {
               "steps": [
@@ -1602,7 +1602,7 @@
           {
             "type": "content_end",
             "contentType": "tool",
-            "toolName": "kettu__set_plan",
+            "toolName": "retaincode__set_plan",
             "toolCallId": "call_17",
             "output": {
               "content": [

@@ -2,8 +2,8 @@
 
 import { CLI_AGENTS_STARTER } from './cli-agents'
 
-/** 外部 MCP 客户端通过 `kettu mcp connect kettu` 连接时使用的保留服务器名。 */
-export const EXTERNAL_MCP_SERVER_NAME = 'kettu'
+/** 外部 MCP 客户端通过 `kettu mcp connect retaincode` 连接时使用的保留服务器名。 */
+export const EXTERNAL_MCP_SERVER_NAME = 'retaincode'
 
 /** 跨连接稳定的归属标识，写入外部 MCP 创建会话的 `startedBy`，用于严格归属校验。 */
 export const EXTERNAL_MCP_STARTER = 'external:mcp'
@@ -55,7 +55,7 @@ export interface ExternalMcpStatus {
   httpError: string | null
   /** stdio 桥接可执行命令（daemon 优先 `kettu`，桌面端为 `kettu-mcp-bridge` 绝对路径）。 */
   bridgeCommand: string | null
-  /** stdio 桥接参数列表（通常为 `['mcp', 'connect', 'kettu']`，自定义数据目录时附带 `--data`）。 */
+  /** stdio 桥接参数列表（通常为 `['mcp', 'connect', 'retaincode']`，自定义数据目录时附带 `--data`）。 */
   bridgeArgs: string[]
   /** 对外开放的工具数量。 */
   toolCount: number

@@ -224,7 +224,7 @@ export function mcpToolName(serverName: string, toolName: string): string {
 const KETTU_GATEWAY_TOOL = mcpToolName(SERVICE_NAME, GATEWAY_TOOL)
 
 /**
- * Unwraps a `kettu__call_kettu_tool` call targeting Kettu's own server so permission checks evaluate
+ * Unwraps a `retaincode__call_retaincode_tool` call targeting Kettu's own server so permission checks evaluate
  * the actual built-in tool (and auto-allow read-only schema lookups without `arguments`).
  */
 function kettuGatewayTarget(

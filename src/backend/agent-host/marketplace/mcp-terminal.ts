@@ -9,6 +9,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isKettuServer } from '@shared/mcp-call'
 import type { AgentId, HarnessId } from '@shared/agents'
 import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
@@ -237,7 +238,7 @@ export function importName(name: string, taken: ReadonlySet<string>): string {
     .slice(0, 40)
   if (!base) base = 'server'
   const free = (candidate: string) =>
-    MARKET_NAME.test(candidate) && candidate !== 'kettu' && !taken.has(candidate)
+    MARKET_NAME.test(candidate) && !isKettuServer(candidate) && !taken.has(candidate)
   if (free(base)) return base
   for (let n = 2; ; n++) if (free(`${base}-${n}`)) return `${base}-${n}`
 }

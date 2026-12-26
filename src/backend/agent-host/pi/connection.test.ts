@@ -434,7 +434,7 @@ async function until(met: () => boolean): Promise<void> {
 
 const KETTU: McpServer = {
   type: 'http',
-  name: 'kettu',
+  name: 'retaincode',
   url: 'http://127.0.0.1:4100/mcp',
   headers: [{ name: 'Authorization', value: 'Bearer session-token' }],
   secret: true,
@@ -621,7 +621,7 @@ describe('starting a session', () => {
     // A token reaches pi in its environment alone, never on its command line.
     expect(options.args.join(' ')).not.toContain('session-token')
     expect(JSON.parse(options.env.KETTU_MCP_SERVERS!)).toMatchObject([
-      { name: 'kettu', config: { headers: { Authorization: 'Bearer session-token' } } },
+      { name: 'retaincode', config: { headers: { Authorization: 'Bearer session-token' } } },
     ])
     expect(options.env.KETTU_MODEL_SCOPE).toBe('1')
   })
@@ -2652,7 +2652,7 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     expect(connection.allowsKettuTools).toBe(true)
     const kettuServer: McpServer = {
       type: 'http',
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:4100/mcp',
       headers: [],
       autoAllow: ['set_plan', 'report_step'],
@@ -2678,7 +2678,11 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     expect(env[PERMISSION_NONCE_VARIABLE]).toMatch(/^[a-f0-9]{64}$/)
     const autoAllow = JSON.parse(env[PERMISSION_AUTO_ALLOW_VARIABLE]!) as string[]
     expect(autoAllow).toEqual(
-      expect.arrayContaining(['tool_search', 'mcp__kettu__set_plan', 'mcp__kettu__report_step']),
+      expect.arrayContaining([
+        'tool_search',
+        'mcp__retaincode__set_plan',
+        'mcp__retaincode__report_step',
+      ]),
     )
     expect(autoAllow.some((name) => name.includes('external'))).toBe(false)
   })

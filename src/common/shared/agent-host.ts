@@ -1479,7 +1479,7 @@ export interface McpToolSummary {
   tiered?: boolean
   /** 是否带有只读标注（annotations.readOnlyHint）。 */
   readOnly?: boolean
-  /** 协议基础设施工具（如 read_kettu_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
+  /** 协议基础设施工具（如 read_retaincode_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
   locked?: boolean
 }
 

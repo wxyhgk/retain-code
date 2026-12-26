@@ -327,7 +327,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `marketplace_unlist`         | it publishes or reports something under the user’s own name                        |
 | `open_bot_chat`              | it only does something for the agent of a session, in its own turn or conversation |
 | `pick_step_agents`           | it only does something for the agent of a session, in its own turn or conversation |
-| `read_kettu_guide`           | it only does something for the agent of a session, in its own turn or conversation |
+| `read_retaincode_guide`      | it only does something for the agent of a session, in its own turn or conversation |
 | `read_skill`                 | it only does something for the agent of a session, in its own turn or conversation |
 | `register_project`           | it only does something for the agent of a session, in its own turn or conversation |
 | `reload_plugin`              | a plugin does not change what plugins may do                                       |

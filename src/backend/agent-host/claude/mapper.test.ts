@@ -675,7 +675,7 @@ describe('an artifact write whose arguments stream', () => {
       content_block: {
         type: 'tool_use',
         id: 'tu1',
-        name: 'mcp__kettu__update_artifact',
+        name: 'mcp__retaincode__update_artifact',
         input: {},
       },
     }),
@@ -736,7 +736,7 @@ describe('an artifact write whose arguments stream', () => {
         content_block: {
           type: 'tool_use',
           id: 'tu2',
-          name: 'mcp__kettu__read_artifact',
+          name: 'mcp__retaincode__read_artifact',
           input: {},
         },
       }),

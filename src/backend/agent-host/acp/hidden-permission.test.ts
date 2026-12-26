@@ -135,7 +135,7 @@ describe('hidden-permission 只读权限策略', () => {
         rawInput: { ServerName: 'kettu', ToolName: 'remember' },
       },
       { kind: 'read', rawInput: { serverName: 'github', toolName: 'get_issue' } },
-      { kind: 'other', name: 'mcp_kettu_list_sessions', rawInput: {} },
+      { kind: 'other', name: 'mcp_retaincode_list_sessions', rawInput: {} },
       { kind: 'read', name: 'mcp_github_get_issue', rawInput: {} },
       withAgyMcpOrigin(
         { toolCallId: 'tc-mcp', kind: 'read', title: 'Run tool' },

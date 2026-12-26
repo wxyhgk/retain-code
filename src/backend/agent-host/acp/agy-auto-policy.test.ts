@@ -32,10 +32,10 @@ const TMP_DIRS = ['/tmp', '/var/folders/aa/bb/T']
 const BASE_SERVERS = agyAutoAllowed([
   {
     type: 'http',
-    name: 'kettu',
+    name: 'retaincode',
     url: 'http://127.0.0.1:1/mcp',
     headers: [],
-    autoAllow: ['set_plan', 'read_kettu_guide', 'list_sessions'],
+    autoAllow: ['set_plan', 'read_retaincode_guide', 'list_sessions'],
     autoModeAllow: ['create_artifact', 'update_artifact', 'browser_navigate'],
   },
 ])
@@ -532,17 +532,17 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
     // 1. 真正的 kettu 经 call_mcp_tool 调 set_plan -> 全模式自动放行。
     const realKettu = unwrapAgyMcpTool(
       call('call_mcp_tool', {
-        ServerName: 'kettu',
+        ServerName: 'retaincode',
         ToolName: 'set_plan',
         Arguments: { steps: [] },
       }),
     )
     expect(evaluateAgyPermission(realKettu, ctx)).toEqual({ action: 'allow', source: 'always' })
 
-    // 2. 第三方服务器名 kettu_set + 工具 plan 拼接形如 mcp_kettu_set_plan，绝不可误入 kettu 白名单。
+    // 2. 第三方服务器名 kettu_set + 工具 plan 拼接形如 mcp_retaincode_set_plan，绝不可误入 kettu 白名单。
     const spoofed = unwrapAgyMcpTool(
       call('call_mcp_tool', {
-        ServerName: 'kettu_set',
+        ServerName: 'retaincode_set',
         ToolName: 'plan',
         Arguments: {},
       }),
@@ -550,13 +550,13 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
     expect(evaluateAgyPermission(spoofed, ctx)).toMatchObject({
       action: 'ask',
       risk: 'risky',
-      sessionGrant: { kind: 'mcp_tool', label: 'kettu_set/plan' },
+      sessionGrant: { kind: 'mcp_tool', label: 'retaincode_set/plan' },
     })
 
     // 3. 第三方敏感服务器 kettu_admin 的写操作精准识别为敏感外部 MCP，而非 kettu 内置工具。
     const adminWrite = unwrapAgyMcpTool(
       call('call_mcp_tool', {
-        ServerName: 'kettu_admin',
+        ServerName: 'retaincode_admin',
         ToolName: 'update_record',
         Arguments: { id: '1' },
       }),
@@ -564,7 +564,7 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
     expect(evaluateAgyPermission(adminWrite, ctx)).toMatchObject({
       action: 'ask',
       risk: 'risky',
-      sessionGrant: { kind: 'mcp_tool', label: 'kettu_admin/update_record' },
+      sessionGrant: { kind: 'mcp_tool', label: 'retaincode_admin/update_record' },
     })
 
     // 4. 用户 permissions.ask 的 mcp(github/*) 规则在 call_mcp_tool 解包后同样生效。

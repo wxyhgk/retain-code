@@ -22,7 +22,7 @@ const isFields = (value: unknown): value is Fields =>
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value : null
 
-/** The call's arguments, as the host kept them as JSON text (unwrapping `call_kettu_tool` when used). */
+/** The call's arguments, as the host kept them as JSON text (unwrapping `call_retaincode_tool` when used). */
 function inputOf(entry: ToolEntry): Fields {
   const gateway = kettuGatewayCallOf(entry.title, entry.rawInput)
   if (gateway) return gateway.arguments

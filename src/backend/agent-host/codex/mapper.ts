@@ -27,7 +27,7 @@ import { isRowlessCall, isRowWhenFailed } from '../turns/plan-tool'
 import { ANSWERS_OPTION } from '../turns/question-answers'
 import { parseReplayedText } from '../turns/replayed-content'
 import { stripSuggestionMarker } from '../turns/next-message-marker'
-import { SERVICE_NAME } from '../service-name'
+import { isKettuServer, SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import {
   addEntry,
@@ -697,7 +697,7 @@ export class ThreadMapper {
         }
         const raw = rawInputText(item.arguments)
         const own =
-          done && item.server === SERVICE_NAME
+          done && isKettuServer(item.server)
             ? workflowToolStructured(
                 kettuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
                   item.tool,

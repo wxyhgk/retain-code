@@ -262,9 +262,13 @@ describe('AgyBackgroundWait', () => {
     })
 
     tracker.onPromptStart('s-1', 1_000)
-    // Hidden tool call (e.g. mcp_kettu_suggest_next_message) still counts as sawTool.
+    // Hidden tool call (e.g. mcp_retaincode_suggest_next_message) still counts as sawTool.
     tracker.onUpdate('s-1', msgChunk('Let me suggest a follow-up.'), false)
-    tracker.onUpdate('s-1', toolCall('h1', 'mcp_kettu_suggest_next_message', 'in_progress'), false)
+    tracker.onUpdate(
+      's-1',
+      toolCall('h1', 'mcp_retaincode_suggest_next_message', 'in_progress'),
+      false,
+    )
     tracker.onUpdate('s-1', usageUpdate(1_200), false)
     await vi.advanceTimersByTimeAsync(300)
     expect(events).toEqual([])
@@ -584,7 +588,11 @@ describe('AgyBackgroundWait', () => {
     tracker.onUpdate('s-1', thoughtChunk('Suggesting next prompt.'), false)
     tracker.onUpdate('s-1', usageUpdate(1_200), false)
     await vi.advanceTimersByTimeAsync(15)
-    tracker.onUpdate('s-1', toolCall('h-1', 'mcp_kettu_suggest_next_message', 'in_progress'), false)
+    tracker.onUpdate(
+      's-1',
+      toolCall('h-1', 'mcp_retaincode_suggest_next_message', 'in_progress'),
+      false,
+    )
     tracker.onUpdate('s-1', toolUpdate('h-1', 'completed'), false)
     await vi.advanceTimersByTimeAsync(300)
     expect(events).toEqual([])

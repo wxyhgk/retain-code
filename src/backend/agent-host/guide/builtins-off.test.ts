@@ -90,7 +90,7 @@ describe('what an agent is told with every built-in tool off', () => {
     const planOnly = await hostWith(KETTU_BUILTIN_GROUPS.filter((group) => group !== 'plan'))
     expect(planOnly.builtinsOff('s1')).toBe(false)
     const guide = planOnly.guidePrompt(true, 'all', 'marker', true, 's1')
-    expect(guide).toContain('Its own tools are on the kettu MCP server')
+    expect(guide).toContain('Its own tools are on the retaincode MCP server')
     expect(guide).toContain(PLAN_PROMPT)
     expect(guide).toContain(SUGGEST_MARKER_PROMPT)
     expect(await instructionsOf(planOnly)).toContain('These are the tools of')

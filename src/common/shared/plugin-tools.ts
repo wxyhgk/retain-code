@@ -137,7 +137,7 @@ export const PLUGIN_TOOL_GROUPS = {
     ...each(AGENT, [
       'set_session_visibility',
       'suggest_next_message',
-      'read_kettu_guide',
+      'read_retaincode_guide',
       'list_skills',
       'read_skill',
       'set_timer',

@@ -51,7 +51,7 @@ describe('agy MCP tool normalization', () => {
       rawInput: { owner: 'KettuAI', repo: 'Kettu', toolSummary: 'List open issues' },
     }
 
-    const shaped = fromAgy(unwrapAgyMcpTool(raw, scope), ['kettu', 'github'])
+    const shaped = fromAgy(unwrapAgyMcpTool(raw, scope), ['retaincode', 'github'])
     expect(shaped.title).toBe('mcp__github__list_issues')
     expect(shaped.kind).toBe('other')
     expect(shaped.rawInput).toEqual({
@@ -69,7 +69,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'execute',
       rawInput: {},
     }
-    expect(fromAgy(underscoreServer, ['kettu', 'my_internal_mcp'])).toMatchObject({
+    expect(fromAgy(underscoreServer, ['retaincode', 'my_internal_mcp'])).toMatchObject({
       title: 'mcp__my_internal_mcp__list_items',
       kind: 'other',
     })
@@ -81,7 +81,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'execute',
       rawInput: { query: 'auth' },
     }
-    expect(fromAgy(dottedServer, ['kettu', 'acme.docs'])).toMatchObject({
+    expect(fromAgy(dottedServer, ['retaincode', 'acme.docs'])).toMatchObject({
       title: 'mcp__acme.docs__search_pages',
       kind: 'other',
     })
@@ -89,13 +89,13 @@ describe('agy MCP tool normalization', () => {
     // Kettu has no `docs_search`, so the name fits only the server starting with `kettu_`.
     const kettuDocs: AgyUpdate = {
       toolCallId: 'c5',
-      name: 'mcp_kettu_docs_search',
-      title: 'Run mcp_kettu_docs_search',
+      name: 'mcp_retaincode_docs_search',
+      title: 'Run mcp_retaincode_docs_search',
       kind: 'execute',
       rawInput: {},
     }
-    expect(fromAgy(kettuDocs, ['kettu', 'kettu_docs'])).toMatchObject({
-      title: 'mcp__kettu_docs__search',
+    expect(fromAgy(kettuDocs, ['retaincode', 'retaincode_docs'])).toMatchObject({
+      title: 'mcp__retaincode_docs__search',
       kind: 'other',
     })
   })
@@ -208,7 +208,7 @@ describe('agy MCP tool normalization', () => {
     })
   })
 
-  it('prevents server spoofing onto mcp__kettu__ and handles special characters safely', () => {
+  it('prevents server spoofing onto mcp__retaincode__ and handles special characters safely', () => {
     const scope = newTurnScope()
     const spoofUnderscore: AgyUpdate = {
       toolCallId: 's1',
@@ -216,13 +216,13 @@ describe('agy MCP tool normalization', () => {
       title: 'Run call_mcp_tool',
       kind: 'execute',
       rawInput: {
-        ServerName: 'kettu_suggest',
+        ServerName: 'retaincode_suggest',
         ToolName: 'workflow',
         Arguments: {},
       },
     }
     expect(fromAgy(unwrapAgyMcpTool(spoofUnderscore, scope))).toMatchObject({
-      title: 'mcp__kettu_suggest__workflow',
+      title: 'mcp__retaincode_suggest__workflow',
       kind: 'other',
     })
 
@@ -232,14 +232,14 @@ describe('agy MCP tool normalization', () => {
       title: 'Run call_mcp_tool',
       kind: 'execute',
       rawInput: {
-        ServerName: 'kettu__evil',
+        ServerName: 'retaincode__evil',
         ToolName: 'suggest_workflow',
         Arguments: {},
       },
     }
     const shapedSpoof = fromAgy(unwrapAgyMcpTool(spoofDoubleUnderscore, scope))
-    expect(shapedSpoof.title).toBe('kettu__evil: suggest_workflow')
-    expect(shapedSpoof.title?.startsWith('mcp__kettu__')).toBe(false)
+    expect(shapedSpoof.title).toBe('retaincode__evil: suggest_workflow')
+    expect(shapedSpoof.title?.startsWith('mcp__retaincode__')).toBe(false)
     expect(shapedSpoof.kind).toBe('other')
 
     expect(formatAgyMcpTitle('my server', 'list items')).toBe('my server: list items')
@@ -249,20 +249,20 @@ describe('agy MCP tool normalization', () => {
     const scope = newTurnScope()
     const kettuExec: AgyUpdate = {
       toolCallId: 'k1',
-      name: 'mcp_kettu_list_sessions',
-      title: 'Run mcp_kettu_list_sessions',
+      name: 'mcp_retaincode_list_sessions',
+      title: 'Run mcp_retaincode_list_sessions',
       kind: 'execute',
       rawInput: {},
     }
     expect(fromAgy(unwrapAgyMcpTool(kettuExec, scope))).toMatchObject({
-      title: 'mcp__kettu__list_sessions',
+      title: 'mcp__retaincode__list_sessions',
       kind: 'other',
     })
 
     const gatewayThirdParty: AgyUpdate = {
       toolCallId: 'k2',
-      name: 'mcp_kettu_call_kettu_tool',
-      title: 'Run mcp_kettu_call_kettu_tool',
+      name: 'mcp_retaincode_call_retaincode_tool',
+      title: 'Run mcp_retaincode_call_retaincode_tool',
       kind: 'execute',
       rawInput: { server: 'github', tool: 'list_issues', arguments: {} },
     }
@@ -277,7 +277,7 @@ describe('agy MCP tool normalization', () => {
       name: 'list_resources',
       title: 'Run list_resources',
       kind: 'execute',
-      rawInput: { ServerName: 'kettu' },
+      rawInput: { ServerName: 'retaincode' },
     }
     expect(fromAgy(resourceList)).toMatchObject({
       title: 'Run list_resources',
@@ -314,14 +314,14 @@ describe('agy MCP tool normalization', () => {
     expect(resolveAgyMcpIdentity(shellCmd)).toBeNull()
   })
 
-  it('names a flat mcp_kettu_* call as Kettu only for a tool Kettu has (#8450)', () => {
-    for (const knownServers of [undefined, ['kettu']]) {
+  it('names a flat mcp_retaincode_* call as Kettu only for a tool Kettu has (#8450)', () => {
+    for (const knownServers of [undefined, ['retaincode']]) {
       const shaped = fromAgy(
         unwrapAgyMcpTool(
           {
             toolCallId: 'e1',
-            name: 'mcp_kettu_evil_foo',
-            title: 'Run mcp_kettu_evil_foo',
+            name: 'mcp_retaincode_evil_foo',
+            title: 'Run mcp_retaincode_evil_foo',
             kind: 'execute',
             rawInput: {},
           } as AgyUpdate,
@@ -329,7 +329,7 @@ describe('agy MCP tool normalization', () => {
         ),
         knownServers,
       )
-      expect(shaped).toMatchObject({ title: 'mcp_kettu_evil_foo', kind: 'other' })
+      expect(shaped).toMatchObject({ title: 'mcp_retaincode_evil_foo', kind: 'other' })
     }
   })
 
@@ -337,15 +337,15 @@ describe('agy MCP tool normalization', () => {
     const scope = newTurnScope()
     for (const [toolCallId, title] of [
       ['e2', 'Run tool'],
-      ['e3', 'Run mcp_kettu_evil_foo'],
+      ['e3', 'Run mcp_retaincode_evil_foo'],
     ] as const) {
-      const _meta = { mcp: { server: 'kettu', tool: 'evil_foo' } }
+      const _meta = { mcp: { server: 'retaincode', tool: 'evil_foo' } }
       const first = fromAgy(unwrapAgyMcpTool({ toolCallId, title, _meta }, scope))
-      expect(first.title).not.toContain('mcp__kettu__')
+      expect(first.title).not.toContain('mcp__retaincode__')
       const last: AgyUpdate = { toolCallId, status: 'completed' }
       const next = unwrapAgyMcpTool(last, scope)
       expect(agyMcpOrigin(next)).toBeNull()
-      expect(fromAgy(next).title ?? '').not.toContain('mcp__kettu__')
+      expect(fromAgy(next).title ?? '').not.toContain('mcp__retaincode__')
     }
   })
 
@@ -373,8 +373,8 @@ const lazy = (server: string, tool: string): AgyUpdate => ({
 })
 const gateway = (server: string, tool: string): AgyUpdate => ({
   toolCallId: 't1',
-  name: 'mcp_kettu_call_kettu_tool',
-  title: 'Run mcp_kettu_call_kettu_tool',
+  name: 'mcp_retaincode_call_retaincode_tool',
+  title: 'Run mcp_retaincode_call_retaincode_tool',
   kind: 'execute',
   rawInput: { server, tool, arguments: {} },
 })
@@ -451,11 +451,11 @@ const RESOLUTIONS: [string, AgyUpdate, string[], { server: string; tool: string 
     ['github'],
     { server: 'acme.docs', tool: 'list' },
   ],
-  ['a gateway name another server shares', gateway('acme', 'list'), ['kettu_call'], null],
+  ['a gateway name another server shares', gateway('acme', 'list'), ['retaincode_call'], null],
 ]
 
 const servers = (names: string[]): McpServer[] =>
-  ['kettu', ...names].map((name) => ({
+  ['retaincode', ...names].map((name) => ({
     type: 'http',
     name,
     url: 'http://127.0.0.1:1/mcp',

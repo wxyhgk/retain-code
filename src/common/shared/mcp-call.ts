@@ -2,7 +2,31 @@
 // names the call when it draws it, in sessions recorded before as well.
 
 /** The server name agents know Kettu's own MCP service by. */
-export const KETTU_SERVER = 'kettu'
+export const KETTU_SERVER = 'retaincode'
+
+/** What the service and two of its tools were called before, as earlier sessions recorded them. */
+const FORMER_SERVER = 'kettu'
+const FORMER_TOOLS: ReadonlyMap<string, string> = new Map([
+  ['read_kettu_guide', 'read_retaincode_guide'],
+  ['call_kettu_tool', 'call_retaincode_tool'],
+])
+
+/** Whether a server's name is that of Kettu's own MCP service, now or before. */
+export function isKettuServer(name: string): boolean {
+  return name === KETTU_SERVER || name === FORMER_SERVER
+}
+
+/** One of Kettu's own tools by its name today. */
+export function kettuToolName(tool: string): string {
+  return FORMER_TOOLS.get(tool) ?? tool
+}
+
+/** A server and tool with Kettu's own by their names today; another server's stay as they are. */
+export function currentMcpTool<T extends { server: string; tool: string }>(call: T): T {
+  return isKettuServer(call.server)
+    ? { ...call, server: KETTU_SERVER, tool: kettuToolName(call.tool) }
+    : call
+}
 
 export interface McpCall {
   server: string
@@ -14,19 +38,21 @@ export interface McpCall {
 // Claude Code, dsh's own names and the ACP agents that title a call as Claude Code does.
 const CLAUDE = /^mcp__(\S+?)__(\S+)$/
 // Codex, Cline, dsh and Pi as Kettu's hosts title them, with a full-width colon in Chinese.
-const COLON = /^kettu\s*[:：]\s*([a-z0-9_]+)$/
-// Other agents' spellings; a dot is OpenCode's Code Mode, whose script calls `tools.kettu.<tool>`.
-const OTHER = /^kettu([_./])([a-z0-9_]+)$/
+const COLON = /^(?:retaincode|kettu)\s*[:：]\s*([a-z0-9_]+)$/
+// Other agents' spellings; a dot is OpenCode's Code Mode, whose script calls `tools.<server>.<tool>`.
+const OTHER = /^(?:retaincode|kettu)([_./])([a-z0-9_]+)$/
 
 /** The tool a call's title names, or null for a title that names no MCP tool. */
 export function mcpCallOf(title: string): McpCall | null {
   const name = title.trim()
   const claude = CLAUDE.exec(name)
-  if (claude) return { server: claude[1]!, tool: claude[2]!, direct: true }
+  if (claude) return currentMcpTool({ server: claude[1]!, tool: claude[2]!, direct: true })
   const colon = COLON.exec(name)
-  if (colon) return { server: KETTU_SERVER, tool: colon[1]!, direct: true }
+  if (colon) return { server: KETTU_SERVER, tool: kettuToolName(colon[1]!), direct: true }
   const other = OTHER.exec(name)
-  if (other) return { server: KETTU_SERVER, tool: other[2]!, direct: other[1] !== '.' }
+  if (other) {
+    return { server: KETTU_SERVER, tool: kettuToolName(other[2]!), direct: other[1] !== '.' }
+  }
   return null
 }
 
@@ -69,7 +95,7 @@ function nonEmptyTrimmed(value: unknown): string | null {
 
 export interface DisplayMcpCalls {
   calls: McpCall[]
-  /** False for unverified legacy single-underscore `mcp_kettu_*` titles to avoid Kettu spoofing. */
+  /** False for unverified legacy single-underscore `mcp_retaincode_*` titles to avoid Kettu spoofing. */
   allowKettuLookup: boolean
   /** Inner arguments extracted when unwrapping a legacy `call_mcp_tool` / gateway wrapper. */
   unwrappedArgs?: Record<string, unknown>
@@ -77,7 +103,7 @@ export interface DisplayMcpCalls {
 
 /**
  * Resolves MCP tool calls for display, supporting canonical titles (`mcp__<server>__<tool>`,
- * `kettu: <tool>`, OpenCode lists) as well as legacy/unnormalized Antigravity titles
+ * `retaincode: <tool>`, OpenCode lists) as well as legacy/unnormalized Antigravity titles
  * (`Run mcp_<server>_<tool>`, `Run mcp__<server>__<tool>`, `Run call_mcp_tool`).
  * Security-sensitive callers must continue using `mcpCallOf` / `workflowToolOfCall`.
  */
@@ -95,15 +121,16 @@ export function displayMcpCallsOf(title: string, rawInput?: string): DisplayMcpC
   if (bare === 'call_mcp_tool') {
     const input = parseJsonToolInput(rawInput)
     if (input) {
-      const server =
+      const namedServer =
         nonEmptyTrimmed(input.ServerName) ??
         nonEmptyTrimmed(input.serverName) ??
         nonEmptyTrimmed(input.server_name)
-      const tool =
+      const namedTool =
         nonEmptyTrimmed(input.ToolName) ??
         nonEmptyTrimmed(input.toolName) ??
         nonEmptyTrimmed(input.tool_name)
-      if (server && tool) {
+      if (namedServer && namedTool) {
+        const { server, tool } = currentMcpTool({ server: namedServer, tool: namedTool })
         const rawInner = 'Arguments' in input ? input.Arguments : input.arguments
         const innerArgs =
           rawInner === undefined || rawInner === null ? {} : (asObjectRecord(rawInner) ?? {})
@@ -116,7 +143,7 @@ export function displayMcpCallsOf(title: string, rawInput?: string): DisplayMcpC
           if (gwTool && gwArgs) {
             const gwServer = nonEmptyTrimmed(innerArgs.server) ?? KETTU_SERVER
             return {
-              calls: [{ server: gwServer, tool: gwTool, direct: true }],
+              calls: [currentMcpTool({ server: gwServer, tool: gwTool, direct: true })],
               allowKettuLookup: true,
               unwrappedArgs: gwArgs,
             }
@@ -134,8 +161,7 @@ export function displayMcpCallsOf(title: string, rawInput?: string): DisplayMcpC
   // The host leaves a flat name bare when it found no single server for it, so none is shown.
   const flat = bare !== trimmed ? AGY_FLAT_MCP.exec(bare) : null
   if (flat) {
-    const server = flat[1]!
-    const tool = flat[2]!
+    const { server, tool } = currentMcpTool({ server: flat[1]!, tool: flat[2]! })
     return {
       calls: [{ server, tool, direct: true }],
       allowKettuLookup: server !== KETTU_SERVER,
@@ -188,10 +214,10 @@ const WORKFLOW_CARD_BY_NAME = new Map<string, WorkflowCardTool>(
   Object.entries(WORKFLOW_CARD_TOOLS).map(([tool, name]) => [name, tool as WorkflowCardTool]),
 )
 
-const GATEWAY_TOOL_NAME = 'call_kettu_tool'
-const AGY_KETTU_PREFIX = `mcp_${KETTU_SERVER}_`
-// 匹配 OMP 等通过 shell 包装调用的 Kettu 工具名（如 mcp__kettu_suggest_workflow、mcp__kettu__suggest_workflow、mcp_kettu_suggest_workflow）。
-const SHELL_KETTU_TOOL = new RegExp(`^mcp__?${KETTU_SERVER}__?([a-z0-9_]+)$`)
+const GATEWAY_TOOL_NAME = 'call_retaincode_tool'
+const AGY_KETTU_PREFIX = new RegExp(`^mcp_(?:${KETTU_SERVER}|${FORMER_SERVER})_`)
+// 匹配 OMP 等通过 shell 包装调用的 Kettu 工具名（如 mcp__retaincode_suggest_workflow、mcp__retaincode__suggest_workflow、mcp_retaincode_suggest_workflow）。
+const SHELL_KETTU_TOOL = new RegExp(`^mcp__?(?:${KETTU_SERVER}|${FORMER_SERVER})__?([a-z0-9_]+)$`)
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 export interface KettuGatewayCall {
@@ -218,19 +244,16 @@ function asObjectRecord(value: unknown): Record<string, unknown> | null {
   return null
 }
 
-/** 判断标题是否表示通过 Kettu 内置网关 `call_kettu_tool` 发起的调用。 */
+/** 判断标题是否表示通过 Kettu 内置网关 `call_retaincode_tool` 发起的调用。 */
 function isKettuGatewayTitle(title: string): boolean {
   const trimmed = title.trim()
   const single = mcpCallOf(trimmed)
   if (single) return single.server === KETTU_SERVER && single.tool === GATEWAY_TOOL_NAME
-  if (trimmed === `${AGY_KETTU_PREFIX}${GATEWAY_TOOL_NAME}` || trimmed === GATEWAY_TOOL_NAME) {
-    return true
-  }
-  return false
+  return kettuToolName(trimmed.replace(AGY_KETTU_PREFIX, '')) === GATEWAY_TOOL_NAME
 }
 
 /**
- * 若工具调用是经 Kettu 内置网关 `call_kettu_tool` 执行 Kettu 自有工具（而非仅查询工具说明或调用第三方 MCP），
+ * 若工具调用是经 Kettu 内置网关 `call_retaincode_tool` 执行 Kettu 自有工具（而非仅查询工具说明或调用第三方 MCP），
  * 解包返回目标工具名与内层参数对象；否则返回 null。
  */
 export function kettuGatewayCallOf(title: string, rawInput?: unknown): KettuGatewayCall | null {
@@ -241,7 +264,7 @@ export function kettuGatewayCallOf(title: string, rawInput?: unknown): KettuGate
   if (rawServer !== undefined && rawServer !== null) {
     if (typeof rawServer !== 'string') return null
     const server = rawServer.trim()
-    if (server !== '' && server !== KETTU_SERVER) return null
+    if (server !== '' && !isKettuServer(server)) return null
   }
   const rawTool = input.tool
   if (typeof rawTool !== 'string') return null
@@ -251,7 +274,7 @@ export function kettuGatewayCallOf(title: string, rawInput?: unknown): KettuGate
   if (input.arguments === undefined || input.arguments === null) return null
   const args = asObjectRecord(input.arguments)
   if (!args) return null
-  return { tool, arguments: args }
+  return { tool: kettuToolName(tool), arguments: args }
 }
 
 /**
@@ -375,8 +398,8 @@ export function workflowToolOfTitle(title: string): WorkflowCardTool | null {
     }
     return null
   }
-  if (trimmed.startsWith(AGY_KETTU_PREFIX)) {
-    return WORKFLOW_CARD_BY_NAME.get(trimmed.slice(AGY_KETTU_PREFIX.length)) ?? null
+  if (AGY_KETTU_PREFIX.test(trimmed)) {
+    return WORKFLOW_CARD_BY_NAME.get(trimmed.replace(AGY_KETTU_PREFIX, '')) ?? null
   }
   const shellTool = workflowToolOfShell(trimmed)
   if (shellTool) return shellTool
@@ -385,7 +408,7 @@ export function workflowToolOfTitle(title: string): WorkflowCardTool | null {
 }
 
 /**
- * 识别直接调用或经 `call_kettu_tool` 网关间接调用的 Kettu 工作流卡片工具；
+ * 识别直接调用或经 `call_retaincode_tool` 网关间接调用的 Kettu 工作流卡片工具；
  * 仅查询工具说明或调用第三方 MCP 服务器时返回 null。
  */
 export function workflowToolOfCall(title: string, rawInput?: unknown): WorkflowCardTool | null {

@@ -91,7 +91,7 @@ it('lets a session find, read and change Kettu through the tree, by the user’s
   const listed = (await rpc(host, id, 'tools/list', {})).tools as { name: string }[]
   const names = listed.map(({ name }) => name)
   expect(names).toEqual(expect.arrayContaining(['control_list', 'control_read', 'control_write']))
-  const guide = await call(host, id, 'read_kettu_guide', { topic: 'control' })
+  const guide = await call(host, id, 'read_retaincode_guide', { topic: 'control' })
   expect(guide.text).toContain('control_list')
 
   const roots = (await call(host, id, 'control_list', {})).text

@@ -1,5 +1,5 @@
 // What Kettu tells agents about using its tools, topic by topic: each text is written once here
-// and serves both the skill file Kettu hands an agent and the read_kettu_guide tool.
+// and serves both the skill file Kettu hands an agent and the read_retaincode_guide tool.
 
 import { AGENT_TIMER_LIMITS } from '@shared/agent-timers'
 import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifact-files'

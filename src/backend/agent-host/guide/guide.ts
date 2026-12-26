@@ -1,5 +1,5 @@
 // Kettu's guide for agents, put together for the features that are on: the skills Kettu hands an
-// agent, the read_kettu_guide tool, the paragraph for an agent's own instructions and the
+// agent, the read_retaincode_guide tool, the paragraph for an agent's own instructions and the
 // instructions of Kettu's MCP server.
 
 import { createHash } from 'node:crypto'
@@ -30,7 +30,7 @@ import {
 
 export type { GuideFlags, GuideTopic }
 
-export const GUIDE_TOOL = 'read_kettu_guide'
+export const GUIDE_TOOL = 'read_retaincode_guide'
 
 /** A skill Kettu ships, as an agent is handed it. */
 export interface KettuSkill {
@@ -188,12 +188,12 @@ export function skillSetName(skills: readonly KettuSkill[]): string {
   return hash.digest('hex').slice(0, 12)
 }
 
-/** `read_kettu_guide` 当前回答的主题集合：随环境开关与内置 MCP 能力组开关动态收窄。 */
+/** `read_retaincode_guide` 当前回答的主题集合：随环境开关与内置 MCP 能力组开关动态收窄。 */
 export function guideTopics(flags: GuideFlags): GuideTopic[] {
   return GUIDE_TOPICS.filter((topic) => isTopicEnabled(topic, flags))
 }
 
-/** What read_kettu_guide answers for a topic: a skill's body, or an artifact topic's detail. */
+/** What read_retaincode_guide answers for a topic: a skill's body, or an artifact topic's detail. */
 export function guideText(topic: GuideTopic, flags: GuideFlags): string | null {
   if (!guideTopics(flags).includes(topic)) return null
   if (isPart(topic)) return agentText(partText(topic, toolRef))
@@ -228,7 +228,7 @@ export function guideBlock(text: string): string {
 export interface GuidePromptOptions {
   /** Whether the session has any built-in tool the user can turn off; without one, only `DIAGRAM_HINT` is said. */
   hasTools?: boolean
-  /** 当前会话存在折叠在 `call_kettu_tool` 网关后的工具或第三方服务器。 */
+  /** 当前会话存在折叠在 `call_retaincode_tool` 网关后的工具或第三方服务器。 */
   hasGatewayTools?: boolean
   /** 当前会话暴露了 `list_skills` 工具。 */
   hasSkillsTool?: boolean
@@ -237,9 +237,9 @@ export interface GuidePromptOptions {
 /**
  * 注入 Agent 系统提示词的引导段：
  * - 支持内置 Skill 的 Agent 按开启的 `kettu-*` 技能名引导（同步剔除被组关闭或单关的 Skill）；
- * - 不加载 Skill 的 Agent 按开启的 `read_kettu_guide` 主题引导；
+ * - 不加载 Skill 的 Agent 按开启的 `read_retaincode_guide` 主题引导；
  * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览验证建议句；
- * - 网关后没有工具时省略 `call_kettu_tool` 引导句；内置工具全部关闭时只返回 `DIAGRAM_HINT`。
+ * - 网关后没有工具时省略 `call_retaincode_tool` 引导句；内置工具全部关闭时只返回 `DIAGRAM_HINT`。
  */
 export function guidePrompt(
   flags: GuideFlags,
@@ -562,7 +562,7 @@ function instructionsText(
   }
   const lines = [
     hasGuideTopics
-      ? `${rules} ${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
+      ? `${rules} ${GUIDE_TOOL} explains each part by topic; read its topic before using a part.`
       : rules,
     ...fileAccess,
     "Kettu's cards: none in Full access; in Auto only public publish/delete, file uploads, repo " +
@@ -668,7 +668,7 @@ function instructionsText(
   return lines.join('\n')
 }
 
-/** 构造 `read_kettu_guide` 描述中各主题的简短说明，仅列出当前有效启用的主题。 */
+/** 构造 `read_retaincode_guide` 描述中各主题的简短说明，仅列出当前有效启用的主题。 */
 const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   [
     'artifacts',

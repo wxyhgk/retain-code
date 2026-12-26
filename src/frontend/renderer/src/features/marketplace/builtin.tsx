@@ -31,7 +31,11 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import type { CliAgentsCommand } from '@shared/cli-agents'
-import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
+import {
+  EXTERNAL_MCP_SERVER_NAME,
+  resolveExternalMcpSettings,
+  type ExternalMcpStatus,
+} from '@shared/external-mcp'
 import {
   BUILTIN_GROUP_SKILL,
   isBuiltinToolDisabled,
@@ -628,9 +632,9 @@ function OtherAppsRail({
   }
 
   const bridgeCommand = status?.bridgeCommand ?? 'kettu'
-  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
+  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', EXTERNAL_MCP_SERVER_NAME]
   const stdioJson = JSON.stringify(
-    { mcpServers: { kettu: { command: bridgeCommand, args: bridgeArgs } } },
+    { mcpServers: { [EXTERNAL_MCP_SERVER_NAME]: { command: bridgeCommand, args: bridgeArgs } } },
     null,
     2,
   )

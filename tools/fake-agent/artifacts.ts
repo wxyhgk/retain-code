@@ -311,7 +311,7 @@ type Call = (name: string, args: Record<string, unknown>) => Promise<CallResult>
 
 function kettu(servers: readonly McpServer[]): Extract<McpServer, { type: 'http' }> | null {
   for (const server of servers) {
-    if ('type' in server && server.type === 'http' && server.name.startsWith('kettu')) {
+    if ('type' in server && server.type === 'http' && server.name.startsWith('retaincode')) {
       return server
     }
   }
@@ -391,7 +391,7 @@ export const artifacts: Scenario = async (turn) => {
       title: 'execute',
       kind: 'other',
       status: 'in_progress',
-      rawInput: { code: 'await tools.kettu.create_artifact({ ... })' },
+      rawInput: { code: 'await tools.retaincode.create_artifact({ ... })' },
     })
   }
   const call: Call = async (name, args) => {

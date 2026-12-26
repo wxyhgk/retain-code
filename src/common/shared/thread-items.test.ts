@@ -206,7 +206,7 @@ describe('SSH commands (#9295)', () => {
     kind: 'tool',
     id,
     toolKind: 'other',
-    title: 'mcp__kettu__ssh_exec',
+    title: 'mcp__retaincode__ssh_exec',
     status: 'completed',
     rawInput: JSON.stringify({ servers: ['web-1'], command }),
     locations: [],
@@ -374,20 +374,20 @@ describe('SSH commands (#9295)', () => {
   it('links the calls of every harness, and keeps an outcome that has no call', () => {
     const args = { servers: ['web-1'], command: 'ls' }
     const calls: Partial<ToolEntry>[] = [
-      { title: 'kettu: ssh_exec' },
+      { title: 'retaincode: ssh_exec' },
       { title: 'kettu：ssh_exec' },
       { title: 'kettu_ssh_exec', rawInput: 'ls' },
-      { title: 'Run mcp_kettu_ssh_exec' },
+      { title: 'Run mcp_retaincode_ssh_exec' },
       { title: 'ssh_exec' },
       {
-        title: 'mcp__kettu__call_kettu_tool',
+        title: 'mcp__retaincode__call_retaincode_tool',
         rawInput: JSON.stringify({ tool: 'ssh_exec', arguments: args }),
       },
       {
         title: 'Run call_mcp_tool',
         rawInput: JSON.stringify({ ServerName: 'kettu', ToolName: 'ssh_exec', Arguments: args }),
       },
-      { title: 'kettu.ssh_exec', rawInput: 'await tools.kettu.ssh_exec(args)' },
+      { title: 'kettu.ssh_exec', rawInput: 'await tools.retaincode.ssh_exec(args)' },
       { rawInput: undefined },
     ]
     for (const changes of calls) {

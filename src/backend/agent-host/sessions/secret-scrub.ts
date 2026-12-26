@@ -102,7 +102,7 @@ function hideChanges(args: Record<string, unknown>): Record<string, unknown> {
     })
     if (changes) out = { ...out, changes }
   }
-  // The gateway, call_kettu_tool, nests them, as an object or as JSON.
+  // The gateway, call_retaincode_tool, nests them, as an object or as JSON.
   const inner = args.arguments
   if (isRecord(inner)) {
     const hidden = hideChanges(inner)

@@ -146,13 +146,13 @@ describe('tool digests', () => {
     const longOutput = `The user sees your suggestion in card wfs-abcdefghij23.\n${'x'.repeat(DIGEST_OUTPUT_BYTES * 2)}`
     const longInput = JSON.stringify({ workflow_id: 'w1', task: 't'.repeat(DIGEST_INPUT_BYTES) })
     for (const title of [
-      'mcp__kettu__suggest_workflow',
-      'kettu: suggest_workflow',
+      'mcp__retaincode__suggest_workflow',
+      'retaincode: suggest_workflow',
       'kettu：suggest_workflow',
       'kettu.suggest_workflow',
-      'mcp_kettu_suggest_workflow',
+      'mcp_retaincode_suggest_workflow',
       'kettu.list_workflows, kettu.suggest_workflow',
-      'mcp__kettu__create_workflow',
+      'mcp__retaincode__create_workflow',
     ]) {
       const entry = tool({
         title,
@@ -169,7 +169,7 @@ describe('tool digests', () => {
       outcome: 'Done',
       note: 'n'.repeat(DIGEST_INPUT_BYTES * 2),
     })
-    for (const title of ['mcp__kettu__report_step', 'kettu: pick_step_agents']) {
+    for (const title of ['mcp__retaincode__report_step', 'retaincode: pick_step_agents']) {
       const entry = tool({
         title,
         rawInput: longInput,
@@ -189,10 +189,10 @@ describe('tool digests', () => {
     })
   })
 
-  it('经 call_kettu_tool 间接调用的工作流卡片工具不被摘要截断，但仅查询说明或第三方 server 仍照常摘要', () => {
+  it('经 call_retaincode_tool 间接调用的工作流卡片工具不被摘要截断，但仅查询说明或第三方 server 仍照常摘要', () => {
     const longOutput = `The user sees your suggestion in card wfs-abcdefghij23.\n${'x'.repeat(DIGEST_OUTPUT_BYTES * 2)}`
     const viaGateway = tool({
-      title: 'mcp__kettu__call_kettu_tool',
+      title: 'mcp__retaincode__call_retaincode_tool',
       rawInput: JSON.stringify({
         tool: 'suggest_workflow',
         arguments: { workflow_id: 'draft:abcdefgh1234', task: 't'.repeat(DIGEST_INPUT_BYTES) },
@@ -202,7 +202,7 @@ describe('tool digests', () => {
     expect(digestEntry(viaGateway)).toBe(viaGateway)
 
     const describeOnly = tool({
-      title: 'mcp__kettu__call_kettu_tool',
+      title: 'mcp__retaincode__call_retaincode_tool',
       rawInput: JSON.stringify({ tool: 'suggest_workflow' }),
       content: [{ type: 'markdown', markdown: 'x'.repeat(DIGEST_OUTPUT_BYTES + 10) }],
     })

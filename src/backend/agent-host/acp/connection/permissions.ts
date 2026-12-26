@@ -154,7 +154,7 @@ export class AcpPermissions {
       hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
       return { outcome: { outcome: 'cancelled' } }
     }
-    // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_kettu_tool），还原为真实工具再做权限判定。
+    // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_retaincode_tool），还原为真实工具再做权限判定。
     const asked = this.core.agy
       ? unwrapAgyMcpTool(ctx.params.toolCall, target.context().scope)
       : ctx.params.toolCall

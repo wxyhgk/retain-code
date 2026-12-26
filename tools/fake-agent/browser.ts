@@ -15,7 +15,7 @@ type Call = (name: string, args: Record<string, unknown>) => Promise<CallResult>
 
 export function kettu(servers: readonly McpServer[]): Extract<McpServer, { type: 'http' }> | null {
   for (const server of servers) {
-    if ('type' in server && server.type === 'http' && server.name.startsWith('kettu')) {
+    if ('type' in server && server.type === 'http' && server.name.startsWith('retaincode')) {
       return server
     }
   }

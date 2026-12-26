@@ -3576,7 +3576,7 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
         title: bot.name,
       })
 
-      // 1. Unattended Bot wakeup/report turn (`kettu: true`, `from`) rejects ask_question immediately.
+      // 1. Unattended Bot wakeup/report turn (`retaincode: true`, `from`) rejects ask_question immediately.
       await sessions.queue(
         mainId,
         [{ type: 'text', text: 'Work session finished report' }],

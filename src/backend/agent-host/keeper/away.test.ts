@@ -9,7 +9,7 @@ const hooks = hookTable({
   Stop: [{ hookCallbackIds: ['stop'] }],
   SubagentStop: [{ hookCallbackIds: ['other'] }],
 })
-const rules: AwayRules = { mode: 'default', plugins: false, hosted: ['kettu'] }
+const rules: AwayRules = { mode: 'default', plugins: false, hosted: ['retaincode'] }
 
 function ask(id: string, tool = 'Bash', input: unknown = { command: 'ls' }, with_ = rules) {
   return awayAnswer(
@@ -40,7 +40,7 @@ describe('what the keeper answers while no app is there', () => {
   })
 
   it('holds the tools of the servers Kettu hosts', async () => {
-    expect(await ask('plugins', 'mcp__kettu__open')).toBe('hold')
+    expect(await ask('plugins', 'mcp__retaincode__open')).toBe('hold')
     expect(await ask('plugins', 'mcp__kettuish__open')).toEqual({ response: {}, tell: false })
   })
 

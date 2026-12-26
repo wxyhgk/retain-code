@@ -25,8 +25,8 @@ type Target =
 // Each tool's target, the first of its arguments the call gives. What the agent types is left out,
 // since it may be a password.
 const TARGETS = {
-  read_kettu_guide: ['topic'],
-  call_kettu_tool: ['tool'],
+  read_retaincode_guide: ['topic'],
+  call_retaincode_tool: ['tool'],
   create_artifact: ['title'],
   read_artifact: ['path'],
   update_artifact: ['title'],
@@ -308,7 +308,7 @@ export function mcpLabel(
   // A call through the gateway that runs a tool reads as that tool; one that only reads a tool's
   // arguments stays the gateway's.
   const through =
-    call!.tool === 'call_kettu_tool' &&
+    call!.tool === 'call_retaincode_tool' &&
     typeof outer.tool === 'string' &&
     typeof outer.arguments === 'object' &&
     outer.arguments !== null &&

@@ -64,7 +64,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { isClaudeRowlessCall } from '../turns/plan-tool'
-import { SERVICE_NAME } from '../service-name'
+import { ownToolOf, SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../turns/tool-gateway'
 import { nativeSidePrompt, sideOverridesDiffer } from '../lifecycle/side-chat'
 import { versionAtLeast } from '../../../common/node/versions'
@@ -579,7 +579,7 @@ interface Session {
   stoppedTasks: Set<string>
   /** Auto-allowed MCP tool names (`mcp__<server>__<tool>`) for this session. */
   autoAllowedTools: ReadonlySet<string>
-  /** Kettu built-in tools auto-allowed for this session (also honored behind `call_kettu_tool`). */
+  /** Kettu built-in tools auto-allowed for this session (also honored behind `call_retaincode_tool`). */
   kettuAutoAllow: ReadonlySet<string>
   /** Tool use IDs already cleared by permission plugins in `PreToolUse` to avoid double checks. */
   pluginCheckedTools: Set<string>
@@ -3995,8 +3995,9 @@ export class ClaudeConnection implements AgentConnection {
     toolName: string,
     input: Record<string, unknown>,
   ): boolean {
-    if (toolName === `mcp__${SERVICE_NAME}__${GATEWAY_TOOL}`) {
-      // Always unwrap call_kettu_tool even if listed in autoAllow (tiered mode): only schema
+    const own = ownToolOf(toolName)
+    if (own === GATEWAY_TOOL) {
+      // Always unwrap call_retaincode_tool even if listed in autoAllow (tiered mode): only schema
       // lookups or auto-allowed Kettu tools pass without asking; gated tools and external
       // servers behind the gateway still prompt.
       return (
@@ -4005,7 +4006,7 @@ export class ClaudeConnection implements AgentConnection {
         (input.arguments == null || session.kettuAutoAllow.has(input.tool))
       )
     }
-    return session.autoAllowedTools.has(toolName)
+    return own === null ? session.autoAllowedTools.has(toolName) : session.kettuAutoAllow.has(own)
   }
 
   private rememberPluginChecked(session: Session, toolUseId: string): void {

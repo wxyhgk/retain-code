@@ -5,7 +5,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { isRowlessCall, isRowWhenFailed } from '../turns/plan-tool'
-import { SERVICE_NAME } from '../service-name'
+import { ownToolOf, SERVICE_NAME } from '../service-name'
 import {
   findActiveToolEntryId,
   type MapperContext,
@@ -48,7 +48,6 @@ export function mcpNaming(
   return compareVersions(info.version, row.since) >= 0 ? row.naming : null
 }
 
-const CLAUDE_PREFIX = `mcp__${SERVICE_NAME}__`
 // Code Mode's tool, a name OpenCode reserves for it.
 const EXECUTE = 'execute'
 const TOOLS_WORD = /\btools\b/g
@@ -68,10 +67,7 @@ const ended = (status: acp.ToolCallUpdate['status']): boolean =>
 /** Kettu's tool a call runs, in a naming of one tool per call; null for any other call. */
 function ownTool(call: acp.ToolCallUpdate, naming: 'claude' | 'agy'): string | null {
   if (naming === 'agy') return agyOwnKettuToolName(call)
-  const name = call.title
-  return typeof name === 'string' && name.startsWith(CLAUDE_PREFIX)
-    ? name.slice(CLAUDE_PREFIX.length)
-    : null
+  return typeof call.title === 'string' ? ownToolOf(call.title) : null
 }
 
 function directVerdict(call: acp.ToolCallUpdate, naming: 'claude' | 'agy'): Verdict {

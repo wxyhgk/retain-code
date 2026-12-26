@@ -108,7 +108,7 @@ describe('dsh MCP patch', () => {
     const { yaml, env } = mcpPatch([
       {
         type: 'http',
-        name: 'kettu',
+        name: 'retaincode',
         url: 'http://127.0.0.1:4100/mcp',
         headers: [{ name: 'Authorization', value: 'Bearer secret-token' }],
         secret: true,

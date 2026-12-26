@@ -6,7 +6,7 @@ import { displayMcpCallsOf, KETTU_SERVER, kettuGatewayCallOf, parseJsonToolInput
 import type { SshExecEntry, ThreadEntry, ToolEntry } from './thread'
 
 const SSH_EXEC_TOOL = 'ssh_exec'
-const GATEWAY_TOOL = 'call_kettu_tool'
+const GATEWAY_TOOL = 'call_retaincode_tool'
 
 interface SshExecCall {
   /** What the call runs, null when its input is a script, or too long to have been sent. */
@@ -51,7 +51,7 @@ const callCache = new WeakMap<ToolEntry, { call: SshExecCall | null }>()
 /** The call of `ssh_exec` a tool entry records, as any harness titles it; null for other calls. */
 export function sshExecCallOf(entry: ToolEntry): SshExecCall | null {
   // Nearly every call is another tool's, told by its title without reading its input.
-  if (!/ssh_exec|call_kettu_tool|call_mcp_tool/.test(entry.title)) return null
+  if (!/ssh_exec|call_(?:retaincode|kettu|mcp)_tool/.test(entry.title)) return null
   let cached = callCache.get(entry)
   if (!cached) {
     cached = { call: readCall(entry) }

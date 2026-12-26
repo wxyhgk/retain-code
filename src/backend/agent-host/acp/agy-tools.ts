@@ -14,7 +14,7 @@ import { fenced } from '../codex/mapper'
 import { unsafeCommand, type Shell } from '../turns/command-safety'
 import type { McpServer } from '../connection'
 import { GUIDE_TOOL } from '../guide/guide'
-import { SERVICE_NAME } from '../service-name'
+import { kettuToolName, SERVICE_NAME } from '../service-name'
 import { findActiveToolEntryId, toLf, type MapperContext, type TurnScope } from '../session-updates'
 import { GATEWAY_TOOL } from '../turns/tool-gateway'
 
@@ -106,9 +106,16 @@ function titleMcpName(title: string | null | undefined): string | null {
   return match?.[1] ?? null
 }
 
-/** The names a server goes by in agy's calls: its own, and the one agy rewrites it to. */
+/**
+ * The names a server goes by in agy's calls: its own, the one agy rewrites it to and, for Kettu's,
+ * the one earlier sessions recorded.
+ */
 function agyNamesOf(server: string): Set<string> {
-  return new Set([server, server.replace(/[^A-Za-z0-9_]/g, '_')])
+  return new Set([
+    server,
+    server.replace(/[^A-Za-z0-9_]/g, '_'),
+    ...(server === SERVICE_NAME ? ['kettu'] : []),
+  ])
 }
 
 /**
@@ -123,7 +130,8 @@ function flatCandidates(flatName: string, servers: readonly string[]): AgyMcpOri
     for (const name of agyNamesOf(server)) {
       for (const prefix of [`mcp_${name}_`, `mcp__${name}__`]) {
         if (!flatName.startsWith(prefix) || flatName.length === prefix.length) continue
-        const tool = flatName.slice(prefix.length)
+        const named = flatName.slice(prefix.length)
+        const tool = server === SERVICE_NAME ? kettuToolName(named) : named
         if (server === SERVICE_NAME && !KETTU_TOOLS.has(tool)) continue
         found.set(`${server}\0${tool}`, { server, tool })
       }
@@ -302,7 +310,7 @@ export function agyAutoAllowed(servers: readonly McpServer[] | undefined): AgyAu
   return { always, onAuto, byServer, hasKettu }
 }
 
-/** 判断工具调用是否属于 Kettu 内置 MCP 服务（已解包时严格核验 server === 'kettu'）。 */
+/** 判断工具调用是否属于 Kettu 内置 MCP 服务（已解包时严格核验 server === 'retaincode'）。 */
 export function isAgyOwnKettuTool(update: acp.ToolCallUpdate): boolean {
   const origin = agyMcpOrigin(update)
   if (origin) return origin.server === SERVICE_NAME
@@ -397,7 +405,7 @@ function rememberUnwrapped(scope: TurnScope, toolCallId: string, info: Remembere
   calls.set(toolCallId, info)
 }
 
-/** 解析对象或 JSON 对象字符串，用于兼容 `call_kettu_tool.arguments` 字符串载荷。 */
+/** 解析对象或 JSON 对象字符串，用于兼容 `call_retaincode_tool.arguments` 字符串载荷。 */
 function parseObjectArgument(value: unknown): Record<string, unknown> | null {
   const obj = record(value)
   if (obj) return obj
@@ -442,9 +450,9 @@ function restoreRemembered<T extends acp.ToolCallUpdate>(
 }
 
 /**
- * 将 Kettu 网关调用（`mcp_kettu_call_kettu_tool`）解包为实际执行的目标工具：
+ * 将 Kettu 网关调用（`mcp_retaincode_call_retaincode_tool`）解包为实际执行的目标工具：
  * - 严格要求来源是真正的 Kettu 网关，绝不允许第三方服务器伪造进入；
- * - 若网关参数指定了第三方 `server`（非 `kettu`），按第三方 server 精确标记来源并隔离权限；
+ * - 若网关参数指定了第三方 `server`（非 `retaincode`），按第三方 server 精确标记来源并隔离权限；
  * - 省略 `arguments` 时视为仅查询工具说明，保持网关调用原样。
  */
 export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
@@ -478,7 +486,7 @@ export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
  * 解包 agy 1.5.26+ 的懒加载 MCP 包装层 `call_mcp_tool`（兼容 `ServerName`/`serverName`、
  * `ToolName`/`toolName`、`Arguments`/`arguments`），映射为 `mcp_<server>_<tool>` 并附着精确
  * server 来源后再级联执行 `throughGateway()`，从而完整支持单层与双层（`call_mcp_tool` ->
- * `call_kettu_tool`）调用；同时在提供 `scope` 时记忆已识别调用，防止后续省略 `name`/`rawInput` 的更新回退。
+ * `call_retaincode_tool`）调用；同时在提供 `scope` 时记忆已识别调用，防止后续省略 `name`/`rawInput` 的更新回退。
  */
 function unwrapLazyWrapper<T extends acp.ToolCallUpdate>(update: T, scope?: TurnScope): T | null {
   const input = toolInput(update)
@@ -773,7 +781,7 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
   }
   if (isMcp) {
     let next: T = update
-    // `mcp_kettu_evil_foo` may be `foo` of a server `kettu_evil`: only an unwrapped origin or a tool
+    // `mcp_retaincode_evil_foo` may be `foo` of a server `retaincode_evil`: only an unwrapped origin or a tool
     // Kettu has makes a call Kettu's.
     if (
       mcp !== null &&

@@ -194,7 +194,7 @@ describe('the servers a session attaches with', () => {
       'control_read',
       'control_write',
       'control_run',
-      'read_kettu_guide',
+      'read_retaincode_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',
       // They only read the skills the user turned on for the session's agent.
@@ -495,10 +495,10 @@ describe('what an agent reads before it searches its tools', () => {
     expect(tools.every((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)).toBe(true)
     expect(tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
-        'read_kettu_guide',
+        'read_retaincode_guide',
         'list_skills',
         'archive_session',
-        'call_kettu_tool',
+        'call_retaincode_tool',
       ]),
     )
   })
@@ -625,7 +625,7 @@ describe('the memory tools of a session whose memory starts empty', () => {
     for (const name of [
       ...ENTRY_TOOLS,
       'list_memories',
-      'read_kettu_guide',
+      'read_retaincode_guide',
       'update_artifact',
       'read_artifact',
       'list_artifacts',
@@ -890,7 +890,7 @@ describe('an agent given the tiered list', () => {
           await answer<CallToolResult>(
             service,
             'tools/call',
-            { name: 'read_kettu_guide', arguments: { topic } },
+            { name: 'read_retaincode_guide', arguments: { topic } },
             'tiered',
             true,
           )
@@ -1002,7 +1002,7 @@ describe('an agent that drops tools past a budget of its own', () => {
   it("runs a tool as a direct call does, and a topic lists its part's tools with their arguments", async () => {
     const service = await everythingOn()
     const result = await viaGateway(service, {
-      tool: 'read_kettu_guide',
+      tool: 'read_retaincode_guide',
       arguments: { topic: 'devices' },
     })
     expect(result.isError).toBeUndefined()
@@ -1010,14 +1010,14 @@ describe('an agent that drops tools past a budget of its own', () => {
     expect(texts(result)).toContain('Arguments of device_tap (JSON Schema): {')
     // The harness may drop a core tool too, so the topic gives its arguments as well.
     const artifacts = await viaGateway(service, {
-      tool: 'read_kettu_guide',
+      tool: 'read_retaincode_guide',
       arguments: { topic: 'artifacts' },
     })
     expect(texts(artifacts)).toContain('Arguments of create_artifact (JSON Schema): {')
     expect(texts(artifacts)).not.toContain(`### ${GATEWAY_TOOL}`)
 
     const direct = await rpc<CallToolResult>(service, 'tools/call', {
-      name: 'read_kettu_guide',
+      name: 'read_retaincode_guide',
       arguments: { topic: 'devices' },
     })
     expect(texts(direct)).not.toContain(GATEWAY_TOOL)
@@ -1026,11 +1026,11 @@ describe('an agent that drops tools past a budget of its own', () => {
   it('adds the arguments to a call that failed', async () => {
     const service = await everythingOn()
     const result = await viaGateway(service, {
-      tool: 'read_kettu_guide',
+      tool: 'read_retaincode_guide',
       arguments: { topic: 'nope' },
     })
     expect(result.isError).toBe(true)
-    expect(texts(result)).toContain('Arguments of read_kettu_guide (JSON Schema)')
+    expect(texts(result)).toContain('Arguments of read_retaincode_guide (JSON Schema)')
   })
 
   it('is no tool for a session given the full list', async () => {
@@ -1418,7 +1418,7 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
     const sessionsGuide = await answer<CallToolResult>(
       service,
       'tools/call',
-      { name: 'read_kettu_guide', arguments: { topic: 'sessions' } },
+      { name: 'read_retaincode_guide', arguments: { topic: 'sessions' } },
       true,
       'marker',
       false,
@@ -1451,7 +1451,7 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
   })
 })
 
-describe('structuredContent text fallback through call_kettu_tool', () => {
+describe('structuredContent text fallback through call_retaincode_tool', () => {
   it('appends serialized structuredContent text when a gated server returns empty content', async () => {
     const gatedTool: Tool = {
       name: 'lookup_item',
@@ -1867,7 +1867,7 @@ describe('MCP tool exposure by session role', () => {
     expect(derived.instructions).toContain('Session scope:')
     expect(derived.instructions).toContain('start_session')
     expect(derived.instructions).toContain('detach: true')
-    const derivedGuide = await derived.call('read_kettu_guide', { topic: 'sessions' })
+    const derivedGuide = await derived.call('read_retaincode_guide', { topic: 'sessions' })
     const derivedGuideText =
       derivedGuide.result.content[0]?.type === 'text' ? derivedGuide.result.content[0].text : ''
     expect(derivedGuideText).toContain('Session scope:')
@@ -1888,7 +1888,7 @@ describe('MCP tool exposure by session role', () => {
     expect(routine.listed).toContain('list_agents')
     expect(routine.listed).not.toContain('start_session')
     expect(routine.instructions).toContain('Allow sub-sessions')
-    const routineGuide = await routine.call('read_kettu_guide', { topic: 'sessions' })
+    const routineGuide = await routine.call('read_retaincode_guide', { topic: 'sessions' })
     const routineGuideText =
       routineGuide.result.content[0]?.type === 'text' ? routineGuide.result.content[0].text : ''
     expect(routineGuideText).toContain('Allow sub-sessions')
@@ -2238,7 +2238,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(mixedNames).toContain('pick_step_agents')
       expect(mixedNames).toContain('list_workflows')
 
-      // 步骤会话可直接调用 report_step，也可以通过 call_kettu_tool 查询参数并执行 report_step。
+      // 步骤会话可直接调用 report_step，也可以通过 call_retaincode_tool 查询参数并执行 report_step。
       const described = await postJsonRpc<CallToolResult>(
         stepSrv.url,
         headersOf(stepSrv),
@@ -2266,21 +2266,21 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(reported).toHaveLength(1)
       expect(reported[0]).toMatchObject({ sessionId: 'step-1' })
 
-      // read_kettu_guide(workflows) 在 tiered 模式下也为步骤会话附上 report_step 参数定义。
+      // read_retaincode_guide(workflows) 在 tiered 模式下也为步骤会话附上 report_step 参数定义。
       const guide = await postJsonRpc<CallToolResult>(
         stepSrv.url,
         headersOf(stepSrv),
         'tools/call',
         {
-          name: 'read_kettu_guide',
+          name: 'read_retaincode_guide',
           arguments: { topic: 'workflows' },
           _meta: { [SESSION_META_KEY]: 'oc-step' },
         },
       )
       expect(texts(guide.result!)).toContain('### report_step')
 
-      // 权限边界校验：同目录普通会话既不能直接调也不能经 call_kettu_tool 调 report_step；
-      // 步骤会话也不能绕过权限边界经 call_kettu_tool 调非收起工具（如 terminal_run）；子代理也不能调 report_step。
+      // 权限边界校验：同目录普通会话既不能直接调也不能经 call_retaincode_tool 调 report_step；
+      // 步骤会话也不能绕过权限边界经 call_retaincode_tool 调非收起工具（如 terminal_run）；子代理也不能调 report_step。
       const userBlockedGateway = await postJsonRpc<CallToolResult>(
         stepSrv.url,
         headersOf(stepSrv),
@@ -2382,7 +2382,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     }
   })
 
-  it('FolderGrant 在 gateway(core) 模式下按 caller.sessionId 精确服务 find_tools 与 call_kettu_tool', async () => {
+  it('FolderGrant 在 gateway(core) 模式下按 caller.sessionId 精确服务 find_tools 与 call_retaincode_tool', async () => {
     const stepIds = new Set(['step-1'])
     const sessionMap = new Map<string, string>([
       ['oc-user', 'user-1'],
@@ -2597,7 +2597,7 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
       group: 'plan',
       off: true,
     })
-    expect(summaries.find((t) => t.name === 'read_kettu_guide')?.locked).toBe(true)
+    expect(summaries.find((t) => t.name === 'read_retaincode_guide')?.locked).toBe(true)
     const createSummary = summaries.find((t) => t.name === 'create_artifact')
     const createTool = tools.find((t) => t.name === 'create_artifact')!
     // toolSummaries.bytes 仅统计实际声明给模型的字段（declared），不含 outputSchema 等本地校验元数据。
@@ -2735,7 +2735,7 @@ describe('browser_targets 与 browser_select_target 工具目录、审批门禁�
     expect(searchText).toContain('browser_targets')
     expect(searchText).toContain('browser_select_target')
 
-    // 3. read_kettu_guide(topic="browser") 清晰区分 Bot 主对话与隔离 Bot 工作会话并说明两个新工具。
+    // 3. read_retaincode_guide(topic="browser") 清晰区分 Bot 主对话与隔离 Bot 工作会话并说明两个新工具。
     const guide = await rpc<CallToolResult>(service, 'tools/call', {
       name: GUIDE_TOOL,
       arguments: { topic: 'browser' },
@@ -2987,7 +2987,7 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
         .join('\n') ?? ''
     expect(searchText).toContain('browser_upload_file')
 
-    // read_kettu_guide(topic="browser") 完整说明 browser_upload_file 与扩展模式回退。
+    // read_retaincode_guide(topic="browser") 完整说明 browser_upload_file 与扩展模式回退。
     const guide = await rpc<CallToolResult>(service, 'tools/call', {
       name: GUIDE_TOOL,
       arguments: { topic: 'browser' },
@@ -3355,7 +3355,7 @@ describe('on-demand browser verification guidance (#7489)', () => {
 })
 
 describe('strict computerUse.enabled gating (#6145)', () => {
-  it('hides all 12 computer_* tools, guide flags/topics, find_tools, call_kettu_tool, autoAllow, and direct calls when disabled', async () => {
+  it('hides all 12 computer_* tools, guide flags/topics, find_tools, call_retaincode_tool, autoAllow, and direct calls when disabled', async () => {
     let computerEnabled = false
     const computerCall = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }))
     const deps = {
@@ -3402,14 +3402,14 @@ describe('strict computerUse.enabled gating (#6145)', () => {
       expect(serverOff.autoModeAllow?.some((name) => name.startsWith('computer_'))).toBe(false)
     }
 
-    // 2. read_kettu_guide rejects topic "computer" when disabled.
+    // 2. read_retaincode_guide rejects topic "computer" when disabled.
     const guideOff = await rpc<CallToolResult>(service, 'tools/call', {
       name: GUIDE_TOOL,
       arguments: { topic: 'computer' },
     })
     expect(guideOff.isError).toBe(true)
 
-    // 3. Gateway find_tools and call_kettu_tool hide and refuse all computer_* tools.
+    // 3. Gateway find_tools and call_retaincode_tool hide and refuse all computer_* tools.
     const access = service.routerAccess('s-gw', '/repo', null)
     access?.gate(['srv-ext'])
     const [gwServer] = service.servers('s-gw', '/repo', 'core')
@@ -3861,7 +3861,7 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
     )
     expect(stepBytes).toBeLessThanOrEqual(16_800)
 
-    // On-demand gateway tool docs (`call_kettu_tool` without arguments) keep canonical JSON Schema.
+    // On-demand gateway tool docs (`call_retaincode_tool` without arguments) keep canonical JSON Schema.
     const [gwServer] = service.servers('s-gemini-core', '/repo', 'core', false, true, false, true)
     if (!gwServer || gwServer.type !== 'http') throw new Error('Expected HTTP server')
     const describedRes = await fetch(gwServer.url, {
@@ -4009,7 +4009,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       'retaincode-workflows',
       'retaincode-bots',
       'browser_navigate',
-      'call_kettu_tool',
+      'call_retaincode_tool',
       'your memory',
     ]) {
       expect(codexServer.prompt).not.toContain(leaked)
@@ -4035,7 +4035,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       'an artifact comment',
       'another session',
       'password',
-      'call_kettu_tool',
+      'call_retaincode_tool',
       'Memory:',
       'Terminals:',
     ]) {
@@ -4132,7 +4132,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     expect(texts(termGuideRes.result)).toBe('topic must be one of genui.')
   })
 
-  it('全部内置能力组关闭时，清空 read_kettu_guide 与空网关 call_kettu_tool，且引导段不残留多余工具声明', async () => {
+  it('全部内置能力组关闭时，清空 read_retaincode_guide 与空网关 call_retaincode_tool，且引导段不残留多余工具声明', async () => {
     const allOff: BuiltinMcpFilter = { disabledGroups: [...KETTU_BUILTIN_GROUPS] }
     const deps = {
       log: () => {},
@@ -4198,7 +4198,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     expect(texts(callGuideRes.result)).toBe('No guide topics are currently enabled.')
   })
 
-  it('单独关闭内置 Skill 或单工具时，同步裁剪 read_kettu_guide 主题、跨主题指引与 memoryAccessFor', async () => {
+  it('单独关闭内置 Skill 或单工具时，同步裁剪 read_retaincode_guide 主题、跨主题指引与 memoryAccessFor', async () => {
     const disabledTools = ['terminal_run', 'remember', 'update_memory', 'forget_memory']
     const disabledBuiltinSkills = ['kettu-terminals', 'kettu-artifacts']
     const deps = {
@@ -4213,7 +4213,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     services.push(service)
     await service.start()
 
-    // 1. 单独关闭 kettu-terminals / kettu-artifacts 后，非目录 Agent 的 read_kettu_guide 与引导段同步隐藏对应主题
+    // 1. 单独关闭 kettu-terminals / kettu-artifacts 后，非目录 Agent 的 read_retaincode_guide 与引导段同步隐藏对应主题
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     const guide = tools.find((tool) => tool.name === GUIDE_TOOL)!
     const enumTopics = (guide.inputSchema.properties as { topic: { enum: string[] } }).topic.enum

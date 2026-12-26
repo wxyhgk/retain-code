@@ -1,6 +1,7 @@
 // The MCP library: its tools in Kettu's MCP service, the discovery of servers in agents' files, the
 // drafts and installs, and the terminal takeover of agents' MCP files.
 
+import { isKettuServer } from '@shared/mcp-call'
 import { MARKET_NAME, serverFor } from '@shared/marketplace'
 import type { McpConfigSource, McpDiscoveryRow, McpImportChoice } from '@shared/mcp-discovery'
 import { servedInProject } from '@shared/mcp-insight'
@@ -393,7 +394,7 @@ export class HostMcpLibrary {
       differentKeys: [],
       existing: [],
       isNew: false,
-      nameConflict: !MARKET_NAME.test(name) || names.has(name) || name === 'kettu',
+      nameConflict: !MARKET_NAME.test(name) || names.has(name) || isKettuServer(name),
     }))
   }
 
@@ -402,7 +403,7 @@ export class HostMcpLibrary {
     const selected = new Set<string>()
     const entries = choices.map(({ id, name, agents }) => {
       const draft = drafts?.get(id)
-      if (!draft || selected.has(id) || !MARKET_NAME.test(name) || name === 'kettu') {
+      if (!draft || selected.has(id) || !MARKET_NAME.test(name) || isKettuServer(name)) {
         throw new HostError(
           'invalid_params',
           'Review each MCP server and choose an available name.',

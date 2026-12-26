@@ -156,7 +156,7 @@ describe('agy-context', () => {
     const servers: McpServer[] = [
       {
         type: 'http',
-        name: 'kettu',
+        name: 'retaincode',
         url: 'http://127.0.0.1:9999/mcp',
         headers: [{ name: 'Authorization', value: 'Bearer secret' }],
       },
@@ -165,7 +165,7 @@ describe('agy-context', () => {
     const first = await estimator.read('/repo', servers)
     expect(first.skills).toEqual([{ name: 'frontend-design', tokens: expect.any(Number) }])
     expect(first.mcpServers).toEqual([
-      { name: 'kettu', tokens: expect.any(Number) },
+      { name: 'retaincode', tokens: expect.any(Number) },
       { name: 'shadcn', tokens: null },
     ])
 
@@ -284,7 +284,7 @@ describe('agy-context', () => {
               tokens: 25_000,
               children: [
                 { name: 'read_file', tokens: 10_000 },
-                { name: 'mcp_kettu_set_plan', tokens: 8_000 },
+                { name: 'mcp_retaincode_set_plan', tokens: 8_000 },
                 { name: 'mcp_github_get_me', tokens: 5_000 },
               ],
             },
@@ -371,7 +371,7 @@ describe('agy-context', () => {
               tokens: 18_000,
               children: [
                 { name: 'read_file', tokens: 10_000 },
-                { name: 'mcp_kettu_set_plan', tokens: 8_000 },
+                { name: 'mcp_retaincode_set_plan', tokens: 8_000 },
               ],
             },
             {
@@ -417,7 +417,7 @@ describe('agy-context', () => {
 
     // Static child lists stay unchanged when only Messages absorbs the delta.
     expect(breakdown!.lists).toEqual([
-      { name: 'MCP tools', items: [{ name: 'kettu', detail: null, tokens: '8k tokens' }] },
+      { name: 'MCP tools', items: [{ name: 'retaincode', detail: null, tokens: '8k tokens' }] },
       { name: 'Skills', items: [{ name: 'frontend-design', detail: null, tokens: '3.6k tokens' }] },
       { name: 'Memory files', items: [{ name: 'user_rules', detail: null, tokens: '5k tokens' }] },
       { name: 'System tools', items: [{ name: 'read_file', detail: null, tokens: '10k tokens' }] },

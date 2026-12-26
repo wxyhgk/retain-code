@@ -519,7 +519,7 @@ describe('turnPhase and writingEntryId boundary parity', () => {
     const completedArtifactTool: ThreadEntry = {
       kind: 'tool',
       id: 't:art',
-      title: 'mcp__kettu__create_artifact',
+      title: 'mcp__retaincode__create_artifact',
       toolKind: 'edit',
       status: 'completed',
       content: [],

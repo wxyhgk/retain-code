@@ -320,7 +320,7 @@ export class FakeClaudeSdk implements ClaudeSdk {
     rawMaxTokens: 200_000,
     model: 'claude-opus-5',
     memoryFiles: [{ path: '/repo/CLAUDE.md', type: 'Project', tokens: 1200 }],
-    mcpTools: [{ name: 'mcp__kettu__show', serverName: 'kettu', tokens: 310 }],
+    mcpTools: [{ name: 'mcp__retaincode__show', serverName: 'kettu', tokens: 310 }],
     agents: [],
     skills: { skillFrontmatter: [{ name: 'review', source: 'project', tokens: 45 }] },
   }

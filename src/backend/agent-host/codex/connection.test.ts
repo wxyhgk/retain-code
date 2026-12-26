@@ -376,7 +376,7 @@ describe('sessions', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:9/mcp',
           headers: [{ name: 'Authorization', value: 'Bearer t' }],
           autoAllow: ['set_plan'],
@@ -393,7 +393,7 @@ describe('sessions', () => {
         suppress_unstable_features_warning: true,
         thread_unload_delay_secs: 0,
         mcp_servers: {
-          kettu: {
+          retaincode: {
             url: 'http://127.0.0.1:9/mcp',
             http_headers: { Authorization: 'Bearer t' },
             tools: { set_plan: { approval_mode: 'approve' } },
@@ -530,7 +530,7 @@ describe('sessions', () => {
     const mcpApproval = server.request('mcpServer/elicitation/request', {
       threadId: 'thread-constrained',
       turnId: 'turn-1',
-      serverName: 'kettu',
+      serverName: 'retaincode',
       mode: 'form',
       message: 'Allow kettu to run browser_click?',
       requestedSchema: { type: 'object', properties: {} },
@@ -633,7 +633,7 @@ describe('sessions', () => {
     const { server, connection } = await connect()
     const kettu = {
       type: 'http' as const,
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:9/mcp',
       headers: [],
       prompt: 'Plan first.',
@@ -1088,11 +1088,11 @@ describe('sessions', () => {
       'chrome-devtools': { enabled: false },
     })
 
-    // With config/read: whitespace normalization and built-in `kettu` clashes are both guarded.
+    // With config/read: whitespace normalization and built-in `retaincode` clashes are both guarded.
     server.on('config/read', () => ({
       config: {
         mcp_servers: {
-          kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+          retaincode: { command: 'npx', args: ['-y', 'custom-kettu'] },
           chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
         },
       },
@@ -1101,7 +1101,7 @@ describe('sessions', () => {
           name: { type: 'user', file: '/home/.codex/config.toml' },
           config: {
             mcp_servers: {
-              kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+              retaincode: { command: 'npx', args: ['-y', 'custom-kettu'] },
               chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
             },
           },
@@ -1110,7 +1110,7 @@ describe('sessions', () => {
     }))
     await connection.newSession('/project', {
       mcpServers: [
-        { type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] },
+        { type: 'http', name: 'retaincode', url: 'http://127.0.0.1:9/mcp', headers: [] },
         {
           type: 'http',
           name: 'chrome devtools',
@@ -1123,8 +1123,8 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     expect(guarded.config.mcp_servers).toEqual({
-      'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
-      kettu: { command: 'npx', enabled: false },
+      'retaincode-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
+      retaincode: { command: 'npx', enabled: false },
       'chrome_devtools-kettu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome',
         http_headers: {},
@@ -2520,7 +2520,7 @@ describe('approvals', () => {
     const mcp = server.request('mcpServer/elicitation/request', {
       threadId: 'thread-1',
       turnId: 'turn-1',
-      serverName: 'kettu',
+      serverName: 'retaincode',
       mode: 'form',
       message: 'Allow kettu to run browser_press_key?',
       requestedSchema: { type: 'object', properties: {} },
@@ -3065,9 +3065,9 @@ describe("an MCP server's request", () => {
     const mcpToolApproval = {
       threadId: 'thread-1',
       turnId: 'turn-1',
-      serverName: 'kettu',
+      serverName: 'retaincode',
       mode: 'form',
-      message: 'Allow the kettu MCP server to run tool "terminal_run"?',
+      message: 'Allow the retaincode MCP server to run tool "terminal_run"?',
       requestedSchema: { type: 'object', properties: {} },
       _meta: {
         codex_approval_kind: 'mcp_tool_call',
@@ -3091,7 +3091,7 @@ describe("an MCP server's request", () => {
       ['dismiss', 'reject_once'],
     ])
     expect(t.entry(`t:elicitation:${first.id}`)).toMatchObject({
-      title: 'kettu: terminal_run',
+      title: 'retaincode: terminal_run',
       status: 'completed',
     })
 
@@ -3133,7 +3133,7 @@ describe("an MCP server's request", () => {
     const mcpToolApproval = {
       threadId: 'thread-1',
       turnId: 'turn-1',
-      serverName: 'kettu',
+      serverName: 'retaincode',
       mode: 'form',
       message: 'Allow kettu to run browser_click?',
       requestedSchema: { type: 'object', properties: {} },
@@ -3152,7 +3152,7 @@ describe("an MCP server's request", () => {
     })
     expect(t.requests).toHaveLength(0)
     expect(t.entry(`t:elicitation:${autoApproved.id}`)).toMatchObject({
-      title: 'kettu: browser_click',
+      title: 'retaincode: browser_click',
       status: 'completed',
       permission: null,
       permissionResult: { optionId: 'allow_session', kind: 'allow_always' },
@@ -3504,7 +3504,7 @@ describe('side questions', () => {
           mcpServers: [
             {
               type: 'http',
-              name: 'kettu',
+              name: 'retaincode',
               url: 'http://127.0.0.1:1/mcp',
               headers: [],
               autoAllow: ['set_plan'],
@@ -3530,7 +3530,7 @@ describe('side questions', () => {
     // Without a last turn Codex forks the history as it stands, a running turn's done parts too.
     expect(fork).not.toHaveProperty('lastTurnId')
     expect(server.sent('thread/turns/list')).toEqual([])
-    expect(fork.config.mcp_servers.kettu).not.toHaveProperty('tools')
+    expect(fork.config.mcp_servers.retaincode).not.toHaveProperty('tools')
     // Keep parent `developerInstructions` intact for prompt caching; place `SIDE_INSTRUCTIONS` in
     // the forked user turn instead.
     expect(fork.developerInstructions).toBe('Kettu tools.')
@@ -3773,7 +3773,7 @@ describe('side questions', () => {
       mcpServers: [
         {
           type: 'http' as const,
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:1/mcp',
           headers: [],
           autoAllow: ['set_plan'],
@@ -3807,7 +3807,7 @@ describe('side questions', () => {
       developerInstructions: 'Kettu tools.',
     })
     expect((forkReq.config as { mcp_servers: Record<string, unknown> }).mcp_servers).toHaveProperty(
-      'kettu',
+      'retaincode',
     )
 
     const forkTurn = server.sent('turn/start')[0] as Record<string, unknown>
@@ -8594,7 +8594,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:4321/mcp',
           headers: [],
         },
@@ -8624,7 +8624,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     })
 
     // Dynamically injected `kettu` must NOT offer `allow_always`.
-    await server.request('mcpServer/elicitation/request', approvalFor('kettu')).answer
+    await server.request('mcpServer/elicitation/request', approvalFor('retaincode')).answer
     expect(t.requests[0]!.request.options.map((o) => o.id)).toEqual([
       'allow_once',
       'allow_session',

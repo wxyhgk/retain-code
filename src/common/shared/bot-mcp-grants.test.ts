@@ -53,15 +53,15 @@ describe('resolveBotMcpToolTarget', () => {
 
     expect(
       resolveBotMcpToolTarget({
-        mcpTool: { server: 'kettu', tool: 'start_session' },
+        mcpTool: { server: 'retaincode', tool: 'start_session' },
       }),
     ).toBeNull()
 
     expect(
       resolveBotMcpToolTarget({
         mcpTool: {
-          server: 'kettu',
-          tool: 'call_kettu_tool',
+          server: 'retaincode',
+          tool: 'call_retaincode_tool',
           rawInput: { tool: 'register_project', arguments: { path: '/tmp/repo' } },
         },
       }),
@@ -72,8 +72,8 @@ describe('resolveBotMcpToolTarget', () => {
     expect(
       resolveBotMcpToolTarget({
         mcpTool: {
-          server: 'kettu',
-          tool: 'call_kettu_tool',
+          server: 'retaincode',
+          tool: 'call_retaincode_tool',
           rawInput: { server: 'github', tool: 'list_issues', arguments: { state: 'open' } },
         },
       }),
@@ -82,8 +82,8 @@ describe('resolveBotMcpToolTarget', () => {
     expect(
       resolveBotMcpToolTarget({
         mcpTool: {
-          server: 'kettu',
-          tool: 'call_kettu_tool',
+          server: 'retaincode',
+          tool: 'call_retaincode_tool',
           rawInput: { tool: 'mcp__github__get_pull_request', arguments: { number: 42 } },
         },
       }),
@@ -91,7 +91,7 @@ describe('resolveBotMcpToolTarget', () => {
 
     expect(
       resolveBotMcpToolTarget({
-        title: 'mcp__kettu__call_kettu_tool',
+        title: 'mcp__retaincode__call_retaincode_tool',
         toolKind: 'other',
         rawInput: JSON.stringify({
           tool: 'mcp__magpie__call_tool',

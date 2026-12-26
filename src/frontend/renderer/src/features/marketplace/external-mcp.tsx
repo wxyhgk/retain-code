@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  EXTERNAL_MCP_SERVER_NAME,
   EXTERNAL_MCP_PORT_MAX,
   EXTERNAL_MCP_PORT_MIN,
   resolveExternalMcpSettings,
@@ -23,7 +24,7 @@ function buildStdioConfigJson(command: string, args: readonly string[]): string 
   return JSON.stringify(
     {
       mcpServers: {
-        kettu: {
+        [EXTERNAL_MCP_SERVER_NAME]: {
           command,
           args,
         },
@@ -38,7 +39,7 @@ function buildHttpConfigJson(url: string, token: string): string {
   return JSON.stringify(
     {
       mcpServers: {
-        kettu: {
+        [EXTERNAL_MCP_SERVER_NAME]: {
           type: 'http',
           url,
           headers: {
@@ -152,7 +153,7 @@ export function ExternalMcpSection({
   const enabled = config.enabled
   const httpEnabled = config.httpEnabled
   const bridgeCommand = status?.bridgeCommand ?? 'kettu'
-  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
+  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', EXTERNAL_MCP_SERVER_NAME]
   const bridgeLine = [shellQuote(bridgeCommand), ...bridgeArgs.map(shellQuote)].join(' ')
   const stdioJson = buildStdioConfigJson(bridgeCommand, bridgeArgs)
   const httpUrl = status?.httpUrl ?? null

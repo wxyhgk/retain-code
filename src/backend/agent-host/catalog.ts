@@ -261,7 +261,7 @@ export interface AgentDefinition {
   /**
    * Declares MCP tools to its model only as it needs them, so Kettu's server lists it all of its
    * tools. Any other agent declares every tool it is given, so Kettu's server lists only its core
-   * tools with `call_kettu_tool` for on-demand access to the rest.
+   * tools with `call_retaincode_tool` for on-demand access to the rest.
    */
   defersMcpTools?: boolean
   /** How Kettu can install the harness's program for the user, by its vendor's routes. */

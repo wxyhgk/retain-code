@@ -4,6 +4,7 @@
 
 import type { AgentId } from './agents'
 import { builtinSkillName, type KettuBuiltinGroup } from './kettu-builtin'
+import { isKettuServer, KETTU_SERVER } from './mcp-call'
 import type { McpConfigSource } from './mcp-discovery'
 import type { McpProjects } from './mcp-insight'
 import { PRODUCT_NAME } from './product'
@@ -240,8 +241,8 @@ export function serverName(id: string, kept: readonly MarketServer[]): string {
 /** `base`, or `base-2`, `base-3`… when another server Kettu keeps or Kettu itself has it. */
 function uniqueName(base: string, kept: readonly MarketServer[]): string {
   const taken = new Set(kept.map((s) => s.name))
-  taken.add('kettu')
-  if (!taken.has(base)) return base
+  taken.add(KETTU_SERVER)
+  if (!taken.has(base) && !isKettuServer(base)) return base
   for (let n = 2; ; n++) {
     const name = `${base}-${n}`
     if (!taken.has(name)) return name

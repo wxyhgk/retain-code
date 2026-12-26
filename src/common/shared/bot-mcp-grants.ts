@@ -1,10 +1,10 @@
 // Concrete MCP tool identity resolution for Bot-level persistent MCP tool authorization (#4605).
 // Resolves direct MCP calls (`mcp__server__tool` / `server: tool`), third-party calls routed via
-// Kettu's gateway (`call_kettu_tool`), and single-tool router invocations (such as Magpie's
+// Kettu's gateway (`call_retaincode_tool`), and single-tool router invocations (such as Magpie's
 // `call_tool`), while strictly refusing blanket wildcards, opaque code execution (`run_code`),
 // multi-tool/batch calls, and Kettu's own built-in tools.
 
-import { KETTU_SERVER, mcpCallOf } from './mcp-call'
+import { currentMcpTool, isKettuServer, KETTU_SERVER, mcpCallOf } from './mcp-call'
 import type { ToolKind } from './thread'
 
 /** Stable concrete MCP tool identifier bound to a Bot grant. */
@@ -43,7 +43,7 @@ const URL_SCHEMES: ReadonlySet<string> = new Set([
   'mailto',
 ])
 
-const KETTU_GATEWAY_TOOL = 'call_kettu_tool'
+const KETTU_GATEWAY_TOOL = 'call_retaincode_tool'
 
 /**
  * Meta-tools that execute arbitrary code or dynamic multi-tool batches.
@@ -167,8 +167,7 @@ function extractRawOrigin(
     const tool = candidate.mcpTool.tool.trim()
     if (!server || !tool) return null
     return {
-      server,
-      tool,
+      ...currentMcpTool({ server, tool }),
       rawInput:
         candidate.mcpTool.rawInput !== undefined ? candidate.mcpTool.rawInput : candidate.rawInput,
     }
@@ -201,7 +200,7 @@ function resolveRoutedTarget(
   if (!isValidBotMcpServerName(server) || !isValidBotMcpToolName(tool)) return null
 
   // Kettu's own built-in tools are governed by Kettu's permission cards & grant levels, never by
-  // Bot MCP tool grants — EXCEPT when `call_kettu_tool` forwards to a third-party MCP server.
+  // Bot MCP tool grants — EXCEPT when `call_retaincode_tool` forwards to a third-party MCP server.
   if (server === KETTU_SERVER) {
     if (tool !== KETTU_GATEWAY_TOOL) return null
     const input = asPlainObject(rawInput)
@@ -218,7 +217,7 @@ function resolveRoutedTarget(
       targetServer = parsed.server
       targetTool = parsed.tool
     }
-    if (!targetServer || targetServer === KETTU_SERVER) return null
+    if (!targetServer || isKettuServer(targetServer)) return null
     const innerArgs = input.arguments === undefined ? {} : asPlainObject(input.arguments)
     if (!innerArgs) return null
     return resolveRoutedTarget(targetServer, targetTool, innerArgs, depth + 1)

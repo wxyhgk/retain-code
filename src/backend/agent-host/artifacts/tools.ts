@@ -250,7 +250,7 @@ const CAPABILITIES: Schema = {
   items: { type: 'string', enum: [...DECLARED_CAPABILITIES] },
   uniqueItems: true,
   description:
-    'What the pages use through kettu.use; read_kettu_guide topic runtime explains them.',
+    'What the pages use through kettu.use; read_retaincode_guide topic runtime explains them.',
 }
 const NOTE: Schema = {
   type: 'string',
@@ -351,7 +351,7 @@ export const TOOLS: Tool[] = [
     description:
       'Makes a new artifact at version 1 and returns its id for update_artifact and ' +
       `read_artifact. Give html, files with ${ARTIFACT_ENTRY}, or ${CANVAS_FILE} + named ` +
-      `page files (not ${ARTIFACT_ENTRY}) for a canvas; read_kettu_guide explains files and canvases.`,
+      `page files (not ${ARTIFACT_ENTRY}) for a canvas; read_retaincode_guide explains both.`,
     inputSchema: object(
       {
         title: TITLE,
@@ -486,7 +486,7 @@ export const TOOLS: Tool[] = [
           items: { type: 'object' },
           description:
             `Operations on a canvas's ${CANVAS_FILE}, applied in order after files: add, set, ` +
-            'remove or order (read_kettu_guide topic canvas).',
+            'remove or order (guide topic canvas).',
         },
         title: OPTIONAL_TITLE,
         note: NOTE,
@@ -1876,7 +1876,7 @@ export class ArtifactTools {
           (!reached.files.some((f) => f.path === CANVAS_FILE) && reached.version.pages < 2))
       ) {
         throw invalid(
-          `${artifactId} is not a canvas, so it takes no canvas operations; read_kettu_guide ` +
+          `${artifactId} is not a canvas, so it takes no canvas operations; read_retaincode_guide ` +
             'topic canvas explains making one.',
         )
       }

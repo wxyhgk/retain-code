@@ -219,7 +219,7 @@ Commands:
   verbose off                  Turn detailed records off
   ssh-setup [<request>]        Run by ${PRODUCT_NAME}'s desktop app when it adds this computer over SSH
   mcp connect <server>         Connect an MCP client that speaks stdio to a server ${PRODUCT_NAME} runs
-                               (pass "kettu" to connect to ${PRODUCT_NAME}'s own built-in MCP server)
+                               (pass "retaincode" to connect to ${PRODUCT_NAME}'s own built-in MCP server)
   mcp [status]                 Show external ${PRODUCT_NAME} MCP status, stdio command, HTTP URL and token
   mcp on|off                   Enable or disable ${PRODUCT_NAME}'s built-in MCP for external local agents
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint

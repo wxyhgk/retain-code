@@ -74,7 +74,7 @@ const FORBIDDEN_TOOL_NAMES = new Set([
   'remove_file',
   'run_command',
   'call_mcp_tool',
-  'call_kettu_tool',
+  'call_retaincode_tool',
   'ask_question',
   'invoke_subagent',
   'define_subagent',
@@ -131,7 +131,7 @@ function isMcpCall(
   if (agyMcpOrigin(toolCall as acp.ToolCallUpdate) !== null) return true
   if (
     name !== null &&
-    (name === 'call_mcp_tool' || name === 'call_kettu_tool' || name.startsWith('mcp_'))
+    (name === 'call_mcp_tool' || name === 'call_retaincode_tool' || name.startsWith('mcp_'))
   ) {
     return true
   }

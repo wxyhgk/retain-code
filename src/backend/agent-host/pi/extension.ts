@@ -98,7 +98,7 @@ export function piAutoAllowTools(servers: readonly McpServer[]): string[] {
 /**
  * Fallback direct tools for Kettu's MCP server when the caller does not pass a per-session
  * `directTools` list: only the upfront entry tools (plan, memory entries, and `create_artifact`).
- * Non-entry artifact tools, `read_kettu_guide`, and `list_memories` stay deferred behind Pi's
+ * Non-entry artifact tools, `read_retaincode_guide`, and `list_memories` stay deferred behind Pi's
  * `tool_search` so first-turn context stays lean.
  */
 export const DIRECT_TOOLS: readonly string[] = [

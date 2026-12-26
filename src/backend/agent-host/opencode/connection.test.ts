@@ -935,7 +935,7 @@ describe('options', () => {
 describe('what Kettu adds to a session', () => {
   const KETTU: McpServer = {
     type: 'http',
-    name: 'kettu',
+    name: 'retaincode',
     url: 'http://127.0.0.1:9/mcp',
     headers: [{ name: 'Authorization', value: 'Bearer folder-token' }],
     prompt: 'Use Kettu’s tools.',
@@ -949,7 +949,7 @@ describe('what Kettu adds to a session', () => {
     expect(puts).toHaveLength(1)
     expect(puts[0]).toMatchObject({
       method: 'PUT',
-      path: '/api/experimental/mcp/kettu?location%5Bdirectory%5D=%2Fwork%2Fapp',
+      path: '/api/experimental/mcp/retaincode?location%5Bdirectory%5D=%2Fwork%2Fapp',
       body: {
         config: {
           type: 'remote',

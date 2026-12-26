@@ -446,7 +446,7 @@ describe('Cline tool facts', () => {
   })
 
   it('splits an MCP tool name at its first separator only', () => {
-    expect(mcpTool('kettu__set_plan')).toEqual({ server: 'kettu', tool: 'set_plan' })
+    expect(mcpTool('retaincode__set_plan')).toEqual({ server: 'retaincode', tool: 'set_plan' })
     expect(mcpTool('a__b__c')).toEqual({ server: 'a', tool: 'b__c' })
     expect(mcpTool('read_files')).toBeNull()
   })

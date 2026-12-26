@@ -468,7 +468,7 @@ describe('Cline host sessions', () => {
     await open({
       mcpServers: [
         {
-          name: 'kettu',
+          name: 'retaincode',
           type: 'streamableHttp',
           url: 'http://k',
           headers: {},
@@ -477,21 +477,23 @@ describe('Cline host sessions', () => {
         { name: 'down', type: 'streamableHttp', url: 'http://d', headers: {}, autoAllow: [] },
       ],
     })
-    w.script = { tools: ['kettu__set_plan', 'kettu__create_artifact'] }
+    w.script = { tools: ['retaincode__set_plan', 'retaincode__create_artifact'] }
     await prompt()
     expect(asked.map((ask) => (ask.params as { toolName: string }).toolName)).toEqual([
-      'kettu__create_artifact',
+      'retaincode__create_artifact',
     ])
     // The server that could not be reached is left out; the session runs without it.
-    expect(sessionCores()[0]!.started!.config.extraTools).toEqual([{ name: 'kettu__set_plan' }])
+    expect(sessionCores()[0]!.started!.config.extraTools).toEqual([
+      { name: 'retaincode__set_plan' },
+    ])
   })
 
-  it('unwraps kettu__call_kettu_tool for schema lookups and autoAllow tools while scoping always-allow to the target tool', async () => {
+  it('unwraps retaincode__call_retaincode_tool for schema lookups and autoAllow tools while scoping always-allow to the target tool', async () => {
     const { open, prompt, asked, w } = setup(world(), () => ({ approved: true, always: true }))
     await open({
       mcpServers: [
         {
-          name: 'kettu',
+          name: 'retaincode',
           type: 'streamableHttp',
           url: 'http://k',
           headers: {},
@@ -502,45 +504,48 @@ describe('Cline host sessions', () => {
     w.script = {
       tools: [
         // Read-only schema lookup (no arguments) -> auto-allowed
-        { name: 'kettu__call_kettu_tool', input: { tool: 'terminal_run' } },
+        { name: 'retaincode__call_retaincode_tool', input: { tool: 'terminal_run' } },
         // Target tool is in autoAllow -> auto-allowed
-        { name: 'kettu__call_kettu_tool', input: { tool: 'list_memories', arguments: {} } },
+        {
+          name: 'retaincode__call_retaincode_tool',
+          input: { tool: 'list_memories', arguments: {} },
+        },
         // Privileged target tool -> asks user and caches always-allow only for `terminal_run`
         {
-          name: 'kettu__call_kettu_tool',
+          name: 'retaincode__call_retaincode_tool',
           input: { tool: 'terminal_run', arguments: { command: 'ls' } },
         },
         // Repeated call to the same granted target tool -> auto-allowed
         {
-          name: 'kettu__call_kettu_tool',
+          name: 'retaincode__call_retaincode_tool',
           input: { tool: 'terminal_run', arguments: { command: 'pwd' } },
         },
         // Different privileged target tool -> still asks user (gateway itself was not blanket-allowed)
         {
-          name: 'kettu__call_kettu_tool',
+          name: 'retaincode__call_retaincode_tool',
           input: { tool: 'device_tap', arguments: { x: 1, y: 2 } },
         },
         // External server via gateway -> asks user even without arguments, and never blanket-allows gateway
-        { name: 'kettu__call_kettu_tool', input: { server: 'ext', tool: 'run' } },
-        { name: 'kettu__call_kettu_tool', input: { server: 'ext', tool: 'other' } },
+        { name: 'retaincode__call_retaincode_tool', input: { server: 'ext', tool: 'run' } },
+        { name: 'retaincode__call_retaincode_tool', input: { server: 'ext', tool: 'other' } },
       ],
     }
     await prompt()
     expect(asked.map((ask) => ask.params)).toEqual([
       expect.objectContaining({
-        toolName: 'kettu__call_kettu_tool',
+        toolName: 'retaincode__call_retaincode_tool',
         input: { tool: 'terminal_run', arguments: { command: 'ls' } },
       }),
       expect.objectContaining({
-        toolName: 'kettu__call_kettu_tool',
+        toolName: 'retaincode__call_retaincode_tool',
         input: { tool: 'device_tap', arguments: { x: 1, y: 2 } },
       }),
       expect.objectContaining({
-        toolName: 'kettu__call_kettu_tool',
+        toolName: 'retaincode__call_retaincode_tool',
         input: { server: 'ext', tool: 'run' },
       }),
       expect.objectContaining({
-        toolName: 'kettu__call_kettu_tool',
+        toolName: 'retaincode__call_retaincode_tool',
         input: { server: 'ext', tool: 'other' },
       }),
     ])
@@ -852,7 +857,7 @@ describe('Cline host sessions', () => {
       if (p.toolName === 'run_commands') {
         return { approved: false, reason: 'Denied by plugin: no shell' }
       }
-      if (p.toolName === 'kettu__call_kettu_tool' && p.input?.tool === 'terminal_run') {
+      if (p.toolName === 'retaincode__call_retaincode_tool' && p.input?.tool === 'terminal_run') {
         return { approved: false, reason: 'Denied by plugin: no lookup' }
       }
       return { approved: true }
@@ -862,7 +867,7 @@ describe('Cline host sessions', () => {
       hasPermissionPlugins: true,
       mcpServers: [
         {
-          name: 'kettu',
+          name: 'retaincode',
           type: 'streamableHttp',
           url: 'http://k',
           headers: {},
@@ -876,8 +881,8 @@ describe('Cline host sessions', () => {
       tools: [
         'editor',
         'editor',
-        'kettu__set_plan',
-        { name: 'kettu__call_kettu_tool', input: { tool: 'terminal_run' } },
+        'retaincode__set_plan',
+        { name: 'retaincode__call_retaincode_tool', input: { tool: 'terminal_run' } },
       ],
     }
     await host.serve(METHOD.prompt, {
@@ -891,9 +896,9 @@ describe('Cline host sessions', () => {
     expect(asked.map((a) => a.params)).toEqual([
       expect.objectContaining({ toolName: 'editor' }),
       expect.objectContaining({ toolName: 'editor', autoApproved: true }),
-      expect.objectContaining({ toolName: 'kettu__set_plan', autoApproved: true }),
+      expect.objectContaining({ toolName: 'retaincode__set_plan', autoApproved: true }),
       expect.objectContaining({
-        toolName: 'kettu__call_kettu_tool',
+        toolName: 'retaincode__call_retaincode_tool',
         input: { tool: 'terminal_run' },
         autoApproved: true,
       }),
@@ -1078,7 +1083,7 @@ describe('Cline host sessions on a model API', () => {
 
 describe('Cline MCP tool names', () => {
   it('keeps a plain name and shortens one a provider would refuse', () => {
-    expect(mcpToolName('kettu', 'set_plan')).toBe('kettu__set_plan')
+    expect(mcpToolName('retaincode', 'set_plan')).toBe('retaincode__set_plan')
     const long = mcpToolName('server', 'x'.repeat(80))
     expect(long).toHaveLength(64)
     expect(long).toMatch(/^server__x+_[0-9a-f]{8}$/)

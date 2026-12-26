@@ -60,7 +60,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "await tools.kettu.list_sessions({}); throw new Error('after list')"
+      "code": "await tools.retaincode.list_sessions({}); throw new Error('after list')"
     }
   },
   {
@@ -71,7 +71,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "await tools.kettu.list_sessions({}); throw new Error('after list')"
+      "code": "await tools.retaincode.list_sessions({}); throw new Error('after list')"
     }
   },
   {
@@ -82,7 +82,7 @@
     "title": "execute",
     "locations": [],
     "rawInput": {
-      "code": "await tools.kettu.list_sessions({}); throw new Error('after list')"
+      "code": "await tools.retaincode.list_sessions({}); throw new Error('after list')"
     }
   },
   {

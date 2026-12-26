@@ -941,10 +941,10 @@ describe('ZCodeConnection', () => {
 
     const kettuMcp = (token: string): McpServer => ({
       type: 'http',
-      name: 'kettu',
+      name: 'retaincode',
       url: 'http://127.0.0.1:45123/mcp',
       headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
-      autoAllow: ['read_kettu_guide', 'list_targets'],
+      autoAllow: ['read_retaincode_guide', 'list_targets'],
       secret: true,
     })
 
@@ -966,20 +966,22 @@ describe('ZCodeConnection', () => {
     const isolatedHome = firstCall.env.HOME!
     const cfg1 = seenConfigs[0] as {
       features: { mcp: boolean }
-      mcp: { servers: { kettu: { type: string; url: string; headers: Record<string, string> } } }
+      mcp: {
+        servers: { retaincode: { type: string; url: string; headers: Record<string, string> } }
+      }
       permission: { allowedTools: string[] }
       storage: { dir: string; sessionDbPath: string }
     }
     expect(cfg1.features.mcp).toBe(true)
-    expect(cfg1.mcp.servers.kettu).toEqual({
+    expect(cfg1.mcp.servers.retaincode).toEqual({
       type: 'http',
       url: 'http://127.0.0.1:45123/mcp',
       headers: { Authorization: `Bearer ${token1}` },
       enabled: true,
     })
     expect(cfg1.permission.allowedTools).toEqual([
-      'mcp__kettu__read_kettu_guide',
-      'mcp__kettu__list_targets',
+      'mcp__retaincode__read_retaincode_guide',
+      'mcp__retaincode__list_targets',
     ])
     expect(cfg1.storage.sessionDbPath).toBe(path.join(home, '.zcode', 'cli', 'db', 'db.sqlite'))
     expect(await readFile(globalConfigFile, 'utf8')).toBe(globalConfigRaw)
@@ -993,9 +995,9 @@ describe('ZCodeConnection', () => {
       (err: unknown) => err instanceof AgentRequestError && !err.message.includes(token2),
     )
     const cfg2 = seenConfigs[1] as {
-      mcp: { servers: { kettu: { headers: Record<string, string> } } }
+      mcp: { servers: { retaincode: { headers: Record<string, string> } } }
     }
-    expect(cfg2.mcp.servers.kettu.headers.Authorization).toBe(`Bearer ${token2}`)
+    expect(cfg2.mcp.servers.retaincode.headers.Authorization).toBe(`Bearer ${token2}`)
 
     // 4. Closing the session deletes the isolated config directory completely.
     await conn.closeSession(opened.sessionId)
@@ -1059,7 +1061,7 @@ describe('ZCodeConnection', () => {
             await invokeHook({
               hookEventName: 'PreToolUse',
               mode: 'build',
-              toolName: 'mcp__kettu__start_session',
+              toolName: 'mcp__retaincode__start_session',
               toolCallId: 'tool-1',
               toolInput: { prompt: 'Run task' },
               riskLevel: 'medium',
@@ -1070,7 +1072,7 @@ describe('ZCodeConnection', () => {
             await invokeHook({
               hookEventName: 'PreToolUse',
               mode: 'build',
-              toolName: 'mcp__kettu__start_session',
+              toolName: 'mcp__retaincode__start_session',
               toolCallId: 'tool-2',
               toolInput: { prompt: 'Run task again' },
               riskLevel: 'medium',
@@ -1103,7 +1105,7 @@ describe('ZCodeConnection', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:45123/mcp',
           headers: [{ name: 'Authorization', value: 'Bearer bridge-secret-token' }],
           autoAllow: ['list_targets'],
@@ -1125,7 +1127,7 @@ describe('ZCodeConnection', () => {
     expect(result.stopReason).toBe('end_turn')
     expect(prompted).toHaveLength(2)
     expect(prompted[0]?.mcpTool).toEqual({
-      server: 'kettu',
+      server: 'retaincode',
       tool: 'start_session',
       rawInput: { prompt: 'Run task' },
     })

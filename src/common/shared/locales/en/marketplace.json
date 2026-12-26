@@ -286,7 +286,7 @@
       "nameHint": "What agents call it: lowercase letters, digits, - and _.",
       "nameEmpty": "Give it a name.",
       "nameFormat": "Use lowercase letters, digits, - and _, starting with a letter or digit.",
-      "nameReserved": "kettu is the name of Kettu’s own server.",
+      "nameReserved": "retaincode is the name of Kettu’s own server.",
       "nameTaken": "Another server already has this name.",
       "kind": "Connects through",
       "kindUrl": "A URL",
@@ -2061,7 +2061,7 @@
       "eager": "Eager",
       "eagerTip": "Loaded up front on every Claude Code request",
       "core": "Core",
-      "coreTip": "Declared directly on gateway and non-deferred agents; remaining tools run on demand via call_kettu_tool"
+      "coreTip": "Declared directly on gateway and non-deferred agents; remaining tools run on demand via call_retaincode_tool"
     },
     "runtimeNote": {
       "workflows": "Affects regular sessions only; active workflow steps always keep report_step and pick_step_agents.",

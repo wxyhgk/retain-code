@@ -3,7 +3,7 @@
     "toolCall": {
       "sessionUpdate": "tool_call",
       "toolCallId": "call_1748951000870840191",
-      "name": "mcp_kettu_set_plan",
+      "name": "mcp_retaincode_set_plan",
       "args": {
         "steps": [
           {
@@ -19,7 +19,7 @@
       },
       "status": "pending",
       "kind": "other",
-      "title": "Run mcp_kettu_set_plan",
+      "title": "Run mcp_retaincode_set_plan",
       "rawInput": {
         "steps": [
           {
@@ -51,14 +51,14 @@
     "toolCall": {
       "sessionUpdate": "tool_call",
       "toolCallId": "call_11262555015812703435",
-      "name": "mcp_kettu_remember",
+      "name": "mcp_retaincode_remember",
       "args": {
         "text": "probe",
         "toolSummary": "Save probe memory"
       },
       "status": "pending",
       "kind": "other",
-      "title": "Run mcp_kettu_remember",
+      "title": "Run mcp_retaincode_remember",
       "rawInput": {
         "text": "probe",
         "toolSummary": "Save probe memory"
@@ -81,13 +81,13 @@
     "toolCall": {
       "sessionUpdate": "tool_call",
       "toolCallId": "call_8666465540504123530",
-      "name": "mcp_kettu_list_sessions",
+      "name": "mcp_retaincode_list_sessions",
       "args": {
         "toolSummary": "List sessions"
       },
       "status": "pending",
       "kind": "other",
-      "title": "Run mcp_kettu_list_sessions",
+      "title": "Run mcp_retaincode_list_sessions",
       "rawInput": {
         "toolSummary": "List sessions"
       }

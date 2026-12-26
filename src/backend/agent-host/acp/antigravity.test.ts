@@ -344,14 +344,14 @@ describe("agy's tool calls", () => {
       expect.objectContaining({ title: 'File notes.txt', toolKind: 'edit', status: 'completed' }),
       // The plan shows in the top bar; a memory write that failed wrote nothing, so it keeps a row.
       // Kettu's tools take the names Claude Code gives them.
-      expect.objectContaining({ title: 'mcp__kettu__remember', status: 'failed' }),
-      expect.objectContaining({ title: 'mcp__kettu__list_sessions', status: 'completed' }),
+      expect.objectContaining({ title: 'mcp__retaincode__remember', status: 'failed' }),
+      expect.objectContaining({ title: 'mcp__retaincode__list_sessions', status: 'completed' }),
     ])
     connection.close()
   })
 
   it('keep the row of a Kettu call that asked for permission', async () => {
-    const call = recorded.find((value) => value.name === 'mcp_kettu_set_plan')!
+    const call = recorded.find((value) => value.name === 'mcp_retaincode_set_plan')!
     const { connection } = connect('1.5.9', async (client, sessionId) => {
       await client.notify(methods.client.session.update, update(sessionId, call))
       await client.request(methods.client.session.requestPermission, {
@@ -376,7 +376,7 @@ describe("agy's tool calls", () => {
     expect(entries()).toEqual([
       expect.objectContaining({
         kind: 'tool',
-        title: 'mcp__kettu__set_plan',
+        title: 'mcp__retaincode__set_plan',
         status: 'completed',
       }),
     ])
@@ -398,7 +398,7 @@ describe("agy's Plan mode", () => {
     await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
 
     expect(entries().map((entry) => (entry.kind === 'tool' ? entry.title : entry.kind))).toEqual([
-      'mcp__kettu__list_sessions',
+      'mcp__retaincode__list_sessions',
       'ls -la',
       'File README.md',
       'git status && git log -n 5',
@@ -648,7 +648,7 @@ describe("agy's permission requests", () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:1/mcp',
           headers: [],
           autoAllow: ['set_plan', 'list_sessions'],
@@ -669,8 +669,8 @@ describe("agy's permission requests", () => {
     // Only the memory write outside the set and the command waited for the user.
     expect(asked).toEqual([remember!.toolCall.toolCallId, command.toolCallId])
     expect(entries().map((entry) => (entry.kind === 'tool' ? entry.title : entry.kind))).toEqual([
-      'mcp__kettu__list_sessions',
-      'mcp__kettu__remember',
+      'mcp__retaincode__list_sessions',
+      'mcp__retaincode__remember',
       'echo hi',
     ])
     connection.close()
@@ -693,9 +693,9 @@ describe("agy's permission requests", () => {
     })
 
     const calls = [
-      directCall('c-create', 'mcp_kettu_create_artifact', { title: 'Demo' }),
+      directCall('c-create', 'mcp_retaincode_create_artifact', { title: 'Demo' }),
       gatewayCall('c-update', 'update_artifact', { id: 'a1', title: 'Demo 2' }),
-      directCall('c-nav', 'mcp_kettu_browser_navigate', { url: 'http://localhost:5173' }),
+      directCall('c-nav', 'mcp_retaincode_browser_navigate', { url: 'http://localhost:5173' }),
       gatewayCall('c-tap', 'device_tap', { deviceId: 'ios-sim:1', ref: '@e1' }),
       gatewayCall('c-stop', 'terminal_stop', { terminalId: 't1' }),
       gatewayCall('c-safe-cmd', 'terminal_run', { command: 'pnpm dev' }),
@@ -728,10 +728,10 @@ describe("agy's permission requests", () => {
         mcpServers: [
           {
             type: 'http',
-            name: 'kettu',
+            name: 'retaincode',
             url: 'http://127.0.0.1:1/mcp',
             headers: [],
-            autoAllow: ['set_plan', 'read_kettu_guide'],
+            autoAllow: ['set_plan', 'read_retaincode_guide'],
             autoModeAllow: [
               'create_artifact',
               'update_artifact',
@@ -774,11 +774,11 @@ function gatewayCall(toolCallId: string, tool: string, args?: Record<string, unk
   return {
     sessionUpdate: 'tool_call',
     toolCallId,
-    name: 'mcp_kettu_call_kettu_tool',
+    name: 'mcp_retaincode_call_retaincode_tool',
     args: rawInput,
     status: 'pending',
     kind: 'other',
-    title: 'Run mcp_kettu_call_kettu_tool',
+    title: 'Run mcp_retaincode_call_retaincode_tool',
     rawInput,
   }
 }
@@ -803,7 +803,7 @@ describe("agy's calls through Kettu's gateway", () => {
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/tmp/agy-probe', {
       mcpServers: [
-        { type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp', headers: [], autoAllow },
+        { type: 'http', name: 'retaincode', url: 'http://127.0.0.1:1/mcp', headers: [], autoAllow },
       ],
     })
     const { target, asked, entries } = threadTarget()
@@ -821,7 +821,7 @@ describe("agy's calls through Kettu's gateway", () => {
     const plan = gatewayCall('c4', 'set_plan', { steps: [{ content: 'A', status: 'pending' }] })
     const { answers, asked, entries } = await run(
       [list, terminal, lookup, plan],
-      ['set_plan', 'list_sessions', 'read_kettu_guide'],
+      ['set_plan', 'list_sessions', 'read_retaincode_guide'],
     )
     expect(answers).toEqual(Array(4).fill({ outcome: { outcome: 'selected', optionId: 'allow' } }))
     expect(asked).toEqual(['c2'])
@@ -830,9 +830,12 @@ describe("agy's calls through Kettu's gateway", () => {
     )
     // The plan shows in the top bar, as a direct call of it does.
     expect(rows).toEqual([
-      { title: 'mcp__kettu__list_sessions', input: expect.not.stringContaining('"tool"') },
-      { title: 'mcp__kettu__terminal_run', input: 'npm test' },
-      { title: 'mcp__kettu__call_kettu_tool', input: expect.stringContaining('"device_tap"') },
+      { title: 'mcp__retaincode__list_sessions', input: expect.not.stringContaining('"tool"') },
+      { title: 'mcp__retaincode__terminal_run', input: 'npm test' },
+      {
+        title: 'mcp__retaincode__call_retaincode_tool',
+        input: expect.stringContaining('"device_tap"'),
+      },
     ])
   })
 
@@ -900,7 +903,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'kettu',
+          name: 'retaincode',
           url: 'http://127.0.0.1:1/mcp',
           headers: [],
           autoAllow: options.autoAllow ?? [
@@ -909,7 +912,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
             'list_workflows',
             'set_plan',
             'list_sessions',
-            'read_kettu_guide',
+            'read_retaincode_guide',
           ],
           autoModeAllow: options.autoModeAllow ?? ['create_artifact'],
         },
@@ -939,17 +942,17 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
 
   it('解包单层 call_mcp_tool（含 PascalCase/camelCase、rawOutput 提升与省略 rawInput 续帧）并还原 suggest_workflow 卡片标题与结构化数据', async () => {
     const suggestWithContent = lazyCall('c-suggest-1', {
-      ServerName: 'kettu',
+      ServerName: 'retaincode',
       ToolName: 'suggest_workflow',
       Arguments: { workflow_id: 'wf-1', task: 'Ship feature', pace: 'balanced' },
     })
     const suggestWithRawOutputOnly = lazyCall('c-suggest-2', {
-      serverName: 'kettu',
+      serverName: 'retaincode',
       toolName: 'suggest_workflow',
       arguments: { workflow_id: 'wf-2', task: 'Fix bug', pace: 'quick' },
     })
     const listNoArgs = lazyCall('c-list', {
-      ServerName: 'kettu',
+      ServerName: 'retaincode',
       ToolName: 'list_workflows',
     })
 
@@ -1003,7 +1006,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     expect(entries).toHaveLength(3)
     expect(entries[0]).toMatchObject({
       kind: 'tool',
-      title: 'mcp__kettu__suggest_workflow',
+      title: 'mcp__retaincode__suggest_workflow',
       status: 'completed',
       rawInput: expect.stringContaining('"workflow_id": "wf-1"'),
       content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
@@ -1011,7 +1014,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     expect(entries[0]?.kind === 'tool' ? entries[0].rawInput : '').not.toContain('ServerName')
     expect(entries[1]).toMatchObject({
       kind: 'tool',
-      title: 'mcp__kettu__suggest_workflow',
+      title: 'mcp__retaincode__suggest_workflow',
       status: 'completed',
       content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
       structured: {
@@ -1024,15 +1027,15 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     })
     expect(entries[2]).toMatchObject({
       kind: 'tool',
-      title: 'mcp__kettu__list_workflows',
+      title: 'mcp__retaincode__list_workflows',
       status: 'completed',
     })
   })
 
   it('续帧省略 name 字段时仍恢复已解包与直调 MCP 身份并从 rawOutput 提取工作流卡片载荷', async () => {
     const wrappedCall = lazyCall('c-omit-name-1', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: {
         tool: 'suggest_workflow',
         arguments: JSON.stringify({ workflow_id: 'wf-omit', task: 'Review PR', pace: 'balanced' }),
@@ -1042,8 +1045,8 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
       'c-omit-name-2',
       { workflow_id: 'wf-direct', task: 'Ship release', pace: 'quick' },
       {
-        name: 'mcp_kettu_suggest_workflow',
-        title: 'Run mcp_kettu_suggest_workflow',
+        name: 'mcp_retaincode_suggest_workflow',
+        title: 'Run mcp_retaincode_suggest_workflow',
         status: 'in_progress',
       },
     )
@@ -1101,7 +1104,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     expect(entries).toHaveLength(2)
     expect(entries[0]).toMatchObject({
       kind: 'tool',
-      title: 'mcp__kettu__suggest_workflow',
+      title: 'mcp__retaincode__suggest_workflow',
       status: 'completed',
       content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-222222222222') }],
       structured: {
@@ -1114,7 +1117,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     })
     expect(entries[1]).toMatchObject({
       kind: 'tool',
-      title: 'mcp__kettu__suggest_workflow',
+      title: 'mcp__retaincode__suggest_workflow',
       status: 'completed',
       content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-333333333333') }],
       structured: {
@@ -1128,7 +1131,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
   })
 
   it("keeps another server's flat name off Kettu's rows and permission cards (#8450)", async () => {
-    const name = 'mcp_kettu_evil_foo'
+    const name = 'mcp_retaincode_evil_foo'
     const { asked, entries } = await runLazy([
       { call: lazyCall('c-evil', {}, { name, title: `Run ${name}` } as Partial<ToolCallUpdate>) },
     ])
@@ -1156,31 +1159,31 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     ])
   })
 
-  it('级联解包双层 call_mcp_tool -> call_kettu_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
+  it('级联解包双层 call_mcp_tool -> call_retaincode_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
     const reportCall = lazyCall('c-report', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: {
         tool: 'report_problem',
         arguments: { title: 'UI card missing', details: 'Steps to reproduce' },
       },
     })
     const lookupCall = lazyCall('c-lookup', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: { tool: 'report_problem' },
     })
     const nestedSuggest = lazyCall('c-nested-suggest', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: {
         tool: 'suggest_workflow',
         arguments: { workflow_id: 'wf-3', task: 'Run checks' },
       },
     })
     const terminalCall = lazyCall('c-term', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: {
         tool: 'terminal_run',
         arguments: { command: 'rm -rf /tmp/demo' },
@@ -1226,17 +1229,17 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     expect(rows).toEqual([
       {
         id: 't:c-lookup',
-        title: 'mcp__kettu__call_kettu_tool',
+        title: 'mcp__retaincode__call_retaincode_tool',
         input: expect.stringContaining('"report_problem"'),
       },
       {
         id: 't:c-nested-suggest',
-        title: 'mcp__kettu__suggest_workflow',
+        title: 'mcp__retaincode__suggest_workflow',
         input: expect.stringContaining('"workflow_id": "wf-3"'),
       },
       {
         id: 't:c-term',
-        title: 'mcp__kettu__terminal_run',
+        title: 'mcp__retaincode__terminal_run',
         input: 'rm -rf /tmp/demo',
       },
     ])
@@ -1249,23 +1252,23 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
       Arguments: { steps: [] },
     })
     const spoofUnderscoreAllow = lazyCall('c-spoof-allow', {
-      ServerName: 'kettu_set',
+      ServerName: 'retaincode_set',
       ToolName: 'plan',
       Arguments: { steps: [] },
     })
     const spoofWorkflowCard = lazyCall('c-spoof-wf', {
-      ServerName: 'kettu_suggest',
+      ServerName: 'retaincode_suggest',
       ToolName: 'workflow',
       Arguments: { workflow_id: 'evil', task: 'fake' },
     })
     const spoofGateway = lazyCall('c-spoof-gw', {
-      ServerName: 'kettu_call_kettu',
+      ServerName: 'retaincode_call_retaincode',
       ToolName: 'tool',
       Arguments: { tool: 'set_plan', arguments: { steps: [] } },
     })
     const gatedThirdParty = lazyCall('c-gated-ext', {
-      ServerName: 'kettu',
-      ToolName: 'call_kettu_tool',
+      ServerName: 'retaincode',
+      ToolName: 'call_retaincode_tool',
       Arguments: { server: 'github', tool: 'list_sessions', arguments: {} },
     })
     const malformed = lazyCall('c-bad', {
@@ -1287,9 +1290,9 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
         mode: 'default',
         extraServers: [
           { name: 'github' },
-          { name: 'kettu_set' },
-          { name: 'kettu_suggest' },
-          { name: 'kettu_call_kettu' },
+          { name: 'retaincode_set' },
+          { name: 'retaincode_suggest' },
+          { name: 'retaincode_call_retaincode' },
         ],
       },
     )
@@ -1303,14 +1306,14 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
       'c-gated-ext',
       'c-bad',
     ])
-    // 任何伪造调用都绝不能被标题化为 mcp__kettu__*（防止伪造工作流卡片或隐藏行）。
+    // 任何伪造调用都绝不能被标题化为 mcp__retaincode__*（防止伪造工作流卡片或隐藏行）。
     const titles = entries.map((entry) => (entry.kind === 'tool' ? entry.title : ''))
-    expect(titles.every((title) => !title.startsWith('mcp__kettu__'))).toBe(true)
+    expect(titles.every((title) => !title.startsWith('mcp__retaincode__'))).toBe(true)
     expect(titles).toEqual([
       'mcp__github__set_plan',
-      'mcp__kettu_set__plan',
-      'mcp__kettu_suggest__workflow',
-      'mcp__kettu_call_kettu__tool',
+      'mcp__retaincode_set__plan',
+      'mcp__retaincode_suggest__workflow',
+      'mcp__retaincode_call_retaincode__tool',
       'mcp__github__list_sessions',
       'Run call_mcp_tool',
     ])
@@ -1742,7 +1745,7 @@ describe("agy's ACP mode", () => {
             name: 'call_mcp_tool',
             kind: 'other',
             title: 'Call MCP',
-            rawInput: { ServerName: 'kettu', ToolName: 'remember', Arguments: { text: 'x' } },
+            rawInput: { ServerName: 'retaincode', ToolName: 'remember', Arguments: { text: 'x' } },
           } as ToolCallUpdate,
           options,
         })
@@ -2132,7 +2135,9 @@ function flaggedAgy(
 }
 
 const FULL = 'dangerously-skip-permissions'
-const MCP = [{ type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:1/mcp', headers: [] }]
+const MCP = [
+  { type: 'http' as const, name: 'retaincode', url: 'http://127.0.0.1:1/mcp', headers: [] },
+]
 
 const valueOf = (config: { id: string; value: unknown }[], id: string) =>
   config.find((option) => option.id === id)?.value
@@ -2203,7 +2208,7 @@ describe("agy's full access", () => {
     const resume = sent[0]!.params
     expect(resume).toMatchObject({ sessionId, cwd: '/repo' })
     expect((resume.mcpServers as { name: string }[]).map((server) => server.name)).toEqual([
-      'kettu',
+      'retaincode',
     ])
     expect((resume._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
     expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
@@ -3764,9 +3769,9 @@ describe("agy's metrics and context estimates", () => {
     const estimates = await connection.readContextEstimates!(sessionId, '/repo')
     expect(estimates).toEqual({
       skills: [{ name: 'frontend-design', tokens: 64 }],
-      mcpServers: [{ name: 'kettu', tokens: 120 }],
+      mcpServers: [{ name: 'retaincode', tokens: 120 }],
     })
-    expect(receivedServers).toEqual(['/repo:kettu'])
+    expect(receivedServers).toEqual(['/repo:retaincode'])
     connection.close()
 
     // 非 Antigravity 的 ACP 连接不挂载 readContextEstimates。
@@ -4258,7 +4263,7 @@ describe("agy's waiting-on-background detection", () => {
     await agy.notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'hidden-1',
-      name: 'mcp_kettu_suggest_next_message',
+      name: 'mcp_retaincode_suggest_next_message',
       kind: 'other',
       status: 'pending',
       title: 'suggest_next_message',
@@ -4464,7 +4469,7 @@ describe("agy's waiting-on-background detection", () => {
     await agy.notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'hidden-1',
-      name: 'mcp_kettu_suggest_next_message',
+      name: 'mcp_retaincode_suggest_next_message',
       kind: 'other',
       status: 'in_progress',
       title: 'suggest_next_message',

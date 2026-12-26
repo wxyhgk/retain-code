@@ -107,7 +107,7 @@ describe('agy-proto wire decoders', () => {
   })
 
   it('解码 gen_metadata 中的原生计时、模型名与按需开关的上下文构成', () => {
-    const childTool = Buffer.concat([fStr(1, 'mcp_kettu_set_plan'), fVarint(3, 520)])
+    const childTool = Buffer.concat([fStr(1, 'mcp_retaincode_set_plan'), fVarint(3, 520)])
     const groupTools = Buffer.concat([
       fStr(1, 'Tools'),
       fVarint(2, 2),
@@ -157,7 +157,7 @@ describe('agy-proto wire decoders', () => {
           type: 2,
           source: 1,
           tokens: 1520,
-          children: [{ name: 'mcp_kettu_set_plan', tokens: 520 }],
+          children: [{ name: 'mcp_retaincode_set_plan', tokens: 520 }],
         },
         {
           name: 'Chat Messages',

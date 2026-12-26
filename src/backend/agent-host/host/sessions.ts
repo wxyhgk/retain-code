@@ -391,7 +391,7 @@ export class HostSessions {
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
           // are declared upfront while all remaining enabled Kettu tools stay reachable through
-          // `call_kettu_tool`.
+          // `call_retaincode_tool`.
           const harness = harnessOf(record.agentId)
           const listing =
             record.provider && harness === 'claude-code'

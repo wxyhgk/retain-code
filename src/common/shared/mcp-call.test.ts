@@ -63,13 +63,34 @@ describe('mcp-call display and JSON helpers', () => {
 
     // Unverified legacy flat `Run mcp_kettu_*` never enables Kettu tool lookup or workflow spoofing.
     expect(displayMcpCallsOf('Run mcp_kettu_suggest_workflow')).toEqual({
-      calls: [{ server: 'kettu', tool: 'suggest_workflow', direct: true }],
+      calls: [{ server: 'retaincode', tool: 'suggest_workflow', direct: true }],
       allowKettuLookup: false,
     })
     expect(mcpCallOf('Run mcp_kettu_suggest_workflow')).toBeNull()
     expect(workflowToolOfCall('Run mcp_kettu_suggest_workflow')).toBeNull()
     expect(workflowToolOfCall('mcp__kettu_suggest__workflow')).toBeNull()
     expect(workflowToolOfCall('kettu__evil: suggest_workflow')).toBeNull()
+  })
+
+  it("reads Kettu's own calls by the names they had before", () => {
+    const guide = { server: 'retaincode', tool: 'read_retaincode_guide', direct: true }
+    for (const title of [
+      'mcp__retaincode__read_retaincode_guide',
+      'mcp__kettu__read_kettu_guide',
+      'retaincode: read_retaincode_guide',
+      'kettu: read_kettu_guide',
+      'kettu_read_kettu_guide',
+    ]) {
+      expect(mcpCallOf(title), title).toEqual(guide)
+    }
+    expect(mcpCallOf('mcp__other__read_kettu_guide')).toEqual({
+      server: 'other',
+      tool: 'read_kettu_guide',
+      direct: true,
+    })
+    const input = { tool: 'suggest_workflow', arguments: {} }
+    expect(workflowToolOfCall('mcp__kettu__call_kettu_tool', input)).toBe('start')
+    expect(workflowToolOfCall('mcp__retaincode__call_retaincode_tool', input)).toBe('start')
   })
 
   it('identifies MCP display entries accurately without matching shell commands', () => {

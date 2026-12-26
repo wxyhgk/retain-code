@@ -3,6 +3,7 @@
 // its pages build.
 
 import { installedTextOf, listedItem } from './installed-text'
+import { isKettuServer } from '@shared/mcp-call'
 import {
   displayTitle,
   MARKET_NAME,
@@ -267,7 +268,7 @@ export function nameProblem(
 ): 'empty' | 'format' | 'reserved' | 'taken' | null {
   if (!name) return 'empty'
   if (!MARKET_NAME.test(name)) return 'format'
-  if (name === 'kettu') return 'reserved'
+  if (isKettuServer(name)) return 'reserved'
   if (kept.some((s) => s.name === name)) return 'taken'
   return null
 }

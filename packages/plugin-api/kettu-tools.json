@@ -472,10 +472,6 @@
       "group": "artifacts",
       "permission": "artifacts"
     },
-    "read_kettu_guide": {
-      "group": "sessions",
-      "closed": "it only does something for the agent of a session, in its own turn or conversation"
-    },
     "read_mcp_server": {
       "group": "mcp",
       "permission": "extensions.register"
@@ -483,6 +479,10 @@
     "read_memory": {
       "group": "memory",
       "permission": "memory"
+    },
+    "read_retaincode_guide": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
     },
     "read_secret": {
       "group": "settings",

@@ -2,13 +2,13 @@
   {
     "sessionUpdate": "tool_call",
     "toolCallId": "call_15502284018206857498",
-    "name": "mcp_kettu_list_sessions",
+    "name": "mcp_retaincode_list_sessions",
     "args": {
       "toolSummary": "List Kettu sessions"
     },
     "status": "in_progress",
     "kind": "other",
-    "title": "Run mcp_kettu_list_sessions",
+    "title": "Run mcp_retaincode_list_sessions",
     "rawInput": {
       "toolSummary": "List Kettu sessions"
     }
@@ -16,13 +16,13 @@
   {
     "sessionUpdate": "tool_call_update",
     "toolCallId": "call_15502284018206857498",
-    "name": "mcp_kettu_list_sessions",
+    "name": "mcp_retaincode_list_sessions",
     "args": {
       "toolSummary": "List Kettu sessions"
     },
     "status": "pending",
     "kind": "other",
-    "title": "Run mcp_kettu_list_sessions",
+    "title": "Run mcp_retaincode_list_sessions",
     "rawInput": {
       "toolSummary": "List Kettu sessions"
     }
@@ -30,13 +30,13 @@
   {
     "sessionUpdate": "tool_call_update",
     "toolCallId": "call_15502284018206857498",
-    "name": "mcp_kettu_list_sessions",
+    "name": "mcp_retaincode_list_sessions",
     "args": {
       "toolSummary": "List Kettu sessions"
     },
     "status": "in_progress",
     "kind": "other",
-    "title": "Run mcp_kettu_list_sessions",
+    "title": "Run mcp_retaincode_list_sessions",
     "rawInput": {
       "toolSummary": "List Kettu sessions"
     }
@@ -44,13 +44,13 @@
   {
     "sessionUpdate": "tool_call_update",
     "toolCallId": "call_15502284018206857498",
-    "name": "mcp_kettu_list_sessions",
+    "name": "mcp_retaincode_list_sessions",
     "args": {
       "toolSummary": "List Kettu sessions"
     },
     "status": "completed",
     "kind": "other",
-    "title": "Run mcp_kettu_list_sessions",
+    "title": "Run mcp_retaincode_list_sessions",
     "rawInput": {
       "toolSummary": "List Kettu sessions"
     }

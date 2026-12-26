@@ -331,7 +331,9 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     )
     const initReply = await readJsonLine(conn.socket)
     expect(initReply.id).toBe(1)
-    expect((initReply.result as { serverInfo: { name: string } }).serverInfo.name).toBe('kettu')
+    expect((initReply.result as { serverInfo: { name: string } }).serverInfo.name).toBe(
+      'retaincode',
+    )
 
     conn.socket.write(
       `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`,
@@ -715,7 +717,7 @@ describe('ArtifactTools 与 MemoryTools 外部模式边界校验', () => {
       expect(names.has('terminal_run')).toBe(false)
       expect(names.has('start_session')).toBe(false)
       expect(names.has('create_artifact')).toBe(false)
-      expect(names.has('read_kettu_guide')).toBe(false)
+      expect(names.has('read_retaincode_guide')).toBe(false)
 
       const instructions = client.getInstructions() ?? ''
       expect(instructions).toContain('browser')
@@ -723,7 +725,7 @@ describe('ArtifactTools 与 MemoryTools 外部模式边界校验', () => {
       expect(instructions).not.toContain('artifacts')
       expect(instructions).not.toContain('project memory')
       expect(instructions).not.toContain('start_session')
-      expect(instructions).not.toContain('read_kettu_guide')
+      expect(instructions).not.toContain('read_retaincode_guide')
     } finally {
       await client.close().catch(() => {})
     }

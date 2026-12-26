@@ -4,7 +4,7 @@
 // question, a plan, a form or a sign-in, one of Kettu's own tools, or what the user's own rules or
 // its risk want asked.
 
-import { KETTU_SERVER, mcpCallsOf } from '@shared/mcp-call'
+import { isKettuServer, KETTU_SERVER, mcpCallsOf } from '@shared/mcp-call'
 import type { SessionSummary } from '@shared/agent-host'
 import type { PermissionOption, ThreadEntry, ToolEntry } from '@shared/thread'
 import {
@@ -63,10 +63,12 @@ function toolOf(live: Live, request: PermissionRequest): ToolEntry | undefined {
 /** Whether a request is for one of Kettu's own tools, whose confirmations are the user's alone. */
 function asksForKettu(request: PermissionRequest, tool: ToolEntry): boolean {
   // Null: the call names no single server, so it may well be one of Kettu's.
-  if (request.mcpTool === null || request.mcpTool?.server === KETTU_SERVER) return true
+  if (request.mcpTool === null || (request.mcpTool && isKettuServer(request.mcpTool.server)))
+    return true
   return (
     mcpCallsOf(tool.title)?.some((call) => call.server === KETTU_SERVER) === true ||
-    (tool.toolKind === 'other' && /(?:^|[^a-z0-9])kettu(?:[^a-z0-9]|$)/i.test(tool.title))
+    (tool.toolKind === 'other' &&
+      /(?:^|[^a-z0-9])(?:retaincode|kettu)(?:[^a-z0-9]|$)/i.test(tool.title))
   )
 }
 

@@ -74,7 +74,7 @@ import type {
   UserMessage,
 } from './sdk'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../turns/plan-tool'
-import { SERVICE_NAME } from '../service-name'
+import { ownToolOf } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
@@ -101,7 +101,6 @@ export interface Delivery {
 const output = (): MapperOutput => ({ patches: [], effects: [] })
 
 /** Claude Code's name for a tool of Kettu's own MCP server starts with this. */
-const KETTU_PREFIX = `mcp__${SERVICE_NAME}__`
 /** Kettu's tools whose streamed arguments show the artifact's viewers where they write. */
 const ARTIFACT_WRITES = new Set(['update_artifact'])
 
@@ -499,9 +498,7 @@ export class ClaudeMapper {
         const block = event.content_block
         const state = this.lanes.get(lane)
         if (!block || !state || !isToolUse(block)) return []
-        const tool = block.name.startsWith(KETTU_PREFIX)
-          ? block.name.slice(KETTU_PREFIX.length)
-          : ''
+        const tool = ownToolOf(block.name) ?? ''
         if (ARTIFACT_WRITES.has(tool) && event.index !== undefined) {
           this.writes.set(`${lane}:${event.index}`, { call: block.id, tool, json: '' })
         }
@@ -1163,12 +1160,11 @@ export class ClaudeMapper {
     const id = existingId
     const status: ToolEntry['status'] = block.is_error === true ? 'failed' : 'completed'
     const content = resultContent(name, block, structured, entry.content)
-    const own = name.startsWith(KETTU_PREFIX)
-      ? workflowToolStructured(
-          kettuGatewayCallOf(name, tool?.input)?.tool ?? name.slice(KETTU_PREFIX.length),
-          structured,
-        )
-      : undefined
+    const ownTool = ownToolOf(name)
+    const own =
+      ownTool !== null
+        ? workflowToolStructured(kettuGatewayCallOf(name, tool?.input)?.tool ?? ownTool, structured)
+        : undefined
     const changes = {
       status,
       ...(content ? { content } : {}),

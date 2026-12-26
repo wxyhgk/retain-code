@@ -8,7 +8,7 @@ function tool(fields: Partial<ToolEntry>): ToolEntry {
   return {
     kind: 'tool',
     id: 't1',
-    title: 'mcp__kettu__change_settings',
+    title: 'mcp__retaincode__change_settings',
     toolKind: 'other',
     status: 'pending',
     content: [],
@@ -50,7 +50,7 @@ describe('SecretScrub', () => {
     })
 
     const later = thread()
-    later.emit({ op: 'entry.add', entry: tool({ id: 't2', title: 'kettu: change_settings' }) })
+    later.emit({ op: 'entry.add', entry: tool({ id: 't2', title: 'retaincode: change_settings' }) })
     const sent = later.emit({
       op: 'entry.update',
       id: 't2',
@@ -65,7 +65,7 @@ describe('SecretScrub', () => {
     t.emit({
       op: 'entry.add',
       entry: tool({
-        title: 'mcp__kettu__call_kettu_tool',
+        title: 'mcp__retaincode__call_retaincode_tool',
         rawInput: JSON.stringify({
           tool: 'change_settings',
           arguments: { changes: [{ id: 'plugins.secret:p1:token', value: KEY }] },
@@ -78,7 +78,7 @@ describe('SecretScrub', () => {
       entry: tool({
         id: 't2',
         title: 'kettu.change_settings',
-        rawInput: `await tools.kettu.change_settings({ changes: [{ id: 'agents.api-key:glm', value: '${KEY}' }] })`,
+        rawInput: `await tools.retaincode.change_settings({ changes: [{ id: 'agents.api-key:glm', value: '${KEY}' }] })`,
       }),
     })
     expect((t.byId.t2 as ToolEntry).rawInput).toBe(SECRET_PLACEHOLDER)
@@ -100,7 +100,7 @@ describe('SecretScrub', () => {
 
   it('hides read_secret’s result and its structured value, also when they come later', () => {
     const t = thread()
-    t.emit({ op: 'entry.add', entry: tool({ title: 'mcp__kettu__read_secret' }) })
+    t.emit({ op: 'entry.add', entry: tool({ title: 'mcp__retaincode__read_secret' }) })
     const message = `The user allowed you to see Agents › DeepSeek › API key. Its value:\n${KEY}\n`
     t.emit({
       op: 'entry.update',

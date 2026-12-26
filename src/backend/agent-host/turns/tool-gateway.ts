@@ -20,7 +20,7 @@ export function isCoreListing(listing: ToolListing): boolean {
   return listing === 'core' || listing === 'named'
 }
 
-export const GATEWAY_TOOL = 'call_kettu_tool'
+export const GATEWAY_TOOL = 'call_retaincode_tool'
 /** Finds a tool by words, among Kettu's and the servers behind the gateway. */
 export const FIND_TOOL = 'find_tools'
 /** The most tools a search answers with. */
@@ -33,7 +33,7 @@ const FALLBACK_TEXT_CHARS = 64 * 1024
  * device tool in its list agy 1.5.14 ran `xcrun` for the user's simulators, so `device_list` is one.
  */
 export const CORE_TOOLS: ReadonlySet<string> = new Set([
-  'read_kettu_guide',
+  'read_retaincode_guide',
   'list_skills',
   'create_artifact',
   'update_artifact',
@@ -61,7 +61,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
  * declaration budget while leaving session orchestration, plan, and memory tools behind the gateway.
  */
 export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
-  'read_kettu_guide',
+  'read_retaincode_guide',
   'list_skills',
   'create_artifact',
   'create_artifact_from_type',
@@ -106,7 +106,7 @@ export const FIND: Tool = {
   name: FIND_TOOL,
   description:
     `Finds tools not in your function list by words, among ${PRODUCT_NAME}’s and your MCP servers’, with ` +
-    'the server and tool to call them by with call_kettu_tool.',
+    'the server and tool to call them by with call_retaincode_tool.',
   inputSchema: {
     type: 'object',
     properties: { query: { type: 'string', description: 'Words the tool’s name or use has' } },
@@ -129,7 +129,7 @@ function markAgyAlwaysLoad(tool: Tool): Tool {
 }
 
 /**
- * Whether a gateway list has any tool held behind `call_kettu_tool` (either a non-core Kettu tool
+ * Whether a gateway list has any tool held behind `call_retaincode_tool` (either a non-core Kettu tool
  * or a gated third-party MCP server).
  */
 export function gatewayHasHidden(tools: readonly Tool[], servers = false): boolean {
