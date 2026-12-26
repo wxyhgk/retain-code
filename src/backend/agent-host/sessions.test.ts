@@ -48178,7 +48178,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         rewindCalls++
         rewindEntered = true
         await rewindGate.promise
-        if (failRewind) throw new Error('temporary rewind failure')
+        if (failRewind) throw new AgentRequestError('closed', 'temporary rewind disconnect')
         return { sessionId: `${acpId}-cut-${rewindCalls}` }
       },
     })

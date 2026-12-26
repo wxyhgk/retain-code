@@ -3,6 +3,7 @@
 // drops them, or Put back returns them. Also undoing a turn's file changes, and switching between
 // the branches an agent such as Pi keeps inside one session.
 
+import { shouldPreservePendingRewind } from './rewind-failure'
 import type { SessionBranchesResult } from '@shared/agent-host'
 import {
   isEditablePrompt,
@@ -892,8 +893,9 @@ export class SessionRewind {
 
   /**
    * The agent's session is cut before the edited message, the same one or a new one carrying on
-   * with what came before; only then are the set-aside entries dropped. A cut that fails leaves
-   * everything as it was, for Put back or another try.
+   * with what came before; only then are the set-aside entries dropped. Transient failures keep
+   * the pending rewind for Put back or another try; non-transient failures restore the set-aside
+   * turns and clear the pending rewind so subsequent sends are not stuck.
    */
   private async cutAgentSession(live: Live): Promise<void> {
     await this.parts.checkpoints.ensureWhole(live)
@@ -907,7 +909,13 @@ export class SessionRewind {
       const runtime = await this.deps.agents.ensureReady(record.agentId)
       const { connection } = runtime
       if (!runtime.init.capabilities.rewind || !connection.rewindSession) {
-        throw new HostError('restricted', t('rewind.unsupported', { agent }))
+        if (live.record === record && record.rewound === rewound) {
+          await this.restoreFailedRewind(live, record, rewound)
+        }
+        throw new HostError(
+          'restricted',
+          t('rewind.failedMissing', { reason: t('rewind.unsupported', { agent }) }),
+        )
       }
       if (connection.rewindsOpen) {
         await this.parts.connection.connect(live)
@@ -971,22 +979,15 @@ export class SessionRewind {
               t('rewind.failedMissing', { reason: mapped.message }),
               mapped.data,
             )
-          } else if (error instanceof RewindPointMissingError) {
-            // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
-            if (live.record === record && record.rewound === rewound) {
-              await this.restoreFailedRewind(live, record, rewound)
-            }
-            const mapped = agentError(error)
-            throw new HostError(
-              mapped.code,
-              t('rewind.failedMissing', { reason: mapped.message }),
-              mapped.data,
-            )
           } else {
             const mapped = agentError(error)
+            const preserve = shouldPreservePendingRewind(error, mapped)
+            if (!preserve && live.record === record && record.rewound === rewound) {
+              await this.restoreFailedRewind(live, record, rewound)
+            }
             throw new HostError(
               mapped.code,
-              t('rewind.failed', { reason: mapped.message }),
+              t(preserve ? 'rewind.failed' : 'rewind.failedMissing', { reason: mapped.message }),
               mapped.data,
             )
           }
