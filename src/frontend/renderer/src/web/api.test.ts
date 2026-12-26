@@ -394,6 +394,19 @@ describe('webApi avatars and resync recovery', () => {
     expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
   })
 
+  it('asks again for media a host is too busy to read', async () => {
+    stubBrowserGlobals()
+    const { mediaRequest } = await import('./media')
+    let asked = 0
+    const { link } = createFakeLink(async () => {
+      if (++asked < 3) throw { code: 'busy', message: 'Too many files are being read' }
+      return { kind: 'not_found' }
+    })
+    const params = { projectPath: '/proj', path: 'busy.png', sessionId: 's-web' }
+    expect(await mediaRequest(link, 'media.open', params)).toEqual({ kind: 'not_found' })
+    expect(asked).toBe(3)
+  })
+
   it('updates remote status immediately after renameDevice and prevents stale status overwrites (#4978)', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')

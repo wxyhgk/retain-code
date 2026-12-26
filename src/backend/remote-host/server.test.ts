@@ -32,6 +32,7 @@ import { DeviceNotifications } from './notifications'
 import { PairingCodes } from './pairing'
 import { dial } from './dial'
 import { RemoteServer, type RemoteServerOptions } from './server'
+import { MAX_MEDIA_STREAMS } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -2692,6 +2693,32 @@ describe('a device of another account', () => {
 })
 
 describe('control lane file.read and file.archive', () => {
+  it('lets reads past the limit wait for their turn instead of refusing them', async () => {
+    const t = await setup({ withAgent: true })
+    const device = await t.connect()
+    await device.first
+    const dir = await tempFolder('kettu-many-reads-')
+    const count = MAX_MEDIA_STREAMS * 3
+    const names = Array.from({ length: count }, (_, i) => `picture-${i}.png`)
+    await Promise.all(names.map((name) => writeFile(path.join(dir, name), name)))
+    const request = (method: string, params: unknown): Promise<unknown> =>
+      (device.port.request as (m: string, p: unknown) => Promise<unknown>)(method, params)
+    // The folder is no project's, which the agent host says of each once it has its turn.
+    const media = names.map((name) =>
+      request('media.read', { projectPath: dir, path: name }).catch(
+        (error: { code: string }) => error.code,
+      ),
+    )
+    const read = names.map(async (name) => {
+      const answer = (await request('file.read', { path: path.join(dir, name) })) as {
+        bytes: { $stream: number }
+      }
+      return Buffer.from(await device.download(answer.bytes.$stream)).toString()
+    })
+    expect(await Promise.all(read)).toEqual(names)
+    expect(new Set(await Promise.all(media))).toEqual(new Set(['not_found']))
+  })
+
   it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {
     const t = await setup()
     const device = await t.connect()

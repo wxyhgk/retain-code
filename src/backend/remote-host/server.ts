@@ -196,6 +196,7 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
+import { ReadTurns } from './read-turns'
 import type { Sharing } from './sharing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -1742,9 +1743,9 @@ class DeviceSession {
     { resolve: (result: unknown) => void; reject: (error: PortError) => void }
   >()
   private asked = 0
-  /** Media reads being authorized or streamed. */
-  private mediaReads = 0
-  private fileReads = 0
+  /** Media reads being authorized or streamed, and those of other files. */
+  private readonly mediaTurns = new ReadTurns(MAX_MEDIA_STREAMS)
+  private readonly fileTurns = new ReadTurns(MAX_FILE_STREAMS)
   /** Whether uploads stopped reading the device until the disk catches up, on any connection. */
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
@@ -2171,6 +2172,8 @@ class DeviceSession {
     this.pendingRequests.clear()
     this.uploads.closeAll()
     this.downloads.closeAll()
+    this.mediaTurns.close()
+    this.fileTurns.close()
     this.forwards.close()
     this.p2p?.close()
     this.p2p = null
@@ -2709,11 +2712,10 @@ class DeviceSession {
     const fail = (error: PortError): void => reply({ type: 'error', id, error: onWire(error) })
     const range = mediaRange(params)
     if (typeof range === 'string') return fail({ code: 'invalid_params', message: range })
-    if (this.mediaReads >= MAX_MEDIA_STREAMS) {
+    if (!(await this.mediaTurns.take())) {
       const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
-    this.mediaReads++
     let streaming = false
     try {
       const { projectPath, path, sessionId, grantSessionId } = (params ?? {}) as Record<
@@ -2745,7 +2747,7 @@ class DeviceSession {
       const length = Math.min(range.length ?? size, size - range.offset)
       const { stream, finished } = this.downloads.open(fileSource(handle, range.offset, length))
       streaming = true
-      void finished.then(() => this.mediaReads--)
+      void finished.then(() => this.mediaTurns.leave())
       const changedSinceAuthorize =
         size !== media.size || (media.mtimeMs !== undefined && mtimeMs !== media.mtimeMs)
       const result: MediaReadResult = {
@@ -2765,7 +2767,7 @@ class DeviceSession {
     } catch (error) {
       fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
     } finally {
-      if (!streaming) this.mediaReads--
+      if (!streaming) this.mediaTurns.leave()
     }
   }
 
@@ -2805,11 +2807,10 @@ class DeviceSession {
       return reply({ type: 'response', id, result: { kind: 'not_found' } satisfies FileReadResult })
     }
     const targetPath = scoped.fsPath
-    if (this.fileReads >= MAX_FILE_STREAMS) {
+    if (!(await this.fileTurns.take())) {
       const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
-    this.fileReads++
     let streaming = false
     let handle: FileHandle | null = null
     try {
@@ -2871,7 +2872,7 @@ class DeviceSession {
         fileSource(ownedHandle, range.offset, length),
       )
       streaming = true
-      void finished.then(() => this.fileReads--)
+      void finished.then(() => this.fileTurns.leave())
       const result: FileReadResult = {
         kind: 'granted',
         name: path.basename(resolved),
@@ -2887,7 +2888,7 @@ class DeviceSession {
       await handle?.close().catch(() => {})
       fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
     } finally {
-      if (!streaming) this.fileReads--
+      if (!streaming) this.fileTurns.leave()
     }
   }
 
@@ -2934,11 +2935,10 @@ class DeviceSession {
       targetSources.push({ fsPath: scoped.fsPath, resolvedPath: resolved })
     }
     const targets = buildZipInputTargets(targetSources)
-    if (this.fileReads >= MAX_FILE_STREAMS) {
+    if (!(await this.fileTurns.take())) {
       const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
-    this.fileReads++
     let streaming = false
     try {
       const abort = new AbortController()
@@ -2964,7 +2964,7 @@ class DeviceSession {
         }),
       )
       streaming = true
-      void finished.then(() => this.fileReads--)
+      void finished.then(() => this.fileTurns.leave())
       const result: FileArchiveResult = {
         kind: 'granted',
         archiveName,
@@ -2990,7 +2990,7 @@ class DeviceSession {
         fail({ code: 'internal', message: t('remote.fileUnreadable') })
       }
     } finally {
-      if (!streaming) this.fileReads--
+      if (!streaming) this.fileTurns.leave()
     }
   }
 

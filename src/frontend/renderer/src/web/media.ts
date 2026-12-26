@@ -60,6 +60,11 @@ const SAVE_START_TIMEOUT_MS = 30_000
  */
 export const MAX_CONCURRENT_MEDIA_READS = Math.max(1, MAX_MEDIA_STREAMS - 4)
 
+/** How long until media a host was too busy to read is asked for again, one wait after another. */
+const BUSY_WAITS_MS = [250, 500, 1_000, 2_000, 4_000]
+
+const isBusy = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'busy'
+
 interface MediaReadQueueState {
   active: number
   queue: Array<{ probe: boolean; wake: () => void }>
@@ -115,10 +120,18 @@ async function requestMediaRead(
     })
   }
   try {
-    if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
-    return (await (signal
-      ? link.request('media.read', params, signal)
-      : link.request('media.read', params))) as ReadResult
+    for (let refused = 0; ; refused++) {
+      if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
+      try {
+        return (await (signal
+          ? link.request('media.read', params, signal)
+          : link.request('media.read', params))) as ReadResult
+      } catch (error) {
+        const wait = BUSY_WAITS_MS[refused]
+        if (wait === undefined || !isBusy(error)) throw error
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+    }
   } finally {
     const next = state.queue.shift()
     if (next) {

@@ -579,6 +579,40 @@ describe('HostSessions remote harness update proxy', () => {
   })
 })
 
+describe('HostSessions with a host that is busy', () => {
+  it('asks again for media an older host refuses, and says so when it stays busy', async () => {
+    vi.useFakeTimers()
+    try {
+      const relay = new HostSessions()
+      const [remoteEnd, relayRemoteEnd] = portPair()
+      relay.opened(HOST_A, relayRemoteEnd)
+      const asked = new Map<string, number>()
+      remoteEnd.on('message', ({ data }) => {
+        const { id, params } = data as { id: number; params: { path: string } }
+        const times = (asked.get(params.path) ?? 0) + 1
+        asked.set(params.path, times)
+        const error = { code: 'busy', message: 'Too many files are being read' }
+        remoteEnd.postMessage(
+          params.path === 'soon.png' && times === 3
+            ? { type: 'response', id, result: { kind: 'not_found' } }
+            : { type: 'error', id, error },
+        )
+      })
+      const read = (path: string): Promise<unknown> =>
+        relay.call(HOST_A, 'media.read', { projectPath: '/proj', path })
+      const soon = read('soon.png')
+      const never = read('never.png').catch((error: unknown) => error)
+      await vi.runAllTimersAsync()
+      expect(await soon).toEqual({ kind: 'not_found' })
+      expect(asked.get('soon.png')).toBe(3)
+      expect(await never).toMatchObject({ code: 'busy' })
+      relay.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('HostSessions windows', () => {
   it('keeps one listener on a page that reloads many times', () => {
     const page = Object.assign(new EventEmitter(), {

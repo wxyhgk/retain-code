@@ -32,6 +32,9 @@ const MAX_HELD = 500
  */
 export const MAX_CONCURRENT_MEDIA_READS = Math.max(1, MAX_MEDIA_STREAMS - 4)
 
+/** How long until media a host was too busy to read is asked for again, one wait after another. */
+const BUSY_WAITS_MS = [250, 500, 1_000, 2_000, 4_000]
+
 /** The main end of a window's port, or what tests use in its place. */
 export interface RelayPort {
   postMessage(message: unknown): void
@@ -59,6 +62,9 @@ interface InFlight {
   hostId: string
   method: string
   asker: Asker
+  params: unknown
+  /** How often the host was too busy for it. */
+  refused: number
 }
 
 interface Held {
@@ -72,6 +78,7 @@ interface QueuedMediaRead {
   asker: Asker
   params: unknown
   probe: boolean
+  refused: number
 }
 
 function isMediaProbe(params: unknown): boolean {
@@ -429,13 +436,13 @@ export class HostSessions {
     }
   }
 
-  private enqueueMediaRead(hostId: string, asker: Asker, params: unknown): void {
+  private enqueueMediaRead(hostId: string, asker: Asker, params: unknown, refused: number): void {
     let queue = this.mediaReadQueue.get(hostId)
     if (!queue) {
       queue = []
       this.mediaReadQueue.set(hostId, queue)
     }
-    const entry: QueuedMediaRead = { asker, params, probe: isMediaProbe(params) }
+    const entry: QueuedMediaRead = { asker, params, probe: isMediaProbe(params), refused }
     if (entry.probe) {
       let at = queue.length
       for (let i = 0; i < queue.length; i++) {
@@ -469,27 +476,45 @@ export class HostSessions {
         break
       }
       if (queue && queue.length === 0) this.mediaReadQueue.delete(hostId)
-      this.sendNow(next.asker, hostId, 'media.read', next.params)
+      this.sendNow(next.asker, hostId, 'media.read', next.params, next.refused)
     }
   }
 
-  private send(asker: Asker, hostId: string, method: string, params: unknown): void {
+  private send(asker: Asker, hostId: string, method: string, params: unknown, refused = 0): void {
     if (!this.hosts.has(hostId)) return asker.answer({ type: 'error', error: offline() })
     if (
       method === 'media.read' &&
       (this.mediaReadsInFlight.get(hostId)?.size ?? 0) >= MAX_CONCURRENT_MEDIA_READS
     ) {
-      this.enqueueMediaRead(hostId, asker, params)
+      this.enqueueMediaRead(hostId, asker, params, refused)
       return
     }
-    this.sendNow(asker, hostId, method, params)
+    this.sendNow(asker, hostId, method, params, refused)
   }
 
-  private sendNow(asker: Asker, hostId: string, method: string, params: unknown): void {
+  /** Asks again, after a while, for media the host was too busy to read; false once it was enough. */
+  private retryBusyRead({ asker, hostId, method, params, refused }: InFlight): boolean {
+    const wait = BUSY_WAITS_MS[refused]
+    if (method !== 'media.read' || wait === undefined) return false
+    setTimeout(() => {
+      // A window that went away meanwhile needs no answer.
+      if (asker.window && !this.windows.has(asker.window)) return
+      this.send(asker, hostId, method, params, refused + 1)
+    }, wait)
+    return true
+  }
+
+  private sendNow(
+    asker: Asker,
+    hostId: string,
+    method: string,
+    params: unknown,
+    refused: number,
+  ): void {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
-    this.inFlight.set(mainId, { hostId, method, asker })
+    this.inFlight.set(mainId, { hostId, method, asker, params, refused })
     if (method === 'media.read') {
       let active = this.mediaReadsInFlight.get(hostId)
       if (!active) {
@@ -555,12 +580,13 @@ export class HostSessions {
       this.inFlight.delete(message.id as number)
       if (message.type === 'response') {
         this.learnSessionsFromResponse(hostId, request.method, message.result)
+        request.asker.answer({ type: 'response', result: message.result })
+      } else {
+        const error = message.error as PortError
+        if (error?.code !== 'busy' || !this.retryBusyRead(request)) {
+          request.asker.answer({ type: 'error', error })
+        }
       }
-      request.asker.answer(
-        message.type === 'response'
-          ? { type: 'response', result: message.result }
-          : { type: 'error', error: message.error as PortError },
-      )
       if (releasedMediaRead) this.drainMediaReads(hostId)
       return
     }
