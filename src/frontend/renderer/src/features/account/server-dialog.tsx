@@ -16,7 +16,7 @@ import {
 import { Field, FieldDescription, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { closeServerDialog, signInWithKettu, useAccountStore } from '@renderer/stores/account'
+import { closeServerDialog, useAccountStore } from '@renderer/stores/account'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { PasswordForm } from './password-form'
 
@@ -173,24 +173,11 @@ function ServerDialogBody({ sync }: { sync: boolean }) {
               {t('account.server.addressHint')}
             </FieldDescription>
           </Field>
-          <div className="flex flex-wrap items-center gap-2">
+          <div>
             <Button type="submit" disabled={busy || !address.trim()}>
               {busy && <Spinner data-icon="inline-start" />}
               {t('account.server.continue')}
             </Button>
-            {!sync && server?.own === false && !server.fixed && (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  closeServerDialog()
-                  void signInWithKettu()
-                }}
-              >
-                {t('account.server.withKettu')}
-              </Button>
-            )}
           </div>
         </form>
       )}

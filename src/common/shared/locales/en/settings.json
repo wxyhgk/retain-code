@@ -1247,7 +1247,7 @@
       "letInHint": "Turns on remote access. Devices signed in to this account connect without pairing.",
       "restarts": "Kettu restarts to use this server.",
       "useOwn": "Use your own server…",
-      "useOfficial": "Use Kettu’s service",
+      "useOfficial": "Stop using this server",
       "using": "Not signed in to {{server}}.",
       "pending": "Signed in to {{server}}. Restart Kettu to use it.",
       "restart": "Restart",
@@ -1255,8 +1255,7 @@
         "address": "Enter an https address. Plain http works only on your own network.",
         "network": "Kettu couldn’t reach this server. Check the address and your connection.",
         "no-server": "This address isn’t a Kettu account server."
-      },
-      "withKettu": "Use a Kettu account"
+      }
     }
   },
   "browser": {

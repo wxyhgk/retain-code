@@ -1243,7 +1243,7 @@
       "letInHint": "会开启远程访问。登录同一账号的设备无需配对就能连上。",
       "restarts": "Kettu 会重启，以使用这台服务器。",
       "useOwn": "使用自己的服务器…",
-      "useOfficial": "改用 Kettu 官方服务",
+      "useOfficial": "不再使用这台服务器",
       "using": "未登录 {{server}}。",
       "pending": "已登录 {{server}}，重启 Kettu 后生效。",
       "restart": "重启",
@@ -1251,8 +1251,7 @@
         "address": "请输入 https 地址；只有在自己的网络里才能用 http。",
         "network": "连不上这台服务器，请检查地址和网络。",
         "no-server": "这个地址不是 Kettu 账号服务器。"
-      },
-      "withKettu": "改用 Kettu 官方账号"
+      }
     }
   },
   "browser": {
