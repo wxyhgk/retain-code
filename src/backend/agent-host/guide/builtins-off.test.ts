@@ -90,14 +90,14 @@ describe('what an agent is told with every built-in tool off', () => {
     const planOnly = await hostWith(KETTU_BUILTIN_GROUPS.filter((group) => group !== 'plan'))
     expect(planOnly.builtinsOff('s1')).toBe(false)
     const guide = planOnly.guidePrompt(true, 'all', 'marker', true, 's1')
-    expect(guide).toContain("Kettu's own tools are on the kettu MCP server")
+    expect(guide).toContain('Its own tools are on the kettu MCP server')
     expect(guide).toContain(PLAN_PROMPT)
     expect(guide).toContain(SUGGEST_MARKER_PROMPT)
-    expect(await instructionsOf(planOnly)).toContain('these are its tools')
+    expect(await instructionsOf(planOnly)).toContain('These are the tools of')
 
     const bot = await hostWith(KETTU_BUILTIN_GROUPS, 'bot_main')
     expect(bot.builtinsOff('s1')).toBe(false)
-    expect(await instructionsOf(bot)).toContain('these are its tools')
+    expect(await instructionsOf(bot)).toContain('These are the tools of')
   })
 
   it('goes ahead of a prompt in a block the thread leaves out', () => {

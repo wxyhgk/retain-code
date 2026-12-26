@@ -92,7 +92,7 @@ const EXTERNAL_UNAVAILABLE =
   `chrome://inspect/#remote-debugging, or switch this session back to ${PRODUCT_NAME} built-in browser.`
 
 const EXTENSION_UNAVAILABLE =
-  'Kettu browser extension is not connected. Install Kettu Browser Connector in Chrome or Edge ' +
+  `${PRODUCT_NAME} browser extension is not connected. Install Kettu Browser Connector in Chrome or Edge ` +
   `(or open your browser profile), or switch this session to Chrome direct / ${PRODUCT_NAME} built-in browser.`
 
 interface ExternalSession {
@@ -5800,8 +5800,7 @@ export class ExternalBrowserManager {
       return {
         error: {
           code: 'unavailable',
-          message:
-            'No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the Kettu Browser Extension first.',
+          message: `No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the ${PRODUCT_NAME} Browser Extension first.`,
         },
       }
     }

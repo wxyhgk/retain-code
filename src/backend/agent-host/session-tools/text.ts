@@ -1,5 +1,6 @@
 // The tools' answers as text and as data.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { RunningWork, TurnWaitState } from '@shared/agent-host'
 import type {
@@ -161,9 +162,9 @@ export function resolveToolSessionPermission(
   ]
   const text = effectiveMode
     ? nativeModeOut
-      ? ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')}; native agent mode: ${nativeModeOut.name} / ${nativeModeOut.id})`
-      : ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')})`
-    : ` (Kettu Bot ceiling: ${ceilingParts.join(', ')})`
+      ? ` in ${effectiveMode.name} (${effectiveMode.id}; ${PRODUCT_NAME} Bot ceiling: ${ceilingParts.join(', ')}; native agent mode: ${nativeModeOut.name} / ${nativeModeOut.id})`
+      : ` in ${effectiveMode.name} (${effectiveMode.id}; ${PRODUCT_NAME} Bot ceiling: ${ceilingParts.join(', ')})`
+    : ` (${PRODUCT_NAME} Bot ceiling: ${ceilingParts.join(', ')})`
   return {
     mode: effectiveMode,
     nativeMode: nativeModeOut,

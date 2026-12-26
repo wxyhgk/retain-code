@@ -1815,7 +1815,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         .join('\n')
       expect(getSessionText).toContain('Read-only (read-only')
       expect(getSessionText).toContain(
-        'Kettu Bot ceiling: level=read, scope=read, requested=read-only',
+        'RetainCode Bot ceiling: level=read, scope=read, requested=read-only',
       )
       expect(getSessionText).toContain('native agent mode: Ask before edits / default')
 

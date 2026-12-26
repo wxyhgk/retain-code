@@ -5,6 +5,7 @@
 //    they apply directly and leave a receipt line; below Auto they show a bot_change confirmation
 //    card (except the direct applies the deps allow), at most 1 at a time.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
@@ -2613,7 +2614,7 @@ export class BotTools {
       const removedDesc =
         applied.removedProjects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
       const parts = [
-        `Removed ${applied.removedProjects.length} project(s) from Kettu sidebar projects on "${applied.hostName}": ${removedDesc}. Local files on disk and existing session history were preserved.`,
+        `Removed ${applied.removedProjects.length} project(s) from ${PRODUCT_NAME} sidebar projects on "${applied.hostName}": ${removedDesc}. Local files on disk and existing session history were preserved.`,
       ]
       if (applied.removedGrantCount > 0) {
         parts.push(
@@ -2661,7 +2662,7 @@ export class BotTools {
         const removedDesc =
           applied.removedProjects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
         const parts = [
-          `User confirmed removing ${applied.removedProjects.length} project(s) from Kettu sidebar projects on "${applied.hostName}": ${removedDesc}. Local files on disk and existing session history were preserved.`,
+          `User confirmed removing ${applied.removedProjects.length} project(s) from ${PRODUCT_NAME} sidebar projects on "${applied.hostName}": ${removedDesc}. Local files on disk and existing session history were preserved.`,
         ]
         if (applied.removedGrantCount > 0) {
           parts.push(
@@ -3861,7 +3862,7 @@ export class BotTools {
         return okResult(
           `Still waiting for the user to answer the confirmation card for "${job.name}". ` +
             'Call this tool again with the exact same arguments to keep waiting without creating a second card. ' +
-            'If your turn ends first, the card stays open and Kettu will tell you once the user answers.',
+            `If your turn ends first, the card stays open and ${PRODUCT_NAME} will tell you once the user answers.`,
           { outcome: 'waiting' },
         )
       }

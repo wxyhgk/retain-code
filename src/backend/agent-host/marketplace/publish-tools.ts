@@ -5,6 +5,7 @@
 // deletion; Ask waits for every one. Nothing is uploaded before Publish; what was put off is kept
 // as a draft.
 
+import { PRODUCT_NAME } from '@shared/product'
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { PublishPlan } from '@shared/agent-host'
@@ -478,7 +479,7 @@ function targetOf(o: Record<string, unknown>): Target {
   const given = text(o, 'path', PATH_CHARS, false)
   const fromTask = text(o, 'from_task', TASK_ID_CHARS, false)
   if (fromTask !== null && !TASK_ID.test(fromTask)) {
-    throw invalid('from_task must be a task id as Kettu gave it.')
+    throw invalid(`from_task must be a task id as ${PRODUCT_NAME} gave it.`)
   }
   const workflow = o.workflow
   if (workflow === undefined || workflow === null) {
@@ -492,7 +493,8 @@ function targetOf(o: Record<string, unknown>): Target {
   if (Buffer.byteLength(workflow, 'utf8') > WORKFLOW_FILE_BYTES) {
     throw invalid(`workflow must be at most ${WORKFLOW_FILE_BYTES / 1024} KB.`)
   }
-  if (fromTask === null) throw invalid('workflow needs from_task, the task Kettu asked about.')
+  if (fromTask === null)
+    throw invalid(`workflow needs from_task, the task ${PRODUCT_NAME} asked about.`)
   return { path: null, workflow, fromTask }
 }
 
@@ -658,7 +660,7 @@ export class MarketTools {
       if (!this.deps.account()) {
         throw new Refusal(
           'signed_out',
-          'The Kettu Marketplace needs this computer signed in to a Kettu account with Kettu’s ' +
+          `The Kettu Marketplace needs this computer signed in to a Kettu account with ${PRODUCT_NAME}’s ` +
             'cloud services on. Ask the user to sign in in Settings › Account.',
         )
       }
@@ -921,7 +923,7 @@ export class MarketTools {
     if (!folder) {
       throw new Refusal(
         'not_found',
-        `Kettu has no workflow of task ${target.fromTask} to publish. Pass the task id Kettu gave ` +
+        `${PRODUCT_NAME} has no workflow of task ${target.fromTask} to publish. Pass the task id ${PRODUCT_NAME} gave ` +
           'when it asked you to publish.',
       )
     }
@@ -1123,7 +1125,7 @@ export class MarketTools {
       } else if (plan.mine) {
         lines.push('It would be a new listing.')
       } else if (plan.mineError) {
-        lines.push(`Kettu could not read the user’s listings: ${plan.mineError}`)
+        lines.push(`${PRODUCT_NAME} could not read the user’s listings: ${plan.mineError}`)
       }
     }
     if (problems.length > 0) {
@@ -1131,7 +1133,7 @@ export class MarketTools {
     }
     if (check.convertible) {
       lines.push(
-        'Call marketplace_convert with this path for a Kettu plugin made from it, written to a ' +
+        `Call marketplace_convert with this path for a ${PRODUCT_NAME} plugin made from it, written to a ` +
           'new folder next to this one, which stays as it is. Then check that folder.',
       )
     }
@@ -1224,7 +1226,7 @@ export class MarketTools {
     if (!plan.mine) {
       throw new Refusal(
         'refused',
-        `Nothing was uploaded: ${plan.mineError ?? 'Kettu could not read the user’s listings.'}`,
+        `Nothing was uploaded: ${plan.mineError ?? `${PRODUCT_NAME} could not read the user’s listings.`}`,
       )
     }
     const prepared = await this.askOf(plan, args.visibility, args.notes, args)
@@ -2241,7 +2243,10 @@ function stillWaiting(job: CardJob): CallToolResult {
         : `The user has not answered the card to unlist ${job.name} yet, and it stays listed. ${again} to keep waiting on the same card; it shows no second one.`
   return {
     content: [
-      { type: 'text', text: `${text} If your turn ends first, Kettu tells you the outcome.` },
+      {
+        type: 'text',
+        text: `${text} If your turn ends first, ${PRODUCT_NAME} tells you the outcome.`,
+      },
     ],
     structuredContent: { waiting: true, confirmed: job.confirmed },
   }
@@ -2297,7 +2302,7 @@ function pluginLines(plugin: NonNullable<FolderCheck['plugin']>): string[] {
 
 /** What a conversion made, carried over and left out, for the agent. */
 function convertedLines({ path: folder, name, conversion }: PluginConverted): string[] {
-  const lines = [`Converted to the Kettu plugin "${name}", written to ${folder}.`]
+  const lines = [`Converted to the ${PRODUCT_NAME} plugin "${name}", written to ${folder}.`]
   const carried = conversion.carried.map((group) => `${group.items.length} ${group.label}`)
   lines.push(
     carried.length > 0 ? `Carried over: ${carried.join(', ')}.` : 'Nothing was carried over.',

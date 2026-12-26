@@ -4,6 +4,7 @@
 // An agent that declares every tool it is given gets all but the tools that act only when the
 // user asks, which the same gateway runs.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 
 /**
@@ -76,8 +77,7 @@ export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
 
 export const GATEWAY: Tool = {
   name: GATEWAY_TOOL,
-  description:
-    'Runs a Kettu tool not in your function list; leave out arguments to read its arguments.',
+  description: 'Runs a tool not in your function list; leave out arguments to read them.',
   inputSchema: {
     type: 'object',
     properties: { tool: { type: 'string' }, arguments: { type: 'object' } },
@@ -89,7 +89,7 @@ export const GATEWAY: Tool = {
 export const GATEWAY_WITH_SERVERS: Tool = {
   ...GATEWAY,
   description:
-    'Runs a tool not in your function list, Kettu’s or an MCP server’s by server; leave out ' +
+    `Runs a tool not in your function list, ${PRODUCT_NAME}’s or an MCP server’s by server; leave out ` +
     'arguments to read them.',
   inputSchema: {
     type: 'object',
@@ -105,7 +105,7 @@ export const GATEWAY_WITH_SERVERS: Tool = {
 export const FIND: Tool = {
   name: FIND_TOOL,
   description:
-    'Finds tools not in your function list by words, among Kettu’s and your MCP servers’, with ' +
+    `Finds tools not in your function list by words, among ${PRODUCT_NAME}’s and your MCP servers’, with ` +
     'the server and tool to call them by with call_kettu_tool.',
   inputSchema: {
     type: 'object',
@@ -153,7 +153,7 @@ export function gatewayList(tools: readonly Tool[], servers = false, named = fal
   const naming = (gateway: Tool): Tool =>
     held.length === 0
       ? gateway
-      : { ...gateway, description: `${gateway.description} Kettu's: ${held.join(', ')}.` }
+      : { ...gateway, description: `${gateway.description} ${PRODUCT_NAME}'s: ${held.join(', ')}.` }
   const list = servers
     ? [...core, naming(GATEWAY_WITH_SERVERS), FIND]
     : core.length < tools.length
@@ -175,7 +175,7 @@ export function tieredList(tools: readonly Tool[], behind: (tool: Tool) => boole
     {
       ...GATEWAY,
       description:
-        `Runs these Kettu tools, which act only when the user asks and are not in your function ` +
+        `Runs these ${PRODUCT_NAME} tools, which act only when the user asks and are not in your function ` +
         `list: ${held.map((tool) => tool.name).join(', ')}. Leave out arguments to read a tool's ` +
         'description and arguments first.',
     },
@@ -300,8 +300,8 @@ export function unknownTool(name: string, tools: readonly Tool[]): CallToolResul
   const names = tools.map((tool) => tool.name).filter((tool) => tool !== GATEWAY_TOOL)
   const text =
     names.length === 0
-      ? `${name} is not a Kettu tool this session can use. This session has no Kettu tools enabled.`
-      : `${name} is not a Kettu tool this session can use. Its tools: ${names.join(', ')}.`
+      ? `${name} is not a ${PRODUCT_NAME} tool this session can use. This session has no ${PRODUCT_NAME} tools enabled.`
+      : `${name} is not a ${PRODUCT_NAME} tool this session can use. Its tools: ${names.join(', ')}.`
   return { content: [{ type: 'text', text }], isError: true }
 }
 

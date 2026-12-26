@@ -18,13 +18,14 @@ export const PRODUCT_REPOSITORY = 'wxyhgk/retain-code'
 export const PRODUCT_REPOSITORY_URL = `https://github.com/${PRODUCT_REPOSITORY}`
 
 // What follows the name where it is Kettu's own service: an account, the cloud, a relay, the
-// marketplace, something official, its browser extension or publisher, in English and Chinese. Before or after it, part of a longer
+// marketplace, something official, its browser extension and that one's tab group, or its publisher, in English and Chinese. Before or after it, part of a longer
 // name, such as KettuAI/Kettu or X-Kettu-Key.
 const SERVICE = [
   ' (?:[Aa]ccounts?|[Cc]loud|[Rr]elays?|[Mm]arketplace|[Oo]fficial|Pro|services)\\b',
   "['\u2019]s (?:official|account|cloud|relay|[Mm]arketplace|services?|download service)\\b",
   ' ?(?:\u8d26\u53f7|\u4e91|\u4e2d\u7ee7|\u5e02\u573a|\u5b98\u65b9)',
   ' Browser Connector\\b',
+  '`? tab group\\b',
   ' ?\u6d4f\u89c8\u5668(?:\u8fde\u63a5\u5668|\u6269\u5c55)',
   "['\u2019]s own publisher\\b",
   ' ?\u81ea\u5df1\u7684\u53d1\u5e03\u8005',

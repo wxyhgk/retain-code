@@ -4,6 +4,7 @@
 // confirmation card in read-only/plan, delegated, background, or external sessions; external Bot
 // sessions also propose Bot memory writes for confirmation.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentId } from '@shared/agents'
 import {
@@ -440,7 +441,7 @@ export class MemoryTools {
       if (!globalProjectOn && !botOn) {
         throw new MemoryError(
           'off',
-          "Kettu's memory is turned off. Do not use the memory tools in this session.",
+          `${PRODUCT_NAME}'s memory is turned off. Do not use the memory tools in this session.`,
         )
       }
       const o = args(name, input)
@@ -491,7 +492,7 @@ export class MemoryTools {
           'off',
           service.enabled
             ? 'Bot memory is turned off. Use project or global memory instead.'
-            : "Kettu's memory is turned off. Do not use the memory tools in this session.",
+            : `${PRODUCT_NAME}'s memory is turned off. Do not use the memory tools in this session.`,
         )
       }
       return
@@ -501,7 +502,7 @@ export class MemoryTools {
         'off',
         hasBot && botEnabled
           ? 'Global and project memory are turned off; only layer "bot" is enabled in this session.'
-          : "Kettu's memory is turned off. Do not use the memory tools in this session.",
+          : `${PRODUCT_NAME}'s memory is turned off. Do not use the memory tools in this session.`,
       )
     }
   }
@@ -636,7 +637,7 @@ export class MemoryTools {
     if (caller.external) {
       throw new MemoryError(
         'invalid',
-        'Writing to global memory requires confirmation in a Kettu session. Use layer "project" instead.',
+        `Writing to global memory requires confirmation in a ${PRODUCT_NAME} session. Use layer "project" instead.`,
       )
     }
     const outcome = this.deps.proposed(caller.sessionId, proposal)

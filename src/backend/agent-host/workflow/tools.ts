@@ -734,9 +734,9 @@ function stepSubject(steps: readonly string[]): { subject: string; plural: boole
 }
 
 function formatStartClause(steps: readonly string[]): string {
-  if (steps.length === 0) return 'Kettu started the next step.'
+  if (steps.length === 0) return `${PRODUCT_NAME} started the next step.`
   const label = steps.length === 1 ? 'next step' : 'next steps'
-  return `Kettu started the ${label}: ${steps.join(', ')}.`
+  return `${PRODUCT_NAME} started the ${label}: ${steps.join(', ')}.`
 }
 
 function formatWaitClause(wait: CheckNextWait): string {
@@ -777,7 +777,7 @@ function formatAcceptedNext(
   switch (next.kind) {
     case 'user':
       return (
-        `${prefix} Kettu shows the user your question. End your turn now: this step stays open, ` +
+        `${prefix} ${PRODUCT_NAME} shows the user your question. End your turn now: this step stays open, ` +
         'and their reply comes here as your next message.'
       )
     case 'pick':
@@ -1654,7 +1654,7 @@ export class WorkflowTools {
     const suggestionId = text(o, 'suggestion_id', ID_CHARS, false)?.trim() || null
     const reason = text(o, 'reason', PICK_REASON_CHARS, false)?.trim() || null
     if (!this.deps.agentOf(sessionId)) {
-      throw new WorkflowToolError('not_found', 'Kettu does not have this session.')
+      throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
     }
     if (suggestionId !== null) {
       const card = await this.deps.suggestions.revoke(suggestionId, 'agent', {
@@ -1687,7 +1687,7 @@ export class WorkflowTools {
       throw new WorkflowToolError('invalid', 'keep must be true or false.')
     }
     if (!this.deps.agentOf(sessionId)) {
-      throw new WorkflowToolError('not_found', 'Kettu does not have this session.')
+      throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
     }
     const refused = (problems: WorkflowProblem[]) => {
       const lines = problems.map((p) => `- ${p.at ? `${p.at}: ` : ''}${p.message}`)
@@ -1777,7 +1777,7 @@ export class WorkflowTools {
                 ? '\nThe task is waiting for the user; stop now.'
                 : ''
       return result(
-        `Kettu refused the report:\n${checksText(answer.checks)}${hint}`,
+        `${PRODUCT_NAME} refused the report:\n${checksText(answer.checks)}${hint}`,
         structured,
         true,
       )
@@ -1824,7 +1824,7 @@ export class WorkflowTools {
       .join('\n')
     if (answer.next.kind === 'stuck') {
       return result(
-        `Kettu refused the picks too often; the task waits for the user.\n${refused}`,
+        `${PRODUCT_NAME} refused the picks too often; the task waits for the user.\n${refused}`,
         structured,
         true,
       )

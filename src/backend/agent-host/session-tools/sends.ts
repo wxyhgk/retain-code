@@ -1,5 +1,6 @@
 // The send_message tool: a message to another session, and a Bot's message with its grant.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { harnessOf } from '@shared/agents'
 import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
@@ -1085,7 +1086,7 @@ export class SessionSends {
       const reportNote = external
         ? ' Use get_session or read_session_history to check progress and read the reply.'
         : reported
-          ? ' Kettu will report back when its turn ends; do not poll in a loop.'
+          ? ` ${PRODUCT_NAME} will report back when its turn ends; do not poll in a loop.`
           : ''
       followUpNote =
         outcome.delivery.delivered === 'queued'

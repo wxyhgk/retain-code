@@ -240,7 +240,7 @@ describe('standalone Harnesses settings section', () => {
     expect(hidden.structuredContent).toMatchObject({ opened: false })
     const first = hidden.content[0]
     expect(first && 'text' in first ? first.text : '').toContain(
-      'No Kettu desktop window shows this session now, so nothing opened.',
+      'No RetainCode desktop window shows this session now, so nothing opened.',
     )
   })
 

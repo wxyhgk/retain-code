@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/product'
 import type { BlockedReason } from '@shared/workflow'
 
 /** Why a step waits, for the agent that reads the task's state. */
@@ -27,7 +28,7 @@ export function formatBlockedWaitReason(blocked: BlockedReason): string {
         case 'effort':
           return `the selected effort for agent ${blocked.agentId} is unavailable`
         case 'no_kettu':
-          return `agent ${blocked.agentId} does not have Kettu MCP enabled`
+          return `agent ${blocked.agentId} does not have ${PRODUCT_NAME} MCP enabled`
         case 'not_ready':
           return `agent ${blocked.agentId} is not ready`
         default: {

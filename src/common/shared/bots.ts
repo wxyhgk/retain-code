@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import { PRODUCT_NAME } from './product'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import {
   BOT_CHANNEL_KEY_CHARS,
@@ -4054,7 +4055,7 @@ export function checkBotExtraFolderSafety(
       return {
         ok: false,
         code: 'kettu_data_directory',
-        reason: 'Cannot authorize Kettu internal configuration or data directories.',
+        reason: `Cannot authorize ${PRODUCT_NAME} internal configuration or data directories.`,
       }
     }
     for (const seg of lowerSegs) {
@@ -4144,7 +4145,7 @@ export function checkBotExtraFolderSafety(
     return {
       ok: false,
       code: 'kettu_data_directory',
-      reason: 'Cannot authorize Kettu internal configuration or data directories.',
+      reason: `Cannot authorize ${PRODUCT_NAME} internal configuration or data directories.`,
     }
   }
   if (options?.userDataPath) {
@@ -4153,7 +4154,7 @@ export function checkBotExtraFolderSafety(
       return {
         ok: false,
         code: 'kettu_data_directory',
-        reason: 'Cannot authorize Kettu application data directory or its parent.',
+        reason: `Cannot authorize ${PRODUCT_NAME} application data directory or its parent.`,
       }
     }
   }
@@ -5164,7 +5165,7 @@ export function buildBotMentionGuidance(
   const firstActive = targets.find((bot) => !bot.paused)
   const firstHandle = targets[0]!.handle
   const anyPaused = targets.some((bot) => bot.paused === true)
-  const body: string[] = ['The user mentioned existing Kettu Bot(s):', ...lines]
+  const body: string[] = [`The user mentioned existing ${PRODUCT_NAME} Bot(s):`, ...lines]
   if (mode === 'enabled') {
     if (firstActive) {
       body.push(
@@ -5201,7 +5202,7 @@ export function buildBotMentionGuidance(
     )
   } else {
     body.push(
-      '`handoff_to_bot` is unavailable in this session because Kettu MCP tools are not connected.',
+      `\`handoff_to_bot\` is unavailable in this session because ${PRODUCT_NAME} MCP tools are not connected.`,
     )
     body.push(
       'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',

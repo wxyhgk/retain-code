@@ -95,7 +95,7 @@ describe("a Bot's report: false (#10189)", () => {
         project: '/repo',
         ...args,
       })
-      expect(out.text).toContain('Kettu will report back when it finishes.')
+      expect(out.text).toContain('RetainCode will report back when it finishes.')
       expect(h.botDispatch.mock.lastCall![0]).not.toHaveProperty('report')
     }
   })

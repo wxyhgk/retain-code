@@ -1,6 +1,7 @@
 // How a part of the tree reaches what a tool of Kettu's own already does: it calls the tool as the
 // session that asked, so the tool's checks and its on or off hold in the tree too.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ControlErrorCode, ControlJson } from '@shared/control-tree'
 import type { Caller } from '../../artifacts/tools'
@@ -41,7 +42,7 @@ export async function ask(
 ): Promise<Record<string, ControlJson>> {
   const caller = callerOf(context)
   if (!tools.has(caller, name)) {
-    throw new ControlError('unavailable', 'This session has no such part of Kettu.')
+    throw new ControlError('unavailable', `This session has no such part of ${PRODUCT_NAME}.`)
   }
   const result = await tools.call(caller, name, input)
   const data = (result.structuredContent ?? {}) as Record<string, ControlJson>

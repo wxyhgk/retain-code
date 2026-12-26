@@ -1,6 +1,7 @@
 // What the user does to a task: retry, cancel, delete, pin a step's agent, run it here, and change
 // its limits, Auto pool and title.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { type WorkflowPermissionMode, explicitTaskPermission } from '@shared/permission-modes'
 import {
   type AutoModelCandidate,
@@ -122,7 +123,7 @@ export class TaskControls {
       const { reason, detail } = round.stuck
       const outsideText =
         reason === 'paths_outside'
-          ? `This step changed files outside its allowed_paths:\n${detail ?? ''}\n\nUndo those changes before you report the step again; Kettu checks the files once more.`
+          ? `This step changed files outside its allowed_paths:\n${detail ?? ''}\n\nUndo those changes before you report the step again; ${PRODUCT_NAME} checks the files once more.`
           : null
       round.stuck = null
       delete round.awaitingUser

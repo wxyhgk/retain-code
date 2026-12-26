@@ -65,6 +65,20 @@ export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = 
   'kettu-plugins': 'marketplace',
 }
 
+/**
+ * A built-in skill's name as agents and people see it. Settings, clients and the hosts of other
+ * computers know the skill by its `kettu-*` id, which stays.
+ */
+export function builtinSkillName(id: string): string {
+  return Object.hasOwn(BUILTIN_SKILL_GROUP, id) ? id.replace(/^kettu-/, 'retaincode-') : id
+}
+
+/** The id of the built-in skill with this name; any other name as it is. */
+export function builtinSkillId(name: string): string {
+  const id = name.replace(/^retaincode-/, 'kettu-')
+  return Object.hasOwn(BUILTIN_SKILL_GROUP, id) ? id : name
+}
+
 /** 快捷预设键名：全部开启 / 精简编码 / 极简上下文。 */
 export type BuiltinMcpPresetId = 'full' | 'coding' | 'minimal'
 

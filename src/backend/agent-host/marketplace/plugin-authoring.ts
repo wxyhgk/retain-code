@@ -1,6 +1,7 @@
 // The tools an agent writes a Kettu plugin with: start one in a new folder, load the folder again
 // after a change, and read what the plugin's views, actions and log say.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { lstat, mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -235,7 +236,7 @@ export class PluginAuthoring {
     return done(
       again
         ? `${root} holds a plugin already, so its files were left alone. The types and test ` +
-            'harness in node_modules/@kettuai/plugin-api are now those of this version of Kettu.'
+            `harness in node_modules/@kettuai/plugin-api are now those of this version of ${PRODUCT_NAME}.`
         : `Wrote the plugin "${name}" to ${root}. Read AGENTS.md there, and the guide it links, ` +
             'before you change it. When it is ready to try, call install_extension with kind ' +
             `plugin and source ${root}, then ${CHECK_PLUGIN}; after each change, ${RELOAD_PLUGIN}.`,

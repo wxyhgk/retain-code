@@ -29096,7 +29096,7 @@ describe('mid-message Bot @handle mention guidance (#4433)', () => {
     await vi.waitFor(() => expect(sentPrompts).toHaveLength(5))
     const noMcpBlocks = sentPrompts[4]!.blocks as Array<{ type: string; text?: string }>
     expect(noMcpBlocks).toHaveLength(2)
-    expect(noMcpBlocks[0]!.text).toContain('Kettu MCP tools are not connected')
+    expect(noMcpBlocks[0]!.text).toContain('RetainCode MCP tools are not connected')
     expect(noMcpBlocks[0]!.text).toContain('NEVER call `start_session` or `invoke_subagent`')
     expect(noMcpBlocks[1]).toEqual({ type: 'text', text: '让 @auditor 跑下检查' })
     kettuMcpActive = true

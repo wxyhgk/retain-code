@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   BUILTIN_SKILL_GROUP,
+  builtinSkillName,
   type KettuBuiltinGroup,
   BUILTIN_GROUP_SKILL,
 } from '@shared/kettu-builtin'
@@ -13,6 +14,7 @@ import { PRODUCT_NAME } from '@shared/product'
 import { PLAN_TOOL } from '../turns/plan-tool'
 import { REPORT_TOOL } from '../turns/report-tool'
 import { SERVICE_NAME } from '../service-name'
+import { agentText } from './agent-words'
 import { LIST_SKILLS } from '../marketplace/skill-tools'
 import { GATEWAY_TOOL, isCoreListing, type ToolListing } from '../turns/tool-gateway'
 import {
@@ -32,6 +34,9 @@ export const GUIDE_TOOL = 'read_kettu_guide'
 
 /** A skill Kettu ships, as an agent is handed it. */
 export interface KettuSkill {
+  /** What settings and clients know it by. */
+  id: string
+  /** What the agent knows it by. */
   name: string
   description: string
   /** Its SKILL.md, frontmatter and all. */
@@ -59,7 +64,7 @@ function specOf(topic: GuideTopic): SkillSpec | undefined {
 }
 
 function skillName(topic: GuideTopic): string {
-  return specOf(topic)?.name ?? `kettu-${topic}`
+  return builtinSkillName(specOf(topic)?.name ?? `kettu-${topic}`)
 }
 
 /** Inside a skill, an artifact topic is a file beside it and any other topic its own skill. */
@@ -138,15 +143,17 @@ function isTopicEnabled(topic: GuideTopic, flags: GuideFlags): boolean {
 }
 
 function buildSkill(spec: SkillSpec, flags: GuideFlags): KettuSkill {
-  const description = spec.description(flags)
-  const front = `---\nname: ${spec.name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
+  const name = builtinSkillName(spec.name)
+  const description = agentText(spec.description(flags))
+  const front = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
   return {
-    name: spec.name,
+    id: spec.name,
+    name,
     description,
-    text: `${front}${spec.body(flags, skillRef)}\n`,
+    text: `${front}${agentText(spec.body(flags, skillRef))}\n`,
     files: (spec.parts ?? []).map((topic) => ({
       name: `${topic}.md`,
-      text: `${partText(topic, skillRef)}\n`,
+      text: `${agentText(partText(topic, skillRef))}\n`,
     })),
   }
 }
@@ -189,8 +196,9 @@ export function guideTopics(flags: GuideFlags): GuideTopic[] {
 /** What read_kettu_guide answers for a topic: a skill's body, or an artifact topic's detail. */
 export function guideText(topic: GuideTopic, flags: GuideFlags): string | null {
   if (!guideTopics(flags).includes(topic)) return null
-  if (isPart(topic)) return partText(topic, toolRef)
-  return specOf(topic)?.body(flags, toolRef) ?? null
+  if (isPart(topic)) return agentText(partText(topic, toolRef))
+  const body = specOf(topic)?.body(flags, toolRef)
+  return body === undefined ? null : agentText(body)
 }
 
 /** 将英文名词短语列表自然拼成 `a, b or c`。 */
@@ -308,8 +316,8 @@ export function guidePrompt(
         ? clauses[0]!
         : `${clauses.slice(0, -1).join(', ')}, or ${clauses.at(-1)}`
   const intro =
-    `You are working in Kettu, which the user knows as ${PRODUCT_NAME}, a desktop app where they watch your sessions. ` +
-    `Kettu's own tools are on the ${SERVICE_NAME} MCP server`
+    `You are working in ${PRODUCT_NAME}, a desktop app where the user watches your sessions. ` +
+    `Its own tools are on the ${SERVICE_NAME} MCP server`
   const check =
     isGuideGroupEnabled('browser', flags) &&
     !flags.browserNavigateOff &&
@@ -351,7 +359,7 @@ export function guidePrompt(
     : list
       ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
       : `${intro}.${skillsHint}`
-  return [head, reach, check, diagrams].filter(Boolean).join(' ')
+  return agentText([head, reach, check, diagrams].filter(Boolean).join(' '))
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */
@@ -398,7 +406,15 @@ export interface InstructionsFor {
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  { skills = false, tiered = false, sessionScopeNote = null }: InstructionsFor = {},
+  options: InstructionsFor = {},
+): string {
+  return agentText(instructionsText(flags, plan, options))
+}
+
+function instructionsText(
+  flags: GuideFlags,
+  plan: boolean,
+  { skills = false, tiered = false, sessionScopeNote = null }: InstructionsFor,
 ): string {
   const browserOn = isGuideGroupEnabled('browser', flags)
   const devicesOn = isGuideGroupEnabled('devices', flags)
@@ -436,7 +452,7 @@ export function serviceInstructions(
         : ' Never ask for a password or code in the thread, and never type one.'
       : ''
   const rules =
-    `Kettu (${PRODUCT_NAME} to the user) is the desktop app they watch this session in; these are its tools.` +
+    `These are the tools of ${PRODUCT_NAME}, the app the user watches you in.` +
     untrustedRule +
     (computerOn ? " Use the user's desktop apps only when they ask." : '') +
     passwordRule
@@ -513,7 +529,7 @@ export function serviceInstructions(
             ? ' Keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
             : ''
     return (
-      "Browser: browser_* opens and checks web apps, local dev servers or requested pages in Kettu's " +
+      'Browser: browser_* opens and checks web apps, local dev servers or requested pages in a ' +
       `visible browser${navOn ? '; use on demand for visible UI or interaction changes, deferring to AGENTS.md or user preferences' : ''}.${tail}${topicSuffix('browser')}`
     )
   }
@@ -738,7 +754,7 @@ export function callGuide(input: unknown, flags: GuideFlags): CallToolResult {
     const active = guideTopics(flags)
     return refuse(
       active.length === 0
-        ? 'No Kettu guide topics are currently enabled.'
+        ? 'No guide topics are currently enabled.'
         : `topic must be one of ${active.join(', ')}.`,
     )
   }

@@ -1,5 +1,6 @@
 // The start_session tool: starting a session here or on a paired host.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { KettuRole, SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
@@ -130,7 +131,7 @@ export class SessionStarts {
     }
     if (detach && external) {
       throw notAllowed(
-        'detach: true is only allowed during a direct user prompt inside a Kettu user session, not external MCP clients.',
+        `detach: true is only allowed during a direct user prompt inside a ${PRODUCT_NAME} user session, not external MCP clients.`,
       )
     }
 
@@ -518,7 +519,7 @@ export class SessionStarts {
           : '') +
         loweredNote +
         (held
-          ? ' Kettu could not set every value it starts with, so its first message waits for ' +
+          ? ` ${PRODUCT_NAME} could not set every value it starts with, so its first message waits for ` +
             'the user in that session, and no report comes until they send it.'
           : detach
             ? ' It runs as an independent top-level session with no parent or report link.'
@@ -771,7 +772,7 @@ export class SessionStarts {
         ? 'It runs as an independent top-level session with no parent or report link.'
         : external
           ? 'Use get_session or read_session_history to check progress and read the reply.'
-          : 'Kettu will report back when its turn ends; do not poll in a loop.') +
+          : `${PRODUCT_NAME} will report back when its turn ends; do not poll in a loop.`) +
       replaced.textNote +
       artifactHint
     return result(text, {

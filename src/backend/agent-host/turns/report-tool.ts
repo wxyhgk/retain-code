@@ -1,6 +1,7 @@
 // The problem report tool of the artifacts service: an agent drafts a report about Kettu itself,
 // which the host adds to the calling session's thread for the user to send. The tool sends nothing.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { longer } from '@shared/artifacts'
 import { REPORT_DESCRIPTION_MAX, REPORT_ERROR_MAX } from '@shared/report'
@@ -14,8 +15,8 @@ export const ERROR_CHARS = REPORT_ERROR_MAX
 export const REPORTS_PER_DAY = 3
 
 const REPORT_GUIDANCE =
-  'Only for problems with Kettu itself: a Kettu tool failing or returning something wrong, an ' +
-  'error of the Kettu app or host, or the user saying something in Kettu is wrong or asking you ' +
+  `Only for problems with ${PRODUCT_NAME} itself: a ${PRODUCT_NAME} tool failing or returning something wrong, an ` +
+  `error of the ${PRODUCT_NAME} app or host, or the user saying something in ${PRODUCT_NAME} is wrong or asking you ` +
   "to report it. Never for bugs in the user's project, outages or limits of your model " +
   "provider, or your own mistakes. Write in the user's language so they can read what is sent. " +
   'Leave out secrets, and quote only the lines of code or conversation the report needs. ' +
@@ -24,7 +25,7 @@ const REPORT_GUIDANCE =
 export const REPORT_TOOLS: Tool[] = [
   {
     name: REPORT_TOOL,
-    title: 'Report a problem with Kettu',
+    title: `Report a problem with ${PRODUCT_NAME}`,
     description: `Drafts a problem report, which the user reviews and saves to attach to an issue. ${REPORT_GUIDANCE}`,
     inputSchema: {
       type: 'object',
@@ -45,7 +46,7 @@ export const REPORT_TOOLS: Tool[] = [
         error: {
           type: 'string',
           maxLength: ERROR_CHARS,
-          description: 'The error text as Kettu returned it, if there was one.',
+          description: `The error text as ${PRODUCT_NAME} returned it, if there was one.`,
         },
       },
       required: ['title', 'details'],

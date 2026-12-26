@@ -337,6 +337,7 @@ const PREAMBLE_CORE_WORDS = new Set([
 
 const PREAMBLE_ALLOWED_WORDS = new Set([
   'kettu',
+  'retaincode',
   ...PREAMBLE_CORE_WORDS,
   'and',
   'or',
@@ -470,15 +471,15 @@ function tokenizePreambleTitle(raw: string): string[] | null {
  * 若用户的首条消息本身提到了 `kettu`，则放行不误杀。
  */
 export function isPreambleSummaryTitle(title: string, firstMessage: string | null): boolean {
-  if (!/kettu/i.test(title)) return false
-  if (firstMessage !== null && /kettu/i.test(firstMessage)) return false
+  if (!/kettu|retaincode/i.test(title)) return false
+  if (firstMessage !== null && /kettu|retaincode/i.test(firstMessage)) return false
   const tokens = tokenizePreambleTitle(title)
   if (!tokens || tokens.length < 2) return false
   let hasKettu = false
   let hasCore = false
   for (const token of tokens) {
     if (!PREAMBLE_ALLOWED_WORDS.has(token)) return false
-    if (token === 'kettu') hasKettu = true
+    if (token === 'kettu' || token === 'retaincode') hasKettu = true
     if (PREAMBLE_CORE_WORDS.has(token)) hasCore = true
   }
   return hasKettu && hasCore

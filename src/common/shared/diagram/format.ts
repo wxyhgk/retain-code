@@ -3,6 +3,8 @@
 // color of its own: text is plain, and colors are named from a fixed list. Read alike by the host,
 // which checks it, and by whatever draws it.
 
+import { PRODUCT_NAME } from '../product'
+
 export const DIAGRAM_FILE = 'diagram.json'
 
 export const NODE_SHAPES = [
@@ -312,7 +314,9 @@ function checkNodes(check: Check, value: unknown, at: string): Map<string, unkno
     check.number(node.w, `${where}.w`, L.minSize, L.size)
     check.number(node.h, `${where}.h`, L.minSize, L.size)
     if ((node.x === undefined) !== (node.y === undefined)) {
-      check.add(`${where} has only one of x and y; give both, or neither to have Kettu place it.`)
+      check.add(
+        `${where} has only one of x and y; give both, or neither to have ${PRODUCT_NAME} place it.`,
+      )
     }
   })
   value.forEach((node: unknown, i) => {

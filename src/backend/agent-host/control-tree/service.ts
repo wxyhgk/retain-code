@@ -2,6 +2,7 @@
 // waits for, what the user allowed for a while, the record on disk, and the calls of another
 // computer's agents. Whatever a path leads to, it passes here, so no part asks by itself.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -297,7 +298,7 @@ export class ControlTreeService {
       if (caller.external || this.deps.access(owner) === 'none') {
         throw new ControlError(
           'denied',
-          "This session may not use Kettu's control tree, since it acts on what others wrote.",
+          `This session may not use ${PRODUCT_NAME}'s control tree, since it acts on what others wrote.`,
         )
       }
       switch (name) {

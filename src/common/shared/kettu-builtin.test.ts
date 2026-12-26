@@ -4,6 +4,8 @@ import {
   BUILTIN_GROUP_SKILL,
   BUILTIN_MCP_PRESETS,
   BUILTIN_SKILL_GROUP,
+  builtinSkillId,
+  builtinSkillName,
   isBuiltinToolDisabled,
   isKettuBuiltinGroup,
   KETTU_BUILTIN_GROUPS,
@@ -92,5 +94,15 @@ describe('group and tool toggling', () => {
     expect(isKettuBuiltinGroup('unknown')).toBe(false)
     expect(BUILTIN_GROUP_SKILL.artifacts).toBe('kettu-artifacts')
     expect(BUILTIN_SKILL_GROUP['kettu-artifacts']).toBe('artifacts')
+  })
+
+  it('names a built-in skill for the app, and finds its id again by either', () => {
+    for (const id of Object.keys(BUILTIN_SKILL_GROUP)) {
+      expect(builtinSkillName(id)).toBe(id.replace('kettu-', 'retaincode-'))
+      expect(builtinSkillId(builtinSkillName(id))).toBe(id)
+      expect(builtinSkillId(id)).toBe(id)
+    }
+    expect(builtinSkillName('kettu-mine')).toBe('kettu-mine')
+    expect(builtinSkillId('retaincode-mine')).toBe('retaincode-mine')
   })
 })

@@ -913,7 +913,7 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? allKettuSkills(flags).map(({ name, description }) => {
+      ? allKettuSkills(flags).map(({ id: name, description }) => {
           const group = BUILTIN_SKILL_GROUP[name]
           const disabledByGroup = isSkillDisabledByGroup(name, flags)
           return {
@@ -934,12 +934,12 @@ export class MarketSkillsService {
     if (!flags) return { skills: [] }
     const disabled = new Set(flags.disabledSkills ?? [])
     const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => {
-      const group = BUILTIN_SKILL_GROUP[skill.name]
-      const disabledByGroup = isSkillDisabledByGroup(skill.name, flags)
+      const group = BUILTIN_SKILL_GROUP[skill.id]
+      const disabledByGroup = isSkillDisabledByGroup(skill.id, flags)
       return {
-        name: skill.name,
+        name: skill.id,
         description: skill.description,
-        enabled: !disabledByGroup && !disabled.has(skill.name),
+        enabled: !disabledByGroup && !disabled.has(skill.id),
         ...(group ? { group } : {}),
         ...(disabledByGroup ? { disabledByGroup: true } : {}),
         skillMd: skill.text,
@@ -967,7 +967,7 @@ export class MarketSkillsService {
     // 1. 内置技能优先匹配
     const flags = this.deps.ownSkills?.()
     if (params.kind === 'builtin' || (!params.kind && flags)) {
-      const builtin = flags ? allKettuSkills(flags).find((item) => item.name === params.id) : null
+      const builtin = flags ? allKettuSkills(flags).find((item) => item.id === params.id) : null
       if (builtin) {
         return {
           name: builtin.name,

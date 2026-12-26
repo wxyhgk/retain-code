@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/product'
 import type { RunningWork } from '@shared/agent-host'
 import { HostError } from '../errors'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -43,7 +44,7 @@ export function ambiguousAcpSession(
   const items = sorted.map((item) => `- ${item.id} "${titleOf(item)}" (agent: ${item.agentId})`)
   return new SessionToolError(
     'invalid',
-    `Multiple sessions share agent session ID ${acpSessionId}. Pass the exact Kettu session id instead:\n${items.join('\n')}`,
+    `Multiple sessions share agent session ID ${acpSessionId}. Pass the exact ${PRODUCT_NAME} session id instead:\n${items.join('\n')}`,
   )
 }
 

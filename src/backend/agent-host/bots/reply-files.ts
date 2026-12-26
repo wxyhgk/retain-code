@@ -2,6 +2,7 @@
 // their paths; they are read when the reply goes, or, for a reply the owner looks over first,
 // when they send it, and only as the files the card listed.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { createHash } from 'node:crypto'
 import {
   isBotReplyFileProblem,
@@ -136,7 +137,7 @@ export class ReplyFiles {
     if (route.send === 'kettu_only') {
       throw new HostError(
         'restricted',
-        'The reply of this turn stays in Kettu, so there is no message to attach files to.',
+        `The reply of this turn stays in ${PRODUCT_NAME}, so there is no message to attach files to.`,
       )
     }
     const found = await this.find(sessionId, route.botId, paths)

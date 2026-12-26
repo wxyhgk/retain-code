@@ -5,6 +5,7 @@
 // failed item stops it there, and Retry goes on from that item. Drafts, the workflows an agent
 // writes for one requirement, live here too, outside the library.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -755,7 +756,7 @@ export class WorkflowSuggestions {
       else {
         problems.push({
           at: 'tools',
-          message: `${kind === 'mcp' ? 'MCP server' : 'Skill'} "${ref}" is neither installed in Kettu nor one the Kettu Marketplace installs`,
+          message: `${kind === 'mcp' ? 'MCP server' : 'Skill'} "${ref}" is neither installed in ${PRODUCT_NAME} nor one the Kettu Marketplace installs`,
         })
       }
     }

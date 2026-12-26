@@ -67,7 +67,9 @@ describe('Bot main chat open_settings desktop window matching (#7064)', () => {
     )
     expect(noWindow.isError).toBeUndefined()
     expect(noWindow.structuredContent?.opened).toBe(false)
-    expect(noWindow.content[0]?.text).toContain('No Kettu desktop window shows this session now')
+    expect(noWindow.content[0]?.text).toContain(
+      'No RetainCode desktop window shows this session now',
+    )
 
     // Local desktop window showing the Bot via bots.show opens Settings > Roles > Custom roles.
     await window.request('bots.show', { botId: bot.id, chatSessionId: sessionId })

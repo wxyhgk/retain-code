@@ -358,7 +358,7 @@ export class BrowserTools {
       if (tool === 'browser_upload_file' && external.engineOf(sessionId) === 'extension') {
         return error(
           'unavailable',
-          'browser_upload_file is not supported in Desktop extension mode because the extension debugger bridge cannot inject local files directly. Use browser_ask_user to ask the user to choose the file manually, or switch to Kettu built-in browser or Chrome direct (autoconnect) with browser_select_target.',
+          `browser_upload_file is not supported in Desktop extension mode because the extension debugger bridge cannot inject local files directly. Use browser_ask_user to ask the user to choose the file manually, or switch to ${PRODUCT_NAME} built-in browser or Chrome direct (autoconnect) with browser_select_target.`,
         )
       }
       if (allowTab) external.allowTab(sessionId, allowTab, true)

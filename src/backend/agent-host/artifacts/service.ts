@@ -22,6 +22,7 @@ import {
   type GuideFlags,
   type GuideTopic,
 } from '../guide/guide'
+import { agentTool } from '../guide/agent-words'
 import {
   isTerminalToolName,
   TERMINAL_AUTO_MODE_TOOLS,
@@ -1255,9 +1256,12 @@ export class ArtifactService {
 
   /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI、审批卡片工具以及主机全局禁用的内置能力）。 */
   externalTools(): Tool[] {
-    return this.hostTools().filter(
-      (tool) =>
-        !EXTERNAL_EXCLUDED_TOOLS.has(tool.name) && !this.isToolDisabledForSession(tool.name, null),
+    return this.ownWords(
+      this.hostTools().filter(
+        (tool) =>
+          !EXTERNAL_EXCLUDED_TOOLS.has(tool.name) &&
+          !this.isToolDisabledForSession(tool.name, null),
+      ),
     )
   }
 
@@ -1867,7 +1871,7 @@ export class ArtifactService {
         }
       }
     }
-    return this.availableTools(grant, callerSessionId, hasGuideTopics).filter((tool) => {
+    const tools = this.availableTools(grant, callerSessionId, hasGuideTopics).filter((tool) => {
       if (folderSessions !== null) {
         // 共享目录授权下只要目录内任一活跃会话对该工具受保护（或全局未禁用），就保留在清单中，调用阶段再按具体会话把关。
         if (!this.isToolDisabledForSession(tool.name, null)) return true
@@ -1878,11 +1882,17 @@ export class ArtifactService {
       }
       return !this.isToolDisabledForSession(tool.name, sessionId)
     })
+    return this.ownWords(tools)
+  }
+
+  /** The tools with this app's name in their texts; a plugin's are its author's. */
+  private ownWords(tools: Tool[]): Tool[] {
+    return tools.map((tool) => (this.deps.plugins?.has(tool.name) ? tool : agentTool(tool)))
   }
 
   /** 返回主机全量可用内置工具摘要（含字节数、开关状态与加载层级标注），供市场详情页管理。 */
   toolSummaries(): McpToolSummary[] {
-    return this.availableTools().map((tool) => {
+    return this.ownWords(this.availableTools()).map((tool) => {
       const locked = INFRA_TOOLS.has(tool.name)
       const isPlugin = this.deps.plugins?.has(tool.name) === true
       const group: McpToolGroup = isPlugin ? 'plugins' : (TOOL_GROUPS.get(tool.name) ?? 'sessions')

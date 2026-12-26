@@ -1,6 +1,7 @@
 // Choosing what a started session runs with: the agent, its model, effort and service tier, and its
 // permission mode, which never goes above the caller's.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentStatus, RoleSuggests } from '@shared/agent-host'
 import { type HarnessId, harnessOf } from '@shared/agents'
 import type { RemoteAgentCatalogEntry } from '@shared/host-dispatch'
@@ -81,7 +82,7 @@ export class AgentPicks {
         if (!this.deps.agentOptions(agentId)) {
           throw new SessionToolError(
             'not_allowed',
-            `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+            `${PRODUCT_NAME} could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
               'Leave model and effort out, or try again.',
           )
         }
@@ -91,7 +92,7 @@ export class AgentPicks {
     if (!options) {
       throw new SessionToolError(
         'not_allowed',
-        `Kettu has not read the models of ${name} yet; it may need the user to sign in. ` +
+        `${PRODUCT_NAME} has not read the models of ${name} yet; it may need the user to sign in. ` +
           'Leave model and effort out.',
       )
     }

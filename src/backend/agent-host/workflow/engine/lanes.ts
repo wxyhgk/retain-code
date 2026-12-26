@@ -1,6 +1,7 @@
 // The worktrees of parallel lanes: where a lane starts, how its branch merges back, and where its
 // deliverables go after the merge.
 
+import { PRODUCT_NAME } from '@shared/product'
 import path from 'node:path'
 import type { OutsideFiles, RemoteOutsideFiles } from './reports'
 import {
@@ -193,7 +194,7 @@ export class TaskLanes {
       `Changed files are not checked against allowed_paths: ${
         checked
           ? 'the paired computer has no record of the files before the step, as outside Git'
-          : 'the paired computer runs a Kettu that cannot report them'
+          : `the paired computer runs a ${PRODUCT_NAME} that cannot report them`
       }: task=${task.id} step=${round.stepId} host=${hostId}`,
     )
     return null

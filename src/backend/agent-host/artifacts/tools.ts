@@ -1,6 +1,7 @@
 // The tools of the artifacts service: what agents are told, the schemas, the checks and the
 // limits, and the store calls behind them.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   DECLARED_CAPABILITIES,
@@ -1378,7 +1379,7 @@ export class ArtifactTools {
       case 'deleted':
         return new ToolError(
           'deleted',
-          `${artifact} was deleted. The user can restore it in Kettu.`,
+          `${artifact} was deleted. The user can restore it in ${PRODUCT_NAME}.`,
         )
       case 'conflict': {
         const head = error.state?.version
@@ -1491,8 +1492,8 @@ export class ArtifactTools {
     if (!type && !sizes.has(ARTIFACT_ENTRY) && !sizes.has(CANVAS_FILE)) {
       throw invalid(
         base
-          ? `An artifact needs ${ARTIFACT_ENTRY}, the page Kettu opens, or a canvas's ${CANVAS_FILE}, so it cannot be removed.`
-          : `An artifact needs ${ARTIFACT_ENTRY}, the page Kettu opens, or a canvas's ${CANVAS_FILE}: give it in html or files.`,
+          ? `An artifact needs ${ARTIFACT_ENTRY}, the page ${PRODUCT_NAME} opens, or a canvas's ${CANVAS_FILE}, so it cannot be removed.`
+          : `An artifact needs ${ARTIFACT_ENTRY}, the page ${PRODUCT_NAME} opens, or a canvas's ${CANVAS_FILE}: give it in html or files.`,
       )
     }
     const doc = sizes.has(CANVAS_FILE) && !type ? await this.canvasDoc(base, sizes, changed) : null
@@ -2335,11 +2336,11 @@ export class ArtifactTools {
       return result(
         `Created ${id} version ${version} from the ${name} type` +
           `${template ? ` and the template ${template.id} of the plugin ${template.plugin}` : ''}` +
-          `${filesText(draft.files)}. Kettu shows it with its viewer; change it with ` +
+          `${filesText(draft.files)}. ${PRODUCT_NAME} shows it with its viewer; change it with ` +
           `update_artifact.${placesText(id, places, 'Its places')}` +
           notesText(draft.notes) +
           (projectFile
-            ? ` Kettu also saved it in the project as ${projectFile}, with its pictures under ` +
+            ? ` ${PRODUCT_NAME} also saved it in the project as ${projectFile}, with its pictures under ` +
               `images/ beside it, and writes every new version of the artifact there; change ` +
               `the artifact, not that file.`
             : ''),

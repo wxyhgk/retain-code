@@ -384,7 +384,7 @@ export class BotRoutineRuns {
       isWorkspace && routine.allowSubsessions === true
         ? 'Workspace mode: This scheduled run executes in this Bot’s own workspace without a project worktree. Use `list_targets` and `start_session` to dispatch isolated project work sessions within this Bot’s grants.'
         : '',
-      'Note: This run was triggered automatically by a scheduled Routine. Any Bot memory writes require user confirmation in Kettu.',
+      `Note: This run was triggered automatically by a scheduled Routine. Any Bot memory writes require user confirmation in ${PRODUCT_NAME}.`,
       '</kettu-bot-routine>',
     ]
       .filter(Boolean)

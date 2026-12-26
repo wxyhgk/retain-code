@@ -1,8 +1,10 @@
 // The guide topic `apps`: how an agent writes an app. Kettu's agents read it in English.
 
-export const appsGuide = (): string => `# Kettu's apps
+import { PRODUCT_NAME } from '@shared/product'
 
-An app is a small piece of software the user keeps and opens inside Kettu: a tracker, a form, a board, a tool for one job. Make one when the user asks for something of their own to keep using. For a page to look at once, make an artifact instead.
+export const appsGuide = (): string => `# ${PRODUCT_NAME}'s apps
+
+An app is a small piece of software the user keeps and opens inside ${PRODUCT_NAME}: a tracker, a form, a board, a tool for one job. Make one when the user asks for something of their own to keep using. For a page to look at once, make an artifact instead.
 
 ## Steps
 
@@ -31,7 +33,7 @@ An app is a small piece of software the user keeps and opens inside Kettu: a tra
 
 ## What a page may call
 
-A page has no access to Kettu, to the network or to files by itself. \`await kettu.use(name)\` gives an object of functions, or null when the manifest does not ask for it, the user did not allow it, or the page runs elsewhere. Check for null and say in the page what is missing.
+A page has no access to ${PRODUCT_NAME}, to the network or to files by itself. \`await kettu.use(name)\` gives an object of functions, or null when the manifest does not ask for it, the user did not allow it, or the page runs elsewhere. Check for null and say in the page what is missing.
 
 - \`data\`, always there: JSON documents kept apart from the source. Use it, not localStorage. \`data.get('books')\` gives the value or null, \`data.set('books', value)\` writes it, \`data.delete(name)\`, \`data.list()\`, and \`const stop = data.watch(({name, revision}) => ...)\` hears every change, also an agent's. Names are lowercase letters, digits, \`.\`, \`_\`, \`-\`. A \`set\` rejects with code \`conflict\` when another window wrote the document since this page read it: read it again and apply the change to that. At most 1 MiB a document.
 - \`files\` (\`files.read\`): \`files.list(path, {folder})\`, \`files.read(path, {folder, as: 'bytes'})\`, \`files.folders()\`. Without \`folder\` it is the app's own; the user adds others.

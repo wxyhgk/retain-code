@@ -9,6 +9,7 @@
 // memory only until the card settles, and only an allowed read_secret's result carries it. Paths,
 // actions and the Cloudflare account never change through them.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { isAgentId, type AgentId } from '@shared/agents'
@@ -506,7 +507,7 @@ export class SettingsTools {
       const row = this.rowOf(item.id, ctx)
       if (item.secret !== undefined || row?.entry.kind === 'secret') {
         throw new Refusal(
-          `${item.place} › ${item.name} is a secret, which has no undo: Kettu never keeps its old value.`,
+          `${item.place} › ${item.name} is a secret, which has no undo: ${PRODUCT_NAME} never keeps its old value.`,
         )
       }
       if (
@@ -627,7 +628,7 @@ export class SettingsTools {
     if (own.length > 0) await this.deps.apply(mergePatches(own))
     if (page.length > 0 && sessionId !== null) {
       const taken = await this.deps.page?.(sessionId, mergePatches(page))
-      if (!taken) throw new Error('No Kettu page shows this session any more.')
+      if (!taken) throw new Error(`No ${PRODUCT_NAME} page shows this session any more.`)
     }
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
@@ -737,7 +738,7 @@ export class SettingsTools {
       ? `${rows.length} row${rows.length === 1 ? ' no longer holds its' : 's no longer hold their'} default.`
       : words
         ? `${rows.length} row${rows.length === 1 ? '' : 's'} match "${words}".`
-        : `Every row of Kettu's Settings on this computer, by section.`
+        : `Every row of ${PRODUCT_NAME}'s Settings on this computer, by section.`
     return {
       content: [{ type: 'text', text: [head, ...lines].join('\n') }],
       structuredContent: { message: head, rows: listed.map((row) => row.found) },
@@ -930,7 +931,7 @@ export class SettingsTools {
         if (row.id === 'agents.api-key' && value === null) {
           return {
             may: 'no',
-            how: 'this agent takes no API key that Kettu keeps; the user signs it in on its page, open_settings takes them there',
+            how: `this agent takes no API key that ${PRODUCT_NAME} keeps; the user signs it in on its page, open_settings takes them there`,
           }
         }
         return {
@@ -1073,7 +1074,7 @@ export class SettingsTools {
     const where = row.entry.section === 'marketplace' ? place : `Settings › ${place}`
     const text = opened
       ? `Opened ${where} in the window that shows this session.`
-      : `No Kettu desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
+      : `No ${PRODUCT_NAME} desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
     return reply(text, { opened, place })
   }
 
@@ -1081,7 +1082,7 @@ export class SettingsTools {
     const direct = this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow'
     if (this.deps.isBotWork?.(caller.sessionId) && !direct) {
       throw new Refusal(
-        'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
+        `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
       )
     }
@@ -1290,7 +1291,9 @@ export class SettingsTools {
         items.map(({ secret }) => secret?.value ?? null),
       )
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
-      throw new Refusal(`The user pressed Change, but Kettu could not apply it: ${message}`)
+      throw new Refusal(
+        `The user pressed Change, but ${PRODUCT_NAME} could not apply it: ${message}`,
+      )
     }
     this.deps.settle(sessionId, entryId, { kind: 'changed' })
     return changedResult(
@@ -1403,7 +1406,7 @@ export class SettingsTools {
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
-      throw new Refusal(`The user allowed it, but Kettu could not read it: ${message}`)
+      throw new Refusal(`The user allowed it, but ${PRODUCT_NAME} could not read it: ${message}`)
     }
     if (value === null) {
       const message = `${what} is no longer set.`
@@ -1498,10 +1501,10 @@ function stillWaiting(job: CardJob): CallToolResult {
   const rows = `${job.count} setting${job.count === 1 ? '' : 's'}`
   const text = job.read
     ? job.confirmed
-      ? 'The user allowed it and Kettu is reading it. Call read_secret again with the same id for its value.'
+      ? `The user allowed it and ${PRODUCT_NAME} is reading it. Call read_secret again with the same id for its value.`
       : 'The user has not answered the card to show you the secret yet. Call read_secret again with the same id to keep waiting on the same card; it shows no second one.'
     : job.confirmed
-      ? `The user pressed Change and Kettu is applying it. Call change_settings again with the same changes for the outcome.`
+      ? `The user pressed Change and ${PRODUCT_NAME} is applying it. Call change_settings again with the same changes for the outcome.`
       : `The user has not answered the card to change ${rows} yet, and nothing changed. Call change_settings again with the same changes to keep waiting on the same card; it shows no second one.`
   return reply(text, { waiting: true, confirmed: job.confirmed })
 }

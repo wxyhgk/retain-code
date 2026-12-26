@@ -2,6 +2,7 @@
 // the message of each its agent had not got. A message is on disk before it goes to the agent, and
 // noted again right before it goes, so after a restart it is sent as it is or never twice.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { FromSession, QueuedPrompt, UserContent } from '@shared/thread'
 import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
 import type { Live, Turn } from './live'
@@ -15,8 +16,7 @@ import { settingsKey } from './kept-settings'
 const UNSURE_NOTE =
   'The last message may not have reached you before that. If the conversation so far lacks it, it follows here and is yours to work on. If you already have it, ignore this copy and do nothing twice.'
 
-const EARLIER_NOTE =
-  'Kettu was restarted while the message below was worked on, and it may not have reached you. If the conversation so far has it already, ignore this copy and do nothing twice. A newer message follows it.'
+const EARLIER_NOTE = `${PRODUCT_NAME} was restarted while the message below was worked on, and it may not have reached you. If the conversation so far has it already, ignore this copy and do nothing twice. A newer message follows it.`
 
 export interface RunningTurnsHost {
   readonly live: ReadonlyMap<string, Live>

@@ -78,7 +78,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       next: { kind: 'start', steps: ['build'] },
     })
     expect(textOf(startSingle)).toBe(
-      'Report accepted. Kettu started the next step: build. You are done.',
+      'Report accepted. RetainCode started the next step: build. You are done.',
     )
 
     const startParallel = await callWith({
@@ -88,7 +88,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       facts: null,
     })
     expect(textOf(startParallel)).toBe(
-      'Report accepted. Kettu started the next steps: front, back. You are done.',
+      'Report accepted. RetainCode started the next steps: front, back. You are done.',
     )
 
     const startEmpty = await callWith({
@@ -97,7 +97,9 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       next: { kind: 'start', steps: [] },
       facts: null,
     })
-    expect(textOf(startEmpty)).toBe('Report accepted. Kettu started the next step. You are done.')
+    expect(textOf(startEmpty)).toBe(
+      'Report accepted. RetainCode started the next step. You are done.',
+    )
 
     const waitJoin = await callWith({
       accepted: true,
@@ -265,7 +267,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
 
     const retry = await callRejected({ kind: 'retry' }, 'Report one of: "Done".')
     expect(retry.isError).toBe(true)
-    expect(textOf(retry)).toContain('Kettu refused the report:\n- Report one of: "Done".')
+    expect(textOf(retry)).toContain('RetainCode refused the report:\n- Report one of: "Done".')
     expect(textOf(retry)).toContain(`call ${REPORT_TOOL} again`)
 
     const stop = await callRejected({ kind: 'stop' }, 'This step is not open for a report.')
@@ -310,7 +312,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       checks: [{ step: 'build', lines: [{ check: 'step', ok: true, detail: null }] }],
       next: { kind: 'start', steps: ['build'] },
     })
-    expect(textOf(started)).toBe('Picked. Kettu started the next step: build. You are done.')
+    expect(textOf(started)).toBe('Picked. RetainCode started the next step: build. You are done.')
 
     const waitJoin = await callPick({
       accepted: true,
@@ -429,7 +431,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       },
     })
     expect(textOf(startAndBlocked)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step back has not started yet and is waiting: agent codex is disabled. ' +
         'User intervention is required before it can start. Your step is done.',
     )
@@ -440,7 +442,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       waiting: { steps: ['join'] },
     })
     expect(textOf(startAndJoin)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step join has not started yet and is waiting for other parallel branches to finish before starting (no user action needed). ' +
         'Your step is done.',
     )
@@ -451,7 +453,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       person: ['approve'],
     })
     expect(textOf(startAndPerson)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step approve is waiting for user input before the task can continue. ' +
         'Your step is done.',
     )
@@ -465,7 +467,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       },
       person: ['approve'],
     })
-    expect(textOf(waitAndPerson)).not.toContain('Kettu started')
+    expect(textOf(waitAndPerson)).not.toContain('RetainCode started')
     expect(textOf(waitAndPerson)).toBe(
       'Report accepted. Next step back has not started yet and is waiting: target host "mini" is offline. ' +
         'User intervention is required before it can start. ' +
@@ -484,7 +486,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       person: ['approve', 'signoff'],
     })
     expect(textOf(allThree)).toBe(
-      'Report accepted. Kettu started the next steps: front, docs. ' +
+      'Report accepted. RetainCode started the next steps: front, docs. ' +
         'Next step back has not started yet and is waiting: agent codex is disabled. ' +
         'User intervention is required before it can start. ' +
         'Next steps approve, signoff are waiting for user input before the task can continue. ' +
@@ -498,7 +500,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
     })
     expect(pickedMixed.isError).toBeUndefined()
     expect(textOf(pickedMixed)).toBe(
-      'Picked. Kettu started the next step: front. ' +
+      'Picked. RetainCode started the next step: front. ' +
         'Next step approve is waiting for user input before the task can continue. ' +
         'Your step is done.',
     )

@@ -433,7 +433,7 @@ describe('report_delivery misfilled rule fallback (#6822)', () => {
     expect(isLegacyBotWorkRoleContext(upgraded)).toBe(false)
     expect(upgraded).toContain('<kettu-bot-work>')
     expect(upgraded).toContain('execution work session')
-    expect(upgraded).toContain('Kettu Bot "Dev Ops" (@dev-ops)')
+    expect(upgraded).toContain('RetainCode Bot "Dev Ops" (@dev-ops)')
     expect(upgraded).toContain('on branch kettu/fix-6863')
     expect(upgraded).toContain('## Delivery & check rules (apply only when changing code)')
     expect(upgraded).toContain('Open a PR targeting `dev`.')

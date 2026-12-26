@@ -4298,7 +4298,7 @@ describe('list_agents limits', () => {
 
     const old = await listed(limitTools({ oldRemote: true }).t, { limits: true, host: 'box' })
     expect(old.content.agents[0]).not.toHaveProperty('limits')
-    expect(old.content.limits_note).toContain('older Kettu')
+    expect(old.content.limits_note).toContain('older RetainCode')
   })
 
   it('follows the sessions a session was started from back to a channel', () => {
@@ -10953,7 +10953,7 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
       host_id: 'host-remote',
     })
     expect(text(remoteRes)).toContain('independent top-level session')
-    expect(text(remoteRes)).not.toContain('Kettu will report back')
+    expect(text(remoteRes)).not.toContain('RetainCode will report back')
   })
 
   it('allows user-taken-over derived and manual child sessions to call start_session(detach: true) only on direct user turns while keeping max depth 1 for non-detached starts', async () => {
@@ -12534,7 +12534,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
     })
     const claudeText = text(claudeOut)
     expect(claudeText).toContain('Read-only (read-only')
-    expect(claudeText).toContain('Kettu Bot ceiling')
+    expect(claudeText).toContain('RetainCode Bot ceiling')
     expect(claudeText).toContain('level=read, scope=read, requested=read-only')
     expect(claudeText).toContain('native agent mode: Ask before edits / default')
 
@@ -12555,7 +12555,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
     })
     expect('native_mode' in (codexOut.structuredContent as Record<string, unknown>)).toBe(false)
     expect(text(codexOut)).toContain(
-      'Kettu Bot ceiling: level=read, scope=read, requested=read-only',
+      'RetainCode Bot ceiling: level=read, scope=read, requested=read-only',
     )
 
     // 3. Writable Bot work (`commands`): preserves native mode and reports permission grant ceiling.
@@ -12805,7 +12805,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
       },
     })
     expect(text(out)).toContain('Read-only (read-only')
-    expect(text(out)).toContain('Kettu Bot ceiling')
+    expect(text(out)).toContain('RetainCode Bot ceiling')
   })
 })
 

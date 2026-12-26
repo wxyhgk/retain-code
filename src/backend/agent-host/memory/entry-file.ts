@@ -1,6 +1,7 @@
 // A memory entry's file: Markdown after a frontmatter of its fields. Kettu writes every field, but
 // reads leniently, since the user may edit the files by hand.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { randomBytes } from 'node:crypto'
 import { isAgentId } from '@shared/agents'
 import { MEMORY_ID, type MemoryEntry } from '@shared/memory'
@@ -28,8 +29,7 @@ export function isMemoryIndexFile(name: string): boolean {
 }
 
 /** The line every generated index has held under its heading since the first one. */
-export const MEMORY_INDEX_NOTE =
-  'Kettu writes this list from the entry files beside it; change those, not this file.'
+export const MEMORY_INDEX_NOTE = `${PRODUCT_NAME} writes this list from the entry files beside it; change those, not this file.`
 
 /** Whether a file is an index Kettu generated, and not a `MEMORY.md` someone wrote. */
 export function isGeneratedMemoryIndex(name: string, text: string): boolean {

@@ -2,6 +2,7 @@
 // or kept person can start now. Kettu checks only what can be told right or wrong, never whether a
 // pick is a good one, and never picks itself.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentAccount, PlanLimit, RoleSuggests } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
@@ -472,7 +473,11 @@ export function checkPick(
     // Allow Auto to explicitly reuse the starting session's custom/gateway model.
     line('model', true)
   } else if (agent.models === null) {
-    line('model', false, `Kettu does not know ${agent.name}'s models yet; leave model out.`)
+    line(
+      'model',
+      false,
+      `${PRODUCT_NAME} does not know ${agent.name}'s models yet; leave model out.`,
+    )
   } else {
     const listed = agent.models.map((m) => m.value)
     line(

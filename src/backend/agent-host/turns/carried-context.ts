@@ -2,6 +2,7 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { GUEST_CHANNEL, isGuestAgent } from '@shared/from-channel'
 import type { AgentId, ThreadEntry, ToolEntry, UserContent, ContentRef } from '@shared/thread'
 import type { HistoryMessage } from '../connection'
@@ -688,13 +689,13 @@ export function carriedContext(
       : `${range(picked[0]!.number, picked[picked.length - 1]!.number)}`
   const parts = [
     options.side
-      ? `Below is the conversation of a Kettu session with ${owners} as Kettu kept it, ` +
+      ? `Below is the conversation of a ${PRODUCT_NAME} session with ${owners} as ${PRODUCT_NAME} kept it, ` +
         `${carried} of ${all.length}, oldest first; its last turn may still be running.`
       : options.historyTool === false
         ? `You are taking over this session from ${owners}. Below is the earlier ` +
           `conversation, ${carried} of ${all.length}, oldest first.`
-        : `You are taking over this Kettu session from ${owners}. Below is the earlier ` +
-          `conversation as Kettu kept it, ${carried} of ${all.length}, oldest first.`,
+        : `You are taking over this ${PRODUCT_NAME} session from ${owners}. Below is the earlier ` +
+          `conversation as ${PRODUCT_NAME} kept it, ${carried} of ${all.length}, oldest first.`,
   ]
   if (keepsFirst) {
     parts.push(

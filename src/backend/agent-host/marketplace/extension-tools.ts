@@ -1,6 +1,7 @@
 // Kettu's built-in Marketplace extension tools: read-only discovery & inventory plus tiered
 // install and toggle for Plugins, Skills, and Themes, with inline Undo and confirmation cards.
 
+import { builtinSkillId, builtinSkillName } from '@shared/kettu-builtin'
 import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus } from '@shared/agent-host'
@@ -1194,7 +1195,7 @@ export class ExtensionTools {
     const builtinSkills = wantSkills
       ? this.deps.builtinSkills().map((b) => ({
           id: b.name,
-          name: b.name,
+          name: builtinSkillName(b.name),
           description: b.description,
           enabled: b.enabled,
           builtin: true,
@@ -1750,7 +1751,7 @@ export class ExtensionTools {
     if (alwaysAsk && pluginOfCaller(sessionId) !== null) {
       discard?.()
       throw new Refusal(
-        'Nothing was done: Kettu asks the user before it adds this skill, and a plugin has no ' +
+        `Nothing was done: ${PRODUCT_NAME} asks the user before it adds this skill, and a plugin has no ` +
           'session to ask them in. Only they add it, in the Marketplace.',
       )
     }
@@ -2063,7 +2064,7 @@ export class ExtensionTools {
           continue
         }
 
-        const builtin = builtinList.find((b) => b.name === id)
+        const builtin = builtinList.find((b) => b.name === builtinSkillId(id))
         if (builtin) {
           if (change.agents !== undefined) {
             throw new Refusal(
@@ -2072,7 +2073,7 @@ export class ExtensionTools {
           }
           if (builtin.disabledByGroup) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" is disabled because its Kettu built-in MCP group is turned off.`,
+              `Built-in skill "${builtin.name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
             )
           }
           const dedup = `builtin_skill:${builtin.name}:enabled`

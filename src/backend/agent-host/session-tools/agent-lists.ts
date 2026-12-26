@@ -1,6 +1,7 @@
 // The list_targets and list_agents tools: the hosts, projects and agents a session can start
 // sessions with.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { harnessOf } from '@shared/agents'
 import { botProjectBasename } from '@shared/bots'
@@ -323,7 +324,7 @@ export class AgentLists {
       hostLabel: remoteHost.name,
       limits: withLimits ? catalog.limits : undefined,
       note: old
-        ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
+        ? `"${remoteHost.name}" runs an older ${PRODUCT_NAME} that does not share plan limits; update it there.`
         : refused,
     })
   }

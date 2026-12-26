@@ -3,6 +3,7 @@
 // Left out on purpose: permissions, passwords, agents, providers, proxies, the browser, remote
 // access, memory, updates, and the notifications that tell the user an agent waits for them.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { ControlJson, ControlNode } from '@shared/control-tree'
 import type { SettingId } from '@shared/settings-catalog'
 import type { SettingRow, SettingsTools } from '../../settings/tools'
@@ -121,7 +122,10 @@ export interface SettingsProviderDeps {
 export function settingsProvider({ settings, on }: SettingsProviderDeps): ControlProvider {
   const allowed = (): readonly (typeof CONTROL_SETTINGS)[number][] => {
     if (!on()) {
-      throw new ControlError('unavailable', "The user switched Kettu's settings tools off.")
+      throw new ControlError(
+        'unavailable',
+        `The user switched ${PRODUCT_NAME}'s settings tools off.`,
+      )
     }
     return CONTROL_SETTINGS
   }

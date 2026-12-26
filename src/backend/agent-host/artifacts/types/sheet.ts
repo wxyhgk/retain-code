@@ -1,6 +1,7 @@
 // The sheet type: a workbook in JSON, its sheets' cells with values, formulas and styles, shown as
 // a grid that calculates, and exported to Excel, CSV and PDF.
 
+import { PRODUCT_NAME } from '@shared/product'
 import {
   BORDER_STYLES,
   CHART_HEIGHT,
@@ -19,12 +20,12 @@ function checkSheet(draft: ContentDraft): string[] {
 
 const GUIDANCE =
   'A sheet is a workbook in workbook.json: numbers and lists such as a budget, a comparison or a ' +
-  'roster. Kettu shows it as a grid that calculates its formulas, with charts over it, lets the ' +
+  `roster. ${PRODUCT_NAME} shows it as a grid that calculates its formulas, with charts over it, lets the ` +
   'user edit cells, formats, merges, filters and sheets, comment on cells and export it to Excel ' +
   '(.xlsx), CSV and PDF. To ' +
   'make one: write workbook.json as {"sheets": [{"name": "Q4", "cells": {...}}]} (read the ' +
   'workbook reference first), then call create_artifact_from_type with type sheet. You may give ' +
-  'a .csv or .xlsx file instead of workbook.json, and Kettu converts it. To change it, ' +
+  `a .csv or .xlsx file instead of workbook.json, and ${PRODUCT_NAME} converts it. To change it, ` +
   'read_artifact and update_artifact as for any artifact: edits on workbook.json for a few ' +
   'cells, or the whole file in files. Hard rules: a sheet holds only workbook.json; put numbers ' +
   'in cells as numbers, not text, and give them a format for currency or percent; use formulas ' +
@@ -62,7 +63,7 @@ const CELLS =
   'A cell is a value alone, text, a number, true or false, or an object {"v", "f", "s"}. Text ' +
   'that starts with = is a formula: "=SUM(B2:D2)", "=B2/C2", "=AVERAGE(Q4!B2:B9)" (another ' +
   "sheet as Name!A1, quoted as 'Q4 plan'!A1 when the name has spaces). In the object form, v is " +
-  'the value, f the formula with its = (v is then its last value, which Kettu fills in), and s ' +
+  `the value, f the formula with its = (v is then its last value, which ${PRODUCT_NAME} fills in), and s ` +
   'the style, a name from styles or a style object. Write text that starts with = but is no ' +
   'formula as {"v": "=..."}. A number from a CSV file may have "text", how the file writes it, ' +
   'such as {"v": 1.1, "text": "1.10"}; it no longer counts once v is another number. Dates are numbers as Excel counts them (days since 1899-12-30) ' +

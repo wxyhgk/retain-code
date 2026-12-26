@@ -544,7 +544,7 @@ describe('the device tools of a host', () => {
       const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
       expect(tools.some((tool) => tool.name.startsWith('device_'))).toBe(listed)
       expect(service.guideFlags.devices).toBe(listed)
-      expect(service.guidePrompt(true).includes('kettu-devices')).toBe(listed)
+      expect(service.guidePrompt(true).includes('retaincode-devices')).toBe(listed)
     }
   })
 })
@@ -859,7 +859,7 @@ describe('an agent given the tiered list', () => {
     }
     const unknown = await viaTiered(service, { tool: 'no_such_tool', arguments: {} })
     expect(unknown.isError).toBe(true)
-    expect(texts(unknown)).toContain('no_such_tool is not a Kettu tool this session can use')
+    expect(texts(unknown)).toContain('no_such_tool is not a RetainCode tool this session can use')
   })
 
   it('lets only a tiered entry run the gateway without the agent asking', async () => {
@@ -985,7 +985,7 @@ describe('an agent that drops tools past a budget of its own', () => {
     for (const tool of ['report_step', 'no_such_tool', GATEWAY_TOOL]) {
       const result = await viaGateway(service, { tool, arguments: {} })
       expect(result.isError).toBe(true)
-      expect(texts(result)).toContain(`${tool} is not a Kettu tool this session can use`)
+      expect(texts(result)).toContain(`${tool} is not a RetainCode tool this session can use`)
     }
     const odd = await viaGateway(service, { tool: 'list_agents', arguments: [] })
     expect(odd.isError).toBe(true)
@@ -2292,7 +2292,9 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
         },
       )
       expect(userBlockedGateway.result?.isError).toBe(true)
-      expect(texts(userBlockedGateway.result!)).toContain('not a Kettu tool this session can use')
+      expect(texts(userBlockedGateway.result!)).toContain(
+        'not a RetainCode tool this session can use',
+      )
 
       const stepBlockedTerminal = await postJsonRpc<CallToolResult>(
         stepSrv.url,
@@ -2610,8 +2612,8 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     if (server?.type === 'http') {
       expect(server.prompt).not.toContain(PLAN_PROMPT)
       expect(server.prompt).not.toContain('browser_navigate')
-      expect(server.prompt).not.toContain('kettu-devices')
-      expect(server.prompt).not.toContain('kettu-genui')
+      expect(server.prompt).not.toContain('retaincode-devices')
+      expect(server.prompt).not.toContain('retaincode-genui')
       expect(server.autoAllow).not.toContain('device_list')
       expect(server.autoAllow).not.toContain('set_plan')
       expect(server.autoAllow).not.toContain('render_ui')
@@ -3339,7 +3341,7 @@ describe('on-demand browser verification guidance (#7489)', () => {
       extensions: false,
       suggest: false,
       passwords: false,
-    }).find((skill) => skill.name === 'kettu-browser')
+    }).find((skill) => skill.name === 'retaincode-browser')
     expect(browserSkill?.description).toContain('visible UI rendering or user interaction')
     expect(browserSkill?.description).toContain('AGENTS.md')
     expect(browserSkill?.description).not.toContain('before you finish')
@@ -3388,7 +3390,7 @@ describe('strict computerUse.enabled gating (#6145)', () => {
     const listedOff = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     expect(listedOff.tools.some((tool) => tool.name.startsWith('computer_'))).toBe(false)
     expect(service.guideFlags.computer).toBe(false)
-    expect(service.guidePrompt(true)).not.toContain('kettu-computer-use')
+    expect(service.guidePrompt(true)).not.toContain('retaincode-computer-use')
     expect(service.guidePrompt(false)).not.toContain('desktop apps')
     const initOff = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
     expect(initOff.instructions).not.toContain('computer_*')
@@ -3463,7 +3465,7 @@ describe('strict computerUse.enabled gating (#6145)', () => {
       .filter((name) => name.startsWith('computer_'))
     expect(computerNames).toHaveLength(12)
     expect(service.guideFlags.computer).toBe(true)
-    expect(service.guidePrompt(true)).toContain('kettu-computer-use')
+    expect(service.guidePrompt(true)).toContain('retaincode-computer-use')
 
     const guideOn = await rpc<CallToolResult>(service, 'tools/call', {
       name: GUIDE_TOOL,
@@ -3996,16 +3998,16 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     const [codexServer] = service.servers('codex-1', '/repo', 'tiered', false, true, true)
     expect(codexServer?.type).toBe('http')
     if (codexServer?.type !== 'http') throw new Error('Expected HTTP server')
-    expect(codexServer.prompt).toContain('kettu-genui')
+    expect(codexServer.prompt).toContain('retaincode-genui')
     expect(codexServer.prompt).toContain(PLAN_PROMPT)
     for (const leaked of [
-      'kettu-terminals',
-      'kettu-browser',
-      'kettu-artifacts',
-      'kettu-sessions',
-      'kettu-devices',
-      'kettu-workflows',
-      'kettu-bots',
+      'retaincode-terminals',
+      'retaincode-browser',
+      'retaincode-artifacts',
+      'retaincode-sessions',
+      'retaincode-devices',
+      'retaincode-workflows',
+      'retaincode-bots',
       'browser_navigate',
       'call_kettu_tool',
       'your memory',
@@ -4193,7 +4195,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       })
     ).json()) as { result: CallToolResult }
     expect(callGuideRes.result.isError).toBe(true)
-    expect(texts(callGuideRes.result)).toBe('No Kettu guide topics are currently enabled.')
+    expect(texts(callGuideRes.result)).toBe('No guide topics are currently enabled.')
   })
 
   it('单独关闭内置 Skill 或单工具时，同步裁剪 read_kettu_guide 主题、跨主题指引与 memoryAccessFor', async () => {

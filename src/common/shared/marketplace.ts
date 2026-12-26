@@ -3,9 +3,10 @@
 // is set.
 
 import type { AgentId } from './agents'
-import type { KettuBuiltinGroup } from './kettu-builtin'
+import { builtinSkillName, type KettuBuiltinGroup } from './kettu-builtin'
 import type { McpConfigSource } from './mcp-discovery'
 import type { McpProjects } from './mcp-insight'
+import { PRODUCT_NAME } from './product'
 export { mcpFingerprint } from './mcp-fingerprint'
 
 /** A header or environment variable: a fixed value, or one the user fills in when installing. */
@@ -745,6 +746,7 @@ const CASED: Record<string, string> = {
   pr: 'PR',
   react: 'React',
   rest: 'REST',
+  retaincode: PRODUCT_NAME,
   sdk: 'SDK',
   seo: 'SEO',
   sql: 'SQL',
@@ -768,6 +770,7 @@ const SLUG_TITLES: Record<string, string> = {
 
 /** A name to show for a slug such as `code-review` (Code review); other names stay as they are. */
 export function displayTitle(name: string): string {
+  name = builtinSkillName(name)
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) return name
   const normalized = name.replace(/_/g, '-')
   if (Object.hasOwn(SLUG_TITLES, normalized)) return SLUG_TITLES[normalized]!

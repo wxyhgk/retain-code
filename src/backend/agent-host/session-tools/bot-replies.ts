@@ -1,6 +1,7 @@
 // What the session and Bot tools tell an agent about Bots' work and chats, naming only the tools
 // its session has, and where a follow-up to that work reports.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { BotDispatchBridgeResult, SessionToolsDeps } from './types'
 
 /** Why a message cannot go to a Bot's main chat, and what to do instead. */
@@ -43,8 +44,8 @@ export function botWorkStarted(
 ): string {
   const { requestId, targetHostName: host } = outcome
   const back = report
-    ? 'Kettu will report back when it finishes.'
-    : 'Kettu reports back only if it fails, expires or needs an answer; read_bot_work shows its result.'
+    ? `${PRODUCT_NAME} will report back when it finishes.`
+    : `${PRODUCT_NAME} reports back only if it fails, expires or needs an answer; read_bot_work shows its result.`
   if (outcome.status === 'waiting_host') {
     return (
       `Target computer "${host}" is offline. Saved request ${requestId} for "${title}" on ${place} ` +

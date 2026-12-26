@@ -11592,7 +11592,7 @@ steps:
       next: { kind: 'start', steps: ['second'] },
     })
     expect(toolText(startRes)).toBe(
-      'Report accepted. Kettu started the next step: second. You are done.',
+      'Report accepted. RetainCode started the next step: second. You are done.',
     )
 
     h.engine.close()
@@ -11805,7 +11805,7 @@ steps:
       'waiting',
     )
     expect(toolText(spRes)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step approve is waiting for user input before the task can continue. ' +
         'Your step is done.',
     )
@@ -11846,7 +11846,7 @@ steps:
       },
     })
     expect(toolText(sbRes)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step back has not started yet and is waiting: agent codex is disabled. ' +
         'User intervention is required before it can start. Your step is done.',
     )
@@ -11887,7 +11887,7 @@ steps:
       },
     })
     expect(toolText(sjRes)).toBe(
-      'Report accepted. Kettu started the next step: front. ' +
+      'Report accepted. RetainCode started the next step: front. ' +
         'Next step join has not started yet and is waiting for other parallel branches to finish before starting (no user action needed). ' +
         'Your step is done.',
     )
@@ -11924,7 +11924,7 @@ steps:
     expect((wpRes.structuredContent as { next: Record<string, unknown> }).next).not.toHaveProperty(
       'started',
     )
-    expect(toolText(wpRes)).not.toContain('Kettu started')
+    expect(toolText(wpRes)).not.toContain('RetainCode started')
     expect(toolText(wpRes)).toContain('Next step front has not started yet and is waiting')
     expect(toolText(wpRes)).toContain('Next step approve is waiting for user input')
     await h.engine.cancel(wpTask.id)
@@ -11958,7 +11958,7 @@ steps:
         person: ['approve'],
       },
     })
-    expect(toolText(threeRes)).toContain('Kettu started the next step: front.')
+    expect(toolText(threeRes)).toContain('RetainCode started the next step: front.')
     expect(toolText(threeRes)).toContain('target host "mini" is offline')
     expect(toolText(threeRes)).toContain('Next step approve is waiting for user input')
     await h.engine.cancel(threeTask.id)
@@ -11995,7 +11995,7 @@ steps:
       },
     })
     expect(toolText(pickedRes)).toBe(
-      'Picked. Kettu started the next step: front. ' +
+      'Picked. RetainCode started the next step: front. ' +
         'Next step approve is waiting for user input before the task can continue. ' +
         'Your step is done.',
     )
@@ -12029,7 +12029,7 @@ steps:
         needsUser: true,
       },
     })
-    expect(toolText(brkRes)).not.toContain('Kettu started')
+    expect(toolText(brkRes)).not.toContain('RetainCode started')
     expect(toolText(brkRes)).toContain(
       'Next steps front, back have not started yet and are waiting',
     )

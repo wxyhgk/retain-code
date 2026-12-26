@@ -1,6 +1,7 @@
 // The slides type: a deck of laid-out slides in JSON with pictures, paged through and presented,
 // and exported to PowerPoint and PDF.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { isImagePath } from '@shared/artifact-document'
 import {
   LAYOUT_FIELDS,
@@ -19,7 +20,7 @@ function checkSlides(draft: ContentDraft): string[] {
 }
 
 const GUIDANCE =
-  'A slide deck is JSON in slides.json, with its pictures under images/. Kettu shows it a slide ' +
+  `A slide deck is JSON in slides.json, with its pictures under images/. ${PRODUCT_NAME} shows it a slide ` +
   'at a time, presents it full screen, lets the user edit its text and move its parts, and ' +
   'exports it to PowerPoint ' +
   '(.pptx) and PDF. To make one: write slides.json as {"title": "...", "slides": [...]}, each ' +
@@ -28,11 +29,11 @@ const GUIDANCE =
   'file in your working directory; then call create_artifact_from_type with type slides. To ' +
   'change it, read_artifact and update_artifact as for any artifact: edits on slides.json for a ' +
   'few words, or the whole file in files. Hard rules: a deck holds only slides.json and pictures ' +
-  'under images/; text is plain, with no Markdown or HTML; Kettu lays the slides out, so use the ' +
+  `under images/; text is plain, with no Markdown or HTML; ${PRODUCT_NAME} lays the slides out, so use the ` +
   'layouts and give no positions, sizes or colors of your own; keep the boxes and elements a ' +
   'slide already has, which the user placed or a PowerPoint file brought in; every write is ' +
   'checked, and a refusal names the field to fix. To bring in a PowerPoint file, give it alone in ' +
-  'files as a .pptx with source, and Kettu converts it into slides.json and pictures. The ' +
+  `files as a .pptx with source, and ${PRODUCT_NAME} converts it into slides.json and pictures. The ` +
   'references deck, layouts, elements and images give the detail.'
 
 const DECK =

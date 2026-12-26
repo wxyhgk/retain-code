@@ -2,6 +2,7 @@
 // formulas and styles, merges, column widths, row heights and frozen panes. Read alike by the
 // host, which checks, compares, imports and exports it, and by the viewer and the window.
 
+import { PRODUCT_NAME } from './product'
 import { officeLosses, type OfficeLoss } from './artifact-office-file'
 import {
   BOOK_PROTECTION,
@@ -529,7 +530,7 @@ function checkSheet(
     }
   }
   if (sheet.protection !== undefined && !isProtection(sheet.protection, SHEET_PROTECTION)) {
-    check.add(`${at}.protection must be left as Kettu wrote it.`)
+    check.add(`${at}.protection must be left as ${PRODUCT_NAME} wrote it.`)
   }
   if (typeof sheet.name !== 'string' || !isSheetName(sheet.name)) {
     check.add(
@@ -772,7 +773,7 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
   if (!isObject(value)) return { problems: ['workbook.json must be an object with sheets.'] }
   check.fields(value, 'The workbook', ['title', 'styles', 'sheets', 'protection'])
   if (value.protection !== undefined && !isProtection(value.protection, BOOK_PROTECTION)) {
-    check.add('protection must be left as Kettu wrote it.')
+    check.add(`protection must be left as ${PRODUCT_NAME} wrote it.`)
   }
   if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 200)) {
     check.add('title must be text of at most 200 characters.')

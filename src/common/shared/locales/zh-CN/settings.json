@@ -2448,7 +2448,7 @@
       "keywords": "工作流 建议 Auto 选人 步骤 需求 流程 自定义模型",
       "enabled": {
         "name": "启用工作流功能",
-        "description": "在普通会话中开放工作流入口、工具与内置 kettu-workflows 技能。关闭后仍可查看历史任务，但不再向智能体暴露工作流。"
+        "description": "在普通会话中开放工作流入口、工具与内置 retaincode-workflows 技能。关闭后仍可查看历史任务，但不再向智能体暴露工作流。"
       },
       "suggest": {
         "name": "智能体能建议工作流",
@@ -3181,8 +3181,8 @@
     "builtinMcp": {
       "group": "内置能力",
       "name": "在智能体中启用产物",
-      "description": "在「Kettu 内置能力」中统一管理产物 MCP 工具。关闭「产物」能力组会同步停用内置 kettu-artifacts 技能与引导词，对新建会话生效。",
-      "keywords": "关闭产物 禁用 产物 mcp 工具 技能 kettu-artifacts 内置能力 开关 精简编码 disable artifacts builtin",
+      "description": "在「Kettu 内置能力」中统一管理产物 MCP 工具。关闭「产物」能力组会同步停用内置 retaincode-artifacts 技能与引导词，对新建会话生效。",
+      "keywords": "关闭产物 禁用 产物 mcp 工具 技能 kettu-artifacts retaincode-artifacts 内置能力 开关 精简编码 disable artifacts builtin",
       "enabled": "已开启",
       "disabled": "已关闭",
       "manage": "前往管理"

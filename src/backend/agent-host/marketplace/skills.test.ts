@@ -687,9 +687,9 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
     const codexOpts = await service.sessionOptions('codex', true)
     expect(codexOpts.skillRoots).toHaveLength(1)
     const entries = await readdir(codexOpts.skillRoots![0]!)
-    expect(entries).toEqual(['kettu-genui'])
+    expect(entries).toEqual(['retaincode-genui'])
     const genuiMd = await readFile(
-      path.join(codexOpts.skillRoots![0]!, 'kettu-genui', 'SKILL.md'),
+      path.join(codexOpts.skillRoots![0]!, 'retaincode-genui', 'SKILL.md'),
       'utf8',
     )
     expect(genuiMd).not.toContain('create_artifact')
@@ -698,7 +698,7 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
     const claudeOpts = await service.sessionOptions('claude-code', true)
     expect(claudeOpts.localPlugins).toHaveLength(1)
     const claudeLinks = await readdir(path.join(claudeOpts.localPlugins![0]!, 'skills'))
-    expect(claudeLinks).toEqual(['kettu-genui'])
+    expect(claudeLinks).toEqual(['retaincode-genui'])
 
     const ocEnv = service.launchEnv('opencode', {})
     expect(ocEnv.OPENCODE_CONFIG_CONTENT).toBeDefined()

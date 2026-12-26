@@ -1,5 +1,6 @@
 // The stop_session tool: stopping a session, and what it started with it when asked.
 
+import { PRODUCT_NAME } from '@shared/product'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Caller } from '../artifacts/tools'
 import { type Args, cascadeArg, hostArg, id } from './args'
@@ -221,7 +222,7 @@ export class SessionStops {
     }
     const failed =
       remoteFailed.length > 0
-        ? ` NOT stopped, and Kettu will not try again: ${remoteFailed
+        ? ` NOT stopped, and ${PRODUCT_NAME} will not try again: ${remoteFailed
             .map((item) => `"${item.title}" [${item.id} on "${item.hostName}"]: ${item.reason}`)
             .join('; ')}`
         : ''

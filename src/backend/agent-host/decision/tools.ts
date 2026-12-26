@@ -2,6 +2,7 @@
 // Lets an agent ask the user to choose between 2-4 visual options (artifact canvas frames, project
 // images, or sandboxed HTML previews), either non-blocking (default) or blocking up to 10 minutes.
 
+import { PRODUCT_NAME } from '@shared/product'
 import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -581,7 +582,7 @@ export class DecisionTools {
       }
       return reply(
         `Posted version v${updated.version} of decision "${title}" (${updated.entryId}). ` +
-          'The card is waiting for the user; Kettu will send their choice back to this session.',
+          `The card is waiting for the user; ${PRODUCT_NAME} will send their choice back to this session.`,
         { id: updated.entryId, version: updated.version, status: 'waiting' },
       )
     }
@@ -610,7 +611,7 @@ export class DecisionTools {
     }
     return reply(
       `Posted decision "${title}" (${created.entryId}). ` +
-        'The user will pick an option and Kettu will send their answer back to this session. ' +
+        `The user will pick an option and ${PRODUCT_NAME} will send their answer back to this session. ` +
         'You can end your turn now or continue with work that does not depend on this choice.',
       { id: created.entryId, version: created.version, status: 'waiting' },
     )
