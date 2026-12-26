@@ -24,6 +24,7 @@ import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
 import { artifactFileType } from './src/common/shared/artifact-files'
+import { AGENT_PROGRAM } from './src/common/shared/share-agent'
 import {
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
@@ -159,6 +160,7 @@ export default defineConfig(({ mode }) => {
           ]
         : []),
       agentGuest(source('src/server/agent-guest/main.ts'), {
+        fileName: AGENT_PROGRAM,
         shared: source('src/common/shared'),
         version,
       }),

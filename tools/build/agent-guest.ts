@@ -3,16 +3,18 @@
 // beside the page of its invitations.
 
 import { build, type Plugin, type Rolldown } from 'vite'
-import { AGENT_PROGRAM } from '../../src/common/shared/share-agent'
-import { asciiChunks } from './ascii-chunks'
+import { asciiChunks } from './ascii-chunks.ts'
 
-/** `entry` is the program's module, which runs on being loaded. */
-export function agentGuest(entry: string, given: { shared: string; version: string }): Plugin {
+/** `entry` is the program's module, which runs on being loaded; `fileName` is what it is served as. */
+export function agentGuest(
+  entry: string,
+  { fileName, ...given }: { fileName: string; shared: string; version: string },
+): Plugin {
   return {
     name: 'kettu:agent-guest',
     apply: 'build',
     async generateBundle() {
-      this.emitFile({ type: 'asset', fileName: AGENT_PROGRAM, source: await program(entry, given) })
+      this.emitFile({ type: 'asset', fileName, source: await program(entry, given) })
     },
   }
 }

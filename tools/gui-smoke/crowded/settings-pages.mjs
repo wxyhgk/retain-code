@@ -167,6 +167,7 @@ async function fill(request, folder) {
  */
 async function fillWorktrees(request, folder) {
   mkdirSync(folder, { recursive: true })
+  /** @param {string} cwd @param {string[]} args */
   const git = (cwd, ...args) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd })
   git(folder, 'init', '-q', '-b', 'main')
