@@ -49,7 +49,7 @@ import { useHostPlatform } from '@renderer/lib/host-platform'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { signIn, useAccountStore } from '@renderer/stores/account'
+import { signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { canChange } from '@renderer/stores/sharing'
 import { openSettingsRow } from '@renderer/stores/view'
@@ -111,7 +111,7 @@ export function KettuSharingAccount() {
       </Thing>
       {!account && maySignIn && (
         <span className="ui-sg-control">
-          <SetButton variant="primary" loading={signingIn} onClick={() => void signIn()}>
+          <SetButton variant="primary" loading={signingIn} onClick={() => void signInWithKettu()}>
             {t('sharing.kettu.signIn')}
           </SetButton>
         </span>

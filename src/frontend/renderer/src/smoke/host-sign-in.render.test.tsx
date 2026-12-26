@@ -28,7 +28,7 @@ describe.each([
 
   it('is offered on the Cloud Sync card only where it can work', () => {
     mount(<SyncFreeHeroCard />)
-    expect(screen.queryByRole('button', { name: 'Sign in to Kettu' }) !== null).toBe(offered)
+    expect(screen.queryByRole('button', { name: 'Sign in' }) !== null).toBe(offered)
     expect(sentToHost()).toBe(!offered)
   })
 

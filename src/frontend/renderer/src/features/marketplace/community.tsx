@@ -52,7 +52,7 @@ import { EmptyNote } from '@renderer/components/ui/empty'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
-import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
+import { cancelSignIn, signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey, communityScopeKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -170,7 +170,7 @@ export function CommunitySignedOut() {
       <QuietNote
         action={
           <span className="k-mkt-stale__actions">
-            <Button size="md" variant="ghost" onClick={() => void signIn()}>
+            <Button size="md" variant="ghost" onClick={() => void signInWithKettu()}>
               {t('community.openAgain')}
             </Button>
             <Button size="md" variant="ghost" onClick={() => void cancelSignIn()}>
@@ -194,7 +194,7 @@ export function CommunitySignedOut() {
               {t('community.openAccount')}
             </Button>
           ) : (
-            <Button size="md" variant="ghost" onClick={() => void signIn()}>
+            <Button size="md" variant="ghost" onClick={() => void signInWithKettu()}>
               {t('community.signIn')}
             </Button>
           )

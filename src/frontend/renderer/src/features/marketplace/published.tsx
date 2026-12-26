@@ -18,7 +18,7 @@ import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
-import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
+import { cancelSignIn, signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { PublishedStoreHook } from '@renderer/stores/market-published'
 import { knownSession, openKnownSession, VISIBILITY_ICON } from './published-model'
@@ -80,7 +80,7 @@ export function PublishedSignedOut() {
                   {t('settings:account.cancel')}
                 </Button>
               ) : (
-                <Button size="md" variant="primary" onClick={() => void signIn()}>
+                <Button size="md" variant="primary" onClick={() => void signInWithKettu()}>
                   {t('marketplace:redesign.account.signIn')}
                 </Button>
               )}

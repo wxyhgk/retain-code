@@ -15,18 +15,18 @@
     "title": "How will you use Kettu?",
     "lead": "Everything on this computer works either way. You can change this later in Settings.",
     "account": {
-      "name": "With a Kettu account",
+      "name": "With an account",
       "badge": "Free",
       "desc": "Reach this computer from anywhere.",
       "network": "From any network",
       "notifications": "iPhone notifications",
-      "web": "Kettu on the web",
+      "web": "In any browser",
       "share": "Share pages by link",
-      "note": "End-to-end encrypted, even from Kettu."
+      "note": "End-to-end encrypted, even from the server."
     },
     "selfHosted": {
       "name": "Local",
-      "desc": "Nothing goes through Kettu's servers.",
+      "desc": "Nothing goes through a server.",
       "network": "Same Wi-Fi or Tailscale",
       "ssh": "Connect over SSH",
       "cloudflare": "Your own Cloudflare for pages",
@@ -35,11 +35,11 @@
     }
   },
   "signIn": {
-    "title": "Sign in to Kettu",
-    "lead": "Use email, GitHub, Google or Apple. It's free.",
+    "title": "Sign in",
+    "lead": "One account on a server you run connects all your computers.",
     "browser": "Continue in browser",
     "later": "Sign in later",
-    "fine": "Opens www.kettu.sh in your browser, then brings you back.",
+    "fine": "Your password never leaves this computer.",
     "waiting": "Waiting for your browser…",
     "waitingHint": "Finish signing in at www.kettu.sh, then come back.",
     "openAgain": "Open again",
@@ -47,11 +47,12 @@
     "failed": "Sign-in didn't finish",
     "retry": "Try again",
     "doneTitle": "You're signed in",
-    "doneLead": "Kettu cloud is on for this computer. Pair your phone or open the web app whenever you like.",
+    "doneLead": "Pair your phone or open the web app whenever you like.",
     "devices": "Devices",
     "devicesUsed": "{{used}} of {{max}}",
     "manage": "Manage your account at {{server}}",
-    "open": "Open"
+    "open": "Open",
+    "start": "Sign in"
   },
   "agents": {
     "title": "Your agents are ready",
@@ -77,13 +78,13 @@
     "browser": "Any browser",
     "page": "Shared page",
     "pageHint": "Private by default",
-    "cloud": "Kettu cloud",
+    "cloud": "Cloud services",
     "cloudHint": "Relay, notifications, sharing",
     "connected": "Connected",
     "encrypted": "End-to-end encrypted",
     "thisComputer": "This computer",
     "thisComputerHint": "This computer · your agents run here",
-    "caption": "Kettu passes your sessions along without being able to read them."
+    "caption": "The server passes your sessions along without being able to read them."
   },
   "migrationStrip": {
     "conjunction": " and ",

@@ -5,12 +5,9 @@
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  AppleIcon,
   ArrowUp02Icon,
   BrowserIcon,
   Folder01Icon,
-  GithubIcon,
-  GoogleIcon,
   LaptopIcon,
   Link01Icon,
   SecurityCheckIcon,
@@ -191,7 +188,6 @@ export function AgentsStage({ agents }: { agents: AgentStatus[] }) {
   )
 }
 
-const WAYS = [GithubIcon, GoogleIcon, AppleIcon]
 const DEVICES = [
   [LaptopIcon, 116],
   [SmartPhone01Icon, 92],
@@ -212,7 +208,7 @@ export function BrowserStage({ page }: { page: 'sign-in' | 'confirm' | 'devices'
           <i />
           <span className="kob-pic__url">
             <Icon icon={SquareLock02Icon} size={11} />
-            kettu.sh
+            {page === 'sign-in' ? <Line width={96} /> : 'kettu.sh'}
           </span>
         </div>
         <div className="kob-pic__page">
@@ -224,14 +220,10 @@ export function BrowserStage({ page }: { page: 'sign-in' | 'confirm' | 'devices'
               <span className="kob-pic__field">
                 <Line width={110} />
               </span>
-              <span className="kob-pic__primary" />
-              <span className="kob-pic__ways">
-                {WAYS.map((icon, i) => (
-                  <span key={i} className="kob-pic__way">
-                    <Icon icon={icon} size={16} />
-                  </span>
-                ))}
+              <span className="kob-pic__field">
+                <Line width={72} />
               </span>
+              <span className="kob-pic__primary" />
             </>
           )}
           {page === 'confirm' && (

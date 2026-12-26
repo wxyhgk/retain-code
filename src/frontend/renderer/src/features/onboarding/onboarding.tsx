@@ -50,7 +50,7 @@ import { Language } from '@renderer/features/settings/general-controls'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { hasCaptionButtons } from '@renderer/lib/platform'
-import { cancelSignIn, openServerDialog, signIn, useAccountStore } from '@renderer/stores/account'
+import { cancelSignIn, signIn, signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
 import { OnboardingMigrationStrip } from '@renderer/features/migration'
@@ -562,17 +562,12 @@ function SignIn({
         <>
           <div className="kob-cta">
             <Button size="lg" autoFocus onClick={() => void signIn()}>
-              {t('signIn.browser')}
-              <Icon icon={ArrowUpRight01Icon} size={14} />
+              {t('signIn.start')}
+              <Icon icon={ArrowRight01Icon} size={14} />
             </Button>
             <Button variant="ghost" size="lg" onClick={onNext}>
               {t('signIn.later')}
             </Button>
-            {window.kettu.account.server && (
-              <Button variant="ghost" size="lg" onClick={openServerDialog}>
-                {ts('account.server.useOwn')}
-              </Button>
-            )}
           </div>
           <p className="kob-fine">
             <Icon icon={InformationCircleIcon} size={13} />
@@ -593,7 +588,7 @@ function signInState(status: AccountStatus | null): 'idle' | 'waiting' | 'done' 
 // Opens the sign-in page again: the open one is dropped, as its loopback port closes.
 async function reopen(): Promise<void> {
   await cancelSignIn()
-  await signIn()
+  await signInWithKettu()
 }
 
 // ---- Agents

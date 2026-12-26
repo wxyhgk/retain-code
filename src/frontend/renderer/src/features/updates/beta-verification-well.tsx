@@ -17,7 +17,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { signIn, useAccountStore } from '@renderer/stores/account'
+import { signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { refreshBetaStatus, submitBetaVote, useUpdatesStore } from '@renderer/stores/updates'
 import { ControlError, DangerButton, Pill, SetButton } from '@renderer/features/settings/controls'
@@ -85,7 +85,7 @@ export function BetaVerificationWell() {
               variant="primary"
               size="sm"
               loading={signingIn}
-              onClick={() => void signIn()}
+              onClick={() => void signInWithKettu()}
             >
               {t('settings:account.signIn')}
             </SetButton>

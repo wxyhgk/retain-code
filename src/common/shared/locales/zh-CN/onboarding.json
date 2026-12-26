@@ -15,18 +15,18 @@
     "title": "你想怎么用 Kettu？",
     "lead": "两种方式下这台电脑上的功能都一样，以后能在设置里改。",
     "account": {
-      "name": "使用 Kettu 账号",
+      "name": "登录账号",
       "badge": "免费",
       "desc": "在任何地方连回这台电脑",
       "network": "任何网络都能连",
       "notifications": "iPhone 上收通知",
-      "web": "网页版 Kettu",
+      "web": "网页版",
       "share": "用链接分享页面",
-      "note": "端到端加密，Kettu 也看不到"
+      "note": "端到端加密，服务器也看不到"
     },
     "selfHosted": {
       "name": "本地",
-      "desc": "不经过 Kettu 的服务器",
+      "desc": "不经过任何服务器",
       "network": "同一 Wi-Fi 或 Tailscale",
       "ssh": "用 SSH 连接",
       "cloudflare": "页面发布到自己的 Cloudflare",
@@ -35,11 +35,11 @@
     }
   },
   "signIn": {
-    "title": "登录 Kettu",
-    "lead": "用邮箱、GitHub、Google 或 Apple 登录，账号免费。",
+    "title": "登录",
+    "lead": "在自己的服务器上用一个账号，连通你的所有电脑。",
     "browser": "在浏览器中继续",
     "later": "稍后登录",
-    "fine": "在浏览器里打开 www.kettu.sh，完成后回到这里",
+    "fine": "密码不会离开这台电脑",
     "waiting": "等待浏览器…",
     "waitingHint": "在 www.kettu.sh 完成登录后回来",
     "openAgain": "再次打开",
@@ -47,11 +47,12 @@
     "failed": "登录没有完成",
     "retry": "重试",
     "doneTitle": "已登录",
-    "doneLead": "这台电脑已经用上 Kettu 云服务，随时可以配对手机或打开网页版。",
+    "doneLead": "随时可以配对手机或打开网页版。",
     "devices": "设备",
     "devicesUsed": "{{used}} / {{max}}",
     "manage": "在 {{server}} 管理账号",
-    "open": "打开"
+    "open": "打开",
+    "start": "登录"
   },
   "agents": {
     "title": "你的智能体准备好了",
@@ -77,13 +78,13 @@
     "browser": "任何浏览器",
     "page": "分享的页面",
     "pageHint": "默认私有",
-    "cloud": "Kettu 云服务",
+    "cloud": "云服务",
     "cloudHint": "中继、通知、分享",
     "connected": "已连接",
     "encrypted": "端到端加密",
     "thisComputer": "这台电脑",
     "thisComputerHint": "这台电脑 · 你的智能体在这里运行",
-    "caption": "Kettu 只转交加密后的会话，读不到内容"
+    "caption": "服务器只转交加密后的会话，读不到内容"
   },
   "migrationStrip": {
     "conjunction": " 与 ",

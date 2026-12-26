@@ -1,5 +1,5 @@
-// Settings › Account: the Kettu account this computer signs in to through the system browser, or
-// the hosted web client in this browser.
+// Settings › Account: the account this computer signs in to at the user's own server or through
+// the system browser, or the hosted web client in this browser.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight01Icon, UserIcon } from '@hugeicons/core-free-icons'
@@ -25,7 +25,6 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   cancelSignIn,
   checkAccount,
-  openServerDialog,
   signIn,
   signOut,
   useAccountStore,
@@ -166,11 +165,6 @@ function SignedOutRow({
         <LinkButton href={status.devicesUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
           {t('account.devices.manage')}
         </LinkButton>
-      )}
-      {api && server && !server.own && (
-        <SetButton variant="ghost" onClick={openServerDialog}>
-          {t('account.server.useOwn')}
-        </SetButton>
       )}
       {api && server?.own && !server.fixed && (
         <SetButton variant="ghost" onClick={() => void api.useOfficial()}>

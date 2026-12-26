@@ -74,6 +74,7 @@ const THEIRS = [
   'settings.browser.engine.connectionDescription',
   'settings.browser.engine.extension',
   'settings.general.cloud.',
+  'settings.general.marketplaceCatalog.',
   'settings.hosts.connectPhone.',
   'settings.hosts.load.note',
   'settings.pages.sharing',
@@ -103,6 +104,35 @@ const OWN = [
   'settings.sharing.account.removeBody',
   'settings.sharing.none.body',
 ]
+// Messages about the account a computer is signed in to and that account's relay, by key or the
+// start of one: they may be the user's own server's as well as Kettu's, so they name neither.
+const ANY_ACCOUNT = [
+  'composer.crossHostDelegation.',
+  'main.daemon.',
+  'main.notifications.',
+  'main.tray.relay',
+  'settings.account.server.problems.',
+  'settings.account.signInOnHost',
+  'settings.agentSettings.warning.discoverable',
+  'settings.hosts.account.',
+  'settings.hosts.add.other_account',
+  'settings.hosts.add.wrong_account',
+  'settings.hosts.otherAccount.',
+  'settings.hosts.page.other_account.',
+  'settings.hosts.state.relay.',
+  'settings.remote.device.',
+  'settings.remote.discover',
+  'settings.remote.pair.',
+  'settings.sync.account.',
+  'web.hosted.problem.',
+  'web.hosted.signIn.intro',
+  'web.pair.',
+]
+const ACCOUNT_NAMES: [RegExp, string][] = [
+  [/ ?Kettu (?=\u8d26\u53f7|\u4e2d\u7ee7)/g, ''],
+  [/\ba Kettu account\b/g, 'an account'],
+  [/\bKettu (?=accounts?\b|relays?\b)/g, ''],
+]
 // The phone app is Kettu's, the computer after it runs this one.
 const PHONE_THEN_COMPUTER = 'settings.remote.devices.emptyHint'
 
@@ -118,6 +148,9 @@ function renamed(value: unknown, key: string): unknown {
   const under = (prefix: string): boolean => key.startsWith(prefix)
   if (typeof value === 'string') {
     if (!value.includes('Kettu')) return value
+    if (ANY_ACCOUNT.some(under)) {
+      return withProductName(ACCOUNT_NAMES.reduce((text, [is, to]) => text.replace(is, to), value))
+    }
     if (under(PHONE_THEN_COMPUTER)) return value.replace(/Kettu(?!.*Kettu)/s, PRODUCT_NAME)
     return THEIRS.some(under) && !OWN.some(under) ? value : withProductName(value)
   }

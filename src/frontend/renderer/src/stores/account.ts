@@ -123,8 +123,17 @@ export function closeServerDialog(): void {
   void readServer()
 }
 
-/** Signs in through the browser, or with a password where the service is a self-hosted one. */
+/** Signs in with a password at the user's own server; a page that has no such sign-in uses Kettu's. */
 export async function signIn(): Promise<void> {
+  if (window.kettu.account.server) return openServerDialog()
+  return signInWithKettu()
+}
+
+/**
+ * Signs in to Kettu's own account through the browser, for what only that one has, such as
+ * publishing in its Marketplace. A computer that uses the user's server has no such sign-in.
+ */
+export async function signInWithKettu(): Promise<void> {
   const { server } = useAccountStore.getState()
   if (server?.own) return openServerDialog()
   lastCheckedAt = 0

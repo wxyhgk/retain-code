@@ -28,7 +28,7 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { signIn, useAccountStore } from '@renderer/stores/account'
+import { signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettings } from '@renderer/stores/view'
 import { reportCommunity, reportPlugin } from './actions'
@@ -213,7 +213,7 @@ function SignInNote() {
           <SetButton
             size="md"
             variant="ghost"
-            onClick={() => (signedIn ? openSettings('account') : void signIn())}
+            onClick={() => (signedIn ? openSettings('account') : void signInWithKettu())}
           >
             {t(signedIn ? 'community.openAccount' : 'community.signIn')}
           </SetButton>

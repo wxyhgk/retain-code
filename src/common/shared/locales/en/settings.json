@@ -266,13 +266,13 @@
       "keywords": "web link preview previews open graph og card metadata url automatic fetch privacy"
     },
     "cloud": {
-      "name": "Use Kettu cloud",
-      "note": "The services Kettu runs, with a free Kettu account: the relay that reaches this computer from anywhere, iPhone notifications, the web app, sharing to Kettu and problem reports.",
+      "name": "Use cloud services",
+      "note": "What your account brings: the relay that reaches this computer from anywhere, phone notifications, the web app and sharing.",
       "keywords": "kettu cloud account sign in relay anywhere push notifications web app sharing publish reports local self-hosted offline",
       "signedIn": "Signed in as {{email}}.",
       "signedOut": "Not signed in.",
-      "off": "Off. Nothing goes to Kettu’s servers but what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
-      "offTitle": "Turn off Kettu cloud?",
+      "off": "Off. No account is used but for what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
+      "offTitle": "Turn off cloud services?",
       "offBody": "Everything else keeps working; devices can only reach this computer over Wi-Fi, Tailscale, or SSH.",
       "offSignOut": "Sign-in {{email}} on this computer",
       "offDevices": "Your devices reach this computer only over your own network: Wi-Fi, Tailscale or SSH.",
@@ -288,7 +288,7 @@
     },
     "others": {
       "name": "Other connections",
-      "description": "Not part of Kettu cloud, with it on or off:",
+      "description": "Not part of the cloud services, with them on or off:",
       "keywords": "network connections internet github npm google updates themes installs site icons providers",
       "items": {
         "updates": {
@@ -328,7 +328,7 @@
       "menuBar": "Menu bar",
       "notificationArea": "Notification area",
       "systemTray": "System tray",
-      "cloud": "Kettu cloud",
+      "cloud": "Cloud services",
       "language": "Language",
       "window": "Window"
     }
@@ -1122,8 +1122,8 @@
     "footerWeb": "Shows only while this page is not in front. While it is, a session you are not looking at says on the page when its turn ends or it needs you."
   },
   "account": {
-    "name": "Kettu account",
-    "description": "Not signed in. Signing in opens your browser.",
+    "name": "Account",
+    "description": "Not signed in. One account connects all your computers.",
     "keywords": "account sign in log in login sign out log out kettu cloud profile email",
     "signIn": "Sign in",
     "signInOnHost": "This page cannot sign in to a Kettu account. Sign in on the host, in the Kettu desktop app or with kettu login.",
@@ -1199,7 +1199,7 @@
       "paused": "Paused",
       "canceled": "Ended"
     },
-    "note": "Sessions, agents and remote access on your own network all work without an account. Signing in adds Kettu’s cloud services: the relay, publishing artifacts to Kettu and sending problem reports.",
+    "note": "Sessions, agents and remote access on your own network all work without an account. Signing in connects your computers from anywhere.",
     "clear": {
       "button": "Sign out and clear…",
       "title": "Sign out and clear this browser?",
@@ -1241,7 +1241,7 @@
       "intro": "One account on a server you run connects all your computers and browsers, and syncs your SSH servers and keys.",
       "at": "On {{server}}",
       "address": "Server address",
-      "addressHint": "Where kettu-account runs. On your own network, start with http:// if it has no certificate.",
+      "addressHint": "The address of your account server. On your own network, start with http:// if it has no certificate.",
       "continue": "Continue",
       "letIn": "Let my other devices reach this computer",
       "letInHint": "Turns on remote access. Devices signed in to this account connect without pairing.",
@@ -1255,7 +1255,8 @@
         "address": "Enter an https address. Plain http works only on your own network.",
         "network": "Kettu couldn’t reach this server. Check the address and your connection.",
         "no-server": "This address isn’t a Kettu account server."
-      }
+      },
+      "withKettu": "Use a Kettu account"
     }
   },
   "browser": {
@@ -2903,8 +2904,8 @@
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "When to notify you, how to notify you, and in-session alert banners.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
-    "account": "Your Kettu account, cloud storage, Kettu cloud services and cloud sync.",
-    "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
+    "account": "Your account, cloud storage, cloud services and cloud sync.",
+    "sync": "End-to-end encrypted workspace sync through your account, your own relay, or storage plugins; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
     "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
@@ -6660,7 +6661,7 @@
       "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
       "signedOutTitle": "Sign in to turn on cloud sync",
       "signedOutDesc": "End-to-end encrypted. 1 GB free, 20 GB with Pro, or use your own storage backend.",
-      "signInAction": "Sign in to Kettu",
+      "signInAction": "Sign in",
       "useOwnRelay": "Use self-hosted relay",
       "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",

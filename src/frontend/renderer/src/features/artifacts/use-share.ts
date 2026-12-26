@@ -18,7 +18,7 @@ import {
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { signIn, useAccountStore } from '@renderer/stores/account'
+import { signInWithKettu, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { canChange } from '@renderer/stores/sharing'
 import { openSettings } from '@renderer/stores/view'
@@ -335,7 +335,7 @@ export function useShare(
     stop,
     retry: (): void => again.current?.(),
     /** Signing in, which only the desktop app does, for its own host and with its cloud on. */
-    signIn: isWeb || cloudOff || hostId !== null ? null : (): void => void signIn(),
+    signIn: isWeb || cloudOff || hostId !== null ? null : (): void => void signInWithKettu(),
     signingIn,
     openLink: (): ReturnType<typeof sharing.openLink> => sharing.openLink(id),
     toSettings: (): void => openSettings('sharing'),
