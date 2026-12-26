@@ -81,6 +81,7 @@ export class SessionEffects {
       | 'turns'
       | 'viewers'
       | 'waits'
+      | 'failures'
     >,
   ) {}
 
@@ -548,6 +549,9 @@ export class SessionEffects {
         break
       case 'modelRetry':
         this.parts.waits.recordModelRetry(live, effect)
+        break
+      case 'retract':
+        this.parts.failures.retract(live, effect.entryIds)
         break
       case 'thinking': {
         const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)

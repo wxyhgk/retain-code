@@ -2,6 +2,7 @@
 // and let go of, and Retry. Also giving up an Antigravity process whose model table is broken, so
 // that the next try starts a new one.
 
+import { retractEntries } from './retract-entries'
 import type { RetrySwitchAgentParams, LastTurn } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
 import { isNonLimitTurnError, classifyTurnError } from '@shared/plan-limits'
@@ -463,18 +464,17 @@ export class SessionFailures {
       const turnIdx = live.thread.order.indexOf(turn.entryId)
       if (turnIdx >= 0 && noticeIdx <= turnIdx) return
     }
-    const cutPos = live.positions.get(noticeId)
-    const tailEntries = live.thread.order
-      .slice(noticeIdx + 1)
-      .map((id) => live.thread.byId[id])
-      .filter((item): item is ThreadEntry => item !== undefined)
-    const hadOutputBefore = turn.hadOutput
-    this.core.emit(live, [
-      { op: 'thread.truncate', id: noticeId },
-      ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
-    ])
-    if (cutPos !== undefined) this.parts.checkpoints.rewriteFrom(live, cutPos)
-    if (!hadOutputBefore) turn.hadOutput = false
+    this.retract(live, [noticeId])
+  }
+
+  /** Takes entries the agent gave up off the thread; what came after them stays. */
+  retract(live: Live, entryIds: readonly string[]): void {
+    retractEntries(
+      live,
+      entryIds,
+      (to, patches) => this.core.emit(to, patches),
+      (to, pos) => this.parts.checkpoints.rewriteFrom(to, pos),
+    )
   }
 
   async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {

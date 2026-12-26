@@ -2,6 +2,7 @@
 // patches and effects the ACP mapper produces. A message of a subagent goes to the subagent's
 // session, which Kettu shows as a session of its own; everything else to the session it came on.
 
+import { RepliesByUuid } from './refusal'
 import path from 'node:path'
 import {
   cutToolOutput,
@@ -307,6 +308,7 @@ export class ClaudeMapper {
   private readonly lanes = new Map<string, StreamLane>()
   /** `<message id>:<kind>` of each text or thought that came as stream deltas, until it ends. */
   private readonly streamed = new Set<string>()
+  private readonly replies = new RepliesByUuid()
   private readonly tools = new Map<string, Tool>()
   /** The task id of the subagent each Agent call started, by the call's id. */
   private readonly subagents = new Map<string, string>()
@@ -738,6 +740,7 @@ export class ClaudeMapper {
     const laneState = !replaying && rawMessageId === null ? this.lanes.get(lane) : undefined
     const anonymousState = laneState?.messageId === null ? laneState : undefined
     const messageId = rawMessageId ?? nonEmptyString(message.uuid)
+    if (!replaying && sessionId === this.sessionId) this.replies.note(message.uuid, messageId)
     const deliveries: Delivery[] = []
     for (const block of blocksOf(message.message.content)) {
       if (block.type === 'text') {
@@ -1601,7 +1604,11 @@ export class ClaudeMapper {
         ? t('claude.refusal.switchedOnce', names)
         : t('claude.refusal.switched', names)
     const details = refusalDetails(refusalReasons(message), nonEmptyString(message.content))
-    return [this.notice(this.sessionId, 'info', title, details)]
+    const uuids = message.retracted_message_uuids
+    return [
+      { sessionId: this.sessionId, map: (ctx) => this.replies.retract(ctx, uuids) },
+      this.notice(this.sessionId, 'info', title, details),
+    ]
   }
 
   private refusalNotice(
