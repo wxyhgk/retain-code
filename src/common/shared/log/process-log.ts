@@ -222,8 +222,24 @@ export function writeLog(
   emit(record, recordLevel === 'error')
   if (echo) {
     // Always stdout: a parent reads a host's stderr as failure output and logs it itself.
-    original.log(`[${String(record['time'])}] [${recordLevel}] [${source}] ${message}`)
+    print(`[${String(record['time'])}] [${recordLevel}] [${source}] ${message}`)
   }
+}
+
+let watchingStdout = false
+
+/**
+ * Prints a line until whoever reads this process's output is gone. The error of a print after that
+ * would itself be logged, and so printed, without end.
+ */
+function print(line: string): void {
+  if (!watchingStdout) {
+    watchingStdout = true
+    process.stdout.on('error', () => {
+      echo = false
+    })
+  }
+  original.log(line)
 }
 
 function serialize(record: Record<string, unknown>): string {
