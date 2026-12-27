@@ -8,8 +8,6 @@ import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 import { SshSignIns } from '../ssh/sign-in'
 import { botSshDeps } from './bot-ssh'
-import { probeSshDraft } from '../ssh/draft-probe'
-import { listLocalSshKeyFiles, listSshAgentKeys } from '../ssh/local-keys'
 
 export class HostSsh {
   /** Managed SSH Servers tool group, pool, and lease manager. */
@@ -169,6 +167,7 @@ export class HostSsh {
         this.sshDraftProbes.set(params.requestId, controller)
         try {
           const snap = this.sshVault
+          const { probeSshDraft } = await import('../ssh/draft-probe')
           return await probeSshDraft(params, {
             servers: snap.servers,
             credentials: snap.credentials,
@@ -193,8 +192,9 @@ export class HostSsh {
       'ssh.answerSignIn': ({ askId, round, answers }, { portId }) => ({
         accepted: this.sshSignIns.answer(portId, askId, round, answers),
       }),
-      'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
-      'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
+      'ssh.listKeyFiles': async () => (await import('../ssh/local-keys')).listLocalSshKeyFiles(),
+      'ssh.listAgentKeys': async (params) =>
+        (await import('../ssh/local-keys')).listSshAgentKeys(params),
     }
   }
 }

@@ -54,12 +54,13 @@ export function portError(code: PortErrorCode, message: string, data?: unknown):
 
 /** The reset event as main sent it, with only the fields a client knows. */
 export function resetOf(event: unknown): HostResetEvent {
-  const { failed, revoked, reason } = (event ?? {}) as Partial<
+  const { failed, revoked, idle, reason } = (event ?? {}) as Partial<
     Record<keyof HostResetEvent, unknown>
   >
   return {
     failed: failed === true,
     ...(revoked === true ? { revoked: true } : {}),
+    ...(idle === true ? { idle: true } : {}),
     ...(typeof reason === 'string' ? { reason } : {}),
   }
 }
@@ -239,7 +240,7 @@ export class PortClient<Event> {
     return portError('host_restarted', `The ${this.options.label} is not running`, data)
   }
 
-  private reset({ failed, revoked, reason }: HostResetEvent): void {
+  private reset({ failed, revoked, idle, reason }: HostResetEvent): void {
     if (!this.requested) return
     this.reason = reason
     if (revoked) {
@@ -251,6 +252,18 @@ export class PortClient<Event> {
       for (const entry of queued) {
         if (entry.kind === 'request') entry.reject(portError('window_revoked', message))
       }
+      return
+    }
+    if (idle) {
+      if (this.inFlight.size > 0 || this.queued.length > 0) {
+        this.dropPort(`The ${this.options.label} paused while idle`)
+        this.setState('reconnecting')
+        this.options.transport.requestPort()
+        return
+      }
+      this.dropPort(`The ${this.options.label} paused while idle`, 'unavailable')
+      this.requested = false
+      this.state = null
       return
     }
     this.dropPort(`The ${this.options.label} restarted`)

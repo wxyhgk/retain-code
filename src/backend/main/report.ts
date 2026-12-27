@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import { flushLog } from '@shared/log/process-log'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
 import {
@@ -141,6 +141,7 @@ export class Reports {
     const bytes = Buffer.from(zip, 'base64')
     let parsed: JSZip
     try {
+      const { default: JSZip } = await import('jszip')
       parsed = await JSZip.loadAsync(bytes)
     } catch {
       throw new ReportError('failed', 'The bundle is not a zip')
@@ -170,6 +171,7 @@ export class Reports {
     if (!info) throw new ReportError('not_found', t('report.noFile'))
     let zip = this.zips.get(id as string)
     if (!zip) {
+      const { default: JSZip } = await import('jszip')
       zip = await JSZip.loadAsync(await readFile(kept.file))
       if (this.shelf.get(id)) this.zips.set(id as string, zip)
     }

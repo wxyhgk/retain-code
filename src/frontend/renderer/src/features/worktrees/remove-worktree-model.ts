@@ -303,7 +303,9 @@ export async function endTerminalsIn(path: string, sessionIds: readonly string[]
       }
     }
   }
-  if (path !== '' && allowsTerminal(hostOfPath(path))) await loadTerminals(path)
+  if (path !== '' && allowsTerminal(hostOfPath(path))) {
+    await loadTerminals(path, undefined, { onlyIfRunning: true })
+  }
   const ending = Object.values(useTerminalsStore.getState().byId).filter(
     (t) =>
       !t.stale &&

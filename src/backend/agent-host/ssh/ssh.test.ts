@@ -1,3 +1,4 @@
+import { resolveSshAgentEndpoint } from './agent-client'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { connect as netConnect, createServer, type AddressInfo, type Socket } from 'node:net'
@@ -17,7 +18,6 @@ import { formatHostKeyFingerprint } from '../../../common/node/ssh-secrets'
 import {
   probeManagedSshServer,
   probeManagedSshServers,
-  resolveSshAgentEndpoint,
   SshClientPool,
   SshExecAbortedError,
 } from './client-pool'

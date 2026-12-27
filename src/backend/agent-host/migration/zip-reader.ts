@@ -2,7 +2,7 @@
 // read: the sizes and counts an archive declares about itself are never trusted.
 
 import { readFile, stat } from 'node:fs/promises'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 
 export interface ZipLimits {
   fileBytes: number
@@ -94,6 +94,7 @@ export async function openZip(
   }
   const bytes = await readFile(zipPath)
   assertRecordCount(bytes, limits.records)
+  const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(bytes)
   const entries = Object.values(zip.files).filter((entry) => !entry.dir)
   const folders = Object.values(zip.files).flatMap((entry) => (entry.dir ? [entry.name] : []))

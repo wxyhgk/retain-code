@@ -273,6 +273,7 @@ export class IslandBridge {
   private style: IslandStyle
   private limitView: LimitView
   private quitting = false
+  private snapshotWritten = false
   private readonly snapshot: IslandSnapshotWriter | null
   private readonly localPlatform: string
   /** The other hosts this computer knows, by id, with their names and platforms. */
@@ -326,7 +327,7 @@ export class IslandBridge {
   firstWindowShown(): void {
     this.windowShown = true
     this.apply()
-    if (this.snapshot && !this.quitting) {
+    if (this.snapshot && this.deps.enabled() && !this.quitting) {
       this.ensureHostsConnected()
       this.publishSnapshot()
     }
@@ -355,7 +356,10 @@ export class IslandBridge {
       this.changed()
     }
     this.appearanceChanged()
-    this.publishSnapshot()
+    if (this.snapshot && this.windowShown && this.deps.enabled() && !this.quitting) {
+      this.ensureHostsConnected()
+      this.publishSnapshot()
+    }
   }
 
   appearanceChanged(): void {
@@ -379,6 +383,7 @@ export class IslandBridge {
   /** This computer's agent host is ready, at launch or after a restart. */
   localHostReady(): void {
     if (this.quitting || this.local) return
+    if (!this.deps.enabled()) return
     if (!this.snapshot && (this.phase === 'off' || this.phase === 'failed')) return
     this.connectLocal()
   }
@@ -525,7 +530,7 @@ export class IslandBridge {
     this.windowShown = false
     this.quitting = true
     if (this.snapshot) {
-      this.snapshot.dispose(this.buildOfflineSnapshot())
+      this.snapshot.dispose(this.snapshotWritten ? this.buildOfflineSnapshot() : undefined)
     }
     this.stop()
   }
@@ -677,8 +682,12 @@ export class IslandBridge {
 
   private stop(): void {
     this.clearTimers()
-    if (!this.trackingHosts()) this.disconnect()
-    else this.resetHelperState()
+    if (!this.trackingHosts()) {
+      this.snapshot?.cancel()
+      this.disconnect()
+    } else {
+      this.resetHelperState()
+    }
     const helper = this.helper
     this.helper = null
     if (this.phase !== 'failed') this.setPhase('off')
@@ -1075,8 +1084,8 @@ export class IslandBridge {
   }
 
   private trackingHosts(): boolean {
-    if (this.quitting) return false
-    return this.phase === 'running' || this.snapshot !== null
+    if (this.quitting || !this.deps.enabled()) return false
+    return this.phase === 'running' || (this.windowShown && this.snapshot !== null)
   }
 
   private syncRemoteHosts(): void {
@@ -1174,7 +1183,8 @@ export class IslandBridge {
   }
 
   private publishSnapshot(): void {
-    if (!this.snapshot || this.quitting) return
+    if (!this.snapshot || this.quitting || !this.deps.enabled()) return
+    this.snapshotWritten = true
     this.snapshot.schedule(this.buildCurrentSnapshot)
   }
 

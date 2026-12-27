@@ -4,8 +4,9 @@
 // immediately on idle timeout, session stop, or lease revocation.
 
 import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import type { Duplex } from 'node:stream'
-import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import type { Client, ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2'
 import {
   classifySshProbeError,
   DEFAULT_SSH_EXEC_TIMEOUT_SEC,
@@ -24,15 +25,8 @@ import {
   type SshSecretsPush,
   type SshTestResult,
 } from '@shared/ssh-vault'
-import { formatHostKeyFingerprint, parseSshPublicKeyFilter } from '../../../common/node/ssh-secrets'
-import {
-  expandHome,
-  openSshAgent,
-  resolveSshAgentEndpoint,
-  SshAgentKeyNotFoundError,
-  type CancellableSshAgent,
-  type ResolvedAgentEndpoint,
-} from './agent-client'
+import { formatHostKeyFingerprint } from '../../../common/node/ssh-secrets'
+import type { CancellableSshAgent, ResolvedAgentEndpoint } from './agent-client'
 import { keyboardAuth } from './keyboard-auth'
 import { SshSignInError, type SshSignIn, type SshSignInFlow } from './sign-in'
 import { SystemSshTransport, type SystemSshTransportOptions } from './system-transport'
@@ -56,11 +50,7 @@ import {
   type SshReadFileOutput,
 } from './transport'
 
-export {
-  extractParsedKey,
-  resolveSshAgentEndpoint,
-  type ResolvedAgentEndpoint,
-} from './agent-client'
+export type { ResolvedAgentEndpoint } from './agent-client'
 export {
   SshExecAbortedError,
   SshHostKeyMismatchError,
@@ -153,10 +143,15 @@ async function resolveAuth(
     throw new Error(`Credential for server "${server.alias}" was not found.`)
   }
   if (meta.authType === 'ssh_agent') {
+    const { openSshAgent, resolveSshAgentEndpoint } = await import('./agent-client')
     const agentInfo = await resolveSshAgentEndpoint(meta)
     const pinnedFingerprint =
       meta.keyFingerprint ??
-      (meta.agentPublicKey ? parseSshPublicKeyFilter(meta.agentPublicKey).fingerprint : undefined)
+      (meta.agentPublicKey
+        ? (await import('../../../common/node/ssh-key-parse')).parseSshPublicKeyFilter(
+            meta.agentPublicKey,
+          ).fingerprint
+        : undefined)
     const agent = openSshAgent(agentInfo.endpoint, pinnedFingerprint || undefined, signal)
     return {
       connectConfig: { agent, readyTimeout: AGENT_CONNECT_TIMEOUT_MS },
@@ -185,7 +180,13 @@ async function resolveAuth(
   if (!meta.keyFilePath) {
     throw new Error(`Key file path for credential "${meta.name}" is missing.`)
   }
-  const keyPath = expandHome(normalizeSshKeyFilePath(meta.keyFilePath))
+  const normalizedKeyPath = normalizeSshKeyFilePath(meta.keyFilePath)
+  const keyPath =
+    normalizedKeyPath === '~'
+      ? homedir()
+      : normalizedKeyPath.startsWith('~/') || normalizedKeyPath.startsWith('~\\')
+        ? `${homedir()}${normalizedKeyPath.slice(1)}`
+        : normalizedKeyPath
   const keyStat = await stat(keyPath)
   if (keyStat.isDirectory()) {
     throw Object.assign(new Error(`Key file path is a directory: ${meta.keyFilePath}`), {
@@ -286,7 +287,7 @@ class SshProbeAuthError extends Error {
   }
 }
 
-function connectSingleHop(
+async function connectSingleHop(
   server: ManagedSshServer,
   auth: ResolvedAuth | null,
   options: {
@@ -302,11 +303,17 @@ function connectSingleHop(
 ): Promise<ConnectOneResult> {
   if (options.signal?.aborted) {
     auth?.agent?.detach(true)
-    return Promise.reject(new PoolConnectionRevokedError(server.alias))
+    throw new PoolConnectionRevokedError(server.alias)
   }
   if (options.requireVerified && !server.hostKey) {
     auth?.agent?.detach(true)
-    return Promise.reject(new SshUnverifiedHostError(server))
+    throw new SshUnverifiedHostError(server)
+  }
+
+  const { Client } = await import('ssh2')
+  if (options.signal?.aborted) {
+    auth?.agent?.detach(true)
+    throw new PoolConnectionRevokedError(server.alias)
   }
 
   return new Promise((resolve, reject) => {
@@ -419,7 +426,7 @@ function connectSingleHop(
         if (isSsh2AuthError(err)) {
           let message = err.message
           if (auth?.agentInfo && err.level === 'agent') {
-            if (err instanceof SshAgentKeyNotFoundError) {
+            if (err.name === 'SshAgentKeyNotFoundError') {
               message = err.message
             } else if (/failed to connect to agent/i.test(err.message)) {
               message =
@@ -442,7 +449,7 @@ function connectSingleHop(
         }
       }
       if (auth?.agentInfo && err.level === 'agent') {
-        if (err instanceof SshAgentKeyNotFoundError) {
+        if (err.name === 'SshAgentKeyNotFoundError') {
           finish(err)
           return
         }

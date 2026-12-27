@@ -6,13 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createLogger } from '../../common/node/log'
 import type { IdentityCipher } from '../../common/node/remote-identity'
 import { SshAuditLog, sshAuditFile } from '../../common/node/ssh-audit'
-import {
-  SshSecretsError,
-  SshSecretsStore,
-  deriveSshKeyFingerprint,
-  parseSshPublicKeyFilter,
-  sshSecretsFile,
-} from '../../common/node/ssh-secrets'
+import { SshSecretsError, SshSecretsStore, sshSecretsFile } from '../../common/node/ssh-secrets'
+import { deriveSshKeyFingerprint, parseSshPublicKeyFilter } from '../../common/node/ssh-key-parse'
 import { sshKnownHostsFile } from '../../common/node/ssh-known-hosts'
 import { SshVault, isSshAgentSocketPath, sshVaultFile } from './ssh-vault'
 import { utils as sshUtils } from 'ssh2'

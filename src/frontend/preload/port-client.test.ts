@@ -136,4 +136,23 @@ describe('resetOf', () => {
     expect(resetOf({ failed: false, reason: 7 })).toEqual({ failed: false })
     expect(resetOf(undefined)).toEqual({ failed: false })
   })
+
+  it('disconnects silently on idle reset without respawning until the next request', async () => {
+    const { client, attachPort, emitReset, requestPort } = makeHarness()
+    const port1 = attachPort()
+    expect(requestPort).toHaveBeenCalledTimes(1)
+
+    emitReset({ failed: false, idle: true })
+    expect(port1.close).toHaveBeenCalledTimes(1)
+    // Must not immediately request a new port when the host exited after idle timeout.
+    expect(requestPort).toHaveBeenCalledTimes(1)
+
+    // Next explicit request transparently reconnects and succeeds.
+    const req = client.request('sessions.list', {})
+    expect(requestPort).toHaveBeenCalledTimes(2)
+    const port2 = attachPort()
+    const posted = vi.mocked(port2.postMessage).mock.calls[0]?.[0] as { id: number }
+    port2.onmessage?.({ data: { type: 'response', id: posted.id, result: 'ok' } })
+    await expect(req).resolves.toBe('ok')
+  })
 })

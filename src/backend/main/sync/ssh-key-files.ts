@@ -12,7 +12,7 @@ import type {
 } from '@shared/ssh-vault'
 import { parseResolvedConfig, systemResolve, type Resolve } from '../../../common/node/ssh-config'
 import { inspectLocalSshKeyFile, resolveLocalSshKeyPath } from '../../../common/node/ssh-key-file'
-import { deriveSshKeyFingerprint } from '../../../common/node/ssh-secrets'
+import { deriveSshKeyFingerprint } from '../../../common/node/ssh-key-parse'
 
 /** `ssh -G` runs once per server in this long, as a sync runs often and the file seldom changes. */
 const RESOLVED_FOR_MS = 10 * 60_000
