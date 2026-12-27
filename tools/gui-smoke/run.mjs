@@ -154,6 +154,14 @@ child.on('exit', (code, signal) => {
   appExit = `the app exited (code ${code}, signal ${signal})`
 })
 
+// A run that is stopped takes its app along, which has a process group of its own.
+for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
+  process.once(signal, () => {
+    stop()
+    process.exit(1)
+  })
+}
+
 const endpoint = await new Promise((resolveEndpoint, reject) => {
   let buffer = ''
   const timer = setTimeout(
