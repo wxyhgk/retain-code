@@ -1081,6 +1081,7 @@ export class AgentLaunch {
     if (slot.launched !== launched) return
     slot.launched = null
     slot.runtime = null
+    this.deps.diagnostics.releaseAgent(agentId)
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason

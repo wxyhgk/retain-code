@@ -58,6 +58,7 @@ import {
 } from '@shared/providers'
 import { HostError } from '../errors'
 import type { Fetch } from '../../../common/node/proxy-fetch'
+import { sameProviderBalanceContent } from '../agent-manager/status-dedup'
 import { detectProviderBalance, readProviderBalance, hasBalanceReader } from './balance'
 import { t } from '../i18n'
 import { probeProviderQuota } from './quota'
@@ -2163,8 +2164,9 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? { ...last, error: balance.error }
           : balance
       const next = latest.balance
-      await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
-      return { balance: next, changed: true }
+      const changed = detectedSpec !== null || !sameProviderBalanceContent(last, next)
+      if (changed) await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
+      return { balance: next, changed }
     })
     if (saved.changed) this.notify()
     return saved.balance ? structuredClone(saved.balance) : null

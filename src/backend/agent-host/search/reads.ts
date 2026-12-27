@@ -138,6 +138,12 @@ export class IndexReads {
     this.opened = null
   }
 
+  /** Shrinks the page cache of an open search handle, without opening the file for it. */
+  shrinkMemory(): void {
+    if (this.indexer) this.indexer.current()?.shrinkMemory()
+    else this.opened?.index.shrinkMemory()
+  }
+
   /** Nothing is indexed yet, because the file is not there or not readable: all is still to do. */
   private unbuilt(): BuildProgress | null {
     const total = this.db.threadCount()

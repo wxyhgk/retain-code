@@ -138,6 +138,7 @@ const phrase = (word: string): string => `"${word.replace(/"/g, '""')}"`
 
 export class SearchIndex {
   private readonly statements = new Map<string, StatementSync>()
+  private closed = false
 
   private constructor(
     private readonly db: DatabaseSync,
@@ -264,6 +265,8 @@ export class SearchIndex {
   }
 
   close(): void {
+    if (this.closed) return
+    this.closed = true
     this.statements.clear()
     this.db.close()
   }
@@ -400,6 +403,16 @@ export class SearchIndex {
   checkpointPassive(): void {
     if (this.readOnly) return
     this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  }
+
+  /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
+  shrinkMemory(): void {
+    if (this.closed) return
+    try {
+      this.db.exec('PRAGMA shrink_memory')
+    } catch {
+      // Ignore closed or unavailable handles during idle memory shrink.
+    }
   }
 
   /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */

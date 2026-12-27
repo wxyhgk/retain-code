@@ -12,6 +12,9 @@ import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
 import { prepareTransferable } from './transfer'
 
+/** How long a worker goes without a request before its databases give their page caches back. */
+const SHRINK_AFTER_MS = 60_000
+
 /**
  * Opens the database at `file`, reports how with a `ready` reply, and returns the handler that
  * answers each request in the order it arrives.
@@ -73,7 +76,20 @@ export function startThreadService(
   }
   let recoveries = db?.recoveries ?? 0
   const bots = reader ? null : new BotRecordsService(path.dirname(file), log)
+  let shrinkTimer: NodeJS.Timeout | null = null
+  const shrinkLater = (): void => {
+    if (shrinkTimer) return void shrinkTimer.refresh()
+    shrinkTimer = setTimeout(() => {
+      db?.shrinkMemory()
+      reads?.shrinkMemory()
+      bots?.shrinkMemory()
+    }, SHRINK_AFTER_MS)
+    shrinkTimer.unref()
+  }
+  shrinkLater()
   return (request) => {
+    if (request.op !== 'close') shrinkLater()
+    else if (shrinkTimer) clearTimeout(shrinkTimer)
     if (request.op === 'bots') {
       reply(
         bots?.answer(request.id, request.call) ?? {

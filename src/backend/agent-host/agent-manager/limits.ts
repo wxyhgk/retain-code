@@ -1,5 +1,6 @@
 // Plan limits: when they are read, the backoff after a failed read, and what the windows are shown.
 
+import { agentStatusBroadcastKey } from './status-dedup'
 import type { PlanLimit } from '@shared/agent-host'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
@@ -101,7 +102,7 @@ export class AgentLimits {
       agentId !== undefined ? [this.core.slots.get(agentId)] : [...this.core.slots.values()]
     for (const slot of targets) {
       if (!slot) continue
-      if (JSON.stringify(this.parts.status.status(slot.id)) !== slot.lastStatus) {
+      if (agentStatusBroadcastKey(this.parts.status.status(slot.id)) !== slot.lastStatus) {
         this.parts.status.emit(slot)
       }
     }
@@ -144,14 +145,14 @@ export class AgentLimits {
     if (disabled) {
       this.clearOfficialLimits(slot)
       if (
-        JSON.stringify(this.parts.status.status(slot.id)) !== slot.lastStatus ||
+        agentStatusBroadcastKey(this.parts.status.status(slot.id)) !== slot.lastStatus ||
         rememberedJson(slot, true) !== slot.remembered
       ) {
         this.parts.status.emit(slot)
       }
       return
     }
-    if (JSON.stringify(this.parts.status.status(slot.id)) !== slot.lastStatus) {
+    if (agentStatusBroadcastKey(this.parts.status.status(slot.id)) !== slot.lastStatus) {
       this.parts.status.emit(slot)
     }
   }

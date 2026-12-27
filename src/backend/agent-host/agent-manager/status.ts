@@ -1,6 +1,7 @@
 // The AgentStatus every port sees, and its emit: what an agent's state, sign-in, versions and
 // updates add up to, and the sign-in commands the terminal offers.
 
+import { agentStatusBroadcastKey } from './status-dedup'
 import path from 'node:path'
 import type { AgentAuthMethod, AgentStatus, AgyIsolationInfo } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
@@ -794,7 +795,7 @@ export class AgentStatuses {
     for (const agent of this.core.agentsOf(h)) {
       const status = this.status(agent.id)
       agent.authCommands = authCommandsIn(status)
-      const json = JSON.stringify(status)
+      const json = agentStatusBroadcastKey(status)
       if (json !== agent.lastStatus) {
         agent.lastStatus = json
         this.deps.status(status)

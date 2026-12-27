@@ -4103,6 +4103,15 @@ export class ThreadDb {
     return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
   }
 
+  /** Gives the page cache back, which holds up to 32 MB until the file is closed. */
+  shrinkMemory(): void {
+    try {
+      this.db?.exec('PRAGMA shrink_memory')
+    } catch {
+      // The file may be locked or gone; the cache is only a cache.
+    }
+  }
+
   close(checkpoint = true): void {
     const db = this.db
     this.db = null

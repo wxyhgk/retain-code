@@ -152,6 +152,7 @@ export class AgentProcesses {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
+    diagnostics.releaseAgent(slot.id)
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason
