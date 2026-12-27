@@ -27,6 +27,7 @@ import {
   ColorMode,
   ReduceMotion,
   SidebarActivityTime,
+  SidebarQuietDaysChoice,
   SidebarAutoFollow,
   SidebarHover,
 } from './appearance-controls'
@@ -338,6 +339,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-activity-time',
         group: sidebar,
         render: () => <SidebarActivityTime label={t('appearance.sidebarActivityTime.name')} />,
+      },
+      {
+        id: 'sidebar-quiet-days',
+        setting: 'appearance.sidebar-quiet-days',
+        group: sidebar,
+        render: () => <SidebarQuietDaysChoice label={t('appearance.sidebarQuietDays.name')} />,
       },
       {
         id: 'close-side-panel-with-last-tab',

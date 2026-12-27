@@ -264,6 +264,12 @@ async function walkOnboarding() {
 }
 
 async function walkPages() {
+  await step('page: sessions', async () => {
+    const row = page.locator('.kettu-sm-foot button')
+    await row.click()
+    const places = page.locator('.kettu-sm__places button')
+    for (let index = 0; index < (await places.count()); index += 1) await places.nth(index).click()
+  })
   if (sidebar === 'activity') {
     await step('page: newSession', () => page.locator('[data-ab-item="newSession"]').click())
     const ids = await page

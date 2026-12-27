@@ -36,6 +36,7 @@ const TAKES: Record<string, string> = {
     'overview notes artifacts apps routines marketplace usage remoteDesktop',
   'appearance.sidebarOrder':
     'overview notes artifacts apps routines marketplace usage remoteDesktop',
+  'appearance.sidebarQuietDays': 'null 3 7 14 30',
   'appearance.sidebarStyle': 'classic activity',
   'appearance.textSize': '12 22',
   'appearance.theme': 'system light dark',

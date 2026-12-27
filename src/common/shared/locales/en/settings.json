@@ -747,6 +747,13 @@
       "description": "Show compact times like 5m or 2h at the end of idle session rows; hidden when a status mark is shown.",
       "keywords": "sidebar session last activity time relative timestamp compact ago row"
     },
+    "sidebarQuietDays": {
+      "name": "Hide quiet sessions from the sidebar",
+      "description": "Sessions without activity for this long stay in Sessions, at the foot of the sidebar. Pinned, running and unread ones always show.",
+      "keywords": "sidebar sessions hide old quiet inactive days week manage",
+      "off": "Never",
+      "days": "After {{days}} days"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",

@@ -2,7 +2,8 @@
 
 import { useTranslation } from 'react-i18next'
 import type { SettingsFile } from '@shared/settings'
-import { ControlError, Segmented, SettingSwitch } from './controls'
+import { SIDEBAR_QUIET_DAYS } from '@shared/sidebar-quiet'
+import { ControlError, Segmented, SettingSelect, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
 
@@ -138,6 +139,35 @@ export function SidebarActivityTime({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(v) => apply({ appearance: { sidebarActivityTime: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarQuietDaysChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const days = useSettings().appearance.sidebarQuietDays
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={label}
+        value={String(days)}
+        options={[
+          { value: 'null', label: t('appearance.sidebarQuietDays.off') },
+          ...SIDEBAR_QUIET_DAYS.map((value) => ({
+            value: String(value),
+            label: t('appearance.sidebarQuietDays.days', { days: value }),
+          })),
+        ]}
+        onChange={(value) =>
+          void apply({
+            appearance: {
+              sidebarQuietDays: SIDEBAR_QUIET_DAYS.find((item) => String(item) === value) ?? null,
+            },
+          })
+        }
       />
     </>
   )

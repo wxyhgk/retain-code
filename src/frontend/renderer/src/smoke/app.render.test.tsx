@@ -10,6 +10,7 @@ import { newSession } from '@renderer/app/actions'
 import { Root } from '@renderer/app/root'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { RowEndContext } from '@renderer/features/shell/corner'
+import { usePlaceStore } from '@renderer/features/session-manager/place'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { ImportSessionsDialog } from '@renderer/features/sidebar/import-sessions'
 import { OWN_SLOTS } from '@renderer/features/slots/own-slots'
@@ -18,7 +19,12 @@ import { closeSessionImportDialog, openSessionImportDialog } from '@renderer/sto
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
-import { closeSidePanel, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import {
+  closeSidePanel,
+  openSessionManager,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { closeTopology, openTopology, useTopologyStore } from '@renderer/stores/topology'
 import { mountGuard, seedStores, seedTopology, settle } from './fixtures'
 
@@ -53,6 +59,14 @@ describe.each(RUNS)('App shell mounts every page (%s, %s sidebar)', (locale, sty
         act(open)
         await settle()
         guard.expectNoCrash(`App › ${key}`)
+      }
+      for (const kind of ['all', 'quiet', 'archived'] as const) {
+        act(() => {
+          usePlaceStore.setState({ place: { kind } })
+          openSessionManager()
+        })
+        await settle()
+        guard.expectNoCrash(`App › Sessions › ${kind}`)
       }
       act(() => openSessionImportDialog({ scope: 'all' }))
       await settle()

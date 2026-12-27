@@ -2648,6 +2648,22 @@ describe('auto-following the active session in the sidebar', () => {
   })
 })
 
+describe('hiding quiet sessions from the sidebar', () => {
+  it('defaults to a week, keeps never, and drops days that are no choice', async () => {
+    const stored = async () => (await SettingsStore.load(dir)).get().appearance.sidebarQuietDays
+    expect(await stored()).toBe(7)
+    await save({ version: 1, appearance: { sidebarQuietDays: null } })
+    expect(await stored()).toBeNull()
+    await save({ version: 1, appearance: { sidebarQuietDays: 30 } })
+    expect(await stored()).toBe(30)
+    for (const bad of [0, 8, '7', true, {}]) {
+      await save({ version: 1, appearance: { sidebarQuietDays: bad } })
+      expect(await stored()).toBe(7)
+      expect(() => validateSettingsPatch({ appearance: { sidebarQuietDays: bad } })).toThrow()
+    }
+  })
+})
+
 describe('showing compact activity time on sidebar session rows', () => {
   it('defaults to true and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)

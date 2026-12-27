@@ -59,6 +59,7 @@ import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
+import { SessionManagerRow } from '@renderer/features/session-manager'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
@@ -738,6 +739,7 @@ const SIDEBAR_LIST = (
 const SIDEBAR_NOTICES = (
   <>
     <CompletedSelectionBar />
+    <SessionManagerRow />
     <SidebarNotices />
     <HostFootBar />
   </>

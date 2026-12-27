@@ -156,6 +156,7 @@ import {
   OUT_OF_VIEW_MINUTES,
 } from '@shared/idle-release'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
+import { SIDEBAR_QUIET_DAYS } from '@shared/sidebar-quiet'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
@@ -973,6 +974,7 @@ const SECTION_FIELDS = {
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
     sidebarActivityTime: isBoolean,
+    sidebarQuietDays: oneOf(null, ...SIDEBAR_QUIET_DAYS),
     closeSidePanelWithLastTab: isBoolean,
     sidebarArrangement: oneOf(...SIDEBAR_ARRANGEMENTS),
     projectSort: oneOf(...PROJECT_SORT_MODES),

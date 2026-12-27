@@ -1299,5 +1299,39 @@
       "mine": "你刚才填的：{{time}}",
       "useMine": "用我填的"
     }
+  },
+  "manager": {
+    "title": "会话管理",
+    "places": "分类",
+    "all": "全部",
+    "quiet": "久没动",
+    "archived": "已归档",
+    "search": "搜索会话",
+    "pick": "多选",
+    "cancel": "取消",
+    "selectAll": "全选",
+    "sort": "排序",
+    "sorts": {
+      "activity": "最近活动",
+      "created": "创建时间",
+      "title": "名称"
+    },
+    "bands": {
+      "today": "今天",
+      "week": "最近 7 天",
+      "earlier": "更早"
+    },
+    "quietAfter_other": "超过 {{count}} 天没动",
+    "empty": "这里没有会话",
+    "emptyQuiet": "没有放了这么久的会话",
+    "emptyArchived": "没有归档的会话",
+    "noMatch": "没有匹配“{{query}}”的会话",
+    "newSession": "新建会话",
+    "removeProject": "移除项目",
+    "retry": "重试",
+    "picked_other": "已选 {{count}} 个",
+    "restore": "恢复",
+    "restored_other": "已恢复 {{count}} 个会话",
+    "open": "打开 {{title}}"
   }
 }

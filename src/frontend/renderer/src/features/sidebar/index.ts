@@ -18,3 +18,12 @@ export { RemoteHostPill } from './host-pill'
 export { type RemoteHostPillData } from './host-pill-model'
 export { KETTU_PAGES } from './own-pages'
 export { UnreadMenuItem } from './unread-menu-item'
+export {
+  archivePickedWithUndo,
+  pinPicked,
+  quickArchiveSession,
+  restorePicked,
+} from './archive-with-undo'
+export { DeleteSessionDialog, SessionMenuItems, SessionTitleField } from './session-menu'
+export { runSessionMenuAccelerator } from './session-menu-model'
+export { RemoveProjectDialog } from './remove-project'

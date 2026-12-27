@@ -1,6 +1,7 @@
 import {
   ComputerIcon,
   FlowIcon,
+  Folder02Icon,
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
@@ -68,6 +69,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={Settings01Icon} size={15} />
     case 'overview':
       return <Glyph icon={KanbanIcon} size={15} />
+    case 'sessions':
+      return <Glyph icon={Folder02Icon} size={15} />
     case 'usage':
       return <Glyph icon={PieChartIcon} size={15} />
     case 'routines':

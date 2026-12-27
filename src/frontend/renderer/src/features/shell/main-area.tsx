@@ -3,6 +3,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { NotesPage } from '@renderer/features/notes'
+import { SessionManagerPage } from '@renderer/features/session-manager'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -267,6 +268,15 @@ function MainAreaContent() {
       <PageSheet>
         <PartBoundary>
           <OverviewPage />
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'sessions') {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <SessionManagerPage />
         </PartBoundary>
       </PageSheet>
     )

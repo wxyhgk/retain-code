@@ -14,6 +14,7 @@ import {
 } from './close-behavior'
 import { IDLE_ARCHIVE_DAYS } from './idle-archive'
 import { IDLE_RELEASE_MODES } from './idle-release'
+import { SIDEBAR_QUIET_DAYS } from './sidebar-quiet'
 import { LOCALE_NAMES, LOCALES } from './locale'
 import type { MemoryLayer } from './memory'
 import {
@@ -1531,6 +1532,23 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('appearance', 'sidebarActivityTime', (file) => file.appearance.sidebarActivityTime),
+  },
+  'appearance.sidebar-quiet-days': {
+    section: 'layout',
+    row: 'sidebar-quiet-days',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarQuietDays.name',
+    description: 'appearance.sidebarQuietDays.description',
+    keywords: 'appearance.sidebarQuietDays.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick('appearance', 'sidebarQuietDays', (file) => file.appearance.sidebarQuietDays, [
+      { value: null, label: { key: 'appearance.sidebarQuietDays.off' } },
+      ...SIDEBAR_QUIET_DAYS.map((days) => ({
+        value: days,
+        label: { key: 'appearance.sidebarQuietDays.days', params: { days: String(days) } },
+      })),
+    ]),
   },
   'appearance.close-side-panel-with-last-tab': {
     section: 'layout',

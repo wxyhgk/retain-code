@@ -1,6 +1,6 @@
 import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { SessionSummary } from '@shared/agent-host'
-import { archiveMany, archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { archiveMany, archiveSession, pinSession, unarchiveSession } from '@renderer/app/actions'
 import { isGoneSession } from '@renderer/stores/gone-sessions'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { toast, undoToast } from '@renderer/components/ui/toast'
@@ -101,6 +101,21 @@ export async function archivePickedWithUndo(
     'archived',
   )
   return failure === null
+}
+
+/** Restores the archived sessions picked in the Sessions page; resolves to those that came back. */
+export async function restorePicked(sessionIds: readonly string[]): Promise<string[]> {
+  const { done, errors } = await settle(sessionIds, unarchiveSession)
+  if (errors.length > 0) toast(errorMessage(errors[0]), undefined, { tone: 'warning' })
+  else toast(i18n.t('sidebar:manager.restored', { count: done.length }))
+  return done
+}
+
+/** Pins or unpins the sessions picked in the Sessions page; resolves to whether all of them are. */
+export async function pinPicked(sessionIds: readonly string[], pinned: boolean): Promise<boolean> {
+  const { errors } = await settle(sessionIds, (id) => pinSession(id, pinned))
+  if (errors.length > 0) toast(errorMessage(errors[0]), undefined, { tone: 'warning' })
+  return errors.length === 0
 }
 
 /** The rows' Archive tool's sessions while its toast is up, which one Undo brings back together. */

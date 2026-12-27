@@ -165,6 +165,8 @@ type PageView =
   | { kind: 'usage' } // the usage page, opened from the sidebar
   // The Overview page, opened from the sidebar: every task and session that has something to say.
   | { kind: 'overview' }
+  // The Sessions page, opened from the sidebar's foot: every session, by project.
+  | { kind: 'sessions' }
   // The Routines page, opened from the sidebar; with a null routine id, New routine, which an
   // example on the empty Routines page or a duplicate draft fills in.
   | { kind: 'routines' }
@@ -3467,6 +3469,14 @@ export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
         before.main.kind !== 'remote-desktop-hub' && before.main.kind !== 'remote-desktop',
     },
   )
+}
+
+/** Opens the Sessions page. */
+export function openSessionManager(): void {
+  useViewStore.setState((s) => ({
+    main: { kind: 'sessions' },
+    settings: { ...s.settings, open: false },
+  }))
 }
 
 /** Opens the Notes page. */

@@ -16,3 +16,4 @@ export { useToolbarItems } from './window-actions'
 
 export { hostNoticeRoom, useHostNoticeRoom } from './host-notice'
 export { ProjectMark } from './project-icon'
+export { NO_PROJECT_ICON } from './no-project-icon'

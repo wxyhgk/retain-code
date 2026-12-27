@@ -34,6 +34,8 @@ export function placeTitle(place: HistoryPlace): string {
       return t('history.places.newSession')
     case 'overview':
       return t('history.places.overview')
+    case 'sessions':
+      return i18n.t('sidebar:manager.title')
     case 'usage':
       return t('history.places.usage')
     case 'routines':

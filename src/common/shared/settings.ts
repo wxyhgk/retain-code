@@ -37,6 +37,7 @@ import type { HostWorkspace } from './host-workspaces'
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 export type { HostWorkspace }
 import { HIDDEN_SIDEBAR_PAGES, SIDEBAR_PAGES, type SidebarPage } from './sidebar-pages'
+import type { SidebarQuietDays } from './sidebar-quiet'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -392,6 +393,7 @@ export interface SettingsFile {
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
+    sidebarQuietDays: SidebarQuietDays | null // days without activity after which the sidebar leaves a session to the Sessions page; null = never
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
@@ -1391,6 +1393,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
+    sidebarQuietDays: 7,
     closeSidePanelWithLastTab: false,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',

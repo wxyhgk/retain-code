@@ -6,6 +6,7 @@ const MAIN_KINDS = [
   'new',
   'usage',
   'overview',
+  'sessions',
   'routines',
   'routine',
   'bot',

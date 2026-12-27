@@ -1449,5 +1449,42 @@
       "mine": "You entered: {{time}}",
       "useMine": "Use mine"
     }
+  },
+  "manager": {
+    "title": "Sessions",
+    "places": "Places",
+    "all": "All",
+    "quiet": "Quiet",
+    "archived": "Archived",
+    "search": "Search sessions",
+    "pick": "Select",
+    "cancel": "Cancel",
+    "selectAll": "Select all",
+    "sort": "Sort",
+    "sorts": {
+      "activity": "Last activity",
+      "created": "Created",
+      "title": "Name"
+    },
+    "bands": {
+      "today": "Today",
+      "week": "Last 7 days",
+      "earlier": "Earlier"
+    },
+    "quietAfter_one": "No activity for {{count}} day",
+    "quietAfter_other": "No activity for {{count}} days",
+    "empty": "No sessions here",
+    "emptyQuiet": "Nothing has been left alone that long",
+    "emptyArchived": "Nothing archived",
+    "noMatch": "No sessions match “{{query}}”",
+    "newSession": "New session",
+    "removeProject": "Remove project",
+    "retry": "Try again",
+    "picked_one": "{{count}} selected",
+    "picked_other": "{{count}} selected",
+    "restore": "Restore",
+    "restored_one": "Restored {{count}} session",
+    "restored_other": "Restored {{count}} sessions",
+    "open": "Open {{title}}"
   }
 }

@@ -1,0 +1,220 @@
+/* The Sessions page and the sidebar row that opens it. */
+
+.kettu-sm-foot {
+  padding: 4px 0;
+}
+.kettu-sm-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-sm {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.kettu-sm__body {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 0;
+}
+.kettu-sm__places {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+}
+.kettu-sm__places > *,
+.kettu-sm__places > .contents > * {
+  flex: none;
+}
+/* The rows share the list's gliding fill. */
+.ui-as.ui-as .kettu-sm__places .ui-as-side__item:hover:not([aria-current='page']) {
+  background: transparent;
+}
+.ui-as.ui-as .kettu-sm__places .ui-as-side__item[data-in-group] {
+  padding-left: calc(var(--space-2) + 20px);
+}
+.kettu-sm__label {
+  display: block;
+  padding: 14px 10px 4px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-sm__main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.kettu-sm__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4);
+}
+.kettu-sm__tools > :not(.ui-as-search, .flex-1) {
+  flex: none;
+}
+.kettu-sm__tools > .ui-as-search {
+  min-width: 0;
+}
+.kettu-sm__days {
+  color: var(--text-tertiary);
+}
+.kettu-sm__list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-3) 72px;
+  overflow-y: auto;
+}
+.kettu-sm-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 200px) 40px;
+  align-items: center;
+  gap: var(--space-3);
+  height: 38px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+}
+.kettu-sm-row[data-picked] {
+  background: var(--control-on-tint);
+}
+.kettu-sm-row__hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.kettu-sm-row__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+.kettu-sm-row__title,
+.kettu-sm-row__project,
+.kettu-sm-row__when {
+  pointer-events: none;
+}
+.kettu-sm-row__title:has(input) {
+  pointer-events: auto;
+}
+.kettu-sm-row__project {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-sm-row__project,
+.kettu-sm-row__when {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}
+.kettu-sm-row__when {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+.kettu-sm-row__waiting {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+/* The tool takes the time's place, so nothing moves. */
+.kettu-sm-row__tool {
+  position: absolute;
+  right: 6px;
+  opacity: 0;
+}
+.kettu-sm-row:is(:hover, :focus-within) > .kettu-sm-row__tool {
+  opacity: 1;
+}
+.kettu-sm-row:not([data-picking]):is(:hover, :focus-within) > .kettu-sm-row__when {
+  opacity: 0;
+}
+.kettu-sm__note {
+  padding: var(--space-2) 10px;
+  color: var(--text-tertiary);
+}
+.kettu-sm__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 10px;
+  color: var(--text-secondary);
+}
+.kettu-sm__bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - var(--space-4));
+  padding: 5px 6px 5px 14px;
+  overflow-x: auto;
+  border-radius: calc(var(--radius) * 13 / 6);
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    var(--elevation-popover);
+  white-space: nowrap;
+  translate: -50% 0;
+}
+.kettu-sm__bar > * {
+  flex: none;
+}
+.kettu-sm__picked {
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.kettu-sm__rule {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border-default);
+}
+
+/* In a narrow page the places are a strip over the list, and a row leaves out its project. */
+@container (max-width: 640px) {
+  .kettu-sm__body {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kettu-sm__places {
+    flex-direction: row;
+    overflow: auto hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .ui-as.ui-as .kettu-sm__places .ui-as-side__item {
+    width: auto;
+    max-width: 180px;
+  }
+  .kettu-sm__places > .kettu-sm__label,
+  .kettu-sm__days {
+    display: none;
+  }
+  .kettu-sm-row {
+    grid-template-columns: 16px minmax(0, 1fr) 40px;
+  }
+  .kettu-sm-row__project {
+    display: none;
+  }
+}

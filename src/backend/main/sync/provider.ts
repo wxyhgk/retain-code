@@ -188,6 +188,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',
+  'appearance.sidebarQuietDays',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarArrangement',
   'appearance.projectSort',

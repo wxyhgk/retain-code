@@ -156,6 +156,9 @@ export function registerSessionsArchiveBridge(bridge: ArchivedLazyBridge): void 
 /** Sessions deleted here that the host has not answered for yet, with their restore snapshots. */
 const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
 
+/** Whether the user deleted a session and its host has yet to answer. */
+export const isBeingDeleted = (sessionId: string): boolean => deleting.has(sessionId)
+
 /**
  * Sub-sessions an archive here leaves in the list, by that archive's time, with their parent, the
  * parent they move under while leaving (null for a top-level archive, the archived sub-session's

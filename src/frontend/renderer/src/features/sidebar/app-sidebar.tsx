@@ -213,6 +213,7 @@ import {
   useHasNoProjectRow,
 } from './sidebar-group-actions'
 import { ProjectFolderState } from './project-folder-state'
+import { useProjectsInUse, useRowsInUse } from './quiet-rows'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -916,9 +917,11 @@ export const ProjectList = memo(function ProjectList({
   hostId?: string | null
   away?: boolean
 }) {
-  const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
+  const allGroups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
   const scratch = useHasNoProjectRow(hostId)
-  const unpinned = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
+  const allUnpinned = useMemo(() => projects.filter((it) => it.pinnedAt == null), [projects])
+  const inUse = useProjectsInUse(allUnpinned, allGroups, hostId)
+  const { projects: unpinned, groups } = inUse
   const shown = useMemo(
     () =>
       statusMatches
@@ -927,7 +930,9 @@ export const ProjectList = memo(function ProjectList({
     [unpinned, statusMatches],
   )
   const showNoProject =
-    !noProjectPinned && scratch && (!statusMatches || statusMatches.scratchHosts.has(hostId))
+    !noProjectPinned &&
+    scratch &&
+    (statusMatches ? statusMatches.scratchHosts.has(hostId) : inUse.noProject)
   const renderGroupedProject = useCallback(
     (project: Project, handleRef: (element: Element | null) => void) => (
       <ProjectGroup
@@ -967,7 +972,7 @@ export const ProjectList = memo(function ProjectList({
       <ActivityHostProjectList
         projects={unpinned}
         groups={groups}
-        noProjectPinned={noProjectPinned}
+        noProjectPinned={noProjectPinned || !inUse.noProject}
         nameHints={nameHints}
         shownBotIds={shownBotIds}
         statusMatches={statusMatches}
@@ -1157,6 +1162,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
   const groups = useProjectsStore((s) =>
     flat ? EMPTY_PROJECT_GROUPS : hostProjectGroups(s.projectGroups, hostId),
   )
+  const inUse = useProjectsInUse(own, groups, hostId).projects.length
   const canManageGroups = useProjectsStore(
     (s) => !flat && !away && canManageProjectGroups(s.projectGroups, hostId),
   )
@@ -1230,7 +1236,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
     >
       <span className="inline-flex max-w-1/2 shrink-0 items-baseline">
         <span className="truncate">{t('nav.projects')}</span>
-        {own.length > 0 && <span className="kettu-projects-label__count">{own.length}</span>}
+        {inUse > 0 && <span className="kettu-projects-label__count">{inUse}</span>}
       </span>
       <FilterChip />
       {showState ? (
@@ -1906,12 +1912,11 @@ const ProjectGroup = memo(function ProjectGroup({
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
-  const tree = useKeptNodes(
-    useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds),
-      [summaries, project, allProjects, hostId, shownBotIds],
-    ),
+  const wholeTree = useMemo(
+    () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds),
+    [summaries, project, allProjects, hostId, shownBotIds],
   )
+  const tree = useKeptNodes(useRowsInUse(wholeTree))
   const tasks = useTasksStore(
     useShallow((s) => (project ? listedTasks(s.summaries, ownedFolders) : [])),
   )
