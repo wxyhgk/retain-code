@@ -444,16 +444,21 @@ export class RemoteRounds {
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const createParams = await this.core.locked(() => {
+        const createParams = await this.core.locked(async () => {
           if (!this.core.isStartingRound(taskId, roundId, task, round)) {
             this.core.pauseStartingRoundOnBreaker(task, round)
             return null
           }
           const step = stepOf(task.workflow, round.stepId)!
-          const stepPermission = this.parts.picks.stepPermissionOf(task, round.stepId)
-          const options = remoteSessionOptions(round.by!, stepPermission, catalog)
           const { asked } = beginLaunch(round, again, null, null)
           this.core.save(task)
+          const stepPermission = await this.parts.picks.stepPermissionOf(
+            task,
+            round.stepId,
+            round.by!.agentId,
+            false,
+          )
+          const options = remoteSessionOptions(round.by!, stepPermission, catalog)
           return {
             agentId: round.by!.agentId,
             projectPath: round.projectPath ?? null,

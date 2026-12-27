@@ -26,6 +26,8 @@ import {
   workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
+  applyStepDefaultPermissionFallback,
+  needsStepDefaultPermissionFallback,
 } from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
 import {
@@ -1039,12 +1041,15 @@ export class SessionCreate {
         })
       : { mode: null, fullAccess: false }
     // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
-    // carries no policy or an unranked policy from another harness that cannot map to a ranked step.
-    const fallbackPermission =
+    // carries no policy or an unranked policy from another harness that cannot map to this step,
+    // then apply any step-declared ceiling/readOnly strictly as a narrowing cap.
+    const rawFallback =
       givenResolved.mode === null &&
-      (givenPermission === null || (givenPermission.level === null && isRanked(harness)))
+      needsStepDefaultPermissionFallback(givenPermission, params.agentId)
         ? this.parts.startTool.workflowDefaultPermission(params.agentId)
         : null
+    const fallbackPermission =
+      rawFallback !== null ? applyStepDefaultPermissionFallback(givenPermission, rawFallback) : null
     const effectivePermission = fallbackPermission ?? givenPermission
     const resolved =
       fallbackPermission !== null
@@ -1071,14 +1076,35 @@ export class SessionCreate {
             ceiling: rank,
           }
         } else {
-          live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+          const ceilingRank =
+            effectivePermission.readOnly === true
+              ? 1
+              : effectivePermission.ceiling !== undefined
+                ? workflowPermissionRank(effectivePermission.ceiling)
+                : null
+          live.startedMode = {
+            starter: ceilingRank,
+            wanted: null,
+            scope: 'cross-scope',
+            ceiling: null,
+          }
         }
         if (harness === 'pi' && resolved.fullAccess) {
           live.sessionAlwaysAllow = true
           live.record.sessionAlwaysAllow = true
         }
       } else {
-        live.startedMode = null
+        const unrankedCapRank =
+          effectivePermission.readOnly === true || effectivePermission.ceiling === 'ask' ? 1 : null
+        live.startedMode =
+          unrankedCapRank !== null
+            ? {
+                starter: unrankedCapRank,
+                wanted: null,
+                scope: 'cross-scope',
+                ceiling: unrankedCapRank,
+              }
+            : null
       }
     } else {
       live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }

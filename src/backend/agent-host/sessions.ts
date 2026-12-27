@@ -3171,4 +3171,13 @@ export class SessionManager {
   marketRecorded(sessionId: string, ask: MarketAsk): string | null {
     return this.parts.asks.marketRecorded(sessionId, ask)
   }
+
+  /**
+   * The calling session's permission rank on the shared 1..4 scale for Routine direct-apply
+   * checks, or null when unranked/unknown (callers fail closed to rank 1). Plugins are governed
+   * by their own controls and return `FULL_ACCESS_RANK`, matching `accessTier`.
+   */
+  sessionPermissionRank(sessionId: string): ModeRank | null {
+    return this.parts.toolSessions.sessionPermissionRank(sessionId)
+  }
 }

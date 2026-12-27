@@ -171,7 +171,7 @@ const bytesOf = (result: ExecResult): Buffer => result.stdoutBytes ?? Buffer.fro
 // submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
 // it, with its line endings converted, so it compares with the working tree; LFS objects stay
 // pointers rather than being downloaded.
-async function blobSide(
+export async function blobSide(
   exec: Exec,
   cwd: string,
   rev: string,

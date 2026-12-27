@@ -4,8 +4,8 @@
 import { carriedEffort } from '@shared/effort'
 import {
   type TaskPermissionPolicy,
-  resolveStepPermissionPolicy,
-  narrowTaskPermissionPolicy,
+  resolveStepEffectivePermission,
+  needsStepDefaultPermissionFallback,
 } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import {
@@ -48,7 +48,7 @@ export class StepPicks {
   constructor(
     private readonly deps: Pick<
       TaskEngineDeps,
-      'agents' | 'defaultStepAgent' | 'library' | 'pickOf' | 'roleHint'
+      'agents' | 'defaultStepAgent' | 'library' | 'pickOf' | 'roleHint' | 'defaultPermission'
     >,
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'hosts'>,
@@ -754,31 +754,32 @@ export class StepPicks {
 
   // Helpers.
 
-  /**
-   * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy narrowed by any
-   * step-declared `options.permission` ceiling (which narrows only and never widens).
-   */
-  stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
+  /** Resolves effective step permission: pin override > task/agent-default base narrowed by step ceiling. */
+  async stepPermissionOf(
+    task: TaskRecord,
+    stepId: string,
+    targetAgentId?: AgentId,
+    useLocalDefault = true,
+  ): Promise<TaskPermissionPolicy | null> {
     const taskPin = task.pins[stepId]
     const wfPin = this.deps.library.pins(task.workflowId)[stepId]
     const override =
       taskPin?.permissionMode !== undefined
         ? taskPin.permissionMode
-        : wfPin?.permissionMode !== undefined
-          ? wfPin.permissionMode
-          : null
-    if (override !== null) {
-      return resolveStepPermissionPolicy(task.permission ?? null, override)
-    }
-    const step = stepOf(task.workflow, stepId)
-    if (step?.permission) {
-      return narrowTaskPermissionPolicy(task.permission ?? null, {
-        level: stepPermissionCapMode(step.permission),
-        ...(step.permission === 'read-only' ? { readOnly: true } : {}),
-      })
-    }
-    return resolveStepPermissionPolicy(task.permission ?? null, null)
+        : (wfPin?.permissionMode ?? null)
+    const taskPolicy = task.permission ?? null
+    const fallback =
+      override === null &&
+      useLocalDefault &&
+      targetAgentId &&
+      needsStepDefaultPermissionFallback(taskPolicy, targetAgentId)
+        ? ((await this.deps.defaultPermission?.(targetAgentId)) ?? null)
+        : null
+    const cap = stepOf(task.workflow, stepId)?.permission
+    const stepCap = cap
+      ? { level: stepPermissionCapMode(cap), ...(cap === 'read-only' ? { readOnly: true } : {}) }
+      : null
+    return resolveStepEffectivePermission(taskPolicy, override, fallback, stepCap)
   }
 
   async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {

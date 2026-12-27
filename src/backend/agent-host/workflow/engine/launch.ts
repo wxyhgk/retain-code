@@ -105,137 +105,132 @@ export class StepLaunch {
       let createdSummary: SessionSummary | null = null
       let cancelledDuringStart = false
 
-      const dispatchPlan = await this.core.locked(
-        ():
-          | { kind: 'abort' }
-          | { kind: 'reuse'; reusedId: string; text: string }
-          | { kind: 'create'; params: TaskStepStart } => {
-          if (!this.core.isStartingRound(taskId, roundId, task, round)) {
-            this.core.pauseStartingRoundOnBreaker(task, round)
-            return { kind: 'abort' }
-          }
-          const lane = task.lanes.find((l) => l.id === round.lane)!
-          const where = {
-            folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
-            branch: lane.worktree?.branch ?? null,
-          }
-          // Before the prompt goes, so what the agent writes counts as this round's.
-          round.startedAt = this.core.now()
-          if (pathBase && !round.pathBase) {
-            round.pathBase = pathBase
-            this.core.save(task)
-          }
-          const existingSessionId = round.sessionId
-          if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
-            this.core.bySession.set(existingSessionId, { taskId, roundId })
-            this.deps.sessions.updateTaskMeta?.(existingSessionId, {
-              round: round.n,
-              taskTitle: task.title,
-              ...(task.outside ? { outside: true as const } : {}),
+      const dispatchPlan = await this.core.locked(async () => {
+        if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+          this.core.pauseStartingRoundOnBreaker(task, round)
+          return { kind: 'abort' as const }
+        }
+        const lane = task.lanes.find((l) => l.id === round.lane)!
+        const where = {
+          folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
+          branch: lane.worktree?.branch ?? null,
+        }
+        // Before the prompt goes, so what the agent writes counts as this round's.
+        round.startedAt = this.core.now()
+        if (pathBase && !round.pathBase) {
+          round.pathBase = pathBase
+          this.core.save(task)
+        }
+        const existingSessionId = round.sessionId
+        if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
+          this.core.bySession.set(existingSessionId, { taskId, roundId })
+          this.deps.sessions.updateTaskMeta?.(existingSessionId, {
+            round: round.n,
+            taskTitle: task.title,
+            ...(task.outside ? { outside: true as const } : {}),
+          })
+          this.deps.events.sessionBound?.(existingSessionId)
+          // A session made for this round before a restart may never have had its first message.
+          const own = !task.rounds.some((r) => r !== round && r.sessionId === existingSessionId)
+          const structured =
+            round.structuredReport === true ||
+            this.deps.sessions.usesStructuredReport?.(existingSessionId) === true
+          if (structured) round.structuredReport = true
+          const text = structured
+            ? own
+              ? localStructuredStepPrompt(task, round, where, promptOptions)
+              : localStructuredAgainPrompt(task, round, where, promptOptions)
+            : own
+              ? stepPrompt(task, round, where, promptOptions)
+              : againPrompt(task, round, where, promptOptions)
+          return { kind: 'reuse' as const, reusedId: existingSessionId, text }
+        }
+        const step = stepOf(task.workflow, round.stepId)!
+        const pool = effectiveAutoPool(task)
+        if (
+          pool !== null &&
+          round.by &&
+          (this.parts.picks.isAutoModeTask(task) || step.role !== undefined)
+        ) {
+          const currentAgents = this.deps.agents()
+          const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
+          const concrete = resolveConcretePick(
+            round.by,
+            this.parts.picks.inheritedPick(task),
+            targetAgent,
+          )
+          const isExplicitPin =
+            round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
+          const permitted =
+            targetAgent !== undefined &&
+            !targetAgent.disabled &&
+            !targetAgent.missing &&
+            STEP_HARNESSES.has(targetAgent.harness) &&
+            (isExplicitPin ||
+              this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed) &&
+            isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+            (targetAgent.models === null ||
+              targetAgent.models.some((m) => m.value === concrete.model))
+          if (!permitted) {
+            round.state = 'stopped'
+            round.endedAt ??= this.core.now()
+            const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
+            task.waiting.push({
+              stepId: round.stepId,
+              since: this.core.now(),
+              arrivals,
+              sentBack: round.sentBack,
+              retryNote: round.retryNote,
+              ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
+              blocked: null,
+              picker: null,
             })
-            this.deps.events.sessionBound?.(existingSessionId)
-            // A session made for this round before a restart may never have had its first message.
-            const own = !task.rounds.some((r) => r !== round && r.sessionId === existingSessionId)
-            const structured =
-              round.structuredReport === true ||
-              this.deps.sessions.usesStructuredReport?.(existingSessionId) === true
-            if (structured) round.structuredReport = true
-            const text = structured
-              ? own
-                ? localStructuredStepPrompt(task, round, where, promptOptions)
-                : localStructuredAgainPrompt(task, round, where, promptOptions)
-              : own
-                ? stepPrompt(task, round, where, promptOptions)
-                : againPrompt(task, round, where, promptOptions)
-            return { kind: 'reuse', reusedId: existingSessionId, text }
+            this.parts.flow.advance(task)
+            this.core.save(task)
+            this.parts.flow.pump()
+            return { kind: 'abort' as const }
           }
-          const step = stepOf(task.workflow, round.stepId)!
-          const pool = effectiveAutoPool(task)
           if (
-            pool !== null &&
-            round.by &&
-            (this.parts.picks.isAutoModeTask(task) || step.role !== undefined)
+            concrete.model !== round.by.model ||
+            concrete.effort !== round.by.effort ||
+            (concrete.fast ?? null) !== (round.by.fast ?? null) ||
+            (concrete.serviceTier ?? null) !== (round.by.serviceTier ?? null)
           ) {
-            const currentAgents = this.deps.agents()
-            const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
-            const concrete = resolveConcretePick(
-              round.by,
-              this.parts.picks.inheritedPick(task),
-              targetAgent,
-            )
-            const isExplicitPin =
-              round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
-            const permitted =
-              targetAgent !== undefined &&
-              !targetAgent.disabled &&
-              !targetAgent.missing &&
-              STEP_HARNESSES.has(targetAgent.harness) &&
-              (isExplicitPin ||
-                this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed) &&
-              isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
-              (targetAgent.models === null ||
-                targetAgent.models.some((m) => m.value === concrete.model))
-            if (!permitted) {
-              round.state = 'stopped'
-              round.endedAt ??= this.core.now()
-              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
-              task.waiting.push({
-                stepId: round.stepId,
-                since: this.core.now(),
-                arrivals,
-                sentBack: round.sentBack,
-                retryNote: round.retryNote,
-                ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
-                blocked: null,
-                picker: null,
-              })
-              this.parts.flow.advance(task)
-              this.core.save(task)
-              this.parts.flow.pump()
-              return { kind: 'abort' }
-            }
-            if (
-              concrete.model !== round.by.model ||
-              concrete.effort !== round.by.effort ||
-              (concrete.fast ?? null) !== (round.by.fast ?? null) ||
-              (concrete.serviceTier ?? null) !== (round.by.serviceTier ?? null)
-            ) {
-              round.by = concrete
-            }
+            round.by = concrete
           }
-          const inherited = this.parts.picks.inheritedPick(task)
-          const useFirstOptions =
-            round.pickedBy.kind === 'first' &&
-            round.by!.agentId === task.first.agentId &&
-            round.by!.model === inherited.model &&
-            round.by!.effort === inherited.effort &&
-            !round.by!.serviceTier &&
-            (round.by!.fast ?? null) === (inherited.fast ?? null)
-          const stepPermission = this.parts.picks.stepPermissionOf(task, round.stepId)
-          const options = useFirstOptions
-            ? { ...task.first.options }
-            : this.deps.optionsOf(round.by!)
-          return {
-            kind: 'create',
-            params: {
-              agentId: round.by!.agentId,
-              projectPath: task.projectPath,
-              worktree: lane.worktree,
-              prepare: prepared,
-              options,
-              ...(stepPermission ? { permission: { ...stepPermission } } : {}),
-              prompt: stepPrompt(task, round, where, promptOptions),
-              fallbackPrompt: localStructuredStepPrompt(task, round, where, promptOptions),
-              title: round.generatedTitle ?? this.parts.reads.stepFallbackTitle(task, round),
-              task: this.parts.reads.buildStepTaskRef(task, round),
-              ...(step.role === undefined ? {} : { role: step.role }),
-              ...(step.allowedPaths && step.allowedPaths.length > 0
-                ? { allowedPaths: [...step.allowedPaths] }
-                : {}),
-            },
-          }
-        },
-      )
+        }
+        const inherited = this.parts.picks.inheritedPick(task)
+        const useFirstOptions =
+          round.pickedBy.kind === 'first' &&
+          round.by!.agentId === task.first.agentId &&
+          round.by!.model === inherited.model &&
+          round.by!.effort === inherited.effort &&
+          !round.by!.serviceTier &&
+          (round.by!.fast ?? null) === (inherited.fast ?? null)
+        const stepPermission = await this.parts.picks.stepPermissionOf(
+          task,
+          round.stepId,
+          round.by!.agentId,
+        )
+        const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
+        const params: TaskStepStart = {
+          agentId: round.by!.agentId,
+          projectPath: task.projectPath,
+          worktree: lane.worktree,
+          prepare: prepared,
+          options,
+          ...(stepPermission ? { permission: { ...stepPermission } } : {}),
+          prompt: stepPrompt(task, round, where, promptOptions),
+          fallbackPrompt: localStructuredStepPrompt(task, round, where, promptOptions),
+          title: round.generatedTitle ?? this.parts.reads.stepFallbackTitle(task, round),
+          task: this.parts.reads.buildStepTaskRef(task, round),
+          ...(step.role === undefined ? {} : { role: step.role }),
+          ...(step.allowedPaths && step.allowedPaths.length > 0
+            ? { allowedPaths: [...step.allowedPaths] }
+            : {}),
+        }
+        return { kind: 'create' as const, params }
+      })
 
       if (dispatchPlan.kind === 'abort') {
         await this.cleanupAbortedLaunchWorktree(taskId, task, createdLaneWorktree)

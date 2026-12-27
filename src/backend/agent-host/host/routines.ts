@@ -133,6 +133,7 @@ export class HostRoutines {
       settle: (sessionId, entryId, outcome) =>
         this.core.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
+      sessionRank: (sessionId) => this.core.sessions.sessionPermissionRank(sessionId),
       gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       recordApplied: (sessionId, ask, outcome) =>
         this.core.sessions.routineApplied(sessionId, ask, outcome),
