@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from 'react'
+import { useCallback, useLayoutEffect, useRef, useEffect } from 'react'
 import { takeSideChatFocus } from '@renderer/stores/side-chat'
 
 /**
@@ -10,6 +10,12 @@ export function useArrivalFocus(sessionId: string): () => boolean {
   const arrived = useRef(false)
   // A side chat asked for before its session was left is not opened now.
   useLayoutEffect(() => void takeSideChatFocus(sessionId), [sessionId])
+  useEffect(
+    () => () => {
+      arrived.current = false
+    },
+    [],
+  )
   return useCallback(() => {
     const first = !arrived.current
     arrived.current = true

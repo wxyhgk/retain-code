@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -290,6 +291,7 @@ export function usePromptBox({
   const editor = useRef<ComposerEditorHandle>(null)
   const {
     position: historyPosition,
+    isBrowsing: isBrowsingHistory,
     move: moveHistory,
     cancel: cancelHistory,
     close: closeHistory,
@@ -350,6 +352,55 @@ export function usePromptBox({
     setError(readPendingSend(draft)?.unsure ? unsureText : null)
   }, [draft, source, closeHistory, unsureText])
   useEffect(() => showsDraft(draft, () => editor.current?.text() ?? source.text), [draft, source])
+  // Sync external draft mutations (e.g. failed send restore) when a kept composer becomes visible
+  // again from an Activity slot, without clobbering restored input-history browsing.
+  const needsRevealSync = useRef(false)
+  const syncDraftOnReveal = useEffectEvent(() => {
+    if (activeDraft.current !== draft) return
+    hydrateDraftMentions(draft)
+    hydrateDraftQuotes(draft)
+    hydrateDraftSessionMentions(draft)
+    hydrateDraftModelMentions(draft)
+    hydrateDraftArtifactAttachments(draft)
+    hydrateDraftBrowserAnnotations(draft)
+    hydrateDraftDelegateTarget(draft)
+    if (isBrowsingHistory()) return
+    const stored = readDraft(draft)
+    const current = editor.current?.text() ?? source.text
+    if (stored !== current) {
+      source.set(stored, null)
+      editor.current?.openDraft(stored)
+    } else if (source.text !== stored) {
+      source.set(stored, null)
+    }
+  })
+  useLayoutEffect(() => {
+    if (needsRevealSync.current) {
+      needsRevealSync.current = false
+      syncDraftOnReveal()
+    }
+    return () => {
+      needsRevealSync.current = true
+    }
+  }, [])
+  const needsPendingSync = useRef(false)
+  const syncPendingSendOnReveal = useEffectEvent(() => {
+    const unsure = readPendingSend(draft)?.unsure === true
+    setError((shown) => (unsure ? unsureText : shown === unsureText ? null : shown))
+  })
+  useEffect(() => {
+    let cancelled = false
+    if (needsPendingSync.current) {
+      needsPendingSync.current = false
+      queueMicrotask(() => {
+        if (!cancelled) syncPendingSendOnReveal()
+      })
+    }
+    return () => {
+      cancelled = true
+      needsPendingSync.current = true
+    }
+  }, [])
   // A send that got no answer, from before the app restarted or the session was left, too.
   useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
 
