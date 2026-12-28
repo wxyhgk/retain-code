@@ -5847,10 +5847,10 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       providerLaunch: {
         env: {},
         codexThreadConfig: {
-          modelProvider: 'kettu_deepseek',
+          modelProvider: 'app_provider_deepseek',
           model: 'deepseek-chat',
           config: {
-            model_provider: 'kettu_deepseek',
+            model_provider: 'app_provider_deepseek',
             model: 'deepseek-chat',
             model_context_window: 128000,
           },
@@ -5898,9 +5898,9 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       providerLaunch: {
         env: {},
         codexThreadConfig: {
-          modelProvider: 'kettu_example',
+          modelProvider: 'app_provider_example',
           model,
-          config: { model_provider: 'kettu_example', model, model_context_window: tokens },
+          config: { model_provider: 'app_provider_example', model, model_context_window: tokens },
           window: { tokens, guessed: false },
         },
       },
@@ -5959,14 +5959,14 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const providerLaunch = {
       env: {},
       codexThreadConfig: {
-        modelProvider: 'kettu_custom',
+        modelProvider: 'app_provider_custom',
         model: 'group/pro',
         config: {
-          model_provider: 'kettu_custom',
+          model_provider: 'app_provider_custom',
           model: 'group/pro',
           service_tier: 'default',
           model_providers: {
-            kettu_custom: {
+            app_provider_custom: {
               name: 'Custom',
               base_url: 'https://proxy.example.com/v1',
               wire_api: 'responses',
@@ -5982,7 +5982,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
 
     const opened = await connection.newSession('/project', { providerLaunch })
     expect(server.sent('thread/start')[1]).toMatchObject({
-      modelProvider: 'kettu_custom',
+      modelProvider: 'app_provider_custom',
       model: 'group/pro',
       serviceTier: 'default',
       config: expect.objectContaining({ service_tier: 'default' }),
@@ -5991,7 +5991,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await connection.resumeSession(opened.sessionId, '/project', { providerLaunch })
     expect(server.sent('thread/resume').at(-1)).toMatchObject({
       threadId: opened.sessionId,
-      modelProvider: 'kettu_custom',
+      modelProvider: 'app_provider_custom',
       model: 'group/pro',
       serviceTier: 'default',
       config: expect.objectContaining({ service_tier: 'default' }),
@@ -6004,14 +6004,14 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const makeLaunch = (model: string) => ({
       env: {},
       codexThreadConfig: {
-        modelProvider: 'kettu_custom',
+        modelProvider: 'app_provider_custom',
         model,
         config: {
-          model_provider: 'kettu_custom',
+          model_provider: 'app_provider_custom',
           model,
           service_tier: 'default',
           model_providers: {
-            kettu_custom: {
+            app_provider_custom: {
               name: 'Custom',
               base_url: 'https://proxy.example.com/v1',
               wire_api: 'responses',
@@ -6114,15 +6114,18 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     // 2. Fork onto a custom provider with restricted effortLevels: overrides model, clears
     //    serviceTier, clamps effort, and enforces custom effort choices.
     const customFork = await connection.forkSession(official.sessionId, '/project', {
-      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+      providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', [
+        'low',
+        'medium',
+      ]),
     })
     expect(server.sent('thread/fork')[0]).toMatchObject({
       threadId: official.sessionId,
-      modelProvider: 'kettu_deepseek',
+      modelProvider: 'app_provider_deepseek',
       model: 'deepseek-chat',
       serviceTier: 'default',
       config: expect.objectContaining({
-        model_provider: 'kettu_deepseek',
+        model_provider: 'app_provider_deepseek',
         model: 'deepseek-chat',
         service_tier: 'default',
       }),
@@ -6168,7 +6171,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     // 3. Fork onto a custom relay reusing an official model id with effortLevels: [] (non-reasoning):
     //    omits effort and resets serviceTier to standard 'default' rather than parent 'priority'.
     const relayFork = await connection.forkSession(official.sessionId, '/project', {
-      providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+      providerLaunch: makeProviderLaunch('app_provider_relay', 'gpt-6.1-sol', []),
     })
     expect(relayFork.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.1-sol')
     expect(relayFork.config.find((o) => o.category === 'thought_level')).toBeUndefined()
@@ -6244,7 +6247,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
 
     // 5. Cold/unknown parent fork with codexProvider also applies codexThreadConfig and effortLevels.
     const coldFork = await connection.forkSession('cold-parent-7680', '/project', {
-      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low']),
+      providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', ['low']),
     })
     expect(coldFork.config.find((o) => o.category === 'model')?.value).toBe('deepseek-chat')
     expect(coldFork.config.find((o) => o.category === 'thought_level')).toMatchObject({
@@ -6309,7 +6312,10 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         question: 'Explain this module',
         history: [],
         options: {
-          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+          providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', [
+            'low',
+            'medium',
+          ]),
         },
       },
       { text: () => {}, step: () => {} },
@@ -6318,7 +6324,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await until(() => server.sent('turn/start').length === 1)
     expect(server.sent('thread/fork')[0]).toMatchObject({
       threadId: official.sessionId,
-      modelProvider: 'kettu_deepseek',
+      modelProvider: 'app_provider_deepseek',
       model: 'deepseek-chat',
       serviceTier: 'default',
     })
@@ -6356,7 +6362,10 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         effort: 'xhigh',
         fast: true,
         options: {
-          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+          providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', [
+            'low',
+            'medium',
+          ]),
         },
       },
       { text: () => {}, step: () => {} },
@@ -6364,7 +6373,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     )
     await until(() => server.sent('turn/start').length === 2)
     expect(server.sent('thread/fork')[1]).toMatchObject({
-      modelProvider: 'kettu_deepseek',
+      modelProvider: 'app_provider_deepseek',
       model: 'deepseek-chat',
       serviceTier: 'default',
     })
@@ -6397,7 +6406,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         effort: 'high',
         fast: true,
         options: {
-          providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+          providerLaunch: makeProviderLaunch('app_provider_relay', 'gpt-6.1-sol', []),
         },
       },
       { text: () => {}, step: () => {} },
@@ -6405,7 +6414,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     )
     await until(() => server.sent('turn/start').length === 3)
     expect(server.sent('thread/fork')[2]).toMatchObject({
-      modelProvider: 'kettu_relay',
+      modelProvider: 'app_provider_relay',
       model: 'gpt-6.1-sol',
       serviceTier: 'default',
     })
@@ -6435,7 +6444,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         history: [],
         lightweight: true,
         options: {
-          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', [
+          providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', [
             'minimal',
             'low',
             'medium',
@@ -6447,7 +6456,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     )
     await until(() => server.sent('turn/start').length === 4)
     expect(server.sent('thread/fork')[3]).toMatchObject({
-      modelProvider: 'kettu_deepseek',
+      modelProvider: 'app_provider_deepseek',
       model: 'deepseek-chat',
       serviceTier: 'default',
     })
@@ -6467,7 +6476,10 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     // 5. Custom-provider parent switching back to an official OpenAI model in sideQuestion:
     //    does not stay stuck on customProvider or parent custom effortLevels, allowing official effort + fast.
     const customParent = await connection.newSession('/project', {
-      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+      providerLaunch: makeProviderLaunch('app_provider_deepseek', 'deepseek-chat', [
+        'low',
+        'medium',
+      ]),
     })
     const ask5 = connection.sideQuestion!(
       customParent.sessionId,
@@ -6526,14 +6538,14 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const providerLaunch = {
       env: {},
       codexThreadConfig: {
-        modelProvider: 'kettu_custom',
+        modelProvider: 'app_provider_custom',
         model: 'custom-gpt-5-mini',
         config: {
-          model_provider: 'kettu_custom',
+          model_provider: 'app_provider_custom',
           model: 'custom-gpt-5-mini',
           service_tier: 'default',
           model_providers: {
-            kettu_custom: {
+            app_provider_custom: {
               name: 'Custom',
               base_url: 'https://proxy.example.com/v1',
               wire_api: 'responses',
@@ -6551,7 +6563,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(opened.sessionId).not.toBe('')
     expect(server.sent('thread/start').at(-1)).toMatchObject({
       ephemeral: true,
-      modelProvider: 'kettu_custom',
+      modelProvider: 'app_provider_custom',
       model: 'custom-gpt-5-mini',
     })
   })
@@ -6560,38 +6572,38 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(
       parseCodexResumeProviderError(
         new Error(
-          'This chat uses model provider "kettu_844621257-qq-com", which is no longer configured. Restore this provider\'s configuration to continue',
+          'This chat uses model provider "app_provider_844621257-qq-com", which is no longer configured. Restore this provider\'s configuration to continue',
         ),
       ),
-    ).toEqual({ kind: 'missing', modelProvider: 'kettu_844621257-qq-com' })
+    ).toEqual({ kind: 'missing', modelProvider: 'app_provider_844621257-qq-com' })
 
     expect(
       parseCodexResumeProviderError(
         new Error(
-          'This chat uses model provider \u201ckettu_op844\u201d, which is no longer configured. Restore this provider\u2019s configuration to continue.',
+          'This chat uses model provider \u201capp_provider_op844\u201d, which is no longer configured. Restore this provider\u2019s configuration to continue.',
         ),
       ),
-    ).toEqual({ kind: 'missing', modelProvider: 'kettu_op844' })
+    ).toEqual({ kind: 'missing', modelProvider: 'app_provider_op844' })
 
     expect(
       parseCodexResumeProviderError(
         new Error(
-          "failed to load configuration: Cannot change this thread's model provider from `kettu_op844` to `kettu_844621257-qq-com` on resume.",
+          "failed to load configuration: Cannot change this thread's model provider from `app_provider_op844` to `app_provider_844621257-qq-com` on resume.",
         ),
       ),
     ).toEqual({
       kind: 'mismatch',
-      from: 'kettu_op844',
-      to: 'kettu_844621257-qq-com',
+      from: 'app_provider_op844',
+      to: 'app_provider_844621257-qq-com',
     })
 
     expect(
       parseCodexResumeProviderError(
         new Error(
-          "Cannot change this thread's model provider from `openai` to `kettu_a` on resume.",
+          "Cannot change this thread's model provider from `openai` to `app_provider_a` on resume.",
         ),
       ),
-    ).toEqual({ kind: 'mismatch', from: 'openai', to: 'kettu_a' })
+    ).toEqual({ kind: 'mismatch', from: 'openai', to: 'app_provider_a' })
 
     expect(parseCodexResumeProviderError(new Error('network timeout'))).toBeNull()
   })
@@ -6600,7 +6612,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const { server, connection } = await connect()
     server.on('thread/start', (params) =>
       threadResponse('thr-prov-1', {
-        modelProvider: (params.modelProvider as string | undefined) ?? 'kettu_op844',
+        modelProvider: (params.modelProvider as string | undefined) ?? 'app_provider_op844',
         model: (params.model as string | undefined) ?? 'gpt-5',
       }),
     )
@@ -6613,16 +6625,16 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     server.on('thread/read', (params) => ({
       thread: {
         ...threadResponse(params.threadId as string).thread,
-        modelProvider: 'kettu_844621257-qq-com',
+        modelProvider: 'app_provider_844621257-qq-com',
         model: 'custom-gpt-5',
       },
     }))
 
     // 1. newSession reports modelProvider even when inherited from config.toml.
     const opened = await connection.newSession('/project')
-    expect(opened.modelProvider).toBe('kettu_op844')
+    expect(opened.modelProvider).toBe('app_provider_op844')
     expect(await connection.readSessionProvider(opened.sessionId)).toEqual({
-      modelProvider: 'kettu_op844',
+      modelProvider: 'app_provider_op844',
       model: 'gpt-5',
     })
 
@@ -6636,7 +6648,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
 
     // 3. Cold thread readSessionProvider uses thread/read without includeTurns.
     expect(await connection.readSessionProvider('cold-thread-9')).toEqual({
-      modelProvider: 'kettu_844621257-qq-com',
+      modelProvider: 'app_provider_844621257-qq-com',
       model: 'custom-gpt-5',
     })
     expect(server.sent('thread/read').at(-1)).toEqual({ threadId: 'cold-thread-9' })
@@ -6885,9 +6897,9 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       providerLaunch: {
         env: {},
         codexThreadConfig: {
-          modelProvider: 'kettu_relay',
+          modelProvider: 'app_provider_relay',
           model: 'gpt-5-relay',
-          config: { model_provider: 'kettu_relay' },
+          config: { model_provider: 'app_provider_relay' },
         },
       },
     })
@@ -8371,14 +8383,14 @@ describe('rewindSession', () => {
     const providerLaunch = {
       env: {},
       codexThreadConfig: {
-        modelProvider: 'kettu_custom',
+        modelProvider: 'app_provider_custom',
         model: 'custom-gpt',
         config: {
-          model_provider: 'kettu_custom',
+          model_provider: 'app_provider_custom',
           model: 'custom-gpt',
           service_tier: 'default',
           model_providers: {
-            kettu_custom: {
+            app_provider_custom: {
               name: 'Custom',
               base_url: 'https://proxy.example.com/v1',
               wire_api: 'responses',
@@ -8407,7 +8419,7 @@ describe('rewindSession', () => {
     server.on('thread/read', (params) => ({
       thread: {
         ...threadResponse(String(params.threadId)).thread,
-        modelProvider: 'kettu_custom',
+        modelProvider: 'app_provider_custom',
         historyMode: 'legacy',
       },
     }))
@@ -8423,7 +8435,7 @@ describe('rewindSession', () => {
     server.on('thread/read', (params) => ({
       thread: {
         ...threadResponse(String(params.threadId)).thread,
-        modelProvider: params.threadId === 'cold-custom-thread' ? 'kettu_custom' : 'openai',
+        modelProvider: params.threadId === 'cold-custom-thread' ? 'app_provider_custom' : 'openai',
         historyMode: 'paginated',
       },
     }))

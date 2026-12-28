@@ -2,6 +2,7 @@
 // provider pi is signed in to, and its thinking level among the levels its model takes. The ids
 // and names are the ones Kettu's stored sessions and remembered choices already hold.
 
+import { isManagedProviderKey } from '@shared/managed-provider-key'
 import type { ModelProvider } from '@shared/agent-host'
 import { carriedEffort, formatEffortLabel } from '@shared/effort'
 import { piThinkingLevels } from '@shared/pi-levels'
@@ -55,7 +56,7 @@ function thinkingOption(levels: readonly string[], value: string): ConfigOption 
 export function modelLevels(models: readonly PiModel[]): Record<string, ConfigOption | null> {
   const result: Record<string, ConfigOption | null> = {}
   for (const model of models) {
-    if (!model.provider || !model.id || model.provider.startsWith('kettu_')) continue
+    if (!model.provider || !model.id || isManagedProviderKey(model.provider)) continue
     const key = modelValue(model)
     if (model.reasoning === true) {
       const levels = piThinkingLevels(model)
@@ -128,7 +129,7 @@ export function sameScope(a: ReadonlySet<string> | null, b: ReadonlySet<string> 
 export function modelProviders(models: readonly PiModel[]): ModelProvider[] {
   const counts = new Map<string, number>()
   for (const model of models) {
-    if (!model.provider || !model.id || model.provider.startsWith('kettu_')) continue
+    if (!model.provider || !model.id || isManagedProviderKey(model.provider)) continue
     counts.set(model.provider, (counts.get(model.provider) ?? 0) + 1)
   }
   return [...counts].map(([id, count]) => ({ id, models: count }))
@@ -176,12 +177,15 @@ export function configOptions(choices: Choices): ConfigOption[] {
     })
   }
   const current = choices.model ? modelValue(choices.model) : null
-  const currentIsManaged = choices.model?.provider.startsWith('kettu_') === true
+  const currentIsManaged =
+    choices.model !== null &&
+    choices.model !== undefined &&
+    isManagedProviderKey(choices.model.provider)
   const listed = choices.models.filter(
-    (model) => model.provider && model.id && !model.provider.startsWith('kettu_'),
+    (model) => model.provider && model.id && !isManagedProviderKey(model.provider),
   )
   if (listed.length > 0 || current) {
-    // A native model pi runs but no longer lists stays in the menu; a Kettu-managed `kettu_*`
+    // A native model pi runs but no longer lists stays in the menu; a Kettu-managed `app_provider_*`
     // model keeps its active `value` without adding a duplicate entry to the native choice list.
     const known =
       current === null || currentIsManaged || listed.some((model) => modelValue(model) === current)

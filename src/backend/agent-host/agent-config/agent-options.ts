@@ -491,7 +491,7 @@ function isSyntheticModelInConfig(model: ConfigOption | undefined, modelValue: s
 }
 
 /**
- * Strips Kettu-managed synthetic provider models (`kettu_*`, `custom:kettu:*`, `group: "kettu"`,
+ * Strips Kettu-managed synthetic provider models (`app_provider_*`, `custom:kettu:*`, `group: "kettu"`,
  * etc.) from incoming session config and per-model option maps before writing to native cache.
  * When an incoming model option consists exclusively of synthetic provider models, returns
  * `onlySyntheticModels: true` so the caller refuses to overwrite or seed native options.
@@ -579,7 +579,7 @@ function stripSyntheticModelsFromConfig(
 }
 
 /**
- * Strips Kettu-managed synthetic provider models (`kettu_*`, `custom:kettu:*`, `group: "kettu"`,
+ * Strips Kettu-managed synthetic provider models (`app_provider_*`, `custom:kettu:*`, `group: "kettu"`,
  * etc.) from a cached native `AgentOptions` entry so temporary provider-run sessions never
  * pollute or remain stuck in `agent-options.json`.
  */
@@ -977,7 +977,7 @@ export class AgentOptionsStore {
   }
 
   /**
-   * Purges any synthetic Kettu provider models (`kettu_*`, `custom:kettu:*`, `group: "kettu"`)
+   * Purges any synthetic Kettu provider models (`app_provider_*`, `custom:kettu:*`, `group: "kettu"`)
    * from `agentId`'s cached options and broadcasts the cleaned state when changed.
    */
   purgeSyntheticModels(agentId: AgentId): boolean {

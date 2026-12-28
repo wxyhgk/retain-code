@@ -286,7 +286,7 @@ describe('AgentProviderManager protocol conversion routing and lease issuance', 
       model: 'deepseek-chat',
       config: {
         model_providers: {
-          'kettu_deepseek-chat-only': {
+          'app_provider_deepseek-chat-only': {
             base_url: 'http://127.0.0.1:48201/v1',
             wire_api: 'responses',
             requires_openai_auth: false,
@@ -933,7 +933,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       promptImpl: async (_acpId, activeLaunch) => {
         const providers = activeLaunch?.providerLaunch?.codexThreadConfig?.config
           .model_providers as Record<string, { base_url?: string }> | undefined
-        const baseUrl = providers?.['kettu_deepseek-chat']?.base_url ?? ''
+        const baseUrl = providers?.['app_provider_deepseek-chat']?.base_url ?? ''
         promptBaseUrls.push(baseUrl)
         return { stopReason: 'end_turn', tokens: null, models: [] }
       },
@@ -985,7 +985,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       promptImpl: async (_acpId, activeLaunch) => {
         const providers = activeLaunch?.providerLaunch?.codexThreadConfig?.config
           .model_providers as Record<string, { base_url?: string }> | undefined
-        const baseUrl = providers?.['kettu_deepseek-chat']?.base_url ?? ''
+        const baseUrl = providers?.['app_provider_deepseek-chat']?.base_url ?? ''
         promptBaseUrls.push(baseUrl)
         return { stopReason: 'end_turn', tokens: null, models: [] }
       },

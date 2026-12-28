@@ -1361,7 +1361,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
     const turnsApply = !isBotMode && viewingCurrent && hasTurns
-    // Exclude Kettu-managed synthetic providers (`kettu_*`, `custom:kettu:*`, `group: "kettu"`)
+    // Exclude Kettu-managed synthetic providers (`app_provider_*`, `custom:kettu:*`, `group: "kettu"`)
     // from the native/official group so stale cached entries never leak or duplicate providers.
     const officialAll = [...basePicker.models, ...basePicker.more].filter(isNativeModel)
     // When official source is disabled, hide all official models except the active model of an

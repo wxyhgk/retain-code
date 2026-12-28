@@ -1,10 +1,10 @@
 // Regression tests for #5518 and #5523:
-// - #5518: Inject Kettu-managed `kettu_<id>` provider config inline from Kettu's providers store
+// - #5518: Inject Kettu-managed `app_provider_<id>` provider config inline from Kettu's providers store
 //   when resuming Codex sessions so external edits/renames of ~/.codex/config.toml never fail with
-//   "model provider kettu_<id> is no longer configured".
+//   "model provider app_provider_<id> is no longer configured".
 // - #5523: Pin provider on newly created Codex sessions inheriting defaultSelection (including
-//   without legacy mainModel) or config.toml kettu_<id>; never attempt an in-place thread/resume
-//   across different Codex model_providers (kettu_<a> <-> kettu_<b>, openai <-> kettu_<a>) — start
+//   without legacy mainModel) or config.toml app_provider_<id>; never attempt an in-place thread/resume
+//   across different Codex model_providers (app_provider_<a> <-> app_provider_<b>, openai <-> app_provider_<a>) — start
 //   a fresh thread with carried context instead.
 
 import { randomBytes } from 'node:crypto'
@@ -548,8 +548,8 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     const h = await createCodexHarness({
       agentProvidersConfig: { bindings: [] },
       codexConfig: {
-        activeProvider: 'kettu_op844',
-        configuredProviders: new Set(['kettu_op844']),
+        activeProvider: 'app_provider_op844',
+        configuredProviders: new Set(['app_provider_op844']),
         signedInOpenAI: false,
       },
     })
@@ -570,30 +570,30 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       model: 'gpt-5-a',
       protocol: 'responses',
     })
-    expect(h.starts[0]?.modelProvider).toBe('kettu_op844')
+    expect(h.starts[0]?.modelProvider).toBe('app_provider_op844')
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'first turn on A' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
 
-    // Switch default provider to B and remove kettu_op844 from external config.toml.
+    // Switch default provider to B and remove app_provider_op844 from external config.toml.
     await h.agentProviders.setDefaultSelection('codex', {
       kind: 'provider',
       providerId: h.providerB.id,
       model: 'gpt-5-b',
     })
-    h.codexConfig.activeProvider = 'kettu_844621257-qq-com'
-    h.codexConfig.configuredProviders = new Set(['kettu_844621257-qq-com'])
+    h.codexConfig.activeProvider = 'app_provider_844621257-qq-com'
+    h.codexConfig.configuredProviders = new Set(['app_provider_844621257-qq-com'])
 
-    // Close and resume session A -> injects kettu_op844 inline and resumes cleanly (A -> A).
+    // Close and resume session A -> injects app_provider_op844 inline and resumes cleanly (A -> A).
     await h.sessions.close(created.id)
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'second turn on A' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
 
     expect(h.resumes.at(-1)).toMatchObject({
       sessionId: h.starts[0]!.sessionId,
-      requestedProvider: 'kettu_op844',
-      inlineProviders: ['kettu_op844'],
+      requestedProvider: 'app_provider_op844',
+      inlineProviders: ['app_provider_op844'],
     })
-    expect(h.prompts[1]?.modelProvider).toBe('kettu_op844')
+    expect(h.prompts[1]?.modelProvider).toBe('app_provider_op844')
   })
 
   it('B -> B: resumes cleanly when ~/.codex/config.toml provider section is edited/renamed externally (#5518)', async () => {
@@ -626,13 +626,46 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
 
     expect(h.resumes.at(-1)).toMatchObject({
       sessionId: h.starts[0]!.sessionId,
+      requestedProvider: 'app_provider_844621257-qq-com',
+      inlineProviders: ['app_provider_844621257-qq-com'],
+    })
+    expect(h.prompts[1]?.modelProvider).toBe('app_provider_844621257-qq-com')
+  })
+
+  it.each([
+    ['no longer in config.toml', ['openai']],
+    ['still in config.toml', ['openai', 'kettu_844621257-qq-com']],
+  ])('goes on with a thread started under the name before, %s', async (_name, configured) => {
+    const h = await createCodexHarness({ codexConfig: { signedInOpenAI: false } })
+    const created = await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: h.providerB.id, model: 'gpt-5-b' },
+      },
+      'win-1',
+    )
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    const threadId = h.starts[0]!.sessionId
+    h.diskThreads.get(threadId)!.modelProvider = 'kettu_844621257-qq-com'
+    h.codexConfig.configuredProviders = new Set(configured)
+
+    await h.sessions.close(created.id)
+    const startsBefore = h.starts.length
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'second turn' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+
+    expect(h.resumes.at(-1)).toMatchObject({
+      sessionId: threadId,
       requestedProvider: 'kettu_844621257-qq-com',
       inlineProviders: ['kettu_844621257-qq-com'],
     })
-    expect(h.prompts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.starts).toHaveLength(startsBefore)
+    expect(h.prompts[1]).toMatchObject({ sessionId: threadId })
   })
 
-  it('B -> B (legacy unpinned session): restores kettu_<id> from Kettu store via readSessionProvider and via error fallback, and rejects deleted providers (#5518)', async () => {
+  it('B -> B (legacy unpinned session): restores app_provider_<id> from Kettu store via readSessionProvider and via error fallback, and rejects deleted providers (#5518)', async () => {
     // 1) Legacy unpinned session with readSessionProvider available + no OpenAI sign-in.
     const hProactive = await createCodexHarness({
       codexConfig: {
@@ -642,7 +675,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       },
       seedThreadsOnDisk: {
         'legacy-b-1': {
-          modelProvider: 'kettu_844621257-qq-com',
+          modelProvider: 'app_provider_844621257-qq-com',
           model: 'gpt-5-b',
           replayedUserText: 'prior turn',
         },
@@ -673,8 +706,8 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     })
     expect(hProactive.resumes).toHaveLength(1)
     expect(hProactive.resumes[0]).toMatchObject({
-      requestedProvider: 'kettu_844621257-qq-com',
-      inlineProviders: ['kettu_844621257-qq-com'],
+      requestedProvider: 'app_provider_844621257-qq-com',
+      inlineProviders: ['app_provider_844621257-qq-com'],
     })
 
     // 2) Legacy unpinned session when readSessionProvider is unavailable -> recovers via error parser.
@@ -687,12 +720,12 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       },
       seedThreadsOnDisk: {
         'legacy-b-2': {
-          modelProvider: 'kettu_844621257-qq-com',
+          modelProvider: 'app_provider_844621257-qq-com',
           model: 'gpt-5-b',
           replayedUserText: 'prior turn',
         },
         'legacy-deleted': {
-          modelProvider: 'kettu_deleted-provider',
+          modelProvider: 'app_provider_deleted-provider',
           model: 'gpt-5-x',
           replayedUserText: 'deleted provider turn',
         },
@@ -737,22 +770,22 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     })
     expect(hFallback.resumes).toHaveLength(2)
     expect(hFallback.resumes[1]).toMatchObject({
-      requestedProvider: 'kettu_844621257-qq-com',
-      inlineProviders: ['kettu_844621257-qq-com'],
+      requestedProvider: 'app_provider_844621257-qq-com',
+      inlineProviders: ['app_provider_844621257-qq-com'],
     })
 
     // 3) Provider actually deleted from Kettu store fails cleanly without retry loop.
     const openedDeleted = await hFallback.sessions.open('sess-deleted-provider')
     expect(openedDeleted.session.status).toBe('failed')
-    expect(openedDeleted.session.error?.message).toMatch(/kettu_deleted-provider/)
+    expect(openedDeleted.session.error?.message).toMatch(/app_provider_deleted-provider/)
     expect(hFallback.resumes.filter((r) => r.sessionId === 'legacy-deleted')).toHaveLength(1)
   })
 
-  it('pins record.provider on newly created Codex session when Codex inherits kettu_<id> from config.toml (#5518, #5523)', async () => {
+  it('pins record.provider on newly created Codex session when Codex inherits app_provider_<id> from config.toml (#5518, #5523)', async () => {
     const h = await createCodexHarness({
       codexConfig: {
-        activeProvider: 'kettu_op844',
-        configuredProviders: new Set(['kettu_op844']),
+        activeProvider: 'app_provider_op844',
+        configuredProviders: new Set(['app_provider_op844']),
         signedInOpenAI: false,
       },
     })
@@ -763,19 +796,19 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       protocol: 'responses',
     })
 
-    // External edit removes kettu_op844 from config.toml; resume still succeeds via pinned provider.
+    // External edit removes app_provider_op844 from config.toml; resume still succeeds via pinned provider.
     h.codexConfig.activeProvider = 'my_custom'
     h.codexConfig.configuredProviders = new Set(['my_custom'])
     await h.sessions.close(created.id)
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'after config edit' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
     expect(h.resumes.at(-1)).toMatchObject({
-      requestedProvider: 'kettu_op844',
-      inlineProviders: ['kettu_op844'],
+      requestedProvider: 'app_provider_op844',
+      inlineProviders: ['app_provider_op844'],
     })
   })
 
-  it('A -> B: switching Codex session across different kettu_<id> providers starts a fresh thread with carried context instead of mismatched thread/resume (#5523)', async () => {
+  it('A -> B: switching Codex session across different app_provider_<id> providers starts a fresh thread with carried context instead of mismatched thread/resume (#5523)', async () => {
     const h = await createCodexHarness({
       codexConfig: {
         activeProvider: 'openai',
@@ -795,7 +828,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     const threadA = h.starts[0]!.sessionId
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'turn 1 on A' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
-    expect(h.prompts[0]).toMatchObject({ sessionId: threadA, modelProvider: 'kettu_op844' })
+    expect(h.prompts[0]).toMatchObject({ sessionId: threadA, modelProvider: 'app_provider_op844' })
 
     // Switch A -> B (both use responses protocol).
     await h.sessions.setProvider(
@@ -806,13 +839,13 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'turn 2 on B' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
 
-    // Must never call thread/resume on threadA with kettu_844621257-qq-com.
+    // Must never call thread/resume on threadA with app_provider_844621257-qq-com.
     expect(h.resumes).toHaveLength(0)
     expect(h.starts).toHaveLength(2)
-    expect(h.starts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.starts[1]?.modelProvider).toBe('app_provider_844621257-qq-com')
     expect(h.prompts[1]).toMatchObject({
       sessionId: h.starts[1]!.sessionId,
-      modelProvider: 'kettu_844621257-qq-com',
+      modelProvider: 'app_provider_844621257-qq-com',
     })
     expect(h.injectedHistory).toHaveLength(1)
     expect(h.injectedHistory[0]?.sessionId).toBe(h.starts[1]!.sessionId)
@@ -853,26 +886,26 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
 
     expect(h.resumes).toHaveLength(0)
     expect(h.starts).toHaveLength(2)
-    expect(h.starts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
-    expect(h.prompts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.starts[1]?.modelProvider).toBe('app_provider_844621257-qq-com')
+    expect(h.prompts[1]?.modelProvider).toBe('app_provider_844621257-qq-com')
     expect(h.injectedHistory).toHaveLength(1)
   })
 
   it('A -> B (pre-existing drifted record): handles both missing-A (#5518) and A+B mismatch (#5523) via clean fresh thread handoff without retry dead-loop', async () => {
     // Table row 2 (only B configured -> #5518 missing A) AND table row 3 (A and B both configured -> #5523 mismatch).
     for (const configured of [
-      new Set(['kettu_844621257-qq-com']),
-      new Set(['kettu_op844', 'kettu_844621257-qq-com']),
+      new Set(['app_provider_844621257-qq-com']),
+      new Set(['app_provider_op844', 'app_provider_844621257-qq-com']),
     ]) {
       const h = await createCodexHarness({
         codexConfig: {
-          activeProvider: 'kettu_844621257-qq-com',
+          activeProvider: 'app_provider_844621257-qq-com',
           configuredProviders: configured,
           signedInOpenAI: false,
         },
         seedThreadsOnDisk: {
           'drifted-thr-a': {
-            modelProvider: 'kettu_op844',
+            modelProvider: 'app_provider_op844',
             model: 'gpt-5-a',
             replayedUserText: 'history from A',
           },
@@ -909,7 +942,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       // Next turn runs on a fresh Codex thread under B with full replayed history injected.
       await h.sessions.prompt('sess-drifted', [{ type: 'text', text: 'continue on B' }])
       await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
-      expect(h.prompts[0]?.modelProvider).toBe('kettu_844621257-qq-com')
+      expect(h.prompts[0]?.modelProvider).toBe('app_provider_844621257-qq-com')
       expect(h.injectedHistory).toHaveLength(1)
       expect(h.injectedHistory[0]?.messages.some((m) => m.text.includes('history from A'))).toBe(
         true,
@@ -919,13 +952,13 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     // Also verify direct attachStored recovery (prompting a cached drifted session via resumeSession).
     const hAttach = await createCodexHarness({
       codexConfig: {
-        activeProvider: 'kettu_844621257-qq-com',
-        configuredProviders: new Set(['kettu_op844', 'kettu_844621257-qq-com']),
+        activeProvider: 'app_provider_844621257-qq-com',
+        configuredProviders: new Set(['app_provider_op844', 'app_provider_844621257-qq-com']),
         signedInOpenAI: false,
       },
       seedThreadsOnDisk: {
         'drifted-direct-a': {
-          modelProvider: 'kettu_op844',
+          modelProvider: 'app_provider_op844',
           model: 'gpt-5-a',
         },
       },
@@ -957,7 +990,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     })
     await hAttach.sessions.prompt('sess-drifted-direct', [{ type: 'text', text: 'send on B' }])
     await vi.waitFor(() => expect(hAttach.prompts).toHaveLength(1))
-    expect(hAttach.prompts[0]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(hAttach.prompts[0]?.modelProvider).toBe('app_provider_844621257-qq-com')
     expect(hAttach.resumes).toHaveLength(1)
     expect(hAttach.resumes[0]?.method).toBe('resumeSession')
     expect(hAttach.starts).toHaveLength(1)
@@ -967,7 +1000,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     ).toBe(true)
   })
 
-  it('openai -> kettu_<id>: switches from official openai to custom kettu provider via fresh thread with carried context (#5523)', async () => {
+  it('openai -> app_provider_<id>: switches from official openai to custom kettu provider via fresh thread with carried context (#5523)', async () => {
     const h = await createCodexHarness({
       codexConfig: {
         activeProvider: 'openai',
@@ -996,23 +1029,23 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
 
     expect(h.resumes).toHaveLength(0)
     expect(h.starts).toHaveLength(2)
-    expect(h.starts[1]?.modelProvider).toBe('kettu_op844')
-    expect(h.prompts[1]?.modelProvider).toBe('kettu_op844')
+    expect(h.starts[1]?.modelProvider).toBe('app_provider_op844')
+    expect(h.prompts[1]?.modelProvider).toBe('app_provider_op844')
     expect(h.injectedHistory).toHaveLength(1)
     expect(h.injectedHistory[0]?.messages.some((m) => m.text.includes('official turn 1'))).toBe(
       true,
     )
   })
 
-  it('kettu_<id> -> openai: switches from custom kettu provider to official openai cleanly even when config.toml has kettu_<id> (#5523)', async () => {
+  it('app_provider_<id> -> openai: switches from custom kettu provider to official openai cleanly even when config.toml has app_provider_<id> (#5523)', async () => {
     const h = await createCodexHarness({
       codexConfig: {
-        activeProvider: 'kettu_op844',
-        configuredProviders: new Set(['kettu_op844']),
+        activeProvider: 'app_provider_op844',
+        configuredProviders: new Set(['app_provider_op844']),
         signedInOpenAI: true,
       },
       codexTomlText:
-        'model_provider = "kettu_op844"\n[model_providers.kettu_op844]\nbase_url = "https://op844.example.com/v1"\nrequires_openai_auth = false\n',
+        'model_provider = "app_provider_op844"\n[model_providers.app_provider_op844]\nbase_url = "https://op844.example.com/v1"\nrequires_openai_auth = false\n',
     })
 
     const created = await h.sessions.create(
@@ -1025,9 +1058,9 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     )
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'custom turn 1' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
-    expect(h.prompts[0]?.modelProvider).toBe('kettu_op844')
+    expect(h.prompts[0]?.modelProvider).toBe('app_provider_op844')
 
-    // 1) Switch via setProvider(null) -> must NOT resume kettu_op844 thread; starts fresh openai thread.
+    // 1) Switch via setProvider(null) -> must NOT resume app_provider_op844 thread; starts fresh openai thread.
     await h.sessions.setProvider(created.id, null)
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'official turn 2' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
@@ -1052,14 +1085,14 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     await vi.waitFor(() => expect(h.prompts).toHaveLength(3))
     expect(h.prompts[2]?.modelProvider).toBe('openai')
 
-    // 3) Switch kettu_<id> -> openai via switchAgent({ provider: null }) while config.toml has kettu_<id>.
+    // 3) Switch app_provider_<id> -> openai via switchAgent({ provider: null }) while config.toml has app_provider_<id>.
     await writeFile(
       path.join(h.codexDir, 'config.toml'),
-      'model_provider = "kettu_op844"\n[model_providers.kettu_op844]\nbase_url = "https://op844.example.com/v1"\nrequires_openai_auth = false\n',
+      'model_provider = "app_provider_op844"\n[model_providers.app_provider_op844]\nbase_url = "https://op844.example.com/v1"\nrequires_openai_auth = false\n',
       'utf8',
     )
-    h.codexConfig.activeProvider = 'kettu_op844'
-    h.codexConfig.configuredProviders = new Set(['kettu_op844'])
+    h.codexConfig.activeProvider = 'app_provider_op844'
+    h.codexConfig.configuredProviders = new Set(['app_provider_op844'])
     const custom2 = await h.sessions.create(
       {
         agentId: 'codex',
@@ -1080,9 +1113,9 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     expect(h.prompts[4]?.modelProvider).toBe('openai')
   })
 
-  it('recovers when a deleted custom kettu_<id> provider session switches back to official OpenAI without terminal isolation (#5896)', async () => {
-    // Legacy/unpinned Codex chat on disk bound to deleted kettu_danew, with no terminal.enabled
-    // and no kettu_* in config.toml (shouldIsolateOfficialCodex === false).
+  it('recovers when a deleted custom app_provider_<id> provider session switches back to official OpenAI without terminal isolation (#5896)', async () => {
+    // Legacy/unpinned Codex chat on disk bound to deleted app_provider_danew, with no terminal.enabled
+    // and no app_provider_* in config.toml (shouldIsolateOfficialCodex === false).
     const h = await createCodexHarness({
       providers: [makeCodexProvider('844621257-qq-com', 'Provider B', 'gpt-5-b')],
       agentProvidersConfig: { bindings: [] },
@@ -1093,9 +1126,9 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       },
       disableReadSessionProvider: true,
       seedThreadsOnDisk: {
-        'thr-danew-1': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
-        'thr-danew-2': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
-        'thr-danew-3': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+        'thr-danew-1': { modelProvider: 'app_provider_danew', model: 'gpt-5-danew' },
+        'thr-danew-2': { modelProvider: 'app_provider_danew', model: 'gpt-5-danew' },
+        'thr-danew-3': { modelProvider: 'app_provider_danew', model: 'gpt-5-danew' },
       },
       seedStoredTurn: {
         sessionId: 'sess-danew-cached',
@@ -1152,7 +1185,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     // 1) Opening before switching still reports the missing provider clearly.
     const failedOpen = await h.sessions.open('sess-danew-official')
     expect(failedOpen.session.status).toBe('failed')
-    expect(failedOpen.session.error?.message).toMatch(/kettu_danew/)
+    expect(failedOpen.session.error?.message).toMatch(/app_provider_danew/)
 
     // 2) Switching back to official OpenAI via setProvider(null) + setConfigOption recovers cleanly.
     await h.sessions.setProvider('sess-danew-official', null)
@@ -1179,7 +1212,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     expect(h.prompts[2]?.modelProvider).toBe('openai')
   })
 
-  it('recovers when a deleted custom kettu_<id> provider session switches to another configured provider on both live and cold open (#5896)', async () => {
+  it('recovers when a deleted custom app_provider_<id> provider session switches to another configured provider on both live and cold open (#5896)', async () => {
     const providerB = makeCodexProvider('844621257-qq-com', 'Provider B', 'gpt-5-b')
     const h = await createCodexHarness({
       providers: [providerB],
@@ -1193,8 +1226,8 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       },
       disableReadSessionProvider: true,
       seedThreadsOnDisk: {
-        'thr-deleted-a': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
-        'thr-deleted-cold': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+        'thr-deleted-a': { modelProvider: 'app_provider_danew', model: 'gpt-5-danew' },
+        'thr-deleted-cold': { modelProvider: 'app_provider_danew', model: 'gpt-5-danew' },
       },
       seedStoredTurn: {
         sessionId: 'sess-deleted-to-b',
@@ -1244,7 +1277,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     )
     await h.sessions.prompt('sess-deleted-to-b', [{ type: 'text', text: 'continue on B' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
-    expect(h.prompts[0]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.prompts[0]?.modelProvider).toBe('app_provider_844621257-qq-com')
     expect(h.injectedHistory).toHaveLength(1)
     expect(
       h.injectedHistory[0]?.messages.some((m) =>
@@ -1252,12 +1285,12 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       ),
     ).toBe(true)
 
-    // 2) Cold open() on a session already targeting Provider B while its old disk thread used deleted kettu_danew.
+    // 2) Cold open() on a session already targeting Provider B while its old disk thread used deleted app_provider_danew.
     const opened = await h.sessions.open('sess-cold-switched')
     expect(opened.session.status).toBe('ready')
     expect(opened.session.provider?.providerId).toBe(providerB.id)
     await h.sessions.prompt('sess-cold-switched', [{ type: 'text', text: 'send after cold open' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
-    expect(h.prompts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.prompts[1]?.modelProvider).toBe('app_provider_844621257-qq-com')
   })
 })

@@ -57,7 +57,7 @@ async function registered(
     default: Extension
   }
   const payload = {
-    providerKey: 'kettu_relay',
+    providerKey: 'app_provider_relay',
     name: 'Relay',
     baseUrl: 'https://relay.example.com/v1',
     apiKey: 'KETTU_PROVIDER_KEY',

@@ -19,6 +19,12 @@ import {
   routeModelOf,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import {
+  currentProviderKey,
+  isManagedProviderKey,
+  managedModelOf,
+  managedProviderKey,
+} from '@shared/managed-provider-key'
 import { portableAgentProviders, type HostSyncAgentProvidersItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import {
@@ -57,7 +63,7 @@ import {
 } from './adapters'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
-import { managedProviderKey, validateModelId } from './backup'
+import { validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
 import { keyMissingError, providerGoneError, unconfirmedKeyError } from './library'
@@ -359,8 +365,7 @@ export class AgentProviderManager {
     ): { providerId: string; model: string } | null => {
       const provider = getSync(binding.providerId)
       if (!provider || providerModelsCleared(provider)) return null
-      const prefix = `${managedProviderKey(binding.providerId)}/`
-      const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
+      const candidateId = managedModelOf(binding.providerId, trimmed) ?? trimmed
       if (!candidateId) return null
       const modelMeta = provider.models.find(
         (m) => m.id === candidateId && (!requireEnabled || (m.enabled && !m.missingUpstream)),
@@ -444,22 +449,22 @@ export class AgentProviderManager {
     return inspectClaudeNativeEndpoint(this.terminalContext(agentId))
   }
 
-  /** Returns the active Kettu-managed `kettu_*` `model_provider` key in Codex `config.toml`, or null. */
+  /** Returns the active Kettu-managed `model_provider` key in Codex `config.toml`, or null. */
   inspectCodexManagedProvider(agentId: AgentId): string | null {
     if (this.deps.agents.harnessOf(agentId) !== 'codex') return null
     return inspectCodexManagedProvider(this.terminalContext(agentId))
   }
 
   /**
-   * Resolves a Kettu-managed provider matching a Codex `model_provider` key (`kettu_<slug>`),
+   * Resolves a Kettu-managed provider matching a Codex `model_provider` key (`app_provider_<slug>`),
    * preferring bindings configured on `agentId` before searching the full provider store.
    */
   async findProviderByCodexKey(
     agentId: AgentId,
     modelProviderKey: string,
   ): Promise<{ provider: ModelProvider; binding: AgentProviderBinding | null } | null> {
-    const target = modelProviderKey.trim().toLowerCase()
-    if (!target.startsWith('kettu_')) return null
+    if (!isManagedProviderKey(modelProviderKey)) return null
+    const target = currentProviderKey(modelProviderKey)
     const config = this.getConfig(agentId)
     for (const binding of config.bindings) {
       if (managedProviderKey(binding.providerId) !== target) continue

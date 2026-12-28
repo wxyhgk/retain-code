@@ -1101,7 +1101,7 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
   it('clears companion pending native model and effort switch when OpenCode cancels deferred switch back to native (#7104)', async () => {
     const h = await createHarness({
       agentId: 'opencode',
-      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      initialModel: 'app_provider_provider-a/claude-opus-5-5',
       modelChoices: [
         { value: 'openai/gpt-5', name: 'openai/GPT-5' },
         { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
@@ -1150,7 +1150,7 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(snap.session.pendingProvider).toBeNull()
     expect(snap.session.config.find((o) => o.category === 'model')?.pending).toBeUndefined()
     expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe(
-      'kettu_provider-a/claude-opus-5-5',
+      'app_provider_provider-a/claude-opus-5-5',
     )
     expect(snap.session.config.find((o) => o.category === 'thought_level')?.value).toBe('high')
 
@@ -1161,7 +1161,7 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
 
     expect(h.setConfigCalls).toEqual([])
     expect(h.closeCalls).toEqual([])
-    expect(h.promptCalls[1]!.modelAtCall).toBe('kettu_provider-a/claude-opus-5-5')
+    expect(h.promptCalls[1]!.modelAtCall).toBe('app_provider_provider-a/claude-opus-5-5')
     snap = await h.sessions.open(sessionId)
     expect(snap.session.provider).toEqual(originalProvider)
     expect(snap.session.pendingProvider).toBeNull()
@@ -1171,7 +1171,7 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
   it('drains in-flight native model config queue before OpenCode undo clears pending switch (#7104)', async () => {
     const h = await createHarness({
       agentId: 'opencode',
-      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      initialModel: 'app_provider_provider-a/claude-opus-5-5',
       modelChoices: [
         { value: 'openai/gpt-5', name: 'openai/GPT-5' },
         { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
@@ -1213,7 +1213,7 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
   it('still applies deferred OpenCode switch back to native model when not cancelled (#7104)', async () => {
     const h = await createHarness({
       agentId: 'opencode',
-      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      initialModel: 'app_provider_provider-a/claude-opus-5-5',
       modelChoices: [
         { value: 'openai/gpt-5', name: 'openai/GPT-5' },
         { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },

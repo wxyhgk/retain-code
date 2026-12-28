@@ -17,7 +17,7 @@ const CATALOG: readonly PiModel[] = [
     reasoning: true,
     thinkingLevelMap: { off: null, minimal: null, medium: null, xhigh: 'xhigh' },
   },
-  { provider: 'kettu_managed', id: 'proxy-model', name: 'Proxy Model', reasoning: true },
+  { provider: 'app_provider_managed', id: 'proxy-model', name: 'Proxy Model', reasoning: true },
 ]
 
 describe('Pi options and model scope (#7207)', () => {
@@ -156,7 +156,7 @@ describe('Pi options and model scope (#7207)', () => {
     ])
   })
 
-  it('keeps active kettu_* managed value without duplicating it into native choices when scoped', () => {
+  it('keeps active app_provider_* managed value without duplicating it into native choices when scoped', () => {
     const managed = CATALOG[6]!
     const options = configOptions({
       model: managed,
@@ -166,8 +166,8 @@ describe('Pi options and model scope (#7207)', () => {
       scope: new Set(['openai/gpt-5.4']),
     })
     const modelOption = options.find((option) => option.id === CONFIG.model)!
-    expect(modelOption.value).toBe('kettu_managed/proxy-model')
-    expect(modelOption.choices!.some((c) => c.value.startsWith('kettu_'))).toBe(false)
+    expect(modelOption.value).toBe('app_provider_managed/proxy-model')
+    expect(modelOption.choices!.some((c) => c.value.startsWith('app_provider_'))).toBe(false)
     expect(modelOption.choices![0]).toMatchObject({ value: 'openai/gpt-5.4', featured: true })
     expect(modelOption.choices!).toHaveLength(6)
   })
@@ -195,7 +195,7 @@ describe('Pi options and model scope (#7207)', () => {
     ])
     expect(levels['openai/gpt-5-mini']).toBeNull()
     expect(levels['deepseek/deepseek-chat']).toBeNull()
-    expect('kettu_managed/proxy-model' in levels).toBe(false)
+    expect('app_provider_managed/proxy-model' in levels).toBe(false)
   })
 
   it('compares scopes by elements and order via sameScope', () => {

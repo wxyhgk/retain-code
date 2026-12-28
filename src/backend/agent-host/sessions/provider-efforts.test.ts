@@ -125,7 +125,10 @@ describe('ProviderEfforts', () => {
       type: 'select',
       value: model,
     })
-    const config = [running('kettu_p/relay-model'), effort('high', ['default', 'low', 'high'])]
+    const config = [
+      running('app_provider_p/relay-model'),
+      effort('high', ['default', 'low', 'high']),
+    ]
     const choice = encodeProviderModelChoice('p', 'relay-model')
     efforts.reported(live, config)
     expect(options.providerLevelsSeen).toHaveBeenCalledWith(
@@ -138,7 +141,7 @@ describe('ProviderEfforts', () => {
 
     options.providerLevelsSeen.mockClear()
     // Still on the model before, then without its agent, then with levels the provider lists.
-    efforts.reported(live, [running('kettu_p/another'), config[1]!])
+    efforts.reported(live, [running('app_provider_p/another'), config[1]!])
     live.connection = null
     efforts.reported(live, config)
     live.connection = {} as Live['connection']

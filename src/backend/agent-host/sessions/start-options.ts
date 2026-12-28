@@ -132,7 +132,7 @@ export class SessionStartOptions {
       const value = resolved ? resolved.value : asked
       const mapped = resolved?.mapped ?? false
       // When the session is already running on its Kettu-managed custom provider model (such as
-      // `kettu_<id>/<model>` on OpenCode or Pi), keep it active instead of mapping the bare model
+      // `app_provider_<id>/<model>` on OpenCode or Pi), keep it active instead of mapping the bare model
       // id onto a colliding native model choice. OpenCode and Pi list a native model of the same
       // name without that prefix, so there the bare id itself is not the provider's model.
       const harness = harnessOf(agentId)

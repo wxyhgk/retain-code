@@ -522,7 +522,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       'win-1',
     )
     expect(receivedOptions[1].providerLaunch?.dshProvider).toMatchObject({
-      providerKey: 'kettu_deepseek',
+      providerKey: 'app_provider_deepseek',
       api: 'openai-completions',
       baseUrl: 'https://api.deepseek.com/v1',
       model: 'deepseek-chat',

@@ -11,7 +11,7 @@ describe('opencode configOptions', () => {
         variants: [{ id: 'high' }],
       },
       {
-        providerID: 'kettu_deepseek',
+        providerID: 'app_provider_deepseek',
         id: 'deepseek-reasoner',
         name: 'DeepSeek Reasoner',
         variants: [{ id: 'max' }],
@@ -20,10 +20,10 @@ describe('opencode configOptions', () => {
     agents: [],
     commands: [],
     skills: [],
-    defaultModel: { providerID: 'kettu_deepseek', id: 'deepseek-reasoner' },
+    defaultModel: { providerID: 'app_provider_deepseek', id: 'deepseek-reasoner' },
   }
 
-  it('excludes Kettu-managed kettu_* providers from native model choices and default fallback', () => {
+  it('excludes Kettu-managed app_provider_* providers from native model choices and default fallback', () => {
     const opts = configOptions(offer, { model: null, agent: null })
     const modelOpt = opts.find((o) => o.id === CONFIG.model)
     expect(modelOpt).toBeDefined()
@@ -31,13 +31,13 @@ describe('opencode configOptions', () => {
     expect(modelOpt?.choices?.map((c) => c.value)).toEqual(['anthropic/claude-sonnet-4-6'])
   })
 
-  it('keeps active kettu_* session model value and effort variants while excluding kettu_* choices', () => {
+  it('keeps active app_provider_* session model value and effort variants while excluding app_provider_* choices', () => {
     const opts = configOptions(offer, {
-      model: { providerID: 'kettu_deepseek', id: 'deepseek-reasoner', variant: 'max' },
+      model: { providerID: 'app_provider_deepseek', id: 'deepseek-reasoner', variant: 'max' },
       agent: null,
     })
     const modelOpt = opts.find((o) => o.id === CONFIG.model)
-    expect(modelOpt?.value).toBe('kettu_deepseek/deepseek-reasoner')
+    expect(modelOpt?.value).toBe('app_provider_deepseek/deepseek-reasoner')
     expect(modelOpt?.choices?.map((c) => c.value)).toEqual(['anthropic/claude-sonnet-4-6'])
 
     const effortOpt = opts.find((o) => o.id === CONFIG.effort)

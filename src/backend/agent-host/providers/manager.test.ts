@@ -258,7 +258,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     const cfg1 = JSON.parse(env1.OPENCODE_CONFIG_CONTENT!)
     expect(cfg1.skills).toEqual({ paths: ['/tmp/kettu-skills'] })
-    expect(cfg1.provider.kettu_deepseek.options).toMatchObject({
+    expect(cfg1.provider.app_provider_deepseek.options).toMatchObject({
       baseURL: 'https://api.deepseek.com/anthropic/v1',
       apiKey: 'sk-opencode-v1',
       headers: { Authorization: 'Bearer sk-opencode-v1' },
@@ -269,8 +269,10 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     for (const listener of listeners) listener()
     await vi.waitFor(() => expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2))
     const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg2.provider.kettu_deepseek.options.apiKey).toBe('sk-opencode-v2')
-    expect(cfg2.provider.kettu_deepseek.options.headers.Authorization).toBe('Bearer sk-opencode-v2')
+    expect(cfg2.provider.app_provider_deepseek.options.apiKey).toBe('sk-opencode-v2')
+    expect(cfg2.provider.app_provider_deepseek.options.headers.Authorization).toBe(
+      'Bearer sk-opencode-v2',
+    )
   })
 
   it('notifies and awaits onOpenCodeEnvChanged when ensureOpenCodeProviderCached or prepareSessionLaunch backfills openCodeCache (#5525)', async () => {
@@ -343,7 +345,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
     expect(events).toEqual(['start:opencode', 'done:opencode'])
     const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg1.provider.kettu_deepseek.models['deepseek-chat']).toBeDefined()
+    expect(cfg1.provider.app_provider_deepseek.models['deepseek-chat']).toBeDefined()
 
     // 2) Subsequent prepareSessionLaunch for the same provider & model does not notify again.
     await manager.prepareSessionLaunch({
@@ -361,8 +363,8 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
     const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg2.provider.kettu_deepseek.models['deepseek-chat']).toBeDefined()
-    expect(cfg2.provider.kettu_deepseek.models['deepseek-reasoner']).toBeDefined()
+    expect(cfg2.provider.app_provider_deepseek.models['deepseek-chat']).toBeDefined()
+    expect(cfg2.provider.app_provider_deepseek.models['deepseek-reasoner']).toBeDefined()
   })
 
   it('refreshOpenCodeCache honors probed protocol availability, keeps session dynamic models, and avoids spurious restarts (#7752)', async () => {
@@ -458,7 +460,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     // 1) Initial cache refresh picks the verified chat endpoint instead of failing anthropic.
     await manager.refreshOpenCodeCache(false)
     const initialCfg = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(initialCfg.provider['kettu_multi-proto']).toMatchObject({
+    expect(initialCfg.provider['app_provider_multi-proto']).toMatchObject({
       npm: '@ai-sdk/openai-compatible',
       options: {
         baseURL: 'https://gw.example.com/v1',
@@ -506,31 +508,41 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await manager.refreshOpenCodeCache(true)
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
     const afterBroadcast = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(afterBroadcast.provider['kettu_multi-proto']).toMatchObject({
+    expect(afterBroadcast.provider['app_provider_multi-proto']).toMatchObject({
       npm: '@ai-sdk/openai-compatible',
       options: {
         baseURL: 'https://gw.example.com/v1',
         apiKey: 'sk-multi-v1',
       },
     })
-    expect(afterBroadcast.provider['kettu_multi-proto'].models['model-default']).toBeDefined()
-    expect(afterBroadcast.provider['kettu_multi-proto'].models['session-dyn-a']).toBeDefined()
-    expect(afterBroadcast.provider['kettu_multi-proto'].models['session-dyn-b']).toBeDefined()
+    expect(
+      afterBroadcast.provider['app_provider_multi-proto'].models['model-default'],
+    ).toBeDefined()
+    expect(
+      afterBroadcast.provider['app_provider_multi-proto'].models['session-dyn-a'],
+    ).toBeDefined()
+    expect(
+      afterBroadcast.provider['app_provider_multi-proto'].models['session-dyn-b'],
+    ).toBeDefined()
 
     // 5) Real credential updates still trigger a refresh while keeping chat and dynamic models.
     secret = 'sk-multi-v2'
     for (const listener of listeners) listener()
     await vi.waitFor(() => expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(3))
     const afterKeyChange = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(afterKeyChange.provider['kettu_multi-proto']).toMatchObject({
+    expect(afterKeyChange.provider['app_provider_multi-proto']).toMatchObject({
       npm: '@ai-sdk/openai-compatible',
       options: {
         baseURL: 'https://gw.example.com/v1',
         apiKey: 'sk-multi-v2',
       },
     })
-    expect(afterKeyChange.provider['kettu_multi-proto'].models['session-dyn-a']).toBeDefined()
-    expect(afterKeyChange.provider['kettu_multi-proto'].models['session-dyn-b']).toBeDefined()
+    expect(
+      afterKeyChange.provider['app_provider_multi-proto'].models['session-dyn-a'],
+    ).toBeDefined()
+    expect(
+      afterKeyChange.provider['app_provider_multi-proto'].models['session-dyn-b'],
+    ).toBeDefined()
     manager.dispose()
   })
 
@@ -631,7 +643,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     // 1) Binding whose mainModel restricts protocols to ['chat'] uses chat even when anthropic is ok.
     await manager.refreshOpenCodeCache(false)
     const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg1.provider['kettu_dual-model']).toMatchObject({
+    expect(cfg1.provider['app_provider_dual-model']).toMatchObject({
       npm: '@ai-sdk/openai-compatible',
       options: { baseURL: 'https://dual.example.com/v1' },
     })
@@ -643,7 +655,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
     const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg2.provider['kettu_dual-model']).toMatchObject({
+    expect(cfg2.provider['app_provider_dual-model']).toMatchObject({
       npm: '@ai-sdk/anthropic',
       options: { baseURL: 'https://dual.example.com/anthropic/v1' },
     })
@@ -658,7 +670,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await manager.refreshOpenCodeCache(true)
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
     const cfg3 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg3.provider['kettu_dual-model']).toMatchObject({
+    expect(cfg3.provider['app_provider_dual-model']).toMatchObject({
       npm: '@ai-sdk/openai-compatible',
       options: { baseURL: 'https://dual.example.com/v1' },
     })
@@ -689,7 +701,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await manager.refreshOpenCodeCache(true)
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(3)
     const cfg4 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg4.provider['kettu_dual-model']).toMatchObject({
+    expect(cfg4.provider['app_provider_dual-model']).toMatchObject({
       npm: '@ai-sdk/anthropic',
       options: { baseURL: 'https://dual.example.com/anthropic/v1' },
     })
@@ -787,8 +799,8 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await manager.refreshOpenCodeCache(true)
     expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
     const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
-    expect(cfg1.provider.kettu_ephemeral.npm).toBe('@ai-sdk/openai-compatible')
-    expect(cfg1.provider.kettu_ephemeral.models['m-dynamic']).toBeDefined()
+    expect(cfg1.provider.app_provider_ephemeral.npm).toBe('@ai-sdk/openai-compatible')
+    expect(cfg1.provider.app_provider_ephemeral.models['m-dynamic']).toBeDefined()
 
     // Binding and then disconnecting removes the provider from openCodeCache cleanly.
     await manager.setSelectedProviders('opencode', [{ providerId: 'ephemeral' }])
@@ -1274,7 +1286,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: { small: true, model: null },
     })
     expect(smallLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'gpt-6.2-mini',
     })
 
@@ -1468,7 +1480,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     // 1. Binding a provider to an added Codex agent injects config.toml into its configDir.
     await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-a' }])
     const tomlA = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
-    expect(tomlA).toContain('model_provider = "kettu_acct-a"')
+    expect(tomlA).toContain('model_provider = "app_provider_acct-a"')
     expect(tomlA).toContain('requires_openai_auth = false')
     expect(tomlA).toContain('experimental_bearer_token = "sk-acct-a-1"')
     expect(terminalEvents).toEqual([{ agentId: 'codex~acct1', cleared: false }])
@@ -1481,17 +1493,17 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       expect(updated).toContain('experimental_bearer_token = "sk-acct-a-2"')
     })
 
-    // 3. Replacing the provider switches active model_provider and prunes the old kettu_* entry.
+    // 3. Replacing the provider switches active model_provider and prunes the old app_provider_* entry.
     await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-b' }])
     const tomlB = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
-    expect(tomlB).toContain('model_provider = "kettu_acct-b"')
+    expect(tomlB).toContain('model_provider = "app_provider_acct-b"')
     expect(tomlB).toContain('model = "gpt-6.3-astra"')
-    expect(tomlB).not.toContain('kettu_acct-a')
+    expect(tomlB).not.toContain('app_provider_acct-a')
 
     // 4. Disconnecting the last provider clears Kettu-managed entries and signals cleared=true.
     await manager.disconnectProvider('codex~acct1', 'acct-b')
     const tomlCleared = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
-    expect(tomlCleared).not.toContain('kettu_acct-b')
+    expect(tomlCleared).not.toContain('app_provider_acct-b')
     expect(terminalEvents.at(-1)).toEqual({ agentId: 'codex~acct1', cleared: true })
 
     // 5. Default codex, an added agent with auth.json, and one with manual config.toml are untouched.
@@ -1504,16 +1516,16 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await manager.setSelectedProviders('codex~manual', [{ providerId: 'acct-a' }])
     const manualToml = await readFile(path.join(customDir, 'config.toml'), 'utf8')
     expect(manualToml).toContain('model_provider = "corp_proxy"')
-    expect(manualToml).not.toContain('kettu_acct-a')
+    expect(manualToml).not.toContain('app_provider_acct-a')
   })
 
-  it('finds Kettu providers by Codex model_provider key and detects managed kettu_* config.toml entries (#5518)', async () => {
+  it('finds Kettu providers by Codex model_provider key and detects managed app_provider_* config.toml entries (#5518)', async () => {
     const root = await makeTempDir()
     const codexDir = path.join(root, '.codex')
     await mkdir(codexDir, { recursive: true })
     await writeFile(
       path.join(codexDir, 'config.toml'),
-      'profile = "work"\n\n[profiles.work]\nmodel_provider = "kettu_844621257-qq-com"\n',
+      'profile = "work"\n\n[profiles.work]\nmodel_provider = "app_provider_844621257-qq-com"\n',
       'utf8',
     )
 
@@ -1590,16 +1602,18 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       }),
     })
 
-    expect(manager.inspectCodexManagedProvider('codex')).toBe('kettu_844621257-qq-com')
-    expect(await manager.findProviderByCodexKey('codex', 'kettu_844621257-qq-com')).toMatchObject({
+    expect(manager.inspectCodexManagedProvider('codex')).toBe('app_provider_844621257-qq-com')
+    expect(
+      await manager.findProviderByCodexKey('codex', 'app_provider_844621257-qq-com'),
+    ).toMatchObject({
       provider: { id: '844621257-qq-com' },
       binding: { providerId: '844621257-qq-com' },
     })
-    expect(await manager.findProviderByCodexKey('codex', 'kettu_op844')).toMatchObject({
+    expect(await manager.findProviderByCodexKey('codex', 'app_provider_op844')).toMatchObject({
       provider: { id: 'op844' },
       binding: null,
     })
-    expect(await manager.findProviderByCodexKey('codex', 'kettu_deleted')).toBeNull()
+    expect(await manager.findProviderByCodexKey('codex', 'app_provider_deleted')).toBeNull()
     expect(await manager.findProviderByCodexKey('codex', 'openai')).toBeNull()
 
     // External edit to a non-Kettu provider must return null from inspectCodexManagedProvider.
@@ -1888,7 +1902,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       missingOfficialSignIn: false,
     })
     expect(pinnedLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-b',
+      modelProvider: 'app_provider_prov-b',
       model: 'model-b',
     })
 
@@ -1899,7 +1913,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       missingOfficialSignIn: false,
     })
     expect(unpinnedLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-a',
+      modelProvider: 'app_provider_prov-a',
       model: 'model-a',
     })
 
@@ -2133,7 +2147,11 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
 
     // Strips managedProviderKey prefix when matching.
     expect(
-      manager.resolveBoundProviderForModelSync('codex', 'kettu_prov-b/gpt-6.4-nova', 'prov-a'),
+      manager.resolveBoundProviderForModelSync(
+        'codex',
+        'app_provider_prov-b/gpt-6.4-nova',
+        'prov-a',
+      ),
     ).toEqual({
       providerId: 'prov-b',
       model: 'gpt-6.4-nova',

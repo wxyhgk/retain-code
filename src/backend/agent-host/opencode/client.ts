@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import os from 'node:os'
+import { isManagedProviderKey } from '@shared/managed-provider-key'
 import type { AgentProvider, AgentProviderAction } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../install/adapter-install'
@@ -226,7 +227,7 @@ export class OpenCodeClient {
 
   async providers(): Promise<AgentProvider[]> {
     const integrations = (await this.listIntegrations()).filter(
-      (integration) => !integration.id.startsWith('kettu_'),
+      (integration) => !isManagedProviderKey(integration.id),
     )
     const now = this.now()
     const { usage, credentials } = await this.readUsage(integrations, now)

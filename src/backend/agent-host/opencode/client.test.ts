@@ -559,7 +559,7 @@ describe('OpenCodeClient.providers', () => {
     ])
   })
 
-  it('hides Kettu-managed kettu_* integrations injected via OPENCODE_CONFIG_CONTENT', async () => {
+  it('hides Kettu-managed app_provider_* integrations injected via OPENCODE_CONFIG_CONTENT', async () => {
     const payload = JSON.stringify({
       location: { directory: '/work' },
       data: [
@@ -570,7 +570,7 @@ describe('OpenCodeClient.providers', () => {
           connections: [{ type: 'credential', id: 'cred_ant', label: 'API', method: 'key' }],
         },
         {
-          id: 'kettu_deepseek',
+          id: 'app_provider_deepseek',
           name: 'DeepSeek',
           methods: [KEY],
           connections: [],

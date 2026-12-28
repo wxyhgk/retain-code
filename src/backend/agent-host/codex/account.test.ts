@@ -97,9 +97,9 @@ describe('Codex planType and account mapping', () => {
     ).toBe('gateway')
     expect(
       configuredCodexAccount({
-        model_provider: 'kettu_acct1',
+        model_provider: 'app_provider_acct1',
         model_providers: {
-          kettu_acct1: {
+          app_provider_acct1: {
             base_url: 'https://proxy.example.com/v1',
             requires_openai_auth: false,
           },
@@ -130,9 +130,9 @@ describe('Codex planType and account mapping', () => {
     expect(
       configuredCodexAccount({
         profile: 'work',
-        profiles: { work: { model_provider: 'kettu_work' } },
+        profiles: { work: { model_provider: 'app_provider_work' } },
         model_providers: {
-          kettu_work: {
+          app_provider_work: {
             base_url: 'https://work.example.com/v1',
             requires_openai_auth: false,
           },

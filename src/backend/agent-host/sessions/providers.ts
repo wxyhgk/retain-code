@@ -25,10 +25,15 @@ import type { AgentConnection, SessionOptions, SessionSetup } from '../connectio
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
-import { managedProviderKey } from '../providers/backup'
 import type { AgentProvidersChangeMeta, PreparedSessionProviderLaunch } from '../providers/manager'
 import { modelOf } from '../session-updates'
 import type { SessionRecord } from '../storage'
+import {
+  currentProviderKey,
+  isManagedProviderKey,
+  managedModelOf,
+  managedProviderKey,
+} from '@shared/managed-provider-key'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import type { SessionCore } from './core'
@@ -40,6 +45,31 @@ import { createAgyAutoCompactState } from '../acp/agy-compact'
 import { providerName, providerLine } from './provider-line'
 import type { SessionManager } from '../sessions'
 import { BRIDGE_ORIGIN_CHANGED_REASON } from './constants'
+
+/**
+ * A launch with its provider under the name a Codex thread was started with, which Codex lets no
+ * resume change. Threads from before the names changed go on so.
+ */
+function underCodexKey(
+  launch: PreparedSessionProviderLaunch['launch'],
+  key: string,
+): PreparedSessionProviderLaunch['launch'] {
+  const thread = launch.codexThreadConfig
+  if (!thread || thread.modelProvider === key) return launch
+  const providers = thread.config.model_providers as Record<string, unknown>
+  return {
+    ...launch,
+    codexThreadConfig: {
+      ...thread,
+      modelProvider: key,
+      config: {
+        ...thread.config,
+        model_provider: key,
+        model_providers: { [key]: providers[thread.modelProvider] },
+      },
+    },
+  }
+}
 
 export class SessionProviders {
   constructor(
@@ -98,7 +128,7 @@ export class SessionProviders {
 
   /**
    * Whether an explicit official Codex session (`provider: null`) should pass `modelProvider: 'openai'`
-   * to override a Kettu-managed `kettu_*` provider written into `config.toml` (leaving user-authored
+   * to override a Kettu-managed `app_provider_*` provider written into `config.toml` (leaving user-authored
    * external providers untouched).
    */
   shouldIsolateOfficialCodex(agentId: AgentId): boolean {
@@ -119,7 +149,7 @@ export class SessionProviders {
 
   /**
    * Whether an explicit switch to official/native models on Codex may mark `explicitOfficial`
-   * so recovery treats the target as official `'openai'` rather than a removed `kettu_*` provider.
+   * so recovery treats the target as official `'openai'` rather than a removed `app_provider_*` provider.
    */
   isCodexExplicitOfficialAllowed(agentId: AgentId): boolean {
     if (harnessOf(agentId) !== 'codex') return false
@@ -136,7 +166,7 @@ export class SessionProviders {
 
   /**
    * Pins `record.provider` when Codex starts or resumes an unpinned thread on a Kettu-managed
-   * `kettu_<id>` provider so later default-provider changes or external `config.toml` edits cannot
+   * `app_provider_<id>` provider so later default-provider changes or external `config.toml` edits cannot
    * drift or break future resumes.
    */
   async pinCodexProviderFromSetup(
@@ -147,7 +177,7 @@ export class SessionProviders {
     if (record.provider || record.explicitOfficial === true) return false
     if (harnessOf(record.agentId) !== 'codex') return false
     const key = setup.modelProvider?.trim()
-    if (!key || !key.toLowerCase().startsWith('kettu_')) return false
+    if (!key || !isManagedProviderKey(key)) return false
     const agentProviders = this.deps.agentProviders
     if (!agentProviders) return false
     const matched = await agentProviders.findProviderByCodexKey(record.agentId, key)
@@ -192,12 +222,13 @@ export class SessionProviders {
       matched.provider.models.find((m) => m.enabled)?.id ||
       matched.provider.models[0]?.id ||
       ''
-    return agentProviders.prepareSessionLaunch({
+    const prepared = await agentProviders.prepareSessionLaunch({
       agentId: record.agentId,
       providerId: matched.provider.id,
       model,
       projectTrusted,
     })
+    return prepared && { ...prepared, launch: underCodexKey(prepared.launch, modelProviderKey) }
   }
 
   /**
@@ -320,8 +351,7 @@ export class SessionProviders {
       fallbackProviderId &&
       agentProviders.canPassThroughBareModelSync(agentId, fallbackProviderId)
     ) {
-      const prefix = `${managedProviderKey(fallbackProviderId)}/`
-      const model = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
+      const model = managedModelOf(fallbackProviderId, trimmed) ?? trimmed
       if (model) return { providerId: fallbackProviderId, model }
     }
     return null
@@ -347,19 +377,13 @@ export class SessionProviders {
     const harness = harnessOf(record.agentId)
     if (harness === 'claude-code' && raw === 'default') return null
     if (harness === 'opencode' || harness === 'pi') {
-      const prefix = `${managedProviderKey(provider.providerId)}/`
-      if (raw.startsWith(prefix)) {
-        const bare = raw.slice(prefix.length).trim()
-        return bare || null
-      }
+      const bare = managedModelOf(provider.providerId, raw)
+      if (bare !== null) return bare || null
       if (raw.includes('/')) return null
     }
     if (harness === 'deepseek') {
-      const prefix = `${managedProviderKey(provider.providerId)}/`
-      if (raw.startsWith(prefix)) {
-        const bare = raw.slice(prefix.length).trim()
-        return bare || null
-      }
+      const bare = managedModelOf(provider.providerId, raw)
+      if (bare !== null) return bare || null
     }
     return raw
   }
@@ -609,10 +633,13 @@ export class SessionProviders {
         : connection.resumeSession(record.acpSessionId, cwd, nextAttach)
 
     // Session did not target a different provider: restore its original provider inline from
-    // Kettu's store (for kettu_<id>) or preserve its original model_provider across config.toml
+    // Kettu's store (for app_provider_<id>) or preserve its original model_provider across config.toml
     // edits without drifting or overwriting record.provider.
-    if (wantedProvider === null || wantedProvider.toLowerCase() === diskProvider.toLowerCase()) {
-      if (diskProvider.toLowerCase().startsWith('kettu_')) {
+    if (
+      wantedProvider === null ||
+      currentProviderKey(wantedProvider) === currentProviderKey(diskProvider)
+    ) {
+      if (isManagedProviderKey(diskProvider)) {
         const alreadySent =
           attach.providerLaunch?.codexThreadConfig?.modelProvider?.toLowerCase() ===
           diskProvider.toLowerCase()
@@ -863,7 +890,7 @@ export class SessionProviders {
     })
     if (harnessId === 'codex') {
       // Codex 0.174+ rejects changing a thread's model_provider on thread/resume (both across
-      // custom kettu_<id> providers and across official openai <-> kettu_<id>). Always start a
+      // custom app_provider_<id> providers and across official openai <-> app_provider_<id>). Always start a
       // fresh thread on the next turn and carry conversation history when turns exist.
       await this.parts.switching.letGo(live)
       if (!live.record.imported || hasTurns) {

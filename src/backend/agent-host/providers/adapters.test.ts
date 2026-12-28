@@ -254,14 +254,14 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'cliproxy-short-token',
     })
     expect(bearerSpec.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_cliproxy',
+      modelProvider: 'app_provider_cliproxy',
       model: 'group/pro',
       config: {
-        model_provider: 'kettu_cliproxy',
+        model_provider: 'app_provider_cliproxy',
         model: 'group/pro',
         service_tier: 'default',
         model_providers: {
-          kettu_cliproxy: {
+          app_provider_cliproxy: {
             base_url: 'http://127.0.0.1:8317/v1',
             wire_api: 'responses',
             requires_openai_auth: false,
@@ -287,7 +287,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     const entry = (
       xKeySpec.codexThreadConfig?.config.model_providers as Record<string, Record<string, unknown>>
-    )['kettu_custom-xkey']
+    )['app_provider_custom-xkey']
     expect(entry.experimental_bearer_token).toBeUndefined()
     expect(entry.http_headers).toEqual({ 'x-api-key': 'secret-x-key' })
   })
@@ -327,7 +327,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ]),
     )
     expect(merged.skills).toEqual({ paths: ['/kettu/skills'] })
-    expect(merged.provider.kettu_deepseek.options.baseURL).toBe(
+    expect(merged.provider.app_provider_deepseek.options.baseURL).toBe(
       'https://api.deepseek.com/anthropic/v1',
     )
   })
@@ -416,7 +416,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       backups,
     })
     const written = JSON.parse(await readFile(file, 'utf8'))
-    expect(written.provider['kettu_custom-gw'].options.baseURL).toBe(
+    expect(written.provider['app_provider_custom-gw'].options.baseURL).toBe(
       'https://gateway.example.com/v1',
     )
   })
@@ -551,7 +551,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       string,
       Record<string, unknown>
     >
-    expect(codexProviders['kettu_suffix-gw'].base_url).toBe('https://gateway.example.com/v1')
+    expect(codexProviders['app_provider_suffix-gw'].base_url).toBe('https://gateway.example.com/v1')
 
     const geminiSpec = buildSessionProviderLaunch({
       harnessId: 'gemini',
@@ -730,6 +730,43 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(afterClear).toEqual({ theme: 'dark', env: { FOO: 'bar' } })
   })
 
+  it.each(['codex', 'opencode', 'pi'] as const)(
+    'replaces what %s’s file holds under the provider’s name before, and clears both',
+    async (harnessId) => {
+      const root = await makeTempDir()
+      const backups = makeBackups(root)
+      const ctx = {
+        agentId: harnessId,
+        harnessId,
+        env: {},
+        platform: 'darwin',
+        home: root,
+      } as const
+      const write = () =>
+        writeTerminalProviderConfig({
+          ...ctx,
+          provider: makeProvider({ id: 'magpie', name: 'Magpie', isLocal: true, headers: {} }),
+          binding: { providerId: 'magpie', mainModel: 'gpt-5' },
+          protocol: 'responses',
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          token: 'magpie-secret-token',
+          backups,
+        })
+      const { file } = await write()
+      const now = await readFile(file, 'utf8')
+      expect(now).toContain('app_provider_magpie')
+      const former = now.replaceAll('app_provider_magpie', 'kettu_magpie')
+      await writeFile(file, former)
+      await write()
+      expect(await readFile(file, 'utf8')).not.toContain('kettu_magpie')
+      await writeFile(file, former)
+      expect(await clearTerminalProviderConfig({ ...ctx, providerId: 'magpie', backups })).toBe(
+        true,
+      )
+      expect(await readFile(file, 'utf8')).not.toContain('magpie')
+    },
+  )
+
   it('显式切官方隔离仅清理非官方 ANTHROPIC_*，不对官方 api.anthropic.com 生效', () => {
     expect(
       buildOfficialClaudeIsolationEnv(
@@ -887,7 +924,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(chatSpec.env).toEqual({})
     expect(chatSpec.dshProvider).toEqual({
-      providerKey: 'kettu_custom-ds',
+      providerKey: 'app_provider_custom-ds',
       displayName: 'Custom DS',
       api: 'openai-completions',
       baseUrl: 'https://proxy.example.com/v1',
@@ -929,7 +966,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'local-claude-code',
     })
     expect(magpieAnthropic.dshProvider).toMatchObject({
-      providerKey: 'kettu_magpie',
+      providerKey: 'app_provider_magpie',
       api: 'anthropic-messages',
       baseUrl: 'http://127.0.0.1:3425',
       model: 'claude-sonnet-4-5',
@@ -954,7 +991,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'cliproxy-xkey',
     })
     expect(responsesXKey.dshProvider).toMatchObject({
-      providerKey: 'kettu_cliproxy',
+      providerKey: 'app_provider_cliproxy',
       api: 'openai-responses',
       apiKey: 'cliproxy-xkey',
       headers: { 'x-api-key': 'cliproxy-xkey' },
@@ -977,7 +1014,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: null,
     })
     expect(keylessLocal.dshProvider).toMatchObject({
-      providerKey: 'kettu_ollama',
+      providerKey: 'app_provider_ollama',
       api: 'openai-completions',
       apiKey: 'local-no-key',
     })
@@ -1324,7 +1361,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       backups,
     })
     const written = JSON.parse(await readFile(file, 'utf8'))
-    const writtenPro = written.providers.kettu_relay.models.find(
+    const writtenPro = written.providers.app_provider_relay.models.find(
       (m: { id: string }) => m.id === 'DeepSeek-V4-Pro',
     )
     expect(writtenPro.thinkingLevelMap).toEqual({
@@ -1477,7 +1514,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       backups,
     })
     const written = JSON.parse(await readFile(file, 'utf8'))
-    expect(written.providers['kettu_empty-relay'].models).toEqual([
+    expect(written.providers['app_provider_empty-relay'].models).toEqual([
       expect.objectContaining({ id: 'fallback-model', reasoning: true }),
     ])
   })
@@ -1641,7 +1678,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       backups,
     })
     const written = JSON.parse(await readFile(file, 'utf8'))
-    assertModelLimits(written.providers['kettu_pi-output-limits'].models)
+    assertModelLimits(written.providers['app_provider_pi-output-limits'].models)
 
     // Binding contextWindow override also caps declared maxOutputTokens on the selected model.
     const overrideBinding = {
@@ -1678,7 +1715,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     const writtenOverride = JSON.parse(await readFile(overrideFile, 'utf8'))
     expect(
-      writtenOverride.providers['kettu_pi-output-limits'].models.find(
+      writtenOverride.providers['app_provider_pi-output-limits'].models.find(
         (m: { id: string }) => m.id === 'capped-by-app',
       ),
     ).toMatchObject({
@@ -1957,9 +1994,9 @@ describe('buildSessionProviderLaunch on Kilo Code', () => {
   it('makes the provider and its model the whole of the session, with the key only in the environment', () => {
     const { spec, content, key, entry } = kilo('chat')
 
-    expect(key).toBe('kettu_deepseek')
-    expect(content.model).toBe('kettu_deepseek/deepseek-chat')
-    expect(content.enabled_providers).toEqual(['kettu_deepseek'])
+    expect(key).toBe('app_provider_deepseek')
+    expect(content.model).toBe('app_provider_deepseek/deepseek-chat')
+    expect(content.enabled_providers).toEqual(['app_provider_deepseek'])
     expect(entry.npm).toBe('@ai-sdk/openai-compatible')
     expect(entry.options).toMatchObject({
       baseURL: 'https://api.deepseek.com/v1',
@@ -2100,14 +2137,14 @@ describe('buildSessionProviderLaunch on OMP', () => {
     const { spec, payload } = omp('chat')
 
     expect(payload).toMatchObject({
-      providerKey: 'kettu_deepseek',
+      providerKey: 'app_provider_deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
       api: 'openai-completions',
     })
     expect(payload.models.map((model) => model.id)).toEqual(['deepseek-chat'])
     expect(spec.argsBefore).toEqual([
       '--model',
-      'kettu_deepseek/deepseek-chat',
+      'app_provider_deepseek/deepseek-chat',
       '-e',
       '<kettu-private-dir>/kettu-provider.mjs',
     ])
@@ -2500,7 +2537,7 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
         backups: makeBackups(root),
       })
     const read = async () =>
-      JSON.parse(await readFile(file, 'utf8')).providers.kettu_relay as {
+      JSON.parse(await readFile(file, 'utf8')).providers.app_provider_relay as {
         compat?: unknown
         modelOverrides?: unknown
         models: { id: string; compat?: Record<string, unknown> }[]
@@ -2514,7 +2551,7 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
     first.modelOverrides = { 'house-model': { compat: { allowEmptySignature: true } } }
     first.models[0]!.compat = { ...noTemperature, forceAdaptiveThinking: false }
     first.models[2]!.compat = { forceAdaptiveThinking: true }
-    await writeFile(file, JSON.stringify({ providers: { kettu_relay: first } }))
+    await writeFile(file, JSON.stringify({ providers: { app_provider_relay: first } }))
 
     await write()
     const second = await read()

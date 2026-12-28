@@ -10,11 +10,11 @@ import {
   stripHermesKettuPrefix,
   type SelectConfigOption,
 } from '@shared/agent-providers'
+import { managedModelOf } from '@shared/managed-provider-key'
 import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionProviderView, SessionView } from '@shared/thread'
-import { managedProviderKey } from '../providers/backup'
 import type { SessionRecord } from '../storage'
 import { PROVIDER_LEVELS_CHANGED_REASON } from './constants'
 import type { SessionManagerDeps } from './deps'
@@ -78,7 +78,8 @@ export class ProviderEfforts {
     if (!model || !worksOutLevels(model)) return
     // On its way to another model it still has the options of the one before.
     const running = config.find((option) => option.category === 'model')?.value
-    if (running !== `${managedProviderKey(provider.providerId)}/${provider.model}`) return
+    if (typeof running !== 'string') return
+    if (managedModelOf(provider.providerId, running) !== provider.model) return
     const effort = effortOf(config)
     const unset = effort?.choices?.find((choice) => choice.value === 'default')
     this.host.deps.options?.providerLevelsSeen(

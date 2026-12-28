@@ -536,7 +536,7 @@ describe('dsh full-access permission upgrades', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_test',
+          providerKey: 'app_provider_test',
           displayName: 'Test',
           api: 'openai-completions',
           baseUrl: 'https://example.com/v1',
@@ -607,7 +607,7 @@ describe('dsh static model provider temporary --patch', () => {
 
   it('compiles providerPatch with zero plaintext secrets on disk and SECRET-named env vars', () => {
     const { yaml, env } = providerPatch({
-      providerKey: 'kettu_custom',
+      providerKey: 'app_provider_custom',
       displayName: 'My Custom\n- insert: [{name: evil}]',
       api: 'openai-completions',
       baseUrl: 'https://proxy.example.com/v1',
@@ -636,7 +636,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(yaml).toContain('"Authorization": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_0')
     expect(yaml).toContain('"X-Tenant": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_1')
     expect(yaml).toContain('displayName: "My Custom\\n- insert: [{name: evil}]"')
-    expect(yaml).toContain('provider: "kettu_custom"')
+    expect(yaml).toContain('provider: "app_provider_custom"')
     expect(yaml).toContain('model: "deepseek-chat"')
     expect(yaml.split('\n').filter((line) => line.startsWith('- '))).toEqual([
       '- id: llm-pi-ai',
@@ -651,7 +651,7 @@ describe('dsh static model provider temporary --patch', () => {
 
     // Anthropic + Bearer：不输出 apiKeyEnv，仅通过环境变量引用 Authorization 头
     const anthropic = providerPatch({
-      providerKey: 'kettu_magpie',
+      providerKey: 'app_provider_magpie',
       displayName: 'Magpie',
       api: 'anthropic-messages',
       baseUrl: 'http://127.0.0.1:3425',
@@ -717,7 +717,7 @@ describe('dsh static model provider temporary --patch', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_openrouter',
+          providerKey: 'app_provider_openrouter',
           displayName: 'OpenRouter',
           api: 'openai-completions',
           baseUrl: 'https://openrouter.ai/api/v1',
@@ -755,7 +755,7 @@ describe('dsh static model provider temporary --patch', () => {
     const patchContentDuringRun = await readFile(patchFileDuringRun, 'utf8')
     const patchModeDuringRun = (await stat(patchFileDuringRun)).mode & 0o777
     if (process.platform !== 'win32') expect(patchModeDuringRun).toBe(0o600)
-    expect(patchContentDuringRun).toContain('kettu_openrouter')
+    expect(patchContentDuringRun).toContain('app_provider_openrouter')
     expect(patchContentDuringRun).toContain('https://openrouter.ai/api/v1')
     expect(patchContentDuringRun).not.toContain('sk-or-secret-token')
     expect(capturedEnv.KETTU_PROVIDER_SECRET_KEY).toBe('sk-or-secret-token')
@@ -765,7 +765,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(initReq?.params).toEqual({
       cwd: '/repo',
       approvalRequests: true,
-      provider: 'kettu_openrouter',
+      provider: 'app_provider_openrouter',
       model: 'deepseek/deepseek-r1',
       capabilities: { userQuestions: true },
     })
@@ -831,7 +831,7 @@ describe('dsh static model provider temporary --patch', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           displayName: 'Custom',
           api: 'openai-completions',
           baseUrl: 'https://proxy.example.com/v1',
@@ -855,7 +855,7 @@ describe('dsh static model provider temporary --patch', () => {
   it('compiles reasoningEfforts dict (off: null) and agent-default-model reasoningEffort into valid YAML', () => {
     const { yaml } = providerPatch(
       {
-        providerKey: 'kettu_reasoning',
+        providerKey: 'app_provider_reasoning',
         displayName: 'Reasoning Gateway',
         api: 'openai-completions',
         baseUrl: 'https://proxy.example.com/v1',
@@ -891,7 +891,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(parsed).toHaveLength(2)
     const providerRow = (
       parsed[0]!.config.providers as Record<string, { models: Record<string, unknown>[] }>
-    ).kettu_reasoning!
+    ).app_provider_reasoning!
     expect(providerRow.models[0]!.reasoningEfforts).toEqual({
       off: null,
       low: 'low',
@@ -902,7 +902,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(providerRow.models[1]!.reasoningEfforts).toBeUndefined()
     expect(providerRow.models[2]!.reasoningEfforts).toBeUndefined()
     expect(parsed[1]!.config).toEqual({
-      provider: 'kettu_reasoning',
+      provider: 'app_provider_reasoning',
       model: 'deepseek-r1',
       reasoningEffort: 'max',
     })
@@ -911,7 +911,7 @@ describe('dsh static model provider temporary --patch', () => {
     const routes = mergeRoutes([yaml])
     expect(routes.groups[0]?.models[0]?.efforts).toEqual(['off', 'low', 'high', 'xhigh', 'max'])
     expect(routes.selection).toEqual({
-      provider: 'kettu_reasoning',
+      provider: 'app_provider_reasoning',
       model: 'deepseek-r1',
       effort: 'max',
     })
@@ -919,7 +919,7 @@ describe('dsh static model provider temporary --patch', () => {
     // Unsupported effort or non-reasoning active model omits agent-default-model.reasoningEffort.
     const unsupported = providerPatch(
       {
-        providerKey: 'kettu_reasoning',
+        providerKey: 'app_provider_reasoning',
         displayName: 'Reasoning Gateway',
         api: 'openai-completions',
         baseUrl: 'https://proxy.example.com/v1',
@@ -974,7 +974,7 @@ describe('dsh static model provider temporary --patch', () => {
       env: {},
       effortLevels: ['off', 'low', 'high', 'max'],
       dshProvider: {
-        providerKey: 'kettu_custom_reasoning',
+        providerKey: 'app_provider_custom_reasoning',
         displayName: 'Custom Reasoning',
         api: 'openai-completions' as const,
         baseUrl: 'https://proxy.example.com/v1',
@@ -1025,7 +1025,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(procs[0]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
       cwd: '/repo',
       approvalRequests: true,
-      provider: 'kettu_custom_reasoning',
+      provider: 'app_provider_custom_reasoning',
       model: 'deepseek-r1',
       reasoningEffort: 'max',
       capabilities: { userQuestions: true },
@@ -1074,7 +1074,7 @@ describe('dsh static model provider temporary --patch', () => {
     expect(procs[1]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
       cwd: '/repo',
       approvalRequests: true,
-      provider: 'kettu_custom_reasoning',
+      provider: 'app_provider_custom_reasoning',
       model: 'deepseek-r1',
       reasoningEffort: 'off',
       capabilities: { userQuestions: true },
@@ -1133,7 +1133,7 @@ describe('dsh static model provider temporary --patch', () => {
         env: {},
         effortLevels: [],
         dshProvider: {
-          providerKey: 'kettu_plain',
+          providerKey: 'app_provider_plain',
           displayName: 'Plain',
           api: 'openai-completions',
           baseUrl: 'https://proxy.example.com/v1',
@@ -1342,7 +1342,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           displayName: 'Custom',
           api: 'openai-completions',
           baseUrl: 'https://example.com/v1',
@@ -1429,7 +1429,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           displayName: 'Custom',
           api: 'openai-completions',
           baseUrl: 'https://example.com/v1',
@@ -1451,7 +1451,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           displayName: 'Custom',
           api: 'openai-completions',
           baseUrl: 'https://example.com/v1',
@@ -1583,7 +1583,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
       providerLaunch: {
         env: {},
         dshProvider: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           displayName: 'Custom',
           api: 'openai-completions',
           baseUrl: 'https://example.com/v1',
@@ -1816,7 +1816,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
         providerLaunch: {
           env: {},
           dshProvider: {
-            providerKey: 'kettu_custom',
+            providerKey: 'app_provider_custom',
             displayName: 'Custom',
             api: 'openai-completions',
             baseUrl: 'https://example.com/v1',
@@ -2003,7 +2003,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
         providerLaunch: {
           env: {},
           dshProvider: {
-            providerKey: 'kettu_custom',
+            providerKey: 'app_provider_custom',
             displayName: 'Custom',
             api: 'openai-completions',
             baseUrl: 'https://example.com/v1',
@@ -2073,7 +2073,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     const providerLaunch = {
       env: {},
       dshProvider: {
-        providerKey: 'kettu_custom',
+        providerKey: 'app_provider_custom',
         displayName: 'Custom',
         api: 'openai-completions' as const,
         baseUrl: 'https://example.com/v1',
@@ -2416,7 +2416,7 @@ describe('dsh process lifecycle races (#6336)', () => {
     return {
       env: {},
       dshProvider: {
-        providerKey: 'kettu_custom',
+        providerKey: 'app_provider_custom',
         displayName: 'Custom',
         api: 'openai-completions' as const,
         baseUrl: 'https://example.com/v1',
@@ -3059,7 +3059,7 @@ describe('dsh empty turn error surfacing (#7710)', () => {
     return {
       env: {},
       dshProvider: {
-        providerKey: 'kettu_custom',
+        providerKey: 'app_provider_custom',
         displayName: 'Custom',
         api: 'openai-completions' as const,
         baseUrl: 'https://example.com/v1',
@@ -4092,7 +4092,7 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
     return {
       env: {},
       dshProvider: {
-        providerKey: 'kettu_custom',
+        providerKey: 'app_provider_custom',
         displayName: 'Custom',
         api: 'openai-completions' as const,
         baseUrl: 'https://example.com/v1',

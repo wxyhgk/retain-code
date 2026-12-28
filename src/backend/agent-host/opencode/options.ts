@@ -1,6 +1,7 @@
 // A session's options as the server's lists give them, under the ids and values `opencode acp`
 // sends for the same choices, so a session keeps its stored options whichever way it runs.
 
+import { isManagedProviderKey } from '@shared/managed-provider-key'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { AgentInfo, CommandInfo, ModelInfo, ModelRef, SkillInfo } from './protocol'
@@ -51,16 +52,16 @@ function byName(a: string, b: string): number {
 
 export function configOptions(offer: Offer, chosen: Chosen): ConfigOption[] {
   const options: ConfigOption[] = []
-  // Exclude Kettu-managed `kettu_*` providers (injected via OPENCODE_CONFIG_CONTENT) from
+  // Exclude Kettu-managed `app_provider_*` providers (injected via OPENCODE_CONFIG_CONTENT) from
   // OpenCode's native model choices so they are not duplicated alongside Kettu's own provider
   // group in the model picker; `offer.models` remains intact for variant lookup and active state.
   const nativeDefault =
-    offer.defaultModel && !offer.defaultModel.providerID.startsWith('kettu_')
+    offer.defaultModel && !isManagedProviderKey(offer.defaultModel.providerID)
       ? offer.defaultModel
       : null
   const current = chosen.model ?? nativeDefault
   const models = offer.models
-    .filter((model) => !model.providerID.startsWith('kettu_'))
+    .filter((model) => !isManagedProviderKey(model.providerID))
     .sort((a, b) => byName(a.providerID, b.providerID) || byName(a.name, b.name))
   if (models.length > 0 || current) {
     options.push({

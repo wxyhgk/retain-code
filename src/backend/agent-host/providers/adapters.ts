@@ -24,6 +24,12 @@ import {
   providerModelEffortLevels,
   resolveProviderRoute,
 } from '@shared/agent-providers'
+import {
+  isManagedProviderKey,
+  managedModelOf,
+  managedProviderKey,
+  managedProviderKeys,
+} from '@shared/managed-provider-key'
 import { piClaudeTraits, piThinkingLevels } from '@shared/pi-levels'
 import type { Platform } from '@shared/platform'
 import {
@@ -53,7 +59,6 @@ import { isObject, readSettings } from '../agent-config/settings-file'
 import {
   formatAnthropicCustomHeaders,
   hostLabelOf,
-  managedProviderKey,
   matchPresetByEndpoint,
   matchExistingProvider,
   parseAnthropicCustomHeaders,
@@ -476,6 +481,25 @@ function piUserCompatOf(entry: unknown): PiUserCompat {
   return { provider: isObject(provider.compat) ? provider.compat : {}, models }
 }
 
+/** A Codex configuration without one provider, and no longer on it; the same when it has none. */
+function withoutCodexProvider(text: string, held: Record<string, unknown>, key: string): string {
+  if (!isObject(held.model_providers) || !(key in held.model_providers)) return text
+  const next: Record<string, unknown> = { ...held }
+  const providers = { ...held.model_providers }
+  delete providers[key]
+  if (Object.keys(providers).length > 0) next.model_providers = providers
+  else delete next.model_providers
+  if (next.model_provider === key) delete next.model_provider
+  return patchToml(text, next)
+}
+
+/** What a file's list of providers holds of one of the app's, under its name today or before. */
+function managedEntry(providers: unknown, providerId: string): unknown {
+  if (!isObject(providers)) return null
+  const key = managedProviderKeys(providerId).find((name) => name in providers)
+  return key ? providers[key] : null
+}
+
 /** Reads the user's own `compat` for a managed provider; none when the file cannot be read. */
 export async function readPiUserCompat(
   ctx: TerminalConfigContext,
@@ -485,7 +509,7 @@ export async function readPiUserCompat(
   if (ctx.harnessId !== 'pi' || !file) return undefined
   try {
     const { providers } = parseJsoncObject(file, await readTextOrEmpty(file))
-    return piUserCompatOf(isObject(providers) ? providers[managedProviderKey(providerId)] : null)
+    return piUserCompatOf(managedEntry(providers, providerId))
   } catch {
     // Pi reports a broken file itself.
     return undefined
@@ -1303,7 +1327,7 @@ export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeN
 }
 
 /**
- * Synchronously inspects Codex `config.toml` and returns the active `kettu_*` `model_provider`
+ * Synchronously inspects Codex `config.toml` and returns the active Kettu-managed `model_provider`
  * key (checking the active profile first, then top-level `model_provider`), or null otherwise.
  */
 export function inspectCodexManagedProvider(ctx: TerminalConfigContext): string | null {
@@ -1329,7 +1353,7 @@ export function inspectCodexManagedProvider(ctx: TerminalConfigContext): string 
   const activeProfile =
     profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
   const active = nonEmpty(activeProfile?.model_provider) ?? nonEmpty(parsed.model_provider)
-  return active && active.startsWith('kettu_') ? active : null
+  return active && isManagedProviderKey(active) ? active : null
 }
 
 /**
@@ -1436,7 +1460,7 @@ export async function writeTerminalProviderConfig(
     : model
   const token = params.token ? validateSecretToken(params.token) : null
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
-  const providerKey = managedProviderKey(params.provider.id)
+  const [providerKey, formerKey] = managedProviderKeys(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
   const window = codexWindow(params.provider, params.binding, model)
   const catalog = (await params.codexCatalog?.(model, window)) ?? null
@@ -1474,10 +1498,13 @@ export async function writeTerminalProviderConfig(
         }
 
         case 'codex': {
-          const parsed: unknown = text.trim() === '' ? {} : parseToml(text)
-          if (!isObject(parsed)) {
+          const held: unknown = text.trim() === '' ? {} : parseToml(text)
+          if (!isObject(held)) {
             throw new Error(`Cannot parse TOML configuration file: ${file}`)
           }
+          // In a step of its own: a patch cannot take one table out and put another in its place.
+          const base = withoutCodexProvider(text, held, formerKey)
+          const parsed = base === text ? held : (parseToml(base) as Record<string, unknown>)
           const nextObj: Record<string, unknown> = { ...parsed }
           const providers = isObject(nextObj.model_providers)
             ? { ...(nextObj.model_providers as Record<string, unknown>) }
@@ -1505,12 +1532,12 @@ export async function writeTerminalProviderConfig(
           nextObj.model = model
           if (contextWindow) nextObj.model_context_window = contextWindow
           setCatalog(nextObj, catalog)
-          const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
+          const next = base.trim() === '' ? stringifyToml(nextObj) : patchToml(base, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }
 
         case 'opencode': {
-          parseJsoncObject(file, text)
+          const { provider: written } = parseJsoncObject(file, text)
           const entry = buildOpenCodeProviderEntry({
             provider: params.provider,
             binding: params.binding,
@@ -1520,6 +1547,9 @@ export async function writeTerminalProviderConfig(
             model,
           })
           const changes: { path: string[]; value: unknown }[] = [
+            ...(isObject(written) && formerKey in written
+              ? [{ path: ['provider', formerKey], value: undefined }]
+              : []),
             { path: ['provider', entry.providerKey], value: entry.config },
             { path: ['model'], value: `${entry.providerKey}/${model}` },
             ...(fastModel !== model
@@ -1531,7 +1561,7 @@ export async function writeTerminalProviderConfig(
 
         case 'pi': {
           const { providers } = parseJsoncObject(file, text)
-          const previous = isObject(providers) ? providers[providerKey] : null
+          const previous = managedEntry(providers, params.provider.id)
           const kept = isObject(previous) ? previous : {}
           const userCompat = piUserCompatOf(previous)
           const listed =
@@ -1579,6 +1609,9 @@ export async function writeTerminalProviderConfig(
             models: piModels,
           }
           return applyJsoncChanges(text, [
+            ...(isObject(providers) && formerKey in providers
+              ? [{ path: ['providers', formerKey], value: undefined }]
+              : []),
             { path: ['providers', providerKey], value: providerEntry },
           ])
         }
@@ -1624,11 +1657,11 @@ export async function canAutoInjectAddedCodexConfig(ctx: TerminalConfigContext):
   if (!isObject(parsed)) return false
   const active = nonEmpty(parsed.model_provider)
   if (active === null) return true
-  return active.startsWith('kettu_')
+  return isManagedProviderKey(active)
 }
 
 /**
- * Removes Kettu-managed `kettu_*` provider entries from a Codex `config.toml`, keeping any
+ * Removes Kettu-managed provider entries from a Codex `config.toml`, keeping any
  * provider ids listed in `keepProviderIds` and leaving all non-Kettu settings untouched.
  */
 export async function clearManagedCodexProviderConfig(
@@ -1640,7 +1673,7 @@ export async function clearManagedCodexProviderConfig(
   if (params.harnessId !== 'codex') return false
   const file = terminalConfigPath(params)
   if (!file) return false
-  const keepKeys = new Set((params.keepProviderIds ?? []).map((id) => managedProviderKey(id)))
+  const keepKeys = new Set((params.keepProviderIds ?? []).flatMap((id) => managedProviderKeys(id)))
 
   const { written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1660,7 +1693,7 @@ export async function clearManagedCodexProviderConfig(
       if (isObject(nextObj.model_providers)) {
         const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
         for (const key of Object.keys(providers)) {
-          if (key.startsWith('kettu_') && !keepKeys.has(key)) {
+          if (isManagedProviderKey(key) && !keepKeys.has(key)) {
             delete providers[key]
             changed = true
           }
@@ -1669,7 +1702,7 @@ export async function clearManagedCodexProviderConfig(
         else nextObj.model_providers = providers
       }
       const active = nonEmpty(nextObj.model_provider)
-      if (active && active.startsWith('kettu_') && !keepKeys.has(active)) {
+      if (active && isManagedProviderKey(active) && !keepKeys.has(active)) {
         delete nextObj.model_provider
         delete nextObj.model
         delete nextObj.model_context_window
@@ -1694,7 +1727,10 @@ export async function clearManagedCodexProviderConfig(
 export async function clearTerminalProviderConfig(params: TerminalClearParams): Promise<boolean> {
   const file = terminalConfigPath(params)
   if (!file) return false
-  const providerKey = managedProviderKey(params.providerId)
+  const keys = managedProviderKeys(params.providerId)
+  const isOurs = (key: unknown): boolean => (keys as readonly unknown[]).includes(key)
+  const namesOurs = (model: unknown): boolean =>
+    typeof model === 'string' && managedModelOf(params.providerId, model) !== null
 
   const { written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1731,14 +1767,17 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
           if (!isObject(parsed)) return null
           const nextObj: Record<string, unknown> = { ...parsed }
           let changed = false
-          if (isObject(nextObj.model_providers) && providerKey in nextObj.model_providers) {
+          if (
+            isObject(nextObj.model_providers) &&
+            Object.keys(nextObj.model_providers).some(isOurs)
+          ) {
             const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
-            delete providers[providerKey]
+            for (const key of keys) delete providers[key]
             if (Object.keys(providers).length === 0) delete nextObj.model_providers
             else nextObj.model_providers = providers
             changed = true
           }
-          if (nextObj.model_provider === providerKey) {
+          if (isOurs(nextObj.model_provider)) {
             delete nextObj.model_provider
             delete nextObj.model
             delete nextObj.model_context_window
@@ -1753,21 +1792,20 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
         case 'opencode': {
           const parsed = parseJsoncObject(file, before)
           const providerMap = isObject(parsed.provider) ? parsed.provider : null
-          if (!providerMap || !(providerKey in providerMap)) return null
+          if (!providerMap || !Object.keys(providerMap).some(isOurs)) return null
           const changes: { path: string[]; value: unknown }[] = []
-          const remaining = Object.keys(providerMap).filter((k) => k !== providerKey)
+          const remaining = Object.keys(providerMap).filter((k) => !isOurs(k))
           if (remaining.length === 0) {
             changes.push({ path: ['provider'], value: undefined })
           } else {
-            changes.push({ path: ['provider', providerKey], value: undefined })
+            for (const key of Object.keys(providerMap).filter(isOurs)) {
+              changes.push({ path: ['provider', key], value: undefined })
+            }
           }
-          if (typeof parsed.model === 'string' && parsed.model.startsWith(`${providerKey}/`)) {
+          if (namesOurs(parsed.model)) {
             changes.push({ path: ['model'], value: undefined })
           }
-          if (
-            typeof parsed.small_model === 'string' &&
-            parsed.small_model.startsWith(`${providerKey}/`)
-          ) {
+          if (namesOurs(parsed.small_model)) {
             changes.push({ path: ['small_model'], value: undefined })
           }
           return applyJsoncChanges(before, changes)
@@ -1776,12 +1814,14 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
         case 'pi': {
           const parsed = parseJsoncObject(file, before)
           const providers = isObject(parsed.providers) ? parsed.providers : null
-          if (!providers || !(providerKey in providers)) return null
-          const remaining = Object.keys(providers).filter((k) => k !== providerKey)
+          if (!providers || !Object.keys(providers).some(isOurs)) return null
+          const remaining = Object.keys(providers).filter((k) => !isOurs(k))
           const changes: { path: string[]; value: unknown }[] =
             remaining.length === 0
               ? [{ path: ['providers'], value: undefined }]
-              : [{ path: ['providers', providerKey], value: undefined }]
+              : Object.keys(providers)
+                  .filter(isOurs)
+                  .map((key) => ({ path: ['providers', key], value: undefined }))
           return applyJsoncChanges(before, changes)
         }
 
@@ -1957,7 +1997,7 @@ export async function scanDiscoveredProvidersWithSecrets(
       const contextWindow = positiveInt(parsed.model_context_window)
       const providers = isObject(parsed.model_providers) ? parsed.model_providers : {}
       for (const [key, entry] of Object.entries(providers)) {
-        if (key.startsWith('kettu_') || !isObject(entry)) continue
+        if (isManagedProviderKey(key) || !isObject(entry)) continue
         const baseUrl = nonEmpty(entry.base_url)
         if (!baseUrl || isOfficialOpenAIEndpoint(baseUrl)) continue
 
@@ -2033,7 +2073,7 @@ export async function scanDiscoveredProvidersWithSecrets(
         if (!providers) continue
         const fileName = p.basename(file)
         for (const [key, entry] of Object.entries(providers)) {
-          if (key.startsWith('kettu_') || !isObject(entry)) continue
+          if (isManagedProviderKey(key) || !isObject(entry)) continue
           const options = isObject(entry.options) ? entry.options : null
           const baseUrl = nonEmpty(options?.baseURL)
           if (!baseUrl) continue
@@ -2099,7 +2139,7 @@ export async function scanDiscoveredProvidersWithSecrets(
       const providers = isObject(parsed.providers) ? parsed.providers : null
       if (!providers) break
       for (const [key, entry] of Object.entries(providers)) {
-        if (key.startsWith('kettu_') || !isObject(entry)) continue
+        if (isManagedProviderKey(key) || !isObject(entry)) continue
         const baseUrl = nonEmpty(entry.baseUrl)
         if (!baseUrl) continue
         const api = nonEmpty(entry.api)

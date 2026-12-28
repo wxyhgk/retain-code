@@ -3464,17 +3464,17 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     await connection.closeSession(opened.sessionId)
   })
 
-  it('selects the requested model on multi-model Kettu providers and hides kettu_* from native provider/model lists', async () => {
+  it('selects the requested model on multi-model Kettu providers and hides app_provider_* from native provider/model lists', async () => {
     const piModels = [
       ...MODELS,
       {
-        provider: 'kettu_deepseek',
+        provider: 'app_provider_deepseek',
         id: 'deepseek-chat',
         name: 'DeepSeek Chat',
         contextWindow: 128_000,
       },
       {
-        provider: 'kettu_deepseek',
+        provider: 'app_provider_deepseek',
         id: 'deepseek-reasoner',
         name: 'DeepSeek Reasoner',
         contextWindow: 128_000,
@@ -3497,7 +3497,7 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
       providerLaunch: {
         env: {},
         piProvider: {
-          providerKey: 'kettu_deepseek',
+          providerKey: 'app_provider_deepseek',
           name: 'DeepSeek',
           baseUrl: 'https://api.deepseek.com/anthropic',
           apiKey: 'sk-ds-test',
@@ -3531,17 +3531,17 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     expect(spawned[0]!.sent('set_model')).toEqual([
       expect.objectContaining({
         type: 'set_model',
-        provider: 'kettu_deepseek',
+        provider: 'app_provider_deepseek',
         modelId: 'deepseek-reasoner',
       }),
     ])
 
-    // 2) Kettu-managed `kettu_*` providers must not pollute Pi's native `modelProviders` report.
+    // 2) Kettu-managed `app_provider_*` providers must not pollute Pi's native `modelProviders` report.
     expect(providers.at(-1)).toEqual([{ id: 'example', models: 2 }])
 
-    // 3) Native configOptions must keep the active `kettu_*` value without duplicating `kettu_*` choices.
+    // 3) Native configOptions must keep the active `app_provider_*` value without duplicating `app_provider_*` choices.
     const modelOpt = opened.config.find((opt) => opt.id === 'model')
-    expect(modelOpt?.value).toBe('kettu_deepseek/deepseek-reasoner')
+    expect(modelOpt?.value).toBe('app_provider_deepseek/deepseek-reasoner')
     expect(modelOpt?.choices?.map((c) => c.value)).toEqual([
       'example/small-model',
       'example/big/model',
@@ -3554,13 +3554,13 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     const piModels = [
       { provider: 'example', id: 'small-model', name: 'Small' },
       {
-        provider: 'kettu_relay',
+        provider: 'app_provider_relay',
         id: 'DeepSeek-V4-Pro',
         name: 'DeepSeek V4 Pro',
         contextWindow: 128_000,
       },
       {
-        provider: 'kettu_relay',
+        provider: 'app_provider_relay',
         id: 'plain-chat',
         name: 'Plain Chat',
         contextWindow: 64_000,
@@ -3590,7 +3590,7 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         env: {},
         effortLevels: ['low', 'high', 'max'],
         piProvider: {
-          providerKey: 'kettu_relay',
+          providerKey: 'app_provider_relay',
           name: 'Relay',
           baseUrl: 'https://relay.example.com/v1',
           apiKey: 'sk-relay',
@@ -3634,7 +3634,7 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         env: {},
         effortLevels: [],
         piProvider: {
-          providerKey: 'kettu_relay',
+          providerKey: 'app_provider_relay',
           name: 'Relay',
           baseUrl: 'https://relay.example.com/v1',
           apiKey: 'sk-relay',
@@ -5774,7 +5774,7 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
         name: 'Unknown Flag',
       },
       {
-        provider: 'kettu_managed',
+        provider: 'app_provider_managed',
         id: 'managed-model',
         name: 'Managed Model',
         reasoning: true,
@@ -5822,7 +5822,7 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
         ],
       })
       expect('relay/unknown-flag' in (levels ?? {})).toBe(false)
-      expect('kettu_managed/managed-model' in (levels ?? {})).toBe(false)
+      expect('app_provider_managed/managed-model' in (levels ?? {})).toBe(false)
     }
 
     const opened = await connection.newSession(cwd)
@@ -6232,7 +6232,7 @@ describe('Pi custom provider fail-closed enforcement (#6425)', () => {
     env: {},
     effortLevels: ['low', 'high', 'max'],
     piProvider: {
-      providerKey: 'kettu_demo',
+      providerKey: 'app_provider_demo',
       name: 'Demo Relay',
       baseUrl: 'https://relay.example.com/v1',
       apiKey: secretKey,
@@ -6256,7 +6256,7 @@ describe('Pi custom provider fail-closed enforcement (#6425)', () => {
     type FailureMode = 'missing' | 'reject' | 'mismatch' | 'ok'
     let mode: FailureMode = 'missing'
     const customModel = {
-      provider: 'kettu_demo',
+      provider: 'app_provider_demo',
       id: 'custom-model',
       name: 'Custom Model',
       contextWindow: 128_000,
@@ -6346,7 +6346,7 @@ describe('Pi custom provider fail-closed enforcement (#6425)', () => {
 
   it('skips redundant set_model when already active on target and propagates START_TIMEOUT_MS into refresh()', async () => {
     const customModel = {
-      provider: 'kettu_demo',
+      provider: 'app_provider_demo',
       id: 'custom-model',
       name: 'Custom Model',
       contextWindow: 128_000,
@@ -6401,7 +6401,7 @@ describe('Pi custom provider fail-closed enforcement (#6425)', () => {
 
   it('loads minimal provider extension for hidden suggest/titles/side sessions and fails closed on Pi < 1.0.0', async () => {
     const customModel = {
-      provider: 'kettu_demo',
+      provider: 'app_provider_demo',
       id: 'custom-model',
       name: 'Custom Model',
       contextWindow: 128_000,
@@ -6432,7 +6432,7 @@ describe('Pi custom provider fail-closed enforcement (#6425)', () => {
         expect(proc.options.args).not.toContain('--no-extensions')
       }
       expect(proc.options.args).toContain('-e')
-      expect(proc.options.env?.[PROVIDERS_VARIABLE]).toContain('kettu_demo')
+      expect(proc.options.env?.[PROVIDERS_VARIABLE]).toContain('app_provider_demo')
       expect(proc.options.env?.[SCOPE_VARIABLE]).toBeUndefined()
       expect(proc.options.env?.[NAVIGATE_VARIABLE]).toBeUndefined()
       expect(proc.options.env?.[PERMISSION_GATE_VARIABLE]).toBeUndefined()

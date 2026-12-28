@@ -2303,14 +2303,14 @@ describe('forks', () => {
         },
         {
           id: 'model-a',
-          providerID: 'kettu_provider_a',
+          providerID: 'app_provider_provider_a',
           name: 'Model A',
           variants: [{ id: 'high' }],
           limit: { context: 32_000 },
         },
         {
           id: 'model-b',
-          providerID: 'kettu_provider_b',
+          providerID: 'app_provider_provider_b',
           name: 'Model B',
           variants: [{ id: 'low' }, { id: 'max' }],
           limit: { context: 64_000 },
@@ -2326,17 +2326,17 @@ describe('forks', () => {
       data: {
         ...setup.server.info('ses_side_fork'),
         agent: 'plan',
-        model: { id: 'model-a', providerID: 'kettu_provider_a', variant: 'high' },
+        model: { id: 'model-a', providerID: 'app_provider_provider_a', variant: 'high' },
       },
     }))
 
-    const targetRef = { providerID: 'kettu_provider_b', id: 'model-b' }
+    const targetRef = { providerID: 'app_provider_provider_b', id: 'model-b' }
     const fork = await setup.connection.forkSession(parentId, CWD, {
       hidden: 'side',
       providerLaunch: {
         env: {},
         opencodeProviderEntry: {
-          providerKey: 'kettu_provider_b',
+          providerKey: 'app_provider_provider_b',
           modelRef: targetRef,
           config: {},
         },
@@ -2356,7 +2356,7 @@ describe('forks', () => {
     )
 
     const modelOpt = fork.config.find((o) => o.id === 'model')
-    expect(modelOpt?.value).toBe('kettu_provider_b/model-b')
+    expect(modelOpt?.value).toBe('app_provider_provider_b/model-b')
     expect(modelOpt?.choices?.map((c) => c.value)).toEqual(['deepseek/deepseek-flash'])
     const effortOpt = fork.config.find((o) => o.id === 'effort')
     expect(effortOpt?.value).toBe('default')
@@ -2377,7 +2377,7 @@ describe('forks', () => {
     setup.server.on('GET', /^\/api\/model\?/, () => ({
       data: [
         { ...MODEL, name: 'DeepSeek Flash', variants: [{ id: 'high' }] },
-        { id: 'custom-reasoner', providerID: 'kettu_custom', name: 'Custom Reasoner' },
+        { id: 'custom-reasoner', providerID: 'app_provider_custom', name: 'Custom Reasoner' },
       ],
     }))
     setup.server.on('POST', /\/fork$/, () => ({
@@ -2387,12 +2387,12 @@ describe('forks', () => {
       },
     }))
 
-    const targetRef = { providerID: 'kettu_custom', id: 'custom-reasoner' }
+    const targetRef = { providerID: 'app_provider_custom', id: 'custom-reasoner' }
     const fork = await setup.connection.forkSession(SES, CWD, {
       providerLaunch: {
         env: {},
         opencodeProviderEntry: {
-          providerKey: 'kettu_custom',
+          providerKey: 'app_provider_custom',
           modelRef: targetRef,
           config: {},
         },
@@ -2406,7 +2406,9 @@ describe('forks', () => {
         body: { model: targetRef },
       },
     ])
-    expect(fork.config.find((o) => o.id === 'model')?.value).toBe('kettu_custom/custom-reasoner')
+    expect(fork.config.find((o) => o.id === 'model')?.value).toBe(
+      'app_provider_custom/custom-reasoner',
+    )
   })
 
   it('keeps the inherited or default model when forkSession has no opencodeProviderEntry modelRef', async () => {
@@ -2451,8 +2453,8 @@ describe('forks', () => {
       providerLaunch: {
         env: {},
         opencodeProviderEntry: {
-          providerKey: 'kettu_missing',
-          modelRef: { providerID: 'kettu_missing', id: 'missing-model' },
+          providerKey: 'app_provider_missing',
+          modelRef: { providerID: 'app_provider_missing', id: 'missing-model' },
           config: {},
         },
       },
@@ -2462,12 +2464,14 @@ describe('forks', () => {
       {
         method: 'POST',
         path: '/api/session/ses_failed_switch/model',
-        body: { model: { providerID: 'kettu_missing', id: 'missing-model' } },
+        body: { model: { providerID: 'app_provider_missing', id: 'missing-model' } },
       },
     ])
     expect(fork.config.find((o) => o.id === 'model')?.value).toBe('openai/gpt')
     expect(fork.config.find((o) => o.id === 'effort')?.value).toBe('high')
-    expect(setup.log.some((entry) => entry.includes('kettu_missing/missing-model'))).toBe(true)
+    expect(setup.log.some((entry) => entry.includes('app_provider_missing/missing-model'))).toBe(
+      true,
+    )
   })
 })
 

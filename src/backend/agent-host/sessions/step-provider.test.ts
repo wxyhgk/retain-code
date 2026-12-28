@@ -314,7 +314,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
     expect(launches).toHaveLength(1)
     expect(launches[0].providerLaunch?.codexThreadConfig).toMatchObject({
       model: 'custom-gpt-5',
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
     })
 
     await sessions.flush()
@@ -464,7 +464,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
     expect(launches).toHaveLength(1)
     expect(launches[0].providerLaunch?.codexThreadConfig).toMatchObject({
       model: 'custom-gpt-5',
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
     })
   })
 
@@ -576,7 +576,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
     expect(titled).toBe('Provider session title')
     const hiddenLaunch = launches.find((opts) => opts.hidden === 'titles')
     expect(hiddenLaunch?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5-mini',
     })
   })
@@ -610,11 +610,11 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       protocol: 'responses',
     })
     expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5',
     })
     const injectedToml = await readFile(path.join(configDir, 'config.toml'), 'utf8')
-    expect(injectedToml).toContain('model_provider = "kettu_custom-codex"')
+    expect(injectedToml).toContain('model_provider = "app_provider_custom-codex"')
     expect(injectedToml).toContain('requires_openai_auth = false')
   })
 
@@ -643,7 +643,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       protocol: 'responses',
     })
     expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5',
     })
 
@@ -703,7 +703,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       model: 'custom-gpt-5-mini',
     })
     expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5-mini',
     })
 
@@ -727,7 +727,7 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       model: 'custom-gpt-5-mini',
     })
     expect(launches[1]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5-mini',
     })
 
@@ -1007,7 +1007,7 @@ describe('Side Chat provider routing and officialDisabled (#5870)', () => {
     const codexAsk = h.codexSideCalls[0]![1]
     expect(codexAsk.model).toBe('custom-gpt-5-mini')
     expect(codexAsk.options?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_custom-codex',
+      modelProvider: 'app_provider_custom-codex',
       model: 'custom-gpt-5-mini',
     })
 
@@ -1351,7 +1351,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     })
     expect(localChild.model).toBe('gpt-6.3-astra')
     expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_gateway-codex',
+      modelProvider: 'app_provider_gateway-codex',
       model: 'gpt-6.3-astra',
     })
 
@@ -1462,7 +1462,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     })
     expect(routed.model).toBe('gpt-6.3-astra')
     expect(disabledHarness.launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-b',
+      modelProvider: 'app_provider_prov-b',
       model: 'gpt-6.3-astra',
     })
 
@@ -1929,7 +1929,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
 
     expect(observedCarries[0]).toEqual({ reasoning_effort: 'high' })
     expect(codexLaunches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-b',
+      modelProvider: 'app_provider_prov-b',
       model: 'gpt-6.3-astra',
     })
     expect(codexSetConfigCalls).toEqual([{ optionId: 'reasoning_effort', value: 'high' }])
@@ -1959,7 +1959,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
 
     expect(observedCarries[0]).toEqual({ reasoning_effort: 'high' })
     expect(codexLaunches[1]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-b',
+      modelProvider: 'app_provider_prov-b',
       model: 'gpt-6.4-nova',
     })
     expect(codexSetConfigCalls.some((c) => c.optionId === 'model')).toBe(false)
@@ -1994,10 +1994,10 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     )
     await vi.waitFor(() => expect(sessions.summary(encodedSession.id).status).toBe('ready'))
 
-    // Encoded model value must be decoded in carry.values (no raw kettu_provider:: token).
+    // Encoded model value must be decoded in carry.values (no raw app_provider_provider:: token).
     expect(observedCarries[0]).toEqual({ model: 'gpt-6.3-astra', reasoning_effort: 'high' })
     expect(codexLaunches[2]?.providerLaunch?.codexThreadConfig).toMatchObject({
-      modelProvider: 'kettu_prov-b',
+      modelProvider: 'app_provider_prov-b',
       model: 'gpt-6.3-astra',
     })
     expect(sessions.summary(encodedSession.id).provider).toMatchObject({
@@ -3101,7 +3101,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       agentName: 'OpenCode',
       effortOptionId: 'effort',
       modelId: 'workbuddy/deepseek-v4.1-flash',
-      setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
+      setupModelValue: 'app_provider_magpie/workbuddy/deepseek-v4.1-flash',
       nativeChoices: [
         { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
         { value: 'workbuddy/deepseek-v4.1-flash', name: 'workbuddy/deepseek-v4.1-flash' },
@@ -3113,7 +3113,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       agentName: 'Pi',
       effortOptionId: 'thought_level',
       modelId: 'workbuddy/deepseek-v4.1-flash',
-      setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
+      setupModelValue: 'app_provider_magpie/workbuddy/deepseek-v4.1-flash',
       nativeChoices: [
         {
           value: 'magpie/workbuddy/deepseek-v4.1-flash',
@@ -3142,8 +3142,10 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       effortOptionId: 'effort',
       modelId: 'gpt-5',
       setupModelValue: 'gpt-5',
-      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
-      sentModel: 'kettu_magpie/gpt-5',
+      nativeChoices: [
+        { value: 'app_provider_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' },
+      ],
+      sentModel: 'app_provider_magpie/gpt-5',
     },
     {
       // A native model named like the provider's is not the provider's model (#8472).
@@ -3153,8 +3155,10 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       effortOptionId: 'thought_level',
       modelId: 'gpt-5',
       setupModelValue: 'gpt-5',
-      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
-      sentModel: 'kettu_magpie/gpt-5',
+      nativeChoices: [
+        { value: 'app_provider_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' },
+      ],
+      sentModel: 'app_provider_magpie/gpt-5',
     },
   ])(
     'executes createRun with encoded kettu-provider:* model and effort on $agentId without clobbering onto colliding native choices',
@@ -3374,12 +3378,12 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       expect(launches).toHaveLength(1)
       if (harnessId === 'opencode') {
         expect(launches[0]?.providerLaunch?.opencodeProviderEntry?.modelRef).toEqual({
-          providerID: 'kettu_magpie',
+          providerID: 'app_provider_magpie',
           id: modelId,
         })
       } else if (harnessId === 'pi') {
         expect(launches[0]?.providerLaunch?.piProvider).toMatchObject({
-          providerKey: 'kettu_magpie',
+          providerKey: 'app_provider_magpie',
           model: modelId,
         })
       } else {

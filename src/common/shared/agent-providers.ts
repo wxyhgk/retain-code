@@ -1,6 +1,7 @@
 // 按智能体与按会话选用纯静态模型服务商的共享契约与兼容规则。
 // 仅直连上游（或用户自用的本地反代如 Magpie / CLIProxy），不包含内置本地网关概念。
 
+import { isManagedProviderKey } from './managed-provider-key'
 import { canonicalClaudeModel, harnessOf } from './agents'
 import { documentedClaudeEfforts } from './claude-efforts'
 import { carriedEffort, modelHasNoLevels } from './effort'
@@ -1030,14 +1031,14 @@ export const KIMI_KETTU_MODEL = 'kettu-model'
 
 /**
  * Whether a raw model identifier comes from a Kettu-managed synthetic provider injection
- * (e.g. `kettu_*` for Pi/OpenCode/Codex/DeepSeek, `custom:kettu:*` for Hermes, `custom:kettu`
+ * (e.g. `app_provider_*`, before `kettu_*`, for Pi/OpenCode/Codex/DeepSeek, `custom:kettu:*` for Hermes, `custom:kettu`
  * for Junie/ZCode, `custom:kettu-*` for Droid, `kettu-model` for Kimi Code) rather than an
  * agent's own native catalog.
  */
 export function isKettuManagedModelValue(value: string): boolean {
   const lower = value.trim().toLowerCase()
   return (
-    lower.startsWith('kettu_') ||
+    isManagedProviderKey(lower) ||
     lower === 'custom:kettu' ||
     lower === KIMI_KETTU_MODEL ||
     lower.startsWith(HERMES_KETTU_MODEL_PREFIX) ||
@@ -1047,7 +1048,7 @@ export function isKettuManagedModelValue(value: string): boolean {
 
 /**
  * Whether a model choice comes from a Kettu-managed synthetic provider injection, matching both
- * synthetic value prefixes (`kettu_*`, `custom:kettu:*`, etc.) and Hermes's temporary mirrored
+ * synthetic value prefixes (`app_provider_*`, `custom:kettu:*`, etc.) and Hermes's temporary mirrored
  * provider group (`group: "kettu"`).
  */
 export function isKettuManagedModelChoice(choice: {

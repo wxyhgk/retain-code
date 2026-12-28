@@ -2,6 +2,11 @@
 // `session/load`, the replay of its thread when nothing usable is stored, and a new agent session
 // in place of one that is gone. It also records why a start failed.
 
+import {
+  currentProviderKey,
+  isManagedProviderKey,
+  managedProviderKey,
+} from '@shared/managed-provider-key'
 import { isFullAccessMode } from '@shared/agents'
 import {
   harnessOf,
@@ -29,7 +34,6 @@ import {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { parseOmpModelRestoreError } from '../omp/session-restore'
-import { managedProviderKey } from '../providers/backup'
 import type { PreparedSessionProviderLaunch } from '../providers/manager'
 import { modelOf, newTurnScope, SYNTHETIC_MODE_ID } from '../session-updates'
 import type { SessionRecord, PendingCarry } from '../storage'
@@ -554,10 +558,10 @@ export class SessionConnection {
               : null
           if (
             wantedProvider === null ||
-            wantedProvider.toLowerCase() === diskProvider.toLowerCase()
+            currentProviderKey(wantedProvider) === currentProviderKey(diskProvider)
           ) {
             if (
-              diskProvider.toLowerCase().startsWith('kettu_') &&
+              isManagedProviderKey(diskProvider) &&
               attach.providerLaunch?.codexThreadConfig?.modelProvider?.toLowerCase() !==
                 diskProvider.toLowerCase()
             ) {
@@ -609,7 +613,7 @@ export class SessionConnection {
                 })
               }
             } else if (
-              !diskProvider.toLowerCase().startsWith('kettu_') &&
+              !isManagedProviderKey(diskProvider) &&
               codexProviderErr.kind === 'mismatch' &&
               attach.codexModelProvider !== diskProvider
             ) {
@@ -658,7 +662,7 @@ export class SessionConnection {
             if (useLoad) {
               let replayAttach: SessionOptions | null = null
               let replayPrepared: PreparedSessionProviderLaunch | null = null
-              if (diskProvider.toLowerCase().startsWith('kettu_')) {
+              if (isManagedProviderKey(diskProvider)) {
                 replayPrepared = await this.parts.providers
                   .prepareCodexProviderLaunchByKey(live.record, diskProvider, attach.projectTrusted)
                   .catch(() => null)

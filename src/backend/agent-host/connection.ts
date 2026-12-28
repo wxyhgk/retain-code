@@ -306,7 +306,7 @@ export interface SessionSetup {
   modelSpeeds?: Record<string, ConfigOption | null>
   /**
    * Model provider key reported by the agent for this session (for example, Codex's
-   * `modelProvider`, such as `'openai'` or `'kettu_<id>'`).
+   * `modelProvider`, such as `'openai'` or `'app_provider_<id>'`).
    */
   modelProvider?: string
   /**

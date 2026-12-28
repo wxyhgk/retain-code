@@ -361,7 +361,7 @@ describe('mergeProviderToolOptions (#6793)', () => {
           value: 'openai/gpt-5',
           choices: [
             { value: 'openai/gpt-5', name: 'GPT-5' },
-            { value: 'kettu_old/stale', name: 'Stale Injected' },
+            { value: 'app_provider_old/stale', name: 'Stale Injected' },
           ],
         },
         {
@@ -394,7 +394,7 @@ describe('mergeProviderToolOptions (#6793)', () => {
     ])
   })
 
-  it('unions official and custom provider models when official is enabled and signed in, skipping kettu_* duplicates', () => {
+  it('unions official and custom provider models when official is enabled and signed in, skipping app_provider_* duplicates', () => {
     const provider = makeProvider()
     const cachedPi: AgentOptions = {
       agentId: 'pi',
@@ -407,7 +407,7 @@ describe('mergeProviderToolOptions (#6793)', () => {
           value: 'anthropic/claude-sonnet',
           choices: [
             { value: 'anthropic/claude-sonnet', name: 'Claude Sonnet' },
-            { value: 'kettu_prov_minimax/MiniMax-M4', name: 'Injected M4' },
+            { value: 'app_provider_prov_minimax/MiniMax-M4', name: 'Injected M4' },
           ],
         },
       ],

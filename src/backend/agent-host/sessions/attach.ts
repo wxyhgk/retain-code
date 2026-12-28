@@ -9,6 +9,7 @@ import {
   effectiveModeOf,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
+import { isManagedProviderKey } from '@shared/managed-provider-key'
 import { piPermissionModesEnabled } from '@shared/settings'
 import {
   harnessOf,
@@ -567,7 +568,7 @@ export class SessionAttach {
         .readSessionProvider(record.acpSessionId)
         .catch(() => null)
       const inspectedKey = inspected?.modelProvider?.trim()
-      if (inspectedKey?.toLowerCase().startsWith('kettu_')) {
+      if (inspectedKey && isManagedProviderKey(inspectedKey)) {
         const matched = await this.deps.agentProviders.findProviderByCodexKey(
           record.agentId,
           inspectedKey,

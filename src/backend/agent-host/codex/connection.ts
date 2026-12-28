@@ -895,7 +895,7 @@ interface ThreadRecord {
   lastCompletedTurnId: string | null
   /** True when the thread runs on a custom/third-party model provider rather than official OpenAI. */
   customProvider: boolean
-  /** Model provider key reported by Codex for this thread (for example `'openai'` or `'kettu_<id>'`). */
+  /** Model provider key reported by Codex for this thread (for example `'openai'` or `'app_provider_<id>'`). */
   modelProvider: string | null
   /** Count of in-flight `thread/sample` requests on this thread. */
   sampling: number
