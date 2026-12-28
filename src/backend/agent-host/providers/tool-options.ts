@@ -18,6 +18,7 @@ import { harnessOf } from '@shared/agents'
 import {
   defaultProviderModelId,
   offeredProviderModels,
+  providerKeyMissing,
   providerModelsCleared,
   type ModelProvider,
   type ProviderModel,
@@ -120,6 +121,7 @@ export function mergeProviderToolOptions(
           name: `${provider.name} · ${display}`,
           group: provider.name,
           modelId: entry.id,
+          ...(providerKeyMissing(provider) ? { keyMissing: true as const } : {}),
         })
 
         const effortOption = resolveProviderEffortOption({

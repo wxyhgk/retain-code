@@ -44,7 +44,7 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import { providerModelsCleared } from '@shared/providers'
+import { providerKeyMissing, providerModelsCleared } from '@shared/providers'
 import type { AgentId, SessionProviderView, SlashCommand } from '@shared/thread'
 import {
   usableWorkflow,
@@ -136,6 +136,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { openHostSettingsItem } from '@renderer/stores/host-sections'
 import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { loadProjectRepositories, receiveGitStatus, useGitStore } from '@renderer/stores/git'
@@ -232,7 +233,7 @@ import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
 import { useStableCallback } from './composer/use-stable-callback'
-import { SharedAccountNotice } from './composer/cache-notice'
+import { ProviderDownNotice, SharedAccountNotice } from './composer/cache-notice'
 import { useSharedAccount } from './composer/use-shared-account'
 import {
   buildBotTargetChange,
@@ -1143,6 +1144,8 @@ function DraftComposer({
     draftCleared || (agentOfficialDisabled && draftProvider === null) ? undefined : draftProvider
   const displayProvider =
     effectiveDraftProvider !== undefined ? effectiveDraftProvider : defaultProviderView
+  const unkeyedProvider =
+    hostProviders.find((p) => p.id === displayProvider?.providerId && providerKeyMissing(p)) ?? null
   const providerArg: SessionProviderView | null | undefined =
     effectiveDraftProvider !== undefined
       ? effectiveDraftProvider
@@ -2163,6 +2166,18 @@ function DraftComposer({
         <AnimatePresence initial={false}>
           {sharedAccount.notice && (
             <SharedAccountNotice key="shared-account" {...sharedAccount.notice} />
+          )}
+          {unkeyedProvider && !inBotMode && (
+            <ProviderDownNotice
+              key={`key-missing:${unkeyedProvider.id}`}
+              down={{
+                kind: 'key-missing',
+                providerId: unkeyedProvider.id,
+                providerName: unkeyedProvider.name,
+              }}
+              modelName={displayProvider?.model ?? null}
+              onSetKey={(providerId) => openHostSettingsItem(hostId, 'providers', providerId)}
+            />
           )}
         </AnimatePresence>
         <ChatComposer

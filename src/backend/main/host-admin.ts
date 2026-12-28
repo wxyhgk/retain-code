@@ -127,6 +127,7 @@ import { t } from './i18n'
 import { createLogger } from '../../common/node/log'
 import type { AgentStatus } from '@shared/agent-host'
 import { MarketKeysError } from './market-keys'
+import { ownAction } from './own-actions'
 import { SshSecretsError } from '../../common/node/ssh-secrets'
 import type { SettingsStore } from './settings'
 import {
@@ -183,6 +184,8 @@ export class AdminError extends Error {
   }
 }
 
+/** No device: the computer's own user. */
+const OWN_DEVICE = '0'.repeat(32)
 const invalid = (message: string): AdminError => new AdminError('invalid_params', message)
 
 /** A paired device's id: untrusted input from a window or a device. */
@@ -228,7 +231,7 @@ export function foundProgram(
 }
 
 /** An absolute path on the host as a device typed it, normalized. */
-function typedPath(value: unknown, key: string, platform: Platform): string {
+export function typedPath(value: unknown, key: string, platform: Platform): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > PATH_CHARS) {
     throw invalid(`${key} must be a path of 1 to ${PATH_CHARS} characters`)
   }
@@ -245,7 +248,7 @@ async function isDirectory(folder: string): Promise<boolean> {
   }
 }
 
-function fields(params: unknown): Record<string, unknown> {
+export function fields(params: unknown): Record<string, unknown> {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     throw invalid('params must be an object')
   }
@@ -553,6 +556,16 @@ export class HostAdmin {
         return { error: { code: error.code, message: error.message } }
       }
       return { error: { code: 'internal', message: (error as Error)?.message ?? String(error) } }
+    }
+  }
+
+  /** Runs an action of the computer's own user, through the agent they talk to. */
+  async own(method: string, params: unknown): Promise<{ result: unknown } | { error: string }> {
+    try {
+      const run = (name: HostAdminMethod, given: unknown) => this.run(OWN_DEVICE, name, given)
+      return { result: await ownAction(this.deps, run, method, params) }
+    } catch (error) {
+      return { error: (error as Error).message }
     }
   }
 

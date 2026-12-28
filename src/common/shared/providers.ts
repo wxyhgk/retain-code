@@ -109,6 +109,13 @@ export interface ProviderModel {
   >
 }
 
+/** Whether nothing answers for a provider since it takes a key and none is stored. */
+export function providerKeyMissing(
+  provider: Pick<ModelProvider, 'isLocal' | 'authKind' | 'key'>,
+): boolean {
+  return !provider.isLocal && provider.authKind !== 'none' && provider.key?.set === false
+}
+
 /** Public key state sent to clients; never contains the secret. */
 export interface ProviderKeySummary {
   set: boolean

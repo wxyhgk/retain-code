@@ -395,6 +395,11 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   font-size: var(--ui-size);
   line-height: calc(20px * var(--ui-scale));
 }
+/* New session has its headline there and no thread, so the notice takes a place of its own. */
+[data-variant='new'] > .kettu-cache-notice {
+  position: static;
+  margin: 0 8px 10px auto;
+}
 .kettu-cache-notice b {
   font-weight: var(--weight-semibold);
 }

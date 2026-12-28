@@ -103,6 +103,7 @@ function fixOf(problem: ProviderProblem, provider: ModelProvider, actions: Provi
   switch (problem.fix) {
     case 'changeKey':
       return () => actions.onChangeKey(provider)
+    case 'setKey':
     case 'confirmKey':
       return () => actions.onOpen(provider.id)
     case 'topUp':

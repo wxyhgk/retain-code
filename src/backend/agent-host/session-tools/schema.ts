@@ -155,7 +155,7 @@ const PERMISSION_INFO = object(
     scope_level: { type: 'string', enum: ['read', 'edit', 'commands'] },
     effective_mode: { type: 'string' },
     requested_mode: { type: 'string' },
-    enforced_by: { type: 'string', enum: ['kettu_ceiling', 'harness_native'] },
+    enforced_by: { type: 'string', enum: ['app_ceiling', 'harness_native'] },
   },
   ['level', 'scope_level', 'effective_mode', 'enforced_by'],
 )

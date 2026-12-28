@@ -239,6 +239,7 @@
     "find_settings": "查找设置",
     "open_settings": "打开设置",
     "change_settings": "修改设置",
+    "run_settings_action": "操作设置",
     "read_secret": "读取密钥",
     "control_list": "列出控制树",
     "control_read": "读取控制树",
@@ -3173,7 +3174,10 @@
     "undo": "撤销",
     "undoLabel": "撤销对 {{what}} 的修改",
     "showRows": "查看修改了什么",
-    "row": "{{what}}：{{from}} → {{to}}"
+    "row": "{{what}}：{{from}} → {{to}}",
+    "acted": "已完成：<b>{{what}}</b>（{{to}}）",
+    "actedPlain": "已完成：<b>{{what}}</b>",
+    "notActed": "没有执行：<b>{{what}}</b>"
   },
   "routineChange": {
     "outside": "这个请求来自 Kettu 外部。",

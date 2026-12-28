@@ -126,3 +126,20 @@ export function resolveBotAgentSwitchSelection(params: {
 
   return { model: nextModel, effort: nextEffort }
 }
+
+/** What a switch of the Bot's agent reset, for the tool's answer; empty when nothing. */
+export function agentSwitchResetNote(
+  existing: Pick<Bot, 'model' | 'effort'>,
+  changes: Pick<BotChanges, 'agentId' | 'model' | 'effort'>,
+  updated: Pick<Bot, 'model' | 'effort'>,
+): string {
+  if (changes.agentId === undefined) return ''
+  const resets: string[] = []
+  if (changes.model === undefined && existing.model !== null && updated.model === null) {
+    resets.push('model -> default')
+  }
+  if (changes.effort === undefined && existing.effort !== null && updated.effort === null) {
+    resets.push('effort -> default')
+  }
+  return resets.length > 0 ? ` Reset incompatible settings: ${resets.join(', ')}.` : ''
+}

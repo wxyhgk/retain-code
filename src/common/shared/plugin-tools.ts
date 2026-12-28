@@ -94,7 +94,10 @@ export const PLUGIN_TOOL_GROUPS = {
   ssh: { all: { permission: 'ssh' }, except: { ssh_request_access: { closed: 'trust' } } },
   settings: {
     all: { permission: 'settings.write' },
-    except: { open_settings: { permission: 'settings.write', session: true } },
+    except: {
+      open_settings: { permission: 'settings.write', session: true },
+      run_settings_action: { closed: 'trust' },
+    },
   },
   mcp: {
     all: { permission: 'extensions.register' },

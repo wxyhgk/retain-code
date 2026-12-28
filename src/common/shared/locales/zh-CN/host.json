@@ -3105,7 +3105,8 @@
   "modelProviders": {
     "pluginGone": "添加这个模型服务商的插件已关闭或移除。重新开启插件，或选择其他模型。",
     "addressChanged": "这个服务商的地址刚刚又变了，请核对后重试。",
-    "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。"
+    "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。",
+    "keyMissing": "{{name}} 还没有设置 API key。请到「设置 › 模型服务商」填写。"
   },
   "reminders": {
     "title": "该看「{{title}}」了",

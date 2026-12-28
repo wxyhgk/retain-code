@@ -1,13 +1,14 @@
 // What keeps a provider from working, in two words, and what to do about it. The provider list, the
 // agents' pages and the model menu say it alike.
 
-import type { ModelProvider } from '@shared/providers'
+import { providerKeyMissing, type ModelProvider } from '@shared/providers'
 import { providerErrorKindOf } from './helpers'
 
-export type ProviderFix = 'changeKey' | 'confirmKey' | 'topUp' | 'retry'
+export type ProviderFix = 'setKey' | 'changeKey' | 'confirmKey' | 'topUp' | 'retry'
 
 export interface ProviderProblem {
   kind:
+    | 'keyMissing'
     | 'keyUnconfirmed'
     | 'keyInvalid'
     | 'outOfBalance'
@@ -19,9 +20,10 @@ export interface ProviderProblem {
 }
 
 export function providerProblemOf(
-  provider: Pick<ModelProvider, 'status' | 'isLocal' | 'key'>,
+  provider: Pick<ModelProvider, 'status' | 'isLocal' | 'authKind' | 'key'>,
 ): ProviderProblem | null {
   if (provider.key.unconfirmed) return { kind: 'keyUnconfirmed', fix: 'confirmKey' }
+  if (providerKeyMissing(provider)) return { kind: 'keyMissing', fix: 'setKey' }
   const error = providerErrorKindOf(provider)
   switch (error) {
     case null:

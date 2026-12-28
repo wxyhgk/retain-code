@@ -1807,7 +1807,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
           scope_level: 'read',
           effective_mode: 'read-only',
           requested_mode: 'read-only',
-          enforced_by: 'kettu_ceiling',
+          enforced_by: 'app_ceiling',
         },
       })
       const getSessionText = getSessionRes.content

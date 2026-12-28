@@ -628,8 +628,8 @@ function instructionsText(
       : []),
     ...(isGuideGroupEnabled('settings', flags)
       ? [
-          'Settings: find_settings, open_settings, change_settings and read_secret only when asked ' +
-            `(secrets, and sensitive rows below Auto, ask).${topicSuffix('settings')}`,
+          'Settings, only when asked: find_settings, change_settings, run_settings_action (model ' +
+            `providers, agents and the rest), read_secret.${topicSuffix('settings')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('artifacts', flags)

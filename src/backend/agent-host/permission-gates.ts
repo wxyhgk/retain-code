@@ -15,6 +15,8 @@ export type AccessTier = 'ask' | 'auto' | 'full'
 export type GateAction =
   /** Any Kettu setting, including the rows that always ask in Ask mode. */
   | 'settings.change'
+  /** What the Settings page deletes for good, such as every session. */
+  | 'settings.erase'
   /** Installing or switching an extension (plugin, skill, theme, workflow, avatar pack). */
   | 'extension.install'
   /** Adding an MCP server to the library. */
@@ -71,6 +73,7 @@ const AUTO_STOPS: ReadonlySet<GateAction> = new Set<GateAction>([
   'ssh.access.production',
   'ssh.exec.risky',
   'device.erase',
+  'settings.erase',
 ])
 
 /** What Auto also stops in a turn the user did not start with their own message there. */

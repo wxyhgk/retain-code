@@ -6,6 +6,7 @@
 // what the agent sent and was given.
 
 import { kettuGatewayCallOf, mcpCallsOf } from '@shared/mcp-call'
+import { maskParams, namesSecretParam } from '../settings/secret-params'
 import type { Patch, ThreadEntry, ToolContent, ToolEntry } from '@shared/thread'
 
 /** What stands for a secret's value; data, so it is not translated. */
@@ -17,6 +18,8 @@ const MAX_SEEN = 256
 /** The rows whose value is a secret, as change_settings names them. */
 const SECRET_ROW = /^(?:agents\.api-key|plugins\.secret|providers\.key):/
 const SECRET_ROW_ANYWHERE = /(?:agents\.api-key|plugins\.secret|providers\.key):/
+/** A script that calls a settings tool, as OpenCode's Code Mode runs them, whatever its title. */
+const CALLS_IN_SCRIPT = /\btools\b[\s\S]*\b(?:change_settings|run_settings_action)\b/
 /** What read_secret's result says before the value it gives. */
 const REVEALED = 'Its value:'
 
@@ -74,7 +77,13 @@ function callOf(title: string | undefined, rawInput: unknown): SecretCall | null
   const tools = mcpCallsOf(title)?.map((call) => call.tool) ?? []
   const gateway = kettuGatewayCallOf(title, rawInput)
   if (gateway) tools.push(gateway.tool)
-  const call = { change: tools.includes('change_settings'), read: tools.includes('read_secret') }
+  const call = {
+    change:
+      tools.includes('change_settings') ||
+      tools.includes('run_settings_action') ||
+      (typeof rawInput === 'string' && !gateway && CALLS_IN_SCRIPT.test(rawInput)),
+    read: tools.includes('read_secret'),
+  }
   return call.change || call.read ? call : null
 }
 
@@ -82,7 +91,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** change_settings' arguments with the value of each secret row hidden; the same when none is. */
+/** A settings tool's arguments with each secret hidden; the same when none is there. */
 function hideChanges(args: Record<string, unknown>): Record<string, unknown> {
   let out = args
   if (Array.isArray(args.changes)) {
@@ -101,6 +110,11 @@ function hideChanges(args: Record<string, unknown>): Record<string, unknown> {
       }
     })
     if (changes) out = { ...out, changes }
+  }
+  // run_settings_action's, such as a new provider's API key.
+  if (typeof args.action === 'string' && isRecord(args.params)) {
+    const params = maskParams(args.params, SECRET_PLACEHOLDER)
+    if (params !== args.params) out = { ...out, params }
   }
   // The gateway, call_retaincode_tool, nests them, as an object or as JSON.
   const inner = args.arguments
@@ -121,7 +135,7 @@ function hideInput(raw: string): string {
     parsed = JSON.parse(raw)
   } catch {
     // A script that calls the tool, or input cut short: its parts cannot be told apart.
-    return SECRET_ROW_ANYWHERE.test(raw) ? SECRET_PLACEHOLDER : raw
+    return SECRET_ROW_ANYWHERE.test(raw) || namesSecretParam(raw) ? SECRET_PLACEHOLDER : raw
   }
   if (!isRecord(parsed)) return raw
   const hidden = hideChanges(parsed)

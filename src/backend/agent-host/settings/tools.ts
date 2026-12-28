@@ -1,13 +1,13 @@
 // The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, changes rows for them, and reads a secret's value. Full access and Auto
-// apply every row but a secret at once and leave a line with Undo in the thread. Below Auto,
-// interactive user sessions (outside read-only or plan mode) apply ordinary settings the same way,
-// while read-only or plan sessions, delegated/background/external sessions, and high-risk security
-// boundary rows wait for the user's answer in a card. Secrets (agents' API keys, plugins' secrets,
-// model providers' keys) are set, cleared and read only through a card in every mode, never undone:
-// the card, the thread and the results of a write hold only a mask of the value, which stays in
-// memory only until the card settles, and only an allowed read_secret's result carries it. Paths,
-// actions and the Cloudflare account never change through them.
+// takes the user to a row, changes rows for them, runs what the page does beyond rows (`actions.ts`)
+// and reads a secret's value. Full access and Auto apply everything at once and leave a line in the
+// thread, with Undo for rows. Below Auto, interactive user sessions (outside read-only or plan mode)
+// apply ordinary settings, keys and what model providers need the same way, while read-only or plan
+// sessions, delegated/background/external sessions, high-risk security boundary rows and the other
+// actions wait for the user's answer in a card. A secret (agents' API keys, plugins' secrets, model providers' keys) is never
+// undone: the card, the thread and the results of a write hold only a mask of the value, which
+// stays in memory only until the call settles. Its value is read only through a card, in every
+// mode. What the user signs in to never changes through them.
 
 import { PRODUCT_NAME } from '@shared/product'
 import { createHash } from 'node:crypto'
@@ -57,6 +57,17 @@ import {
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
 import { checkApiKey } from '../agent-config/api-key'
+import { withModelChoices } from '../turns/model-names'
+import { maskParams } from './secret-params'
+import {
+  actionsAt,
+  actionsText,
+  HIDDEN,
+  paramsText,
+  SETTING_ACTIONS,
+  type ActionHost,
+  type SettingAction,
+} from './actions'
 import type { Caller } from '../artifacts/tools'
 import { callingPlugin } from '../session-tools/plugin-caller'
 import { widerThanAllowed } from '../sessions/plugin-steering'
@@ -65,8 +76,15 @@ export const FIND_SETTINGS = 'find_settings'
 export const OPEN_SETTINGS = 'open_settings'
 export const CHANGE_SETTINGS = 'change_settings'
 export const READ_SECRET = 'read_secret'
+export const RUN_SETTINGS_ACTION = 'run_settings_action'
 /** Allowed when the agent starts: Kettu's own card is the only ask. */
-export const SETTINGS_TOOL_NAMES = [FIND_SETTINGS, OPEN_SETTINGS, CHANGE_SETTINGS, READ_SECRET]
+export const SETTINGS_TOOL_NAMES = [
+  FIND_SETTINGS,
+  OPEN_SETTINGS,
+  CHANGE_SETTINGS,
+  RUN_SETTINGS_ACTION,
+  READ_SECRET,
+]
 /** How long a card waits before nothing changes. */
 export const SETTINGS_WAIT_MS = 10 * 60_000
 /** The rows one call may change. */
@@ -76,8 +94,10 @@ const MAX_FOUND = 40
 const QUERY_CHARS = 200
 const ID_CHARS = 200
 const VALUE_CHARS = 2048
+/** How much of an action's result goes back to the agent. */
+const RESULT_CHARS = 40_000
 /**
- * The secrets agents may set, clear and read, each through a card. The Cloudflare account is not
+ * The secrets agents may set, clear and, through a card, read. The Cloudflare account is not
  * one: Cloudflare checks it, and an account may need picking, on the page.
  */
 const AGENT_SECRETS: ReadonlySet<SettingId> = new Set<SettingId>([
@@ -122,8 +142,8 @@ export const SETTINGS_TOOLS: Tool[] = [
     title: 'Open Kettu’s Settings at a row',
     description:
       'Opens Settings at a row in the Kettu window that shows this session, and flashes it, as ' +
-      'a search result does: for a row you may not change, such as a sign-in, a secret, a path ' +
-      'or an action, so the user does it there. With no desktop window showing this session it ' +
+      'a search result does: for what only the user can do, such as a sign-in, or when they want ' +
+      'to see it. With no desktop window showing this session it ' +
       'opens nothing and says so; then tell the user where the row is.',
     inputSchema: {
       type: 'object',
@@ -154,10 +174,9 @@ export const SETTINGS_TOOLS: Tool[] = [
       'call it again with the same changes, which shows no second card and returns what became of ' +
       'this one. A value the row does not take is an error that lists the values it does. A ' +
       'secret find_settings says you may set (an agent’s API key, a plugin’s secret, a model ' +
-      'provider’s key) takes the secret as one word, or null to clear it: it always asks in a ' +
-      'card, in every mode, has no undo, and the card and thread show only a mask of it. Paths, ' +
-      'actions and the Cloudflare account never change here: use open_settings so the user does ' +
-      'them.',
+      'provider’s key) takes the secret as one word, or null to clear it: it has no undo, and the ' +
+      'thread shows only a mask of it. Full access and Auto apply all of these without a card. ' +
+      'Lists, paths and what the page does with a button are run_settings_action’s.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -191,6 +210,35 @@ export const SETTINGS_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: RUN_SETTINGS_ACTION,
+    title: 'Do what Kettu’s Settings page does',
+    description:
+      'Does for the user what the Settings page does beyond one row: adds, changes, removes and ' +
+      'turns on model providers (providers.create takes the API key too), installs, updates and ' +
+      'adds agents, picks programs and folders, and manages projects, plugins, workflows, ' +
+      'memory, paired devices, relays and SSH servers; settings.read and settings.change reach ' +
+      'every other setting and list. Without action it lists every action with its parameters: ' +
+      'call it so first. Everything takes effect at once, without a restart. Never edit the ' +
+      'app’s own files instead: it does not read them again and writes over them. Act only when ' +
+      'the user asked for it. Full access and Auto act without a card, and model providers need ' +
+      'none in a session the user started; otherwise the user ' +
+      'answers one, and a call that says they have not yet, or that it still works, is made ' +
+      'again with the same arguments.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          maxLength: ID_CHARS,
+          description: 'Such as providers.create; without it, every action is listed.',
+        },
+        params: { type: 'object', description: 'Its parameters, as the list gives them.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   },
   {
     name: READ_SECRET,
@@ -290,6 +338,10 @@ export interface SettingsToolsDeps {
   secretAccess?(sessionId: string): boolean
   /** Sets or, with null, clears a secret where Kettu keeps it; throws why it cannot. */
   setSecret?(id: SettingId, item: string, value: string | null): Promise<void>
+  /** What the actions of `run_settings_action` reach; none where they do not run. */
+  actions?: ActionHost
+  /** Keeps a secret an action was given out of logs and threads. */
+  hideSecret?(value: string): void
   /** A secret's value where Kettu keeps it; null while it is not set. */
   readSecret?(id: SettingId, item: string): Promise<string | null>
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -364,6 +416,8 @@ interface CardJob {
   result: Promise<CallToolResult>
   /** It is read_secret's. */
   read?: true
+  /** It is this action's of run_settings_action. */
+  action?: string
 }
 
 class Refusal extends Error {
@@ -483,6 +537,8 @@ export class SettingsTools {
           return await this.openRow(caller, input)
         case CHANGE_SETTINGS:
           return await this.change(caller, input, deadline)
+        case RUN_SETTINGS_ACTION:
+          return await this.runAction(caller, input, deadline)
         case READ_SECRET:
           return await this.readSecret(caller, input, deadline)
         default:
@@ -504,6 +560,7 @@ export class SettingsTools {
     const plugins: { row: Row; to: SettingScalar }[] = []
     const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
+      if (item.action) throw new Refusal(`${item.place} › ${item.name} has no undo.`)
       const row = this.rowOf(item.id, ctx)
       if (item.secret !== undefined || row?.entry.kind === 'secret') {
         throw new Refusal(
@@ -887,8 +944,8 @@ export class SettingsTools {
     // A plugin that calls the tools itself never reaches a secret, not even through a card.
     if (!plugin && this.keepsSecret(row, value)) {
       return {
-        may: 'asks',
-        how: 'a secret: only whether it is set; when the user asks, you may set it (change_settings with the secret as one word) or clear it (null), and read_secret gives you its value; each always asks the user in a card in every mode, and a change of it has no undo',
+        may: 'yes',
+        how: 'a secret: only whether it is set; when the user asks, you may set it (change_settings with the secret as one word) or clear it (null), which applies directly in interactive sessions outside read-only/plan mode (otherwise it asks in a card) and has no undo; read_secret gives you its value and always asks the user',
       }
     }
     const closed = plugin ? closedSetting(entry) : null
@@ -907,19 +964,24 @@ export class SettingsTools {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
-          how: 'you may change it when the user asks; raising it always asks the user in a card, and lowering it applies directly with inline Undo in interactive sessions outside read-only/plan mode',
+          how: 'you may change it when the user asks; raising it asks the user in a card outside Full access and Auto, and lowering it applies directly with inline Undo in interactive sessions outside read-only/plan mode',
         }
       }
       return entry.access === 'ask'
         ? {
             may: 'asks',
-            how: 'you may change it when the user asks; it always asks the user in a card in every mode',
+            how: 'you may change it when the user asks; it applies at once in Full access and Auto, and asks the user in a card otherwise',
           }
         : {
             may: 'yes',
             how: 'you may change it when the user asks; it applies directly with inline Undo in interactive sessions outside read-only/plan mode (otherwise it asks in a card)',
           }
     }
+    const actions = plugin ? [] : actionsAt(row.id)
+    const through =
+      actions.length > 0
+        ? `run_settings_action does it for the user: ${actions.join(', ')}`
+        : 'open_settings takes the user there'
     switch (entry.kind) {
       case 'secret':
         if (row.id === 'sharing.cloudflare') {
@@ -941,21 +1003,24 @@ export class SettingsTools {
       case 'path':
         return {
           may: 'no',
-          how: 'a path picked only in a system dialog; open_settings takes the user there',
+          how: `a path, not a value of change_settings; ${through}`,
         }
       case 'action':
         return {
           may: 'no',
-          how: 'an action the user takes on the page; open_settings takes them there',
+          how: `an action, not a value; ${through}`,
         }
       case 'list':
-        return { may: 'no', how: 'a list: only its count here; open_settings takes the user to it' }
+        return { may: 'no', how: `a list: only its count here; ${through}` }
       default:
         return lockedNow(row.id, file, row.item)
-          ? { may: 'no', how: 'it holds a password, so the user changes it on the page' }
+          ? {
+              may: 'no',
+              how: 'it holds a password, so replace it whole with run_settings_action (settings.change)',
+            }
           : {
               may: 'no',
-              how: 'read only: the user changes it on the page, open_settings takes them there',
+              how: `not a value of change_settings; ${through}`,
             }
     }
   }
@@ -1233,10 +1298,11 @@ export class SettingsTools {
       )
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
-    // Even full access shows a card for a secret, which must not reach a key by itself.
-    const secret = items.some((entry) => entry.secret !== undefined)
-    const askAlways = secret || items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if ((direct && !secret) || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
+    // Setting a key or clearing it is an ordinary change; only reading one always asks.
+    const askAlways = items.some(
+      ({ row, from, to, secret }) => secret === undefined && asksAlways(row.entry, from, to),
+    )
+    if (direct || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
       try {
         await this.applyItems(caller.sessionId, items, snapshot)
       } catch (error) {
@@ -1301,6 +1367,130 @@ export class SettingsTools {
       true,
       already,
     )
+  }
+
+  /** Runs an action of the page, or without one lists them all. */
+  private async runAction(
+    caller: Caller,
+    input: unknown,
+    deadline: number,
+  ): Promise<CallToolResult> {
+    const host = this.deps.actions
+    if (!host || isPlugin(caller)) {
+      throw new Refusal('Settings actions do not run here. open_settings takes the user there.')
+    }
+    const o = fields(input, ['action', 'params'])
+    if (o.action === undefined || o.action === '') {
+      return {
+        content: [{ type: 'text', text: `Actions, with their parameters:\n${actionsText()}` }],
+      }
+    }
+    const name = String(o.action)
+    if (!Object.hasOwn(SETTING_ACTIONS, name)) {
+      throw new Refusal(
+        `There is no action ${name}. Call run_settings_action without action for all of them.`,
+      )
+    }
+    const action = SETTING_ACTIONS[name]!
+    const params = fields(o.params ?? undefined, Object.keys((o.params ?? {}) as object))
+    if (JSON.stringify(params).includes(HIDDEN)) {
+      throw new Refusal(`${HIDDEN} stands for a secret you may not read: leave that field out.`)
+    }
+    maskParams(params, HIDDEN, (secret) => this.deps.hideSecret?.(secret))
+    if (action.reads) return this.acted(host, name, action, params)
+
+    const allowed = this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow'
+    const direct = allowed || (action.direct === true && this.deps.directAccess(caller.sessionId))
+    if (this.deps.isBotWork?.(caller.sessionId) && !allowed) {
+      throw new Refusal(
+        `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
+          'Report the requested change back to the Bot main conversation so it can handle it with the user.',
+      )
+    }
+    const key = digest(['action', name, params])
+    const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
+    if (waiting) return this.follow(caller.sessionId, waiting, deadline)
+
+    const item = await this.actionItem(caller, name, action, params)
+    const job: CardJob = { key, count: 1, confirmed: false, result: null!, action: name }
+    // Nothing brings back what an action erases, so only Full access does that unasked.
+    const full = this.deps.gate?.(caller.sessionId, 'settings.erase') === 'allow'
+    if (direct && (full || !action.erases)) {
+      job.confirmed = true
+      job.result = this.acted(host, name, action, params).then((result) => {
+        this.deps.recorded(caller.sessionId, [item])
+        return result
+      })
+    } else {
+      const card = this.deps.ask(caller.sessionId, { items: [item] })
+      if (!card) throw new Refusal('This session is not open, so it shows no card.')
+      job.result = card.answer.then(async (answer) => {
+        if (answer.decision !== 'change') {
+          return this.answered(caller.sessionId, card.entryId, [], answer, '')
+        }
+        job.confirmed = true
+        try {
+          const result = await this.acted(host, name, action, params)
+          this.deps.settle(caller.sessionId, card.entryId, { kind: 'changed' })
+          return result
+        } catch (error) {
+          this.deps.settle(caller.sessionId, card.entryId, {
+            kind: 'failed',
+            message: (error as Error).message,
+          })
+          throw error
+        }
+      })
+    }
+    job.result.catch(() => {})
+    this.jobs.set(caller.sessionId, [...(this.jobs.get(caller.sessionId) ?? []), job])
+    return this.follow(caller.sessionId, job, deadline)
+  }
+
+  /** An action's result as the agent gets it, without secrets; a refusal says why it did not run. */
+  private async acted(
+    host: ActionHost,
+    name: string,
+    action: SettingAction,
+    params: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    const given: string[] = []
+    maskParams(params, HIDDEN, (secret) => given.push(secret))
+    try {
+      const result = maskParams(
+        await action.run(host, withModelChoices(params, host.model) as Record<string, unknown>),
+        HIDDEN,
+      )
+      const text = JSON.stringify(result ?? null)
+      const shown = text.length > RESULT_CHARS ? `${text.slice(0, RESULT_CHARS)}… (cut)` : text
+      return {
+        content: [{ type: 'text', text: result == null ? `Done: ${name}.` : hide(shown, given) }],
+      }
+    } catch (error) {
+      throw new Refusal(`${name}: ${hide((error as Error).message, given)}`)
+    }
+  }
+
+  /** An action as its card and its line in the thread show it. */
+  private async actionItem(
+    caller: Caller,
+    name: string,
+    action: SettingAction,
+    params: Record<string, unknown>,
+  ): Promise<SettingChangeItem> {
+    const ctx = this.context(await this.read(caller.sessionId), await this.deps.local())
+    const row: Row = { id: action.at, item: null, entry: CATALOG[action.at] }
+    return {
+      id: name,
+      place: sectionWords(row.entry.section, this.deps.words),
+      name: this.deps.words(`agentSettings.action.${name.replace('.', '-')}`),
+      from: { value: null, text: '' },
+      to: { value: null, text: paramsText(params, ctx.agents, this.deps.words) },
+      action: true,
+      section: row.entry.section,
+      ...rowTarget(row.entry, null),
+      ...(action.erases ? { warning: this.deps.words('agentSettings.warning.erase') } : {}),
+    }
   }
 
   private async readSecret(
@@ -1498,6 +1688,12 @@ function changedResult(
 }
 
 function stillWaiting(job: CardJob): CallToolResult {
+  if (job.action !== undefined) {
+    const text = job.confirmed
+      ? `${job.action} is still running. Call run_settings_action again with the same arguments for the outcome.`
+      : `The user has not answered the card for ${job.action} yet, and nothing changed. Call run_settings_action again with the same arguments to keep waiting on the same card; it shows no second one.`
+    return reply(text, { waiting: true, confirmed: job.confirmed })
+  }
   const rows = `${job.count} setting${job.count === 1 ? '' : 's'}`
   const text = job.read
     ? job.confirmed

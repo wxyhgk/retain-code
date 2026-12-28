@@ -12529,7 +12529,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
         scope_level: 'read',
         effective_mode: 'read-only',
         requested_mode: 'read-only',
-        enforced_by: 'kettu_ceiling',
+        enforced_by: 'app_ceiling',
       },
     })
     const claudeText = text(claudeOut)
@@ -12538,7 +12538,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
     expect(claudeText).toContain('level=read, scope=read, requested=read-only')
     expect(claudeText).toContain('native agent mode: Ask before edits / default')
 
-    // 2. Codex read-only Bot work: native mode is already read-only -> omits redundant native_mode while reporting kettu_ceiling.
+    // 2. Codex read-only Bot work: native mode is already read-only -> omits redundant native_mode while reporting app_ceiling.
     const codexOut = await t.call(botCaller, 'get_session', { id: 'work-codex' })
     expect(codexOut.isError).toBeUndefined()
     expect(validateGet(codexOut.structuredContent).valid).toBe(true)
@@ -12550,7 +12550,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
         scope_level: 'read',
         effective_mode: 'read-only',
         requested_mode: 'read-only',
-        enforced_by: 'kettu_ceiling',
+        enforced_by: 'app_ceiling',
       },
     })
     expect('native_mode' in (codexOut.structuredContent as Record<string, unknown>)).toBe(false)
@@ -12691,7 +12691,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
           scope_level: 'read',
           effective_mode: 'read-only',
           requested_mode: 'read-only',
-          enforced_by: 'kettu_ceiling',
+          enforced_by: 'app_ceiling',
         },
       })
       expect(botWorkPermission).not.toHaveBeenCalled()
@@ -12715,7 +12715,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
           scope_level: 'read',
           effective_mode: 'read-only',
           requested_mode: 'read-only',
-          enforced_by: 'kettu_ceiling',
+          enforced_by: 'app_ceiling',
         },
       })
     } finally {
@@ -12801,7 +12801,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
         scope_level: 'read',
         effective_mode: 'read-only',
         requested_mode: 'read-only',
-        enforced_by: 'kettu_ceiling',
+        enforced_by: 'app_ceiling',
       },
     })
     expect(text(out)).toContain('Read-only (read-only')

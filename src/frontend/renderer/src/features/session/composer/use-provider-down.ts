@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { isProviderUnreachable, type ProviderDownNoticeState } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import { providerKeyMissing, type ModelProvider } from '@shared/providers'
 import { hostAt } from '@renderer/lib/host'
 import { reloadHostProvidersList } from '@renderer/stores/agent-providers'
 import { watchProvider } from './provider-checks'
 
 /**
- * The notice that the session's provider on its own computer is not running. A failed send shows it
+ * The notice that the session's provider has no key, which leaves once one is stored, or that one
+ * on its own computer is not running. A failed send shows it
  * at once. The provider's stored status may be from before this start, so by itself it shows only
  * after a check has failed. While the provider is down it is checked again now and then, and the
  * notice leaves when it answers.
@@ -34,6 +35,8 @@ export function useProviderDown({
     setConfirmedId(null)
   }
 
+  const unkeyed =
+    provider && providerKeyMissing(provider) && provider.id !== dismissedId ? provider : null
   const observed =
     provider?.isLocal && isProviderUnreachable(provider) && provider.id !== dismissedId
       ? provider
@@ -42,7 +45,7 @@ export function useProviderDown({
     reported ??
     (observed && observed.id === confirmedId
       ? { kind: 'local-proxy', providerId: observed.id, providerName: observed.name }
-      : null)
+      : unkeyed && { kind: 'key-missing', providerId: unkeyed.id, providerName: unkeyed.name })
 
   const watchedId = reported?.providerId ?? observed?.id ?? null
   useEffect(() => {

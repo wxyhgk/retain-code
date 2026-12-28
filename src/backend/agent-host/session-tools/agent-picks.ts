@@ -31,6 +31,7 @@ import {
 } from '../turns/started-options'
 import { invalid, SessionToolError } from './errors'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { plainModelName } from '../turns/model-names'
 import type { SessionToolsDeps } from './types'
 import { toolAgentStatus } from './status'
 import {
@@ -349,10 +350,13 @@ export class AgentPicks {
       const wanted = suggests.model.toLowerCase()
       chosen = offer.models?.find((model) => {
         const bare = decodeProviderModelChoice(model.id)?.modelId
+        const full = plainModelName(model.id)
         return (
           model.id === suggests.model ||
           bare === suggests.model ||
-          [model.id, model.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wanted)
+          [model.id, full, model.name, ...(bare ? [bare] : [])].some(
+            (v) => v.toLowerCase() === wanted,
+          )
         )
       })
       if (chosen) {

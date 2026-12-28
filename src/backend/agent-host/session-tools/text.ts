@@ -147,11 +147,11 @@ export function resolveToolSessionPermission(
     typeof permission.requestedMode === 'string' && permission.requestedMode.trim() !== ''
       ? permission.requestedMode.trim()
       : undefined
-  const enforcedBy: 'kettu_ceiling' | 'harness_native' =
+  const enforcedBy: 'app_ceiling' | 'harness_native' =
     permission.level === 'read' ||
     isReadOnlyCapped ||
     (permission.level !== 'full' && nativeMode?.id === 'default')
-      ? 'kettu_ceiling'
+      ? 'app_ceiling'
       : 'harness_native'
   const effectiveModeId =
     effectiveMode?.id ?? (permission.level === 'read' ? 'read-only' : permission.level)

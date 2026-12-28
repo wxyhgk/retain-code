@@ -833,8 +833,21 @@ describe('SettingsTools secrets', () => {
   const text = (result: { content: unknown[] }): string =>
     result.content.map((part) => (part as { text?: string }).text ?? '').join('\n')
 
-  it('sets an agent API key only through a card, even with direct access', async () => {
+  it('sets an agent API key at once with direct access, and shows only a mask of it', async () => {
     const h = makeSecretTools({ direct: true })
+    const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.api-key:deepseek', value: KEY }],
+    })
+    expect(result.isError).not.toBe(true)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(h.setSecret).toHaveBeenCalledWith('agents.api-key', 'deepseek', KEY)
+    expect(h.recorded.mock.calls[0]![1][0]!.secret).toBe('write')
+    expect(seen(h, result)).not.toContain(KEY)
+    expect(seen(h, result)).not.toContain(KEY.slice(0, -4))
+  })
+
+  it('sets an agent API key through a card without direct access', async () => {
+    const h = makeSecretTools({ direct: false })
     const result = await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.api-key:deepseek', value: `  ${KEY}  ` }],
     })
@@ -853,7 +866,7 @@ describe('SettingsTools secrets', () => {
   })
 
   it('sets plugin secrets and provider keys through the same card', async () => {
-    const h = makeSecretTools()
+    const h = makeSecretTools({ direct: false })
     const result = await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [
         { id: 'plugins.secret:p0123456789ab:token', value: KEY },
@@ -874,7 +887,7 @@ describe('SettingsTools secrets', () => {
   it.each(['keep', 'expired', 'ended'] as const)(
     'writes nothing when the card is %s',
     async (decision) => {
-      const h = makeSecretTools({ decision })
+      const h = makeSecretTools({ direct: false, decision })
       const result = await h.tools.call(caller, CHANGE_SETTINGS, {
         changes: [{ id: 'agents.api-key:deepseek', value: KEY }],
       })
@@ -886,7 +899,7 @@ describe('SettingsTools secrets', () => {
   )
 
   it('clears a secret with null, and has nothing to clear when it is not set', async () => {
-    const h = makeSecretTools({ stored: { 'agents.api-key:deepseek': KEY } })
+    const h = makeSecretTools({ direct: false, stored: { 'agents.api-key:deepseek': KEY } })
     const result = await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.api-key:deepseek', value: null }],
     })
@@ -957,7 +970,7 @@ describe('SettingsTools secrets', () => {
     expect(h.setSecret).not.toHaveBeenCalled()
   })
 
-  it('lists secrets as set or not, and says an agent may set them through a card', async () => {
+  it('lists secrets as set or not, and says an agent may set them', async () => {
     const h = makeSecretTools({ stored: { 'providers.key:openai': KEY } })
     const found = await h.tools.call(caller, FIND_SETTINGS, { query: 'agents.key.row' })
     const { rows } = found.structuredContent as {
@@ -965,7 +978,7 @@ describe('SettingsTools secrets', () => {
     }
     expect(rows.find((row) => row.id === 'providers.key:openai')).toMatchObject({
       valueText: 'agentSettings.set',
-      change: 'asks',
+      change: 'yes',
     })
     expect(rows.find((row) => row.id === 'agents.api-key:codex')?.change).toBe('no')
     expect(JSON.stringify(found)).not.toContain(KEY)

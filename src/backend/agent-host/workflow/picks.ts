@@ -21,6 +21,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { ModelNote } from '../catalog'
+import { namedModel } from '../turns/model-names'
 import type { TaskRecord } from './model'
 
 /** Every harness Kettu supports can run workflow steps. */
@@ -128,6 +129,17 @@ export interface PickFacts {
     medianMinutes: number | null
     sentBack: number
   }[]
+}
+
+/** A pick with its model as the agent lists it, whichever way the picking agent wrote it. */
+export function withNamedModel<T extends { agent: string; model: string | null }>(
+  pick: T,
+  agents: readonly WorkflowAgent[],
+): T {
+  if (pick.model === null) return pick
+  const models = agents.find((agent) => agent.id === pick.agent)?.models ?? []
+  const values = models.map((model) => model.value)
+  return { ...pick, model: namedModel(values, pick.model) ?? pick.model }
 }
 
 /** A limit window that is used up now. */

@@ -60,7 +60,7 @@ import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
-import { providerGoneError, unconfirmedKeyError } from './library'
+import { keyMissingError, providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -1697,7 +1697,7 @@ export class AgentProviderManager {
       }
       const apiKey = await this.port.readProviderKey(provider.id)
       if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-        throw new Error(`No API key is stored for ${provider.name}`)
+        throw keyMissingError(provider.name)
       }
 
       const launch = await this.withHarnessHome(
@@ -1744,7 +1744,7 @@ export class AgentProviderManager {
     }
     const apiKey = await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-      throw new Error(`No API key is stored for ${provider.name}`)
+      throw keyMissingError(provider.name)
     }
     if (!this.deps.bridge) {
       throw new ProtocolConversionError('Protocol conversion sidecar is unavailable on this host', {
@@ -2123,7 +2123,7 @@ export class AgentProviderManager {
     // 始终读取真实密钥，绝不对本机反代强行清空令牌；仅远程且需要鉴权时强制要求存在密钥。
     const directKey = await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
-      throw new Error(`No API key is stored for ${provider.name}`)
+      throw keyMissingError(provider.name)
     }
     const { backupId, written } = await this.writeTerminal({
       ...ctx,

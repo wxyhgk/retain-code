@@ -151,6 +151,7 @@ const TARGETS = {
   find_settings: ['query'],
   open_settings: ['id'],
   change_settings: [],
+  run_settings_action: ['action'],
   read_secret: ['id'],
   control_list: ['path'],
   control_read: ['path'],

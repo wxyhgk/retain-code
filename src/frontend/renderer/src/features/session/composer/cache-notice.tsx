@@ -218,27 +218,56 @@ export function ProviderSwitchNotice({
 }
 
 /**
- * 本机反代不可达时显示在输入框上方的警示气泡，提供重试连接和切换模型两个操作。
+ * The notice over the input that the provider cannot answer: with no key, Set key is the way out;
+ * one on this computer that is not running is tried again.
  */
 export function ProviderDownNotice({
   down,
   modelName,
   retrying = false,
   onRetry,
+  onSetKey,
   onSwitchModel,
   onDismiss,
 }: {
   down: ProviderDownNoticeState
   modelName?: string | null
   retrying?: boolean
-  onRetry: () => void
-  onSwitchModel: () => void
-  onDismiss: () => void
+  onRetry?: () => void
+  onSetKey: (providerId: string) => void
+  onSwitchModel?: () => void
+  onDismiss?: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
-  const title = t('providers.downNotice.localTitle', { provider: down.providerName })
   const target = modelName ? `${down.providerName} · ${modelName}` : down.providerName
-  const body = t('providers.downNotice.localBody', { target, provider: down.providerName })
+  const words = { target, provider: down.providerName }
+  const unkeyed = down.kind === 'key-missing'
+  const title = t(
+    unkeyed ? 'providers.downNotice.keyTitle' : 'providers.downNotice.localTitle',
+    words,
+  )
+  const body = t(unkeyed ? 'providers.downNotice.keyBody' : 'providers.downNotice.localBody', words)
+  const buttons = [
+    unkeyed
+      ? {
+          id: 'set-key',
+          label: t('providers.downNotice.setKey'),
+          main: true,
+          onPress: () => onSetKey(down.providerId),
+        }
+      : onRetry && {
+          id: 'retry',
+          label: t('common:actions.retry'),
+          main: true,
+          disabled: retrying,
+          onPress: onRetry,
+        },
+    onSwitchModel && {
+      id: 'switch-model',
+      label: t('providers.downNotice.switchModel'),
+      onPress: onSwitchModel,
+    },
+  ].filter((button) => button !== undefined)
   return (
     <Notice
       kind="provider-down"
@@ -248,21 +277,8 @@ export function ProviderDownNotice({
       title={title}
       note={body}
       busy={retrying}
-      buttons={[
-        {
-          id: 'retry',
-          label: t('common:actions.retry'),
-          main: true,
-          disabled: retrying,
-          onPress: onRetry,
-        },
-        {
-          id: 'switch-model',
-          label: t('providers.downNotice.switchModel'),
-          onPress: onSwitchModel,
-        },
-      ]}
-      close={{ label: t('common:actions.dismiss'), onPress: onDismiss }}
+      buttons={buttons}
+      {...(onDismiss ? { close: { label: t('common:actions.dismiss'), onPress: onDismiss } } : {})}
     >
       <motion.div
         role="alert"
@@ -275,25 +291,32 @@ export function ProviderDownNotice({
       >
         <Glyph icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 flex-1">
-          <b>{title}</b>
+          <b className="wrap-anywhere">{title}</b>
           <p>{body}</p>
           <div className="kmp-actions">
-            <Button variant="ghost" size="xs" disabled={retrying} onClick={onRetry}>
-              {t('common:actions.retry')}
-            </Button>
-            <Button variant="ghost" size="xs" onClick={onSwitchModel}>
-              {t('providers.downNotice.switchModel')}
-            </Button>
+            {buttons.map(({ id, label, onPress }) => (
+              <Button
+                key={id}
+                variant="ghost"
+                size="xs"
+                disabled={id === 'retry' && retrying}
+                onClick={onPress}
+              >
+                {label}
+              </Button>
+            ))}
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t('common:actions.dismiss')}
-          onClick={onDismiss}
-        >
-          <Glyph icon={Cancel01Icon} />
-        </Button>
+        {onDismiss && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('common:actions.dismiss')}
+            onClick={onDismiss}
+          >
+            <Glyph icon={Cancel01Icon} />
+          </Button>
+        )}
       </motion.div>
     </Notice>
   )

@@ -124,9 +124,9 @@ export interface PendingProviderSwitch {
   previousModelValue: string
 }
 
-/** 本机反代不可达时展示在输入框上方的轻量提示状态。 */
+/** The notice over the input that the provider cannot answer: not running, or without its key. */
 export interface ProviderDownNoticeState {
-  kind: 'local-proxy'
+  kind: 'local-proxy' | 'key-missing'
   providerId: string
   providerName: string
   endpointLabel?: string | null

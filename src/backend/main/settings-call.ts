@@ -17,6 +17,8 @@ export interface SettingsOwner {
   changed?(patch: unknown): void
   /** Registers an existing isolated config directory as an independent Kettu Agent without copying credentials. */
   addAgent?(harnessId: HarnessId, name: string, configDir: string): Promise<AgentId>
+  /** Runs one of `OWN_ACTIONS`, or says why it was refused. */
+  action?(method: string, params: unknown): Promise<{ result: unknown } | { error: string }>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -29,11 +31,15 @@ export async function answerSettingsCall(
 ): Promise<SettingsCallAnswer> {
   if (
     !isRecord(call) ||
-    (call.kind !== 'read' && call.kind !== 'change' && call.kind !== 'addAgent')
+    (call.kind !== 'read' &&
+      call.kind !== 'change' &&
+      call.kind !== 'addAgent' &&
+      call.kind !== 'action')
   ) {
     return { error: 'Not a settings call.' }
   }
   let addedAgentId: AgentId | undefined
+  let answer: unknown
   if (call.kind === 'addAgent') {
     if (!owner.addAgent) return { error: 'This host cannot register isolated agent folders.' }
     if (
@@ -48,6 +54,11 @@ export async function answerSettingsCall(
     } catch (error) {
       return { error: (error as Error).message }
     }
+  } else if (call.kind === 'action') {
+    if (!owner.action || typeof call.method !== 'string') return { error: 'Not a settings action.' }
+    const done = await owner.action(call.method, call.params)
+    if ('error' in done) return done
+    answer = done.result
   } else if (call.kind === 'change') {
     const plugins = call.plugins === true
     try {
@@ -67,5 +78,6 @@ export async function answerSettingsCall(
   return {
     result: { file: owner.settings.get(), desktop: owner.desktop, facts },
     ...(addedAgentId !== undefined ? { addedAgentId } : {}),
+    ...(answer !== undefined ? { answer } : {}),
   }
 }

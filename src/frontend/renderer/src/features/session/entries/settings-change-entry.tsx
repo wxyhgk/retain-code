@@ -89,7 +89,7 @@ function SettingsRows({ items }: { items: SettingChangeItem[] }) {
               {item.name}
             </span>
             <span className="ks-settings-rows__value">
-              {item.secret === 'read' ? (
+              {item.secret === 'read' || item.action ? (
                 <span>{item.to.text}</span>
               ) : (
                 <>
@@ -106,7 +106,9 @@ function SettingsRows({ items }: { items: SettingChangeItem[] }) {
             <p className="ks-settings-rows__warn">
               <Icon icon={Shield01Icon} size={14} />
               <span>
-                {item.secret ? item.warning : `${item.warning} ${t('settingsChange.alwaysAsks')}`}
+                {item.secret || item.action
+                  ? item.warning
+                  : `${item.warning} ${t('settingsChange.alwaysAsks')}`}
               </span>
             </p>
           )}
@@ -268,8 +270,12 @@ function SettingsLine({
   const undone = changed && outcome.undone === true
   const items = entry.items
   const read = readsSecret(items)
-  // A secret's change has no undo: its old value is never kept.
-  const live = changed && !undone && outcome.stale !== true && !items.some((item) => item.secret)
+  // A secret's change has no undo, since its old value is never kept, and neither has an action.
+  const live =
+    changed &&
+    !undone &&
+    outcome.stale !== true &&
+    !items.some((item) => item.secret || item.action)
   const stands = useStands(hostId, items, live)
   const one = items.length === 1 ? items[0]! : null
   const what = (item: SettingChangeItem) => `${item.place} › ${item.name}`
@@ -280,17 +286,23 @@ function SettingsLine({
     ? changed
       ? 'settingsChange.revealed'
       : 'settingsChange.notRevealed'
-    : undone
-      ? one
-        ? 'settingsChange.undone'
-        : 'settingsChange.undoneMany'
-      : changed
+    : one?.action
+      ? changed
+        ? one.to.text
+          ? 'settingsChange.acted'
+          : 'settingsChange.actedPlain'
+        : 'settingsChange.notActed'
+      : undone
         ? one
-          ? 'settingsChange.changed'
-          : 'settingsChange.changedMany'
-        : one
-          ? 'settingsChange.notChanged'
-          : 'settingsChange.notChangedMany'
+          ? 'settingsChange.undone'
+          : 'settingsChange.undoneMany'
+        : changed
+          ? one
+            ? 'settingsChange.changed'
+            : 'settingsChange.changedMany'
+          : one
+            ? 'settingsChange.notChanged'
+            : 'settingsChange.notChangedMany'
   const notes = [
     name,
     entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,

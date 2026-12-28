@@ -562,6 +562,10 @@
       "group": "routines",
       "permission": "automation"
     },
+    "run_settings_action": {
+      "group": "settings",
+      "closed": "it is the user’s own answer to whether something may happen"
+    },
     "search_marketplace": {
       "group": "marketplace",
       "permission": "extensions.register"

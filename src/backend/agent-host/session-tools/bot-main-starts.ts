@@ -23,6 +23,7 @@ import {
 } from './errors'
 import type { SessionToolParts } from './parts'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { plainModelName } from '../turns/model-names'
 import type { SessionToolsDeps, StartFailureRecord, ToolSessionPermission } from './types'
 import { iso, result, resolveToolSessionPermission } from './text'
 import type { RunningWork } from '@shared/agent-host'
@@ -321,10 +322,13 @@ export class BotMainStarts {
             const wantedModel = remoteRole.model.toLowerCase()
             chosenModel = targetEntry?.models?.find((m) => {
               const bare = decodeProviderModelChoice(m.id)?.modelId
+              const full = plainModelName(m.id)
               return (
                 m.id === remoteRole.model ||
                 bare === remoteRole.model ||
-                [m.id, m.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wantedModel)
+                [m.id, full, m.name, ...(bare ? [bare] : [])].some(
+                  (v) => v.toLowerCase() === wantedModel,
+                )
               )
             })
             if (chosenModel) {

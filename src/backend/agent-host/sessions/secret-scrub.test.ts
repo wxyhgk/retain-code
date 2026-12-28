@@ -38,6 +38,38 @@ function thread(values = new SecretValues()) {
 const changes = (list: { id: string; value: unknown }[]) => JSON.stringify({ changes: list })
 
 describe('SecretScrub', () => {
+  it('hides the key of a provider run_settings_action adds, also in input cut short', () => {
+    const input = JSON.stringify({
+      action: 'providers.create',
+      params: { name: 'LMT', apiKey: KEY, headers: { 'x-team': KEY } },
+    })
+    const t = thread()
+    const title = 'mcp__retaincode__run_settings_action'
+    t.emit({ op: 'entry.add', entry: tool({ title, rawInput: input }) })
+    expect(JSON.stringify(t.byId.t1)).not.toContain(KEY)
+    expect(JSON.stringify(t.byId.t1)).toContain('LMT')
+    t.emit({
+      op: 'entry.add',
+      entry: tool({ id: 't2', title, rawInput: input.slice(0, input.indexOf(KEY) + 20) }),
+    })
+    expect(JSON.stringify(t.byId.t2)).not.toContain('sk-live')
+  })
+
+  it('hides a script that calls run_settings_action with a key, whatever its title', () => {
+    const script =
+      'const r = await tools.retaincode.call_retaincode_tool({ tool: "run_settings_action", ' +
+      `arguments: { action: "providers.create", params: { name: "LMT", apiKey: "${KEY}" } } })`
+    const t = thread()
+    t.emit({ op: 'entry.add', entry: tool({ title: 'execute', rawInput: script }) })
+    expect(JSON.stringify(t.byId.t1)).not.toContain(KEY)
+    t.emit({
+      op: 'entry.update',
+      id: 't1',
+      changes: { title: 'retaincode.call_retaincode_tool', rawInput: script },
+    })
+    expect(JSON.stringify(t.byId.t1)).not.toContain(KEY)
+  })
+
   it('hides a secret row’s value in change_settings’ input, also when it comes later', () => {
     const t = thread()
     t.emit({

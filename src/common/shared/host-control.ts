@@ -451,10 +451,12 @@ export type SettingsCall =
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
+  // What only the owner does, such as choosing a program, for an agent's settings actions.
+  | { kind: 'action'; method: string; params: unknown }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
 export type SettingsCallAnswer =
-  { result: SettingsSnapshot; addedAgentId?: AgentId } | { error: string }
+  { result: SettingsSnapshot; addedAgentId?: AgentId; answer?: unknown } | { error: string }
 
 /** Summary of an installed theme returned by main/daemon to agent-host extension tools. */
 export interface HostThemeSummary {

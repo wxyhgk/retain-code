@@ -36,6 +36,8 @@ import { resultsSinceMessage } from '../bots/routine-results'
 import { MigratorRunner } from '../migration/migrator-runner'
 import { harnessOf } from '@shared/agents'
 import { t } from '../i18n'
+import { namedModel } from '../turns/model-names'
+import { modelOption } from '../workflow/host-agents'
 
 export class HostBots {
   private botWorking = false
@@ -68,6 +70,7 @@ export class HostBots {
       | 'files'
       | 'git'
       | 'lifecycle'
+      | 'lightTasks'
       | 'market'
       | 'memory'
       | 'notices'
@@ -111,6 +114,11 @@ export class HostBots {
       checkCreate: (draft) => this._bots.checkCreate(draft),
       checkUpdate: (botId, changes) => this._bots.checkUpdate(botId, changes),
       resolveAgentSwitch: (current, changes) => this._bots.resolveAgentSwitch(current, changes),
+      namedModel: (agentId, model) => {
+        const listed = modelOption(this.parts.lightTasks.toolAgentOptions(agentId))?.choices ?? []
+        const values = listed.map((choice) => choice.value)
+        return namedModel(values, model) ?? model
+      },
       delete: (botId) => this._bots.delete(botId),
       inspectTargetAccess: (params) => this._bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => this._bots.inspectRegisterProject(params),

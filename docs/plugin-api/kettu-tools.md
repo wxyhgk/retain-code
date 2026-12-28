@@ -337,6 +337,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `request_bot_target_access`  | it only does something for the agent of a session, in its own turn or conversation |
 | `request_file_access`        | it is the user’s own answer to whether something may happen                        |
 | `revoke_workflow_suggestion` | it only does something for the agent of a session, in its own turn or conversation |
+| `run_settings_action`        | it is the user’s own answer to whether something may happen                        |
 | `send_bot_channel_message`   | it only does something for the agent of a session, in its own turn or conversation |
 | `set_plan`                   | it only does something for the agent of a session, in its own turn or conversation |
 | `set_session_visibility`     | it only does something for the agent of a session, in its own turn or conversation |

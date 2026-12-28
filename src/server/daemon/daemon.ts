@@ -1387,6 +1387,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             daemonAgentFolders.remember(configDir)
             return daemonAgentFolders.add(harnessId, name, configDir, { readOnlyExisting: true })
           },
+          action: async (method, params) =>
+            admin ? admin.own(method, params) : { error: t('hostAdmin.starting') },
         }),
       themeCall: (call) =>
         themesRef

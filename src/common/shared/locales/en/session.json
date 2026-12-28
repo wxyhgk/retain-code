@@ -257,6 +257,7 @@
     "find_settings": "Find settings",
     "open_settings": "Open settings",
     "change_settings": "Change settings",
+    "run_settings_action": "Run a settings action",
     "read_secret": "Read a secret",
     "control_list": "List control tree",
     "control_read": "Read control tree",
@@ -3307,7 +3308,10 @@
     "undo": "Undo",
     "undoLabel": "Undo the change to {{what}}",
     "showRows": "Show what changed",
-    "row": "{{what}}: {{from}} → {{to}}"
+    "row": "{{what}}: {{from}} → {{to}}",
+    "acted": "Done: <b>{{what}}</b> ({{to}})",
+    "actedPlain": "Done: <b>{{what}}</b>",
+    "notActed": "Not done: <b>{{what}}</b>"
   },
   "routineChange": {
     "outside": "This request came from outside Kettu.",

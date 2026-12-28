@@ -1885,6 +1885,8 @@ async function start(): Promise<void> {
           agentFoldersRef.remember(configDir)
           return agentFoldersRef.add(harnessId, name, configDir, { readOnlyExisting: true })
         },
+        action: async (method, params) =>
+          hostAdmin ? hostAdmin.own(method, params) : { error: t('hostAdmin.starting') },
       }),
     themeCall: (call) =>
       answerThemeCall(call, {

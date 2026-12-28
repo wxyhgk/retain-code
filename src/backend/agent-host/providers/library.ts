@@ -361,6 +361,10 @@ export function providerGoneError(providerId: string): Error {
     : new Error(`Provider ${providerId} not found`)
 }
 
+export function keyMissingError(name: string): HostError {
+  return new HostError('unavailable', t('modelProviders.keyMissing', { name }))
+}
+
 export function unconfirmedKeyError(name: string): HostError {
   return new HostError('unavailable', t('modelProviders.keyUnconfirmed', { name }))
 }

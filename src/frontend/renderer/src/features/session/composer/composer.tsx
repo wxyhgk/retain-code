@@ -50,6 +50,7 @@ import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
+import { openHostSettingsItem } from '@renderer/stores/host-sections'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
@@ -575,6 +576,7 @@ const ComposerNotices = memo(function ComposerNotices({
   effectiveProviderModel,
   retryingDown,
   onRetryProviderDown,
+  onSetProviderKey,
   onSwitchModelFromProviderDown,
   onDismissProviderDown,
   shownProviderSwitch,
@@ -595,6 +597,7 @@ const ComposerNotices = memo(function ComposerNotices({
   effectiveProviderModel: string | null
   retryingDown: boolean
   onRetryProviderDown: () => void
+  onSetProviderKey: (providerId: string) => void
   onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
   onDismissProviderDown: (down: ProviderDownNoticeState) => void
   shownProviderSwitch: PendingProviderSwitch | null
@@ -622,6 +625,7 @@ const ComposerNotices = memo(function ComposerNotices({
           modelName={effectiveProviderModel}
           retrying={retryingDown}
           onRetry={onRetryProviderDown}
+          onSetKey={onSetProviderKey}
           onSwitchModel={() => onSwitchModelFromProviderDown(activeProviderDown)}
           onDismiss={() => onDismissProviderDown(activeProviderDown)}
         />
@@ -3105,6 +3109,9 @@ function ComposerInner({
   const stableRetryProviderDown = useStableCallback(() => {
     providerDown.retry().catch((e: unknown) => setConfigError(errorMessage(e)))
   })
+  const stableSetProviderKey = useStableCallback((providerId: string) =>
+    openHostSettingsItem(hostId, 'providers', providerId),
+  )
   const stableSwitchModelFromProviderDown = useStableCallback((down: ProviderDownNoticeState) => {
     providerDown.dismiss(down)
     setModelMenuOpen(true)
@@ -3440,6 +3447,7 @@ function ComposerInner({
         effectiveProviderModel={effectiveProvider?.model ?? null}
         retryingDown={providerDown.retrying}
         onRetryProviderDown={stableRetryProviderDown}
+        onSetProviderKey={stableSetProviderKey}
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}
         shownProviderSwitch={shownProviderSwitch}

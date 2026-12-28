@@ -78,7 +78,7 @@ import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT } from '../session-tools/limits'
 import { sliceReply } from '../session-tools/reply'
-import { resolveBotAgentSwitchSelection } from './agent-switch'
+import { agentSwitchResetNote, resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHANNEL_SEND_MAX_BODY_CHARS,
   BOT_CHANNEL_SEND_MAX_META_CHARS,
@@ -1039,6 +1039,8 @@ export interface BotToolsDeps {
   checkCreate?(draft: BotDraft): Promise<void>
   /** Throws what `update` would refuse, so no card asks for a change that cannot be made. */
   checkUpdate?(botId: string, changes: BotChanges): Promise<void>
+  /** The model `agentId` lists that an agent means by `model`; `model` itself when none is. */
+  namedModel?(agentId: AgentId, model: string): string
   /** Resolves effective model and effort when proposing an agent switch on a Bot. */
   resolveAgentSwitch?(
     current: Pick<BotView, 'agentId' | 'model' | 'effort'>,
@@ -1358,22 +1360,6 @@ function legacyCardFields(
         ? { level: 'read', web: true }
         : scopeOfLevel(high === 'full' ? 'commands' : high),
   }
-}
-
-function agentSwitchResetNote(
-  existing: Pick<BotView, 'model' | 'effort'>,
-  changes: Pick<BotChanges, 'agentId' | 'model' | 'effort'>,
-  updated: Pick<BotView, 'model' | 'effort'>,
-): string {
-  if (changes.agentId === undefined) return ''
-  const resets: string[] = []
-  if (changes.model === undefined && existing.model !== null && updated.model === null) {
-    resets.push('model -> default')
-  }
-  if (changes.effort === undefined && existing.effort !== null && updated.effort === null) {
-    resets.push('effort -> default')
-  }
-  return resets.length > 0 ? ` Reset incompatible settings: ${resets.join(', ')}.` : ''
 }
 
 function toCardFields(view: BotView): BotCardFields {
@@ -3344,6 +3330,12 @@ export class BotTools {
     })
   }
 
+  /** The model an agent gave for a Bot of `agentId`, as that agent lists it. */
+  private modelArg(value: unknown, agentId: AgentId): string | null {
+    const model = parseNullableStringArg(value, 'model')
+    return model === null ? null : (this.deps.namedModel?.(agentId, model) ?? model)
+  }
+
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     if (this.deps.canCreateBot && !this.deps.canCreateBot(caller.sessionId)) {
       throw new Refusal(
@@ -3362,7 +3354,7 @@ export class BotTools {
     const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
+    const model = o.model !== undefined ? this.modelArg(o.model, agentId) : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
     const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
@@ -3479,7 +3471,7 @@ export class BotTools {
       if (agentId !== existing.agentId) changes.agentId = agentId
     }
     if (o.model !== undefined) {
-      const model = parseNullableStringArg(o.model, 'model')
+      const model = this.modelArg(o.model, changes.agentId ?? existing.agentId)
       // Preserve explicit model when switching agent so BotManager.update does not reset it to null.
       if (changes.agentId !== undefined || model !== existing.model) changes.model = model
     }

@@ -2,7 +2,7 @@
 // change the settings and themes, and the settings main sends the host.
 
 import type { HostParams } from '@shared/agent-host'
-import { harnessOf, takesOptionalPermissionModes, takesStartMode } from '@shared/agents'
+import { harnessOf, isAgentId, takesOptionalPermissionModes, takesStartMode } from '@shared/agents'
 import { resolveExternalMcpSettings } from '@shared/external-mcp'
 import type {
   SettingFacts,
@@ -37,6 +37,8 @@ import type { HandlersOf, HostParts } from './parts'
 import { isMemoryToolName } from '../memory/tools'
 import { fromDevice } from './helpers'
 import { memoryRowPatch } from '../settings/memory-rows'
+import { namedModel } from '../turns/model-names'
+import { modelOption } from '../workflow/host-agents'
 import { shouldExcludeArchivedBotWorkFromSearch } from '@shared/bots'
 import { resolveCliAgentsSettings } from '@shared/cli-agents'
 import type { MarketSkill } from '@shared/marketplace'
@@ -78,9 +80,11 @@ export class HostSettingsAccess {
       | 'agents'
       | 'artifacts'
       | 'bots'
+      | 'clients'
       | 'computer'
       | 'externalMcp'
       | 'git'
+      | 'lightTasks'
       | 'machine'
       | 'market'
       | 'mcpLibrary'
@@ -122,6 +126,33 @@ export class HostSettingsAccess {
       gate: (sessionId, action) => this.core.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
       secretAccess: (sessionId) => this.core.sessions.secretAccess(sessionId),
+      actions: {
+        request: (method, params) => this.parts.clients.own(method, params),
+        owner: async (method, params) => {
+          const answer = await this.parts.providers.settingsCallRaw({
+            kind: 'action',
+            method,
+            params,
+          })
+          if ('error' in answer) throw new Error(answer.error)
+          return answer.answer ?? null
+        },
+        file: async () => {
+          const { file } = await this.settingsCall({ kind: 'read' })
+          return { ...file }
+        },
+        change: (patch) => this.settingsCall({ kind: 'change', patch }),
+        model: (agentId, model) => {
+          if (!isAgentId(agentId)) return model
+          const listed = modelOption(this.parts.lightTasks.toolAgentOptions(agentId))?.choices ?? []
+          const values = listed.map((choice) => choice.value)
+          return namedModel(values, model) ?? model
+        },
+      },
+      hideSecret: (value) => {
+        addLogSecret(value)
+        threadSecrets.add(value)
+      },
       setSecret: (id, item, value) => this.setSecret(id, item, value),
       readSecret: async (id, item) => {
         const value = await this.readSecret(id, item)

@@ -508,7 +508,7 @@ export interface ResolvedToolMode {
     scope_level: PermissionScope['level']
     effective_mode: string
     requested_mode?: string
-    enforced_by: 'kettu_ceiling' | 'harness_native'
+    enforced_by: 'app_ceiling' | 'harness_native'
   } | null
   text: string
 }

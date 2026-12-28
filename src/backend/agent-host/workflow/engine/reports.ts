@@ -20,6 +20,7 @@ import {
   type WorkflowAgent,
   checkPick,
   effectiveAutoPool,
+  withNamedModel,
 } from '../picks'
 import type { TaskEngineDeps, WrittenDocument } from './deps'
 import { MAIN } from './helpers'
@@ -837,7 +838,8 @@ export class StepReports {
       const allowed = (agent: WorkflowAgent) =>
         this.deps.library.autoPick(agent.id, agent.apiKey).allowed
       const checks: PickResult['checks'] = []
-      for (const input of picks) {
+      for (const picked of picks) {
+        const input = withNamedModel(picked, agents)
         const step = stepOf(task.workflow, input.step)
         if (!step || !owed.includes(input.step)) {
           checks.push({

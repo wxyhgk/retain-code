@@ -100,10 +100,12 @@ import {
   withArguments,
   withTextFallback,
 } from '../turns/tool-gateway'
+import { withPlainModels } from '../turns/model-names'
 import {
   CHANGE_SETTINGS,
   isSettingsToolName,
   READ_SECRET,
+  RUN_SETTINGS_ACTION,
   SETTINGS_TOOL_NAMES,
   SETTINGS_TOOLS,
   type SettingsTools,
@@ -333,6 +335,19 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_AUTO_ALLOW_TOOLS.filter((name) => name !== ATTACH_REPLY_FILES),
   ...CONTROL_TOOL_NAMES,
 ])
+
+/** The tools about the app's own sessions, tasks, Bots and settings, which name models. */
+function namesModels(name: string): boolean {
+  return (
+    isSessionToolName(name) ||
+    isWorkflowToolName(name) ||
+    isRoutineToolName(name) ||
+    isBotToolName(name) ||
+    isSettingsToolName(name) ||
+    isControlToolName(name)
+  )
+}
+
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   artifacts: 'artifacts',
@@ -359,6 +374,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_DELETE,
   ...EXTENSION_ASKING_TOOLS,
   CHANGE_SETTINGS,
+  RUN_SETTINGS_ACTION,
   READ_SECRET,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
@@ -3269,7 +3285,13 @@ export class ArtifactService {
   }
 
   /** Runs one of Kettu's tools for the caller. */
-  private async callTool(
+  private async callTool(...call: Parameters<ArtifactService['runTool']>): Promise<CallToolResult> {
+    const result = await this.runTool(...call)
+    // What other tools give is a file's, a page's or a program's own text.
+    return namesModels(call[3]) ? withPlainModels(result) : result
+  }
+
+  private async runTool(
     sdk: Sdk,
     grant: Grant | null,
     caller: Caller,

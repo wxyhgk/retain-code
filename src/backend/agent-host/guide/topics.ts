@@ -562,7 +562,7 @@ const computer = (flags: GuideFlags, ref: TopicRef) => {
   const browserRef = topicSkillOn(flags, 'browser') ? ` (${ref('browser')})` : ''
   const settingsRef = topicSkillOn(flags, 'settings') ? ` — see ${ref('settings')}` : ''
   const settingsHint = settingsOn
-    ? ` To find or change Kettu's own settings, use Kettu's settings tools (\`find_settings\`, \`change_settings\`, \`open_settings\`${settingsRef}) instead of trying to click Kettu's UI.`
+    ? ` To find or change Kettu's own settings, use Kettu's settings tools (\`find_settings\`, \`change_settings\`, \`run_settings_action\`, \`open_settings\`${settingsRef}) instead of trying to click Kettu's UI.`
     : ''
   const browserHint = browserOn
     ? ` To view or control the user's desktop Chrome, Edge, Brave or Arc browser, use Kettu's \`browser_*\` tools${browserRef} with Desktop extension or Chrome direct enabled rather than Computer use.`
@@ -753,11 +753,21 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 ## Secrets
 
-find_settings reads a secret only as set or not set. The secrets it says you may set (an agent's API key, a plugin's secret, a model provider's key) take the secret as one word in \`change_settings\`, or null to clear it. \`read_secret\` with a secret's id gives you its value. Both always wait for the user's card in every mode, Full access too, and a secret's change has no undo; the card and the thread show only a mask of it. Only a session the user started, outside read-only or plan mode, may read one. Set, clear or read a secret only when the user asks, use a value you read only for what they asked, and never repeat it in your replies.
+find_settings reads a secret only as set or not set. The secrets it says you may set (an agent's API key, a plugin's secret, a model provider's key) take the secret as one word in \`change_settings\`, or null to clear it: it applies at once in a session the user started, outside read-only and plan mode, and asks in a card otherwise. It has no undo, and the thread shows only a mask of it. \`read_secret\` with a secret's id gives you its value and always waits for the user's card, Full access too; only a session the user started, outside read-only or plan mode, may call it. Set, clear or read a secret only when the user asks, use a value you read only for what they asked, and never repeat it in your replies.
 
-## What you cannot change
+## What is no row
 
-The Cloudflare account is connected only on the page, where Cloudflare checks it. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.`
+\`run_settings_action\` does the rest of what the Settings page does. Call it without \`action\` first: it lists every action with its parameters. With \`action\` and \`params\` it runs one, at once in Full access and Auto and after the user's card otherwise, but adding, changing and turning on model providers needs no card in a session the user started; only what erases data for good asks in Auto too. When it says it still works or waits, call it again with the same arguments.
+
+- **Model providers**: \`providers.create\` with a name, the addresses, the \`apiKey\` when the user gave one, and in \`agents\` who is to use it. The agents' menus list its models at once; no restart is needed. \`providers.list\` shows each provider with its state and whether its key is set: without one its models do not answer, so say so before a session is started on it. \`providers.test\` tries it.
+- **Agents**: install, update, uninstall, add a second one with \`settings.addAgent\`, pick its program, default model and favorites.
+- **Everything else in the settings file**, lists too: \`settings.read\` shows a section, \`settings.change\` merges a patch into it.
+
+Never edit the app's own files under its data folder instead: it does not read them again while it runs, and writes over them.
+
+## What you cannot do
+
+Signing in or out of an account, the Cloudflare account, the system's own permissions, pairing a device and restarting are the user's: open the row with open_settings and let them do it.`
 
 const routines = (flags: GuideFlags) => `# Kettu's Routines
 
@@ -1121,7 +1131,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
       'owner-direct Bot main chat outside read-only/plan ' +
-      'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
+      'mode, ordinary Kettu settings (`change_settings`, `run_settings_action`) and existing MCP switches ' +
       '(`switch_mcp_servers`) apply directly with inline Undo; in Full access and Auto, all Bot ' +
       'management, settings, routine, and MCP changes apply directly without confirmation ' +
       'cards. Below Auto, high-risk security boundary settings, adding MCP ' +

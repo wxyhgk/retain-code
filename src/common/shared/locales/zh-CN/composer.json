@@ -909,7 +909,10 @@
     "downNotice": {
       "localTitle": "{{provider}} 没在运行",
       "localBody": "这个会话用的是 {{target}}，消息发不出去。启动 {{provider}} 后再发，也可以先换个模型。",
-      "switchModel": "换模型"
+      "switchModel": "换模型",
+      "keyTitle": "{{provider}} 还没有设置 API key",
+      "keyBody": "设置后 {{target}} 才能回复。",
+      "setKey": "去设置"
     },
     "runningHandoffBlocked": {
       "officialBoundaryTitle": "当前回合运行中，暂不支持跨官方与自定义 API 切换",

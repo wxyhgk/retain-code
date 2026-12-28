@@ -2,8 +2,8 @@
 // from the option cache, and the start values a pick becomes once checked against it.
 
 import type { AgentOptions } from '@shared/agent-host'
-import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { RemoteAgentCatalogEntry } from '@shared/host-dispatch'
 import { modelHasNoSpeeds } from '@shared/speed-option'
@@ -15,6 +15,7 @@ import {
 } from '../claude/config'
 import { modelOption } from '../workflow/host-agents'
 import { EFFORT_ID as CODEX_EFFORT_ID } from '../codex/config'
+import { namedModel } from './model-names'
 
 /** A model an agent offers; `efforts` is null when Kettu has not yet seen the ones it offers. */
 export interface OfferedModel {
@@ -280,7 +281,7 @@ export function offered(options: AgentOptions | null): Offered {
       const level = levelOf(options, model, choice.value)
       return {
         id: choice.value,
-        name: choice.name,
+        name: choice.keyMissing ? `${choice.name} (no API key set)` : choice.name,
         // 明确已知无思考等级的模型返回空数组 []，区分于未知（null）。
         efforts: level ? choicesOf(level) : isKnownUnsupportedChoice(options, choice) ? [] : null,
       }
@@ -311,21 +312,22 @@ export function pickedValues(
   const values = { ...carried }
   const model = modelOption(options)
   if (pick.model !== undefined) {
-    const choiceList = model?.choices ?? []
-    const choices = choiceList.map((choice) => choice.value)
+    const choices = (model?.choices ?? []).map((choice) => choice.value)
     if (!model || choices.length === 0) {
       return { error: `${agent.name} offers no choice of model here. Leave model out.` }
     }
-    let resolvedModel: string | null = choices.includes(pick.model) ? pick.model : null
-    if (resolvedModel === null) {
-      const bareMatches = choiceList.filter(
-        (choice) => decodeProviderModelChoice(choice.value)?.modelId === pick.model,
-      )
-      if (bareMatches.length === 1) resolvedModel = bareMatches[0]!.value
-    }
+    const resolvedModel = namedModel(choices, pick.model)
     if (resolvedModel === null) {
       return {
         error: `${agent.name} has no model ${pick.model}. ${named(choices, 'models', agent.id)}`,
+      }
+    }
+    if (model.choices?.find(({ value }) => value === resolvedModel)?.keyMissing) {
+      const providerId = decodeProviderModelChoice(resolvedModel)?.providerId ?? ''
+      return {
+        error:
+          `${pick.model} cannot answer: its provider has no API key. Ask the user for one and set ` +
+          `it with change_settings (providers.key:${providerId}), or open that row with open_settings.`,
       }
     }
     values[model.id] = resolvedModel
@@ -440,15 +442,10 @@ export function remotePickedValues(
           error: `${agent.name} on "${hostName}" offers no choice of model here. Leave model out.`,
         }
       }
-      chosenModel = agent.models.find((model) => model.id === pick.model)
+      const choices = agent.models.map((model) => model.id)
+      const wanted = namedModel(choices, pick.model)
+      chosenModel = agent.models.find((model) => model.id === wanted)
       if (!chosenModel) {
-        const bareMatches = agent.models.filter(
-          (model) => decodeProviderModelChoice(model.id)?.modelId === pick.model,
-        )
-        if (bareMatches.length === 1) chosenModel = bareMatches[0]
-      }
-      if (!chosenModel) {
-        const choices = agent.models.map((model) => model.id)
         return {
           error: `${agent.name} on "${hostName}" has no model ${pick.model}. ${named(choices, 'models', agent.id)}`,
         }

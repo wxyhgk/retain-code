@@ -1,13 +1,13 @@
 // The windows and devices connected to the host: their ports, the requests they make, which each
 // part answers, and what they hear of the projects and the environment.
 
-import type { HostEvent } from '@shared/agent-host'
+import type { HostEvent, HostMethod } from '@shared/agent-host'
 import type { AttentionFront } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import { pathKey } from '../../../common/node/paths'
-import { PortHub, type Handlers } from '../rpc'
+import { PortHub, type Handlers, type Validators } from '../rpc'
 import { createValidators } from '../validate'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
@@ -54,14 +54,31 @@ export class HostClients {
     >,
   ) {}
 
+  /** The requests of the app's own pages, for `own`. */
+  private requests!: { handlers: Handlers; validators: Validators }
+
+  /** A request of the computer's own user, through an agent's settings action, checked as a page's. */
+  async own(method: HostMethod, params: unknown): Promise<unknown> {
+    const { handlers, validators } = this.requests
+    const checked = validators[method](params)
+    const handler = handlers[method] as (
+      params: unknown,
+      ctx: { portId: string; device: null },
+    ) => unknown
+    return handler(checked, { portId: '', device: null })
+  }
+
   /** Builds `hub`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
+    const handlers = this.handlers()
+    const validators = createValidators(platform)
+    this.requests = { handlers, validators }
     this.core.hub = new PortHub({
-      handlers: this.handlers(),
-      validators: createValidators(platform),
+      handlers,
+      validators,
       closed: (portId) => this.portClosed(portId),
       broadcasted: (event) => {
         this.parts.remote.syncedChanges.saw(event)
