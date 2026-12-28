@@ -1,3 +1,4 @@
+import { shownComposer } from '@renderer/lib/shown-composer'
 import { resolveBotSettingsPage, type BotSettingsPageId } from '@shared/bot-settings-sections'
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
@@ -2143,12 +2144,7 @@ export function closeSplitPane(paneId: string, refocusComposer = false): void {
     requestAnimationFrame(() => {
       const focused = useViewStore.getState().layout.focus
       const pane = document.querySelector<HTMLElement>(`[data-split-pane="${CSS.escape(focused)}"]`)
-      const composer = pane
-        ? [...pane.querySelectorAll<HTMLElement>('.cm-content')].find(
-            (el) => !el.closest('[inert]') && el.checkVisibility?.() !== false,
-          )
-        : null
-      ;(composer ?? pane)?.focus()
+      ;(shownComposer(pane) ?? pane)?.focus()
     })
   }
 }

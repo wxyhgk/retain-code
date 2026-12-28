@@ -48,7 +48,8 @@ import {
 } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
-import { EachVisit } from '@renderer/features/split/each-visit'
+import { onTextLayoutChange } from '@renderer/lib/text-layout'
+import { EachVisit } from '@renderer/features/split'
 import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { EmptyReply } from './entries/empty-reply'
@@ -94,7 +95,7 @@ import {
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance, type Entrance } from './thread-entrance'
-import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
+import { estimateStyleFor, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
 import { TypeAnywhere } from './type-anywhere'
 import { useSelectedText } from './use-selected-text'

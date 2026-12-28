@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react'
 import { SessionView } from '@renderer/features/session/session-view'
-import { onTextLayoutChange } from '@renderer/features/session/thread-item-height'
+import { onTextLayoutChange } from '@renderer/lib/text-layout'
 import { hasVisibleOverlay } from '@renderer/lib/overlay-layers'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'

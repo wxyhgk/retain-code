@@ -142,6 +142,7 @@ import {
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
 import { itemStarts, streamLost } from './lost-stream'
+import { addUsage, sameUsage, totals } from './usage-totals'
 import {
   childThreads,
   childTurnEffect,
@@ -326,41 +327,6 @@ function isInvalidTurnRefError(error: unknown, ref: string): boolean {
     ref !== '' &&
     error.message.includes(ref) &&
     /\b(?:not found|unknown|invalid|missing|does not exist|no such)\b/i.test(error.message)
-  )
-}
-
-function totals(usage: TokenUsageBreakdown): TokenTotals {
-  return {
-    total: usage.totalTokens,
-    // Codex counts the cached and cache-written input in its input; Kettu counts them apart.
-    input: Math.max(0, usage.inputTokens - usage.cachedInputTokens - usage.cacheWriteInputTokens),
-    output: usage.outputTokens,
-    thought: usage.reasoningOutputTokens,
-    cacheRead: usage.cachedInputTokens,
-    cacheWrite: usage.cacheWriteInputTokens,
-  }
-}
-
-function addUsage(sum: TokenUsageBreakdown | null, next: TokenUsageBreakdown): TokenUsageBreakdown {
-  if (!sum) return { ...next }
-  return {
-    totalTokens: sum.totalTokens + next.totalTokens,
-    inputTokens: sum.inputTokens + next.inputTokens,
-    cachedInputTokens: sum.cachedInputTokens + next.cachedInputTokens,
-    cacheWriteInputTokens: sum.cacheWriteInputTokens + next.cacheWriteInputTokens,
-    outputTokens: sum.outputTokens + next.outputTokens,
-    reasoningOutputTokens: sum.reasoningOutputTokens + next.reasoningOutputTokens,
-  }
-}
-
-function sameUsage(a: TokenUsageBreakdown, b: TokenUsageBreakdown): boolean {
-  return (
-    a.totalTokens === b.totalTokens &&
-    a.inputTokens === b.inputTokens &&
-    a.cachedInputTokens === b.cachedInputTokens &&
-    a.cacheWriteInputTokens === b.cacheWriteInputTokens &&
-    a.outputTokens === b.outputTokens &&
-    a.reasoningOutputTokens === b.reasoningOutputTokens
   )
 }
 
