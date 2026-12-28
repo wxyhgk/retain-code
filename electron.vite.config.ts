@@ -215,8 +215,9 @@ export default defineConfig({
           codeSplitting: {
             groups: [
               {
+                // Without react-dom/server, which only a snapshot of a session loads.
                 name: 'vendor-react',
-                test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                test: /node_modules[\\/](?:react|react-dom(?![\\/](?:server|cjs[\\/]react-dom-server))|scheduler)[\\/]/,
                 priority: 50,
               },
               {
