@@ -41,7 +41,6 @@ import {
 import { isTakeoverCarry } from './fork-values'
 import { isSyntheticOnlyConfig } from './config-values'
 import { workDir } from './worktree-records'
-import { CONTINUE_AFTER_RESET_MS, CONTINUE_AFTER_START_MS } from './constants'
 import { knownUsed } from './usage-values'
 import type { SessionSummary } from '@shared/agent-host'
 import { sessionSentRefs } from './sent-refs'
@@ -241,20 +240,7 @@ export class SessionCore {
     await this.parts.projectGate.loadQuestions()
     for (const id of this.waitingDecisionRecords) void this.parts.decisionsUnit.dropSettled(id)
     // A limit that reset while Kettu was closed still carries its sessions on, once.
-    if (this.deps.settings().continueAfterLimit) {
-      for (const record of this.records.values()) {
-        const at = record.lastTurn?.reason === 'limit' ? record.lastTurn.continuesAt : undefined
-        if (typeof at !== 'number') continue
-        if (record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(record.id)) {
-          this.parts.limits.dropContinue(record.id)
-          continue
-        }
-        this.parts.limits.scheduleContinue(
-          record.id,
-          Math.max(at + CONTINUE_AFTER_RESET_MS, this.now() + CONTINUE_AFTER_START_MS),
-        )
-      }
-    }
+    this.parts.limits.restoreOnLoad()
   }
 
   findByAcp(agentId: AgentId, acpSessionId: string): SessionRecord | undefined {

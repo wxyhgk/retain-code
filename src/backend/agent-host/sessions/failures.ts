@@ -2,6 +2,7 @@
 // and let go of, and Retry. Also giving up an Antigravity process whose model table is broken, so
 // that the next try starts a new one.
 
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { retractEntries } from './retract-entries'
 import type { RetrySwitchAgentParams, LastTurn } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
@@ -603,7 +604,7 @@ export class SessionFailures {
     if (this.core.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noRetry'))
     }
-    this.parts.limits.endRelayChain(sessionId)
+    this.parts.limits.clearRelayChain(sessionId)
     if (switchAgent) {
       return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
     }
@@ -1577,31 +1578,37 @@ export class SessionFailures {
     if (!allowLimit) this.parts.limits.nonLimitFailedTurns.add(live.id)
     const connectSwitchReason: PreSendAccountSwitchReason | null = turn.cancelRequested
       ? null
-      : live.record.lastTurn.reason === 'limit'
+      : isQuotaLimitLastTurn(live.record.lastTurn)
         ? 'limit'
         : !live.record.provider && connectErrorClass.kind === 'account_disabled_or_revoked'
           ? (connectErrorClass.accountIssue ??
             (failure.code === 'auth_required' ? 'revoked' : 'disabled'))
           : null
-    const connectBackup =
+    const connectTakeover =
       connectSwitchReason !== null
-        ? this.parts.limits.selectAutoSwitchBackup(
+        ? this.parts.limits.selectTakeover(
             live.record,
             live.thread.session.config,
             live.thread.session.heldOutside === true,
           )
         : null
-    if (connectBackup && connectSwitchReason !== null) {
+    if (connectTakeover?.target && connectSwitchReason !== null) {
       this.core.touch(live.id)
       this.core.persist(live)
       this.parts.checkpoints.checkpoint(live)
-      void this.parts.limits.runDelayedAutoSwitchOnLimit(live.id, connectBackup, {
-        reason: connectSwitchReason,
-        limit: live.record.lastTurn.limit ?? null,
-      })
+      void this.parts.limits.runDelayedAutoSwitchOnLimit(
+        live.id,
+        connectTakeover.target,
+        connectTakeover.skipped,
+        connectTakeover.home,
+        {
+          reason: connectSwitchReason,
+          limit: live.record.lastTurn.limit ?? null,
+        },
+      )
       return
     }
-    this.parts.limits.planContinue(live.record)
+    this.parts.limits.planContinue(live.record, { notify: true })
     this.core.touch(live.id)
     this.parts.reports.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
     this.parts.decisionsUnit.maybeEmitAutoTurnFailedInbox(live, turn, {

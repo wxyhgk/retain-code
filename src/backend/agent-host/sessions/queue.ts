@@ -143,7 +143,7 @@ export class SessionQueue {
       this.parts.reports.resumeReports(sessionId)
       const active = this.core.live.get(sessionId)
       if (!active?.turn || active.turn.ended) {
-        this.parts.limits.endRelayChain(sessionId)
+        this.parts.limits.clearRelayChain(sessionId)
       }
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false

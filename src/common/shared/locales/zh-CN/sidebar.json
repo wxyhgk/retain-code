@@ -850,7 +850,11 @@
     "cacheSoonAbout": "提示词缓存可能在一分钟内过期",
     "cacheExpired": "提示词缓存已过期",
     "cacheLikelyExpired": "提示词缓存可能已过期",
-    "noCache": "没有提示词缓存"
+    "noCache": "没有提示词缓存",
+    "limitWait": "{{time}} 自动继续",
+    "limitWaitBy": "{{time}} 由 {{agent}} 自动继续",
+    "limitStopped": "额度用完，已停下",
+    "limitStoppedShort": "已停"
   },
   "folderStatus": {
     "waiting_other": "{{count}} 个会话等待确认",

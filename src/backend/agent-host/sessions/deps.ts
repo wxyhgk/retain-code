@@ -1,3 +1,4 @@
+import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { KeeperClient } from '../keeper/client'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentInboxKind } from '@shared/agent-inbox'
@@ -234,6 +235,15 @@ export interface SessionEvents {
       soundScenario?: NotificationSoundScenario
     },
   ): void
+  /** Away-only plan-limit notification scoped to one session (takeover, wait, stop, or resume). */
+  planLimitNotice?(notice: {
+    sessionId: string
+    agentId: AgentId
+    level: PlanLimitNoticeLevel
+    key: string
+    title: string
+    body: string
+  }): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
   badge(count: number): void

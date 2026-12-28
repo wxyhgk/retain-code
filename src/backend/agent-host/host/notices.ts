@@ -134,7 +134,7 @@ export class HostNotices {
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)
-          this.core.sessions.turnLimited(sessionId, status, notice.limit)
+          if (this.core.sessions.turnLimited(sessionId, status, notice.limit)) return
         }
       }
     } else if (notice.level === 'reset') {

@@ -204,6 +204,7 @@ export class SessionSummaries {
     return {
       id: record.id,
       agentId: record.agentId,
+      ...(record.home ? { home: record.home } : {}),
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),

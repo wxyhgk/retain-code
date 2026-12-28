@@ -1057,6 +1057,13 @@ export class HostSessions {
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.parts.git.star.turnCompleted(),
+        planLimitNotice: (notice) =>
+          this.parts.notices.attend({
+            type: 'host:attention',
+            kind: 'plan-limit',
+            usedPercent: null,
+            ...notice,
+          }),
       },
     })
   }
@@ -1378,6 +1385,7 @@ export class HostSessions {
         return this.core.sessions.retry(sessionId, portId, switchAgent)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
+      'sessions.planContinue': ({ sessionId }) => sessions.planContinueNow(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         this.core.sessions.assertUserWritable(sessionId)
         return this.parts.bots.userSends.run(sessionId, () =>

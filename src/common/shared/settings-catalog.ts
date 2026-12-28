@@ -2,6 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
+import { atLimitEntries } from './settings-catalog-at-limit'
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
@@ -720,17 +721,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'sessionTitles', (file) => file.general.sessionTitles),
   },
-  'general.continue-after-limit': {
-    section: 'agents',
-    row: 'continue-after-limit',
-    group: 'agents.groups.limits',
-    name: 'general.continueAfterLimit.name',
-    description: 'general.continueAfterLimit.description',
-    keywords: 'general.continueAfterLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
-  },
   'general.prompt-suggestions': {
     section: 'conversation',
     row: 'prompt-suggestions',
@@ -1113,17 +1103,6 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
-  },
-  'conversation.auto-switch-account-on-limit': {
-    section: 'agents',
-    row: 'auto-switch-account-on-limit',
-    group: 'agents.groups.limits',
-    name: 'conversation.autoSwitchAccountOnLimit.name',
-    description: 'conversation.autoSwitchAccountOnLimit.description',
-    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
   'conversation.auto-archive-finished-bot-work': {
     section: 'workflows',
@@ -2841,6 +2820,7 @@ const ENTRIES = {
     get: (file, item) => file.startModes[item as AgentId] ?? null,
     patch: (value, _, item) => ({ startModes: { [item as AgentId]: value as string | null } }),
   },
+  ...atLimitEntries,
   'agents.proxy': {
     section: 'agents',
     row: 'proxy',

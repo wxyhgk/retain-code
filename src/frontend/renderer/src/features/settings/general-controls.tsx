@@ -170,8 +170,6 @@ export function GeneralSwitch({
     | 'confirmQuitWhileRunning'
     | 'sessionTitles'
     | 'localizeUpstreamTitles'
-    | 'continueAfterLimit'
-    | 'autoSwitchAccountOnLimit'
     | 'autoArchiveFinishedSessions'
     | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'

@@ -2290,16 +2290,23 @@ export class SessionManager {
     return this.parts.fork.fork(sessionId, entryId, worktree)
   }
 
-  turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): void {
-    this.parts.limits.turnLimited(sessionId, status, limit)
+  /** True when the session's own rule told the user what happens at the limit. */
+  turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): boolean {
+    return this.parts.limits.turnLimited(sessionId, status, limit)
   }
 
   cancelContinue(sessionId: string): Promise<void> {
     return this.parts.limits.cancelContinue(sessionId)
   }
 
-  continueSettingChanged(on: boolean): void {
-    this.parts.limits.continueSettingChanged(on)
+  /** Reverse of `cancelContinue`: a stopped session continues at its reset after all. */
+  planContinueNow(sessionId: string): Promise<void> {
+    return this.parts.limits.resumeContinue(sessionId)
+  }
+
+  /** Reconciles waiting and stopped sessions after the rules at a limit change. */
+  atLimitSettingChanged(): void {
+    this.parts.limits.settingChanged()
   }
 
   cardsChanged(sessionId: string): void {

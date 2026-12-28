@@ -2,6 +2,7 @@
 // starts by itself, and what a turn that finished, was cancelled or failed leaves behind and starts
 // next.
 
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import type { LastTurn } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
 import { firstLine } from '@shared/outline'
@@ -313,12 +314,12 @@ export class SessionTurns {
     if (!byAgent && live.userTurn) {
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
+      delete live.record.manualContinue
     } else if (
       byAgent &&
       !live.record.cancelledLimit &&
       previousTurn?.reason === 'limit' &&
-      previousTurn.continuesAt === null &&
-      !previousTurn.continuePaused
+      previousTurn.continuesAt === null
     ) {
       // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
       const legacyCancelled = limitWindowOf(previousTurn)
@@ -328,7 +329,7 @@ export class SessionTurns {
       save: false,
       touch: false,
     })
-    this.parts.limits.clearContinue(live.id)
+    this.parts.limits.clearTimer(live.id)
     this.parts.limits.nonLimitFailedTurns.delete(live.id)
     this.parts.limits.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
@@ -1517,7 +1518,7 @@ export class SessionTurns {
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
     else if (turn.endedFromWait && stopReason === 'cancelled') stopReason = 'end_turn'
-    if (stopReason !== 'cancelled') this.parts.limits.endRelayChain(live.id)
+    if (stopReason !== 'cancelled') this.parts.limits.clearRelayChain(live.id)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
@@ -2129,14 +2130,14 @@ export class SessionTurns {
       !(error instanceof BotReportStallError)
     const autoSwitchReason: PreSendAccountSwitchReason | null = !canAutoSwitchBase
       ? null
-      : nextLastTurn.reason === 'limit'
+      : isQuotaLimitLastTurn(nextLastTurn)
         ? 'limit'
         : !live.record.provider && errorClass.kind === 'account_disabled_or_revoked'
           ? (errorClass.accountIssue ?? (authRequired ? 'revoked' : 'disabled'))
           : null
-    const autoBackup =
+    const autoTakeover =
       autoSwitchReason !== null
-        ? this.parts.limits.selectAutoSwitchBackup(
+        ? this.parts.limits.selectTakeover(
             live.record,
             live.thread.session.config,
             live.thread.session.heldOutside === true,
@@ -2147,7 +2148,7 @@ export class SessionTurns {
       /\b(?:remote compact|context compaction|pre-sampling compact|compaction)\b/i.test(
         rawError ? `${failureText}\n${rawError}` : failureText,
       )
-    if (autoBackup && autoSwitchReason !== null) {
+    if (autoTakeover?.target && autoSwitchReason !== null) {
       if (authRequired) {
         this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       }
@@ -2175,15 +2176,21 @@ export class SessionTurns {
       this.parts.cancel.logCancelCompleted(live, turn, 'failed')
       this.core.persist(live)
       this.core.touch(live.id)
-      void this.parts.limits.runInlineAutoSwitchOnLimit(live, autoBackup, {
-        turn,
-        canReplayDirect,
-        reason: autoSwitchReason,
-        limit: nextLastTurn.limit ?? null,
-        mapped,
-        cutNotice,
-        authRequired,
-      })
+      void this.parts.limits.runInlineAutoSwitchOnLimit(
+        live,
+        autoTakeover.target,
+        autoTakeover.skipped,
+        autoTakeover.home,
+        {
+          turn,
+          canReplayDirect,
+          reason: autoSwitchReason,
+          limit: nextLastTurn.limit ?? null,
+          mapped,
+          cutNotice,
+          authRequired,
+        },
+      )
       return
     }
     const givenBack =
@@ -2214,7 +2221,7 @@ export class SessionTurns {
     if (processExited) this.parts.subagents.convergeSubagentsOnProcessExit(live)
     live.record.lastTurn = nextLastTurn
     if (!allowLimit) this.parts.limits.nonLimitFailedTurns.add(live.id)
-    this.parts.limits.planContinue(live.record)
+    const atLimitOutcome = this.parts.limits.planContinue(live.record, { notify: true })
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
@@ -2476,7 +2483,7 @@ export class SessionTurns {
         turn,
       }) || this.parts.reports.reportStep(live, turn, false, stepError)
     this.parts.reports.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
-    if (!routineTurn) {
+    if (!routineTurn && atLimitOutcome === 'none') {
       this.deps.events.attention(
         live.id,
         'error',

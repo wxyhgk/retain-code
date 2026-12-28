@@ -129,6 +129,7 @@ export class SessionAttach {
     return {
       id: record.id,
       agentId: record.agentId,
+      ...(record.home ? { home: record.home } : {}),
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',

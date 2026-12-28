@@ -928,7 +928,8 @@ export class SessionRemoval {
       const all = [...this.core.descendants(sessionId), record]
       for (const item of all) {
         await this.parts.decisionsUnit.withdrawSessionDecisions(item.id)
-        this.parts.limits.forget(item.id)
+        this.parts.limits.clearSession(item.id)
+        this.parts.limits.nonLimitFailedTurns.delete(item.id)
         this.parts.pluginRouting.turnStarted(item.id)
       }
       await this.closeAll(all, false)
@@ -1243,11 +1244,8 @@ export class SessionRemoval {
     }
     for (const record of orderedRemoved) {
       await this.parts.decisionsUnit.withdrawSessionDecisions(record.id)
-      this.parts.limits.clearContinueTimer(record.id)
-      this.parts.limits.continueRetries.delete(record.id)
-      this.parts.limits.endRelayChain(record.id)
+      this.parts.limits.clearSession(record.id)
       this.parts.pluginRouting.turnStarted(record.id)
-      this.parts.limits.autoSwitchingLimit.delete(record.id)
       this.parts.limits.nonLimitFailedTurns.delete(record.id)
     }
     if (orderedRemoved.length > 0) {

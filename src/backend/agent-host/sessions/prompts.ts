@@ -109,7 +109,7 @@ export class SessionPrompts {
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.parts.reports.resumeReports(sessionId)
-    this.parts.limits.endRelayChain(sessionId)
+    this.parts.limits.clearRelayChain(sessionId)
     const revived = await this.parts.release.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&

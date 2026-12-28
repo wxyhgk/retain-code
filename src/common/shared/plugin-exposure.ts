@@ -290,6 +290,7 @@ export const HOST_METHODS_OPEN = {
     'sessions.sideClear',
     'sessions.retry',
     'sessions.cancelContinue',
+    'sessions.planContinue',
     'sessions.resumeInterrupted',
     'sessions.rewind',
     'sessions.putBack',

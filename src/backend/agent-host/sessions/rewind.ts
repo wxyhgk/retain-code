@@ -400,7 +400,7 @@ export class SessionRewind {
         throw new HostError('restricted', t('rewind.agySubagentUnsupported', { agent }))
       }
       await guardAgySubagentFork()
-      this.parts.limits.endRelayChain(sessionId)
+      this.parts.limits.clearRelayChain(sessionId)
       await this.stopForRewind(live)
       if (
         !this.parts.switching.isLiveCurrent(sessionId, live) ||
@@ -489,6 +489,7 @@ export class SessionRewind {
       const stowed = lastTurn ? { ...lastTurn } : undefined
       if (stowed) {
         delete stowed.continuesAt
+        delete stowed.continuesBy
         delete stowed.continuePaused
       }
       const currentUsage = live.thread.session.usage
@@ -502,7 +503,7 @@ export class SessionRewind {
         ...(stowed ? { lastTurn: stowed } : {}),
       }
       delete live.record.lastTurn
-      this.parts.limits.clearContinue(live.id)
+      this.parts.limits.clearTimer(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
       live.setAsideDirty = true
       if (aside[0]) live.cutAt = Math.min(live.cutAt ?? aside[0].pos, aside[0].pos)

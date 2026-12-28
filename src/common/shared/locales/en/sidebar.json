@@ -933,7 +933,11 @@
     "cacheSoonAbout": "Prompt cache probably expires in under a minute",
     "cacheExpired": "Prompt cache expired",
     "cacheLikelyExpired": "Prompt cache probably expired",
-    "noCache": "No prompt cache"
+    "noCache": "No prompt cache",
+    "limitWait": "Continues at {{time}}",
+    "limitWaitBy": "{{agent}} continues at {{time}}",
+    "limitStopped": "Quota reached, stopped",
+    "limitStoppedShort": "Stopped"
   },
   "folderStatus": {
     "waiting_one": "{{count}} session waiting for you",

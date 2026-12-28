@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -77,6 +78,7 @@ import {
   showContextEstimates,
 } from '@renderer/features/session/composer/context-bar'
 import { PANEL } from '@renderer/features/session/entries/helpers'
+import { UsageAtLimitFooter } from './usage-at-limit'
 import { planReset, planResetShort, usageTone } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -611,10 +613,28 @@ export function ContextButton({
                 limits={limits}
                 holding={holding}
                 account={account}
+                footer={
+                  !subagent &&
+                  !externalSourceKey && (
+                    <UsageAtLimitFooter
+                      sessionId={sessionId}
+                      agentId={agentId}
+                      onLeave={() => setOpen(false)}
+                    />
+                  )
+                }
                 onOpen={() => {
                   setOpen(false)
                   openUsage()
                 }}
+              />
+            )}
+            {(!subscribed || limits.length === 0) && !subagent && !externalSourceKey && (
+              <UsageAtLimitFooter
+                sessionId={sessionId}
+                agentId={agentId}
+                standalone
+                onLeave={() => setOpen(false)}
               />
             )}
           </div>
@@ -1851,12 +1871,14 @@ function PlanLimits({
   limits,
   holding,
   account,
+  footer,
   onOpen,
 }: {
   agentId?: AgentId | null
   limits: PlanLimit[]
   holding: PlanLimit[]
   account: AgentAccount | null
+  footer?: ReactNode
   onOpen: () => void
 }) {
   const { t } = useTranslation('composer')
@@ -1890,6 +1912,7 @@ function PlanLimits({
           )}
         </div>
         <PlanLimitGroups limits={limits} holding={holding} />
+        {footer}
       </div>
     </LimitsPart>
   )

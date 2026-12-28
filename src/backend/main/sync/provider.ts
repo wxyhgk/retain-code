@@ -1,6 +1,7 @@
 // 白名单配置同步提供器：负责从本机状态中严格按白名单提取可移植资产、
 // 彻底剥离密钥/凭据/本机路径/记忆/会话等红线数据，并在远端条目应用到本地前执行校验与安全降级。
 
+import { portableAtLimit, withPortableAtLimit } from './at-limit'
 import { basename } from 'node:path'
 import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
@@ -252,6 +253,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'idleSessions',
   'idleSessions.compact',
   'startedSessions',
@@ -988,6 +990,7 @@ const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = n
   (itemKey: string) => string
 >([
   ['startModes', (itemKey) => itemKey],
+  ['atLimit', (itemKey) => itemKey],
   ['workflow.customModels', (itemKey) => itemKey],
   ['workflow.customModelTiers', agentOfModelKey],
 ])
@@ -1105,7 +1108,10 @@ export function extractPortableSettings(
 
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf) {
-      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
+      if (isRecord(raw)) {
+        out[key] =
+          key === 'atLimit' ? portableAtLimit(raw) : cloneJson(agentItems(raw, agentOf, true))
+      }
       continue
     }
 
@@ -1158,6 +1164,10 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf && isRecord(value)) {
       const current = getNestedValue(next, key)
+      if (key === 'atLimit') {
+        setNestedValue(next, key, withPortableAtLimit(isRecord(current) ? current : {}, value))
+        continue
+      }
       setNestedValue(next, key, {
         ...agentItems(value, agentOf, true),
         ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),

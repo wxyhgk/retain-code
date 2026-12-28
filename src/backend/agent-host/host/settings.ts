@@ -1,6 +1,7 @@
 // The settings tools of Kettu's MCP service and the calls through main or the daemon that read and
 // change the settings and themes, and the settings main sends the host.
 
+import { atLimitSettingsChanged } from '../sessions/at-limit'
 import type { HostParams } from '@shared/agent-host'
 import { harnessOf, isAgentId, takesOptionalPermissionModes, takesStartMode } from '@shared/agents'
 import { resolveExternalMcpSettings } from '@shared/external-mcp'
@@ -378,8 +379,8 @@ export class HostSettingsAccess {
     ) {
       this.parts.workflows.tasks.recheck()
     }
-    if (previous.continueAfterLimit !== next.continueAfterLimit) {
-      this.core.sessions.continueSettingChanged(next.continueAfterLimit)
+    if (atLimitSettingsChanged(previous, next)) {
+      this.core.sessions.atLimitSettingChanged()
     }
     if (
       previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate ||

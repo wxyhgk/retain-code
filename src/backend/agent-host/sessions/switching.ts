@@ -2,6 +2,7 @@
 // the locks that keep such a move, a rewind, a branch switch and a teardown of one session apart,
 // which other parts ask before they act on it.
 
+import type { AtLimitTakeoverDetails } from '@shared/at-limit'
 import {
   harnessOf,
   type AgentId,
@@ -511,7 +512,7 @@ export class SessionSwitching {
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
     this.parts.reports.resumeReports(sessionId)
-    this.parts.limits.endRelayChain(sessionId)
+    this.parts.limits.clearRelayChain(sessionId)
     const hydrated = this.parts.prompts.hydrate(params.content)
     const live = await this.parts.release.reviveForSend(sessionId)
     if (live.closing || live.removing || this.core.live.get(sessionId) !== live) {
@@ -616,6 +617,7 @@ export class SessionSwitching {
     handoff?: { token: symbol; generation: number },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
+    atLimit?: AtLimitTakeoverDetails,
   ): Promise<void> {
     this.parts.botSessions.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
@@ -686,7 +688,10 @@ export class SessionSwitching {
       delete record.noRewind
       delete record.noForkRewind
       delete record.cancelledLimit
-      this.parts.limits.clearContinue(live.id)
+      delete record.manualContinue
+      // A manual, tool, or plugin switch makes the chosen agent the session's new home.
+      if (!atLimit && from !== agentId) delete record.home
+      this.parts.limits.clearTimer(live.id)
       this.parts.limits.nonLimitFailedTurns.delete(live.id)
       // A takeover whose turn never went keeps its line in the thread, now for this agent.
       const pending = record.carry
@@ -863,6 +868,7 @@ export class SessionSwitching {
                 summarize,
                 roleTitle,
                 clearedRoleTitle,
+                ...(atLimit ? { atLimit } : {}),
                 ...runsOn,
               },
             }
@@ -878,6 +884,7 @@ export class SessionSwitching {
                 ...(summarize ? { summarize: true } : {}),
                 ...(roleTitle !== undefined ? { roleTitle } : {}),
                 ...(clearedRoleTitle !== undefined ? { clearedRoleTitle } : {}),
+                ...(atLimit ? { atLimit } : {}),
                 ...runsOn,
                 after: agentEntryBefore(live.thread),
               },

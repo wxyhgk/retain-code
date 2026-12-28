@@ -736,17 +736,7 @@ export class SessionCreate {
         live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
     }
-    if (preSendSwitch) {
-      const { fromAgentId, fromName, backup, why } = preSendSwitch
-      if ('pluginId' in why) this.parts.limits.emitRouteNotice(live, backup, why)
-      else {
-        this.parts.limits.limitRelayChain.set(
-          live.id,
-          new Set<AgentId>([fromAgentId, backup.agentId]),
-        )
-        this.parts.limits.emitAccountAutoSwitchNotice(live, fromName, backup, why)
-      }
-    }
+    if (preSendSwitch) this.parts.limits.recordCreatePreSendSwitch(live, preSendSwitch)
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
     if (prompt) {
