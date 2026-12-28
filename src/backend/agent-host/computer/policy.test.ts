@@ -128,7 +128,7 @@ describe('refused menu items', () => {
 })
 
 describe('Computer Use & Bot guide boundaries (Module 4)', () => {
-  it('clarifies Codex uses Kettu built-in computer_* MCP tools and Kettu/System Settings are denylisted', async () => {
+  it('clarifies Codex uses the built-in computer_* MCP tools and the app/System Settings are denylisted', async () => {
     const { guideText } = await import('../guide/guide')
     const flags = {
       computer: true,
@@ -141,7 +141,7 @@ describe('Computer Use & Bot guide boundaries (Module 4)', () => {
     expect(computerDoc).toContain('computer_*')
     expect(computerDoc).toContain('@Computer')
     expect(computerDoc).toContain('change_settings')
-    expect(computerDoc).toMatch(/Kettu.*System Settings|System Settings.*Kettu/i)
+    expect(computerDoc).toMatch(/system settings.*RetainCode itself/i)
 
     const botsDoc = guideText('bots', flags) ?? ''
     expect(botsDoc).toContain('change_settings')
