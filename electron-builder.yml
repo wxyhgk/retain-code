@@ -111,8 +111,8 @@ mac:
   extraResources:
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
-    # Loaded by main and the agent host from the real file system (src/main/process-control.ts), and
-    # signed with the app as every binary in it is.
+    # Loaded by main and the agent host from the real file system
+    # (src/backend/main/process-control.ts), and signed with the app as every binary in it is.
     - from: out/process-control
       to: process-control
   # Each platform's files holds the whole list, with none at the top level: electron-builder walks
