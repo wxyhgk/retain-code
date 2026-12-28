@@ -8,8 +8,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # A pull request's caches stay with it, so a pull request can only start from caches saved on
   # its base branch. A push to dev type-checks and lints to save them there, with pnpm's store.
+  # RetainCode's work goes straight to main, so a push there runs every check.
   push:
-    branches: [dev]
+    branches: [dev, main]
 
 permissions:
   contents: read
@@ -59,6 +60,11 @@ jobs:
         if: steps.state.outputs.draft == 'false'
         id: changes
         run: |
+          # A push to main brings many commits at once, so all of it is checked.
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            printf '%s=true\n' go code lint >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           changed=$(git diff --name-only HEAD^1 HEAD)
           if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
             echo "go=true" >> "$GITHUB_OUTPUT"
@@ -183,7 +189,7 @@ jobs:
     name: Test (${{ matrix.shard }}/2)
     needs: prepare
     # Tests save no cache, so a push to dev skips them.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
     # On GitHub-hosted runners, where no other job takes the cores the tests' time limits count on.
     # Two shards finish before the GUI smoke does; more would only hold runners other runs need.
     runs-on: ubuntu-24.04
@@ -210,7 +216,7 @@ jobs:
   bridge:
     name: Protocol bridge
     needs: prepare
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.go == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.go == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -230,7 +236,7 @@ jobs:
   gui:
     name: GUI smoke
     needs: prepare
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
