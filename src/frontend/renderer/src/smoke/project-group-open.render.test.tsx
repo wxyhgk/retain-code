@@ -30,7 +30,12 @@ beforeEach(async () => {
   seedStores()
   bridge['dialogs'] = { openProject: pick }
   useSettingsStore.setState((s) => ({
-    settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
+    settings: {
+      ...s.settings,
+      onboarding: { ...s.settings.onboarding, done: true },
+      // The other computer's project has no session, which leaves a quiet one out.
+      appearance: { ...s.settings.appearance, sidebarQuietDays: null },
+    },
   }))
   useHostsStore.setState((s) => ({
     status: s.status && {

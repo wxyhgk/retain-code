@@ -9,6 +9,7 @@ import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection, useSessionSelection } from '@renderer/stores/session-selection'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -67,6 +68,10 @@ beforeEach(async () => {
     projects: s.projects.filter((project) => project.path === SITE),
   }))
   const finished = useSessionsStore.getState().byId['finished']!
+  // The rows are old on purpose, and none of these tests is about the quiet ones.
+  useSettingsStore.setState((s) => ({
+    settings: { ...s.settings, appearance: { ...s.settings.appearance, sidebarQuietDays: null } },
+  }))
   template = { ...finished, attention: 'none', status: 'ready', projectPath: SITE }
 })
 
