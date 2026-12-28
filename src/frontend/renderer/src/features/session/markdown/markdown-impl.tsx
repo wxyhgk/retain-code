@@ -34,6 +34,17 @@ import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { fenceBareJson } from '@shared/markdown-bare-json'
+import {
+  BoundedTextLruCache,
+  MARKDOWN_BLOCKS_CACHE_CHARS,
+  MARKDOWN_BLOCKS_CACHE_ENTRIES,
+  MARKDOWN_CHUNKS_CACHE_CHARS,
+  MARKDOWN_CHUNKS_CACHE_ENTRIES,
+  MARKDOWN_PREPROCESS_CACHE_CHARS,
+  MARKDOWN_PREPROCESS_CACHE_ENTRIES,
+  MARKDOWN_SLICES_CACHE_CHARS,
+  MARKDOWN_SLICES_CACHE_ENTRIES,
+} from '@shared/markdown-cache'
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
@@ -562,56 +573,139 @@ function useBareJson(
   return shown ? fenced : null
 }
 
-/** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath` + `fenceBareMath`), reusing settled prefixes while streaming. */
+interface CachedPreprocess {
+  output: string
+  needsValidator: boolean
+  validated: boolean
+}
+
+// Bounded cross-switch LRU caches for settled (non-live) Markdown transforms so unmounting and
+// re-entering a session skips regex preprocessing, chunk splitting, and block parsing in O(1).
+const settledPreprocessCache = new BoundedTextLruCache<CachedPreprocess>({
+  maxEntries: MARKDOWN_PREPROCESS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_PREPROCESS_CACHE_CHARS,
+})
+const settledChunksCache = new BoundedTextLruCache<string[]>({
+  maxEntries: MARKDOWN_CHUNKS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_CHUNKS_CACHE_CHARS,
+})
+const settledSlicesHardCache = new BoundedTextLruCache<readonly SettledMarkdownSlice[]>({
+  maxEntries: MARKDOWN_SLICES_CACHE_ENTRIES,
+  maxChars: MARKDOWN_SLICES_CACHE_CHARS,
+})
+const settledSlicesSoftCache = new BoundedTextLruCache<readonly SettledMarkdownSlice[]>({
+  maxEntries: MARKDOWN_SLICES_CACHE_ENTRIES,
+  maxChars: MARKDOWN_SLICES_CACHE_CHARS,
+})
+const settledBlocksCache = new BoundedTextLruCache<string[]>({
+  maxEntries: MARKDOWN_BLOCKS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
+})
+const settledSpacedImagesCache = new BoundedTextLruCache<string>({
+  maxEntries: MARKDOWN_BLOCKS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
+})
+
+const computeSettledChunks = (text: string): string[] => splitIntoChunks(text).chunks
+const computeSettledSlicesHard = (text: string): readonly SettledMarkdownSlice[] =>
+  splitLongSettledChunk(text, { hardBreaks: true })
+const computeSettledSlicesSoft = (text: string): readonly SettledMarkdownSlice[] =>
+  splitLongSettledChunk(text, { hardBreaks: false })
+const parseSettledMarkdownBlocks = (text: string): string[] =>
+  settledBlocksCache.getOrCompute(text, parseMarkdownBlocks)
+
+function getSettledPreprocessed(
+  markdown: string,
+  validator: DisplayTexValidator | undefined,
+): CachedPreprocess {
+  const cached = settledPreprocessCache.get(markdown)
+  if (cached && (!cached.needsValidator || cached.validated || validator === undefined)) {
+    return cached
+  }
+  const result = preprocessMarkdown(markdown, false, undefined, false, validator)
+  const entry: CachedPreprocess = {
+    output: result.output,
+    needsValidator: result.bareMath.needsValidator,
+    validated: validator !== undefined,
+  }
+  settledPreprocessCache.set(markdown, entry, markdown.length + result.output.length)
+  return entry
+}
+
+/** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath` + `fenceBareMath`), reusing settled prefixes while streaming and LRU-caching settled text across mounts. */
 function usePreprocessedMarkdown(
   markdown: string,
   live: boolean,
   appendEpoch: number,
 ): { output: string; appendEpoch: number } {
   const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
-  const [state, setState] = useState(() => ({
-    inputEpoch: appendEpoch,
-    outputEpoch: 0,
-    result: preprocessMarkdown(markdown, live, undefined, false, validator ?? undefined),
-  }))
   const activeValidator = validator ?? undefined
-  let currentResult = state.result
-  let currentOutputEpoch = state.outputEpoch
-  if (
-    state.result.markdown !== markdown ||
-    state.result.live !== live ||
-    state.inputEpoch !== appendEpoch ||
-    state.result.bareMath.validate !== activeValidator
-  ) {
-    const validatorChanged = state.result.bareMath.validate !== activeValidator
-    const trustedAppend =
-      !validatorChanged &&
-      state.inputEpoch === appendEpoch &&
-      markdown.length >= state.result.markdown.length
-    const result = preprocessMarkdown(
-      markdown,
-      live,
-      trustedAppend ? state.result : undefined,
-      trustedAppend,
-      activeValidator,
-    )
-    const outputEpoch =
-      trustedAppend &&
-      !result.svg.active &&
-      !result.math.active &&
-      !result.bareMath.active &&
-      !result.tableMath.active &&
-      !state.result.svg.active &&
-      !state.result.math.active &&
-      !state.result.bareMath.active &&
-      !state.result.tableMath.active
-        ? state.outputEpoch
-        : state.outputEpoch + 1
-    currentResult = result
-    currentOutputEpoch = outputEpoch
-    setState({ inputEpoch: appendEpoch, outputEpoch, result })
+  const [liveState, setLiveState] = useState(() =>
+    live
+      ? {
+          inputEpoch: appendEpoch,
+          outputEpoch: 0,
+          result: preprocessMarkdown(markdown, true, undefined, false, activeValidator),
+        }
+      : null,
+  )
+
+  let output: string
+  let outputEpoch: number
+  let bareMathNeedsValidator: boolean
+
+  if (!live) {
+    const settled = getSettledPreprocessed(markdown, activeValidator)
+    output = settled.output
+    outputEpoch = 0
+    bareMathNeedsValidator = settled.needsValidator
+  } else {
+    let current = liveState
+    if (
+      current === null ||
+      current.result.markdown !== markdown ||
+      current.result.live !== true ||
+      current.inputEpoch !== appendEpoch ||
+      current.result.bareMath.validate !== activeValidator
+    ) {
+      const prevResult = current?.result ?? null
+      const validatorChanged = !prevResult || prevResult.bareMath.validate !== activeValidator
+      const trustedAppend =
+        current !== null &&
+        prevResult !== null &&
+        !validatorChanged &&
+        current.inputEpoch === appendEpoch &&
+        markdown.length >= prevResult.markdown.length
+      const result = preprocessMarkdown(
+        markdown,
+        true,
+        trustedAppend ? prevResult : undefined,
+        trustedAppend,
+        activeValidator,
+      )
+      const nextOutputEpoch =
+        current === null
+          ? 0
+          : trustedAppend &&
+              !result.svg.active &&
+              !result.math.active &&
+              !result.bareMath.active &&
+              !result.tableMath.active &&
+              !prevResult.svg.active &&
+              !prevResult.math.active &&
+              !prevResult.bareMath.active &&
+              !prevResult.tableMath.active
+            ? current.outputEpoch
+            : current.outputEpoch + 1
+      current = { inputEpoch: appendEpoch, outputEpoch: nextOutputEpoch, result }
+      setLiveState(current)
+    }
+    output = current.result.output
+    outputEpoch = current.outputEpoch
+    bareMathNeedsValidator = current.result.bareMath.needsValidator
   }
-  const needsValidator = currentResult.bareMath.needsValidator && validator === null
+
+  const needsValidator = bareMathNeedsValidator && validator === null
   useEffect(() => {
     if (!needsValidator) return
     let mounted = true
@@ -624,23 +718,26 @@ function usePreprocessedMarkdown(
       mounted = false
     }
   }, [needsValidator])
-  return { output: currentResult.output, appendEpoch: currentOutputEpoch }
+  return { output, appendEpoch: outputEpoch }
 }
 
-/** The text's chunks, kept from the previous render while the text only grows. */
-function useChunks(markdown: string, appendEpoch: number): string[] {
-  const [split, setSplit] = useState(() => ({
-    markdown,
-    appendEpoch,
-    ...splitIntoChunks(markdown),
-  }))
-  if (split.markdown === markdown && split.appendEpoch === appendEpoch) return split.chunks
+/** The text's chunks, LRU-cached when settled and reused incrementally while streaming. */
+function useChunks(markdown: string, appendEpoch: number, live: boolean): string[] {
+  const [split, setSplit] = useState(() =>
+    live ? { markdown, appendEpoch, ...splitIntoChunks(markdown) } : null,
+  )
+  if (!live) {
+    return settledChunksCache.getOrCompute(markdown, computeSettledChunks)
+  }
+  if (split !== null && split.markdown === markdown && split.appendEpoch === appendEpoch) {
+    return split.chunks
+  }
   const trustedAppend =
-    split.appendEpoch === appendEpoch && markdown.length >= split.markdown.length
+    split !== null && split.appendEpoch === appendEpoch && markdown.length >= split.markdown.length
   const next = {
     markdown,
     appendEpoch,
-    ...splitIntoChunks(markdown, split, trustedAppend),
+    ...splitIntoChunks(markdown, split ?? undefined, trustedAppend),
   }
   setSplit(next)
   return next.chunks
@@ -693,15 +790,17 @@ function MarkdownImpl({
     live,
     json === null ? appendEpoch : -1 - appendEpoch,
   )
-  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
+  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch, live)
   const progressiveEnabled = progressive !== false
   const chunks = useMemo<readonly SettledMarkdownSlice[]>(() => {
     if (live || !progressiveEnabled) {
       return rawChunks.map((text) => ({ text, continued: false }))
     }
+    const sliceCache = hardBreaks ? settledSlicesHardCache : settledSlicesSoftCache
+    const computeSlice = hardBreaks ? computeSettledSlicesHard : computeSettledSlicesSoft
     const out: SettledMarkdownSlice[] = []
     for (const chunk of rawChunks) {
-      const split = splitLongSettledChunk(chunk, { hardBreaks })
+      const split = sliceCache.getOrCompute(chunk, computeSlice)
       for (const slice of split) out.push(slice)
     }
     return out
@@ -854,7 +953,11 @@ const Chunk = memo(function Chunk({
       customRemarkPlugins ? [...baseRemarkPlugins, ...customRemarkPlugins] : baseRemarkPlugins,
     [baseRemarkPlugins, customRemarkPlugins],
   )
-  const source = useMemo(() => spacedImages(markdown), [markdown])
+  const source = useMemo(
+    () =>
+      live ? spacedImages(markdown) : settledSpacedImagesCache.getOrCompute(markdown, spacedImages),
+    [markdown, live],
+  )
   const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
   const [mountedWith, setMountedWith] = useState<string | null>(() => (reveal ? markdown : null))
   if (mountedWith !== null && (!reveal || mountedWith !== markdown)) {
@@ -870,7 +973,7 @@ const Chunk = memo(function Chunk({
           data-has-display-math={hasDisplayMath ? '' : undefined}
           mode="streaming"
           parseIncompleteMarkdown={live}
-          parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
+          parseMarkdownIntoBlocksFn={live ? parseMarkdownBlocks : parseSettledMarkdownBlocks}
           isAnimating={live}
           animated={reveal ? REVEAL : false}
           BlockComponent={RevealBlock}

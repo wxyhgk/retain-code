@@ -57,6 +57,7 @@ import {
   type ThreadFlushMode,
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
+import { createThreadPrefetcher } from './thread-prefetch'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 
@@ -437,6 +438,7 @@ function fetchSnapshot(
   sessionId: string,
   method: 'sessions.open' | 'sessions.snapshot',
   preserveGap = false,
+  silent?: () => boolean,
 ): Promise<void> {
   const gen = ensureReplicaGen(sessionId)
   const existing = snapshotsInFlight.get(sessionId)
@@ -470,6 +472,13 @@ function fetchSnapshot(
     .catch((error: unknown) => {
       clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
+      if (silent?.()) {
+        prefetcher.forget(sessionId)
+        invalidateReplica(sessionId)
+        void host('sessions.unwatch', { sessionId }).catch(() => {})
+        clearSessionBuffers(sessionId)
+        return
+      }
       const latest = useThreadsStore.getState().replicas[sessionId]
       setReplica(sessionId, {
         ...EMPTY,
@@ -1713,10 +1722,50 @@ function dropUnwatched(): void {
   })
 }
 
+function evictPrefetchedReplicas(dropped: ReadonlySet<string>): void {
+  for (const sessionId of dropped) {
+    invalidateReplica(sessionId)
+    void host('sessions.unwatch', { sessionId }).catch(() => {})
+    clearSessionBuffers(sessionId)
+  }
+  useThreadsStore.setState((s) => {
+    const kept = Object.entries(s.replicas).filter(([id]) => !dropped.has(id))
+    return kept.length === Object.keys(s.replicas).length
+      ? s
+      : { replicas: Object.fromEntries(kept) }
+  })
+}
+
+const prefetcher = createThreadPrefetcher({
+  isWeb: isWebClient,
+  isTracked: (id) => watched.includes(id),
+  isPinned: (id) => pinnedSet.has(id),
+  hasLiveViewer: (id) => liveViewers.has(id),
+  replicaStatus: (id) => useThreadsStore.getState().replicas[id]?.status ?? null,
+  hasInFlightSnapshot: (id) => Boolean(currentSnapshotInFlight(id)),
+  startFetch: (sessionId) => {
+    ensureReplicaGen(sessionId)
+    const watching = host('sessions.watch', { sessionId }).catch(() => {})
+    const fetching = fetchSnapshot(sessionId, 'sessions.open', false, () =>
+      prefetcher.isPrefetchOnly(sessionId),
+    )
+    return Promise.all([watching, fetching]).then(() => {})
+  },
+  evictReplica: evictPrefetchedReplicas,
+})
+
+/**
+ * Reads a session ahead of the click that opens it, into a small pool of its own: it takes no
+ * place of a watched session and lets none of them go.
+ */
+export function prefetchSession(sessionId: string): Promise<void> {
+  return prefetcher.prefetch(sessionId)
+}
+
 /** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
 export function focusSession(sessionId: string): Promise<void> {
   const at = watched.indexOf(sessionId)
-  const wasWatched = at >= 0
+  const wasWatched = prefetcher.take(sessionId) || at >= 0
   if (at >= 0) watched.splice(at, 1)
   watched.push(sessionId)
   dropUnwatched()
@@ -1750,6 +1799,7 @@ export function focusSession(sessionId: string): Promise<void> {
  */
 export function rewatchAll(only?: (sessionId: string) => boolean): void {
   invalidateOutlines(only)
+  prefetcher.evictMatching(only)
   if (!only) legacyPageWindowHosts.clear()
   for (const sessionId of [...watched]) {
     if (only && !only(sessionId)) continue
@@ -1775,6 +1825,7 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
 export function forgetSession(sessionId: string): void {
   const at = watched.indexOf(sessionId)
   if (at >= 0) watched.splice(at, 1)
+  prefetcher.forget(sessionId)
   invalidateReplica(sessionId)
   clearSessionBuffers(sessionId)
   suggestionHolds.delete(sessionId)

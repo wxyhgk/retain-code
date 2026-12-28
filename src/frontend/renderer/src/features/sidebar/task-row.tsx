@@ -102,7 +102,11 @@ import { INDENT_PAD, NESTED_STEP, ROW_PAD, TREE_LINE_OFFSET } from '@shared/side
 import { TreeLine } from './tree-line'
 import { PullRequestsBadge } from './pr-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
-import { useHoverOutputsPrefetch } from './use-hover-prefetch'
+import {
+  readsWithoutStarting,
+  useHoverOutputsPrefetch,
+  useSessionPrefetch,
+} from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
 
@@ -791,7 +795,8 @@ const OriginRowItem = memo(function OriginRowItem({
         subagents={away ? undefined : node.subagents}
         onOpen={open}
         indent={indent}
-        renderButton={({ onOpenMenu, onBeforeClick }) => (
+        canPrefetch={!away && !current}
+        renderButton={({ onOpenMenu, onBeforeClick, prefetch }) => (
           <button
             type="button"
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
@@ -800,6 +805,9 @@ const OriginRowItem = memo(function OriginRowItem({
             data-row-stop={tabStopDisabled ? undefined : summary.id}
             tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}
+            onPointerEnter={prefetch.onPointerEnter}
+            onPointerLeave={prefetch.onPointerLeave}
+            onPointerDown={prefetch.onPointerDown}
             onClick={() => {
               onBeforeClick()
               open()
@@ -974,7 +982,8 @@ const StepRowItem = memo(function StepRowItem({
         label={name}
         onOpen={open}
         indent={indent}
-        renderButton={({ onOpenMenu, onBeforeClick }) => (
+        canPrefetch={!away && !current}
+        renderButton={({ onOpenMenu, onBeforeClick, prefetch }) => (
           <button
             type="button"
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
@@ -985,6 +994,9 @@ const StepRowItem = memo(function StepRowItem({
             aria-current={current ? 'page' : undefined}
             aria-label={t('row.step', { step: name, task: task.title })}
             aria-description={gone ?? undefined}
+            onPointerEnter={prefetch.onPointerEnter}
+            onPointerLeave={prefetch.onPointerLeave}
+            onPointerDown={prefetch.onPointerDown}
             onClick={() => {
               onBeforeClick()
               open()
@@ -1067,6 +1079,7 @@ function NestedSessionRow({
   subagents,
   onOpen,
   indent,
+  canPrefetch = true,
   renderButton,
 }: {
   summary: SessionSummary | undefined
@@ -1077,10 +1090,16 @@ function NestedSessionRow({
   subagents?: readonly SessionSummary[]
   onOpen: () => void
   indent: boolean
-  renderButton: (controls: { onOpenMenu: () => void; onBeforeClick: () => void }) => ReactElement
+  canPrefetch?: boolean
+  renderButton: (controls: {
+    onOpenMenu: () => void
+    onBeforeClick: () => void
+    prefetch: ReturnType<typeof useSessionPrefetch>
+  }) => ReactElement
 }) {
   const { t } = useTranslation('sidebar')
   const reminded = usePendingReminder(sessionId ?? '') !== null
+  const sessionPrefetch = useSessionPrefetch(sessionId, canPrefetch, readsWithoutStarting(summary))
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -1104,10 +1123,12 @@ function NestedSessionRow({
   const button = renderButton({
     onOpenMenu: () => setMoreOpen(true),
     onBeforeClick: () => {
+      sessionPrefetch.cancel()
       setMenuOpen(false)
       setMoreOpen(false)
       setCardOpen(false)
     },
+    prefetch: sessionPrefetch,
   })
 
   if (!sessionId) {
