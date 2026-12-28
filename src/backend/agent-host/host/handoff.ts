@@ -16,7 +16,7 @@ import {
 } from '@shared/handoff'
 import type { PortGuest } from '@shared/remote/share'
 import type { AgentId } from '@shared/thread'
-import { isInside, samePath } from '../../../common/node/paths'
+import { canonicalPath, isInside, samePath } from '../../../common/node/paths'
 import { HostError, invalidParams, notFound } from '../errors'
 import { HandoffCancelled, handoffHostError } from '../handoff/errors'
 import { isLocked } from '../handoff/format'
@@ -304,9 +304,9 @@ export class HostHandoff {
           throw invalidParams(t('agent.unknown', { agent: agentId }))
         }
         this.core.agents.assertEnabled(agentId)
-        if (place) this.assertPlace(place)
         job.running = true
         try {
+          if (place) await this.assertPlace(place)
           return await this.take(job, opened, place, {
             agentId,
             options: this.optionsOf(agentId, model, effort),
@@ -322,17 +322,18 @@ export class HostHandoff {
     }
   }
 
-  private assertPlace(place: { kind: 'project' | 'folder'; path: string }): void {
+  private async assertPlace(place: { kind: 'project' | 'folder'; path: string }): Promise<void> {
     const { platform, userDataPath } = this.options
     if (place.kind === 'project') {
       if (!this.core.projects.find(place.path))
         throw invalidParams(t('project.notExist', { path: place.path }))
       return
     }
-    if (
-      samePath(place.path, userDataPath, platform) ||
-      isInside(place.path, userDataPath, platform)
-    ) {
+    const [target, own] = await Promise.all([
+      canonicalPath(path.resolve(place.path)),
+      canonicalPath(path.resolve(userDataPath)),
+    ])
+    if (samePath(target, own, platform) || isInside(target, own, platform)) {
       throw invalidParams(t('handoff.folderInside'))
     }
   }

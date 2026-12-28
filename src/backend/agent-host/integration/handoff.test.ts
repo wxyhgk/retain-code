@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { HostMethod } from '@shared/agent-host'
 import { LEAST_RIGHTS, type GuestRights, type ShareTarget } from '@shared/remote/share'
 import { startTestHost, TestPort, type TestHost } from '../testing/harness'
+import { tempFolder } from '../testing/temp'
 
 const hosts: TestHost[] = []
 const git = (cwd: string, ...args: string[]): string =>
@@ -126,7 +127,23 @@ it('hands a session with its code to another computer, where it goes on', async 
     locked: false,
     offer: { from: 'Ann', agentId: 'fake-agent', turns: 1, code: { changed: 1 }, matches: [] },
   })
-  const target = path.join(there.host.project, '..', 'fresh')
+  const target = path.join(await tempFolder('kettu-taken-'), 'fresh')
+  // Not into the app's own data, by whichever name of it.
+  await symlink(there.host.dir, path.join(path.dirname(target), 'link'), 'junction')
+  for (const inside of [
+    path.join(there.host.dir, 'inside'),
+    path.join(path.dirname(target), 'link', 'inside'),
+  ]) {
+    await expect(
+      there.window.request('handoff.take', {
+        id: 'open-0001',
+        place: { kind: 'folder', path: inside },
+        agentId: 'fake-agent',
+        model: null,
+        effort: null,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  }
   const taken = await there.window.request('handoff.take', {
     id: 'open-0001',
     place: { kind: 'folder', path: target },
